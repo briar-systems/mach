@@ -36,7 +36,8 @@
 # exits 0 as every run does.
 # --local also runs each artifact of a target the host cannot run under the tool its target
 # file names on a `local` line (an emulator, or a validator for a module), when it is installed.
-# it is for a developer's machine, never CI. exit 0: nothing failed.
+# it is for a developer's machine, never CI. wine runs in a prefix of its own under test/out, never
+# the caller's, with no display driver and no debugger. exit 0: nothing failed.
 import argparse, concurrent.futures, json, os, re, shutil, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -256,11 +257,44 @@ def fail(rel, target, what):
     return f'{rel} [{target.name}] ' + ' '.join(str(what).split())
 
 
-def execute(argv, timeout, trap=None):
+# the environment of each tool a target's `local` line names, by the tool's name: wine runs in a
+# prefix and runtime directory under test/out that the runner owns, with no display driver and
+# no debugger, whatever the caller's environment holds, so a case never touches the caller's
+# prefix or display. a tool not listed runs in the caller's environment
+WINE = os.path.join(HERE, 'out', 'wine')
+
+
+def wine_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith('WINE') and k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
+    env['WINEPREFIX'] = os.path.join(WINE, 'prefix')
+    env['XDG_RUNTIME_DIR'] = os.path.join(WINE, 'runtime')
+    env['WINEDLLOVERRIDES'] = 'winewayland.drv=d;winex11.drv=d;winedbg.exe=d'
+    env['WINEDEBUG'] = '-all'
+    return env
+
+
+def wine_prepare():
+    os.makedirs(os.path.join(WINE, 'prefix'), exist_ok=True)
+    os.makedirs(os.path.join(WINE, 'runtime'), mode=0o700, exist_ok=True)
+    os.chmod(os.path.join(WINE, 'runtime'), 0o700)
+
+
+TOOL_ENV = {'wine': (wine_prepare, wine_env)}
+
+
+def tool_env(runner):
+    # the environment a run through `runner` gets, None for the caller's own
+    if not runner:
+        return None
+    hooks = TOOL_ENV.get(os.path.basename(runner[0]))
+    return hooks[1]() if hooks else None
+
+
+def execute(argv, timeout, env=None, trap=None):
     # how a run ended, as text, or None when it ended as it must: exited 0, or with `trap`
     # naming the check it trips, by a trap (a signal, or a failing exit under a `local` tool)
     try:
-        p = subprocess.run(argv, capture_output=True, timeout=timeout)
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return f'ran and did not exit in {timeout}s'
     if trap is not None:
@@ -311,6 +345,7 @@ def one_target(cfg, target, files, refusals, host):
         runner = []
     elif cfg.local and target.local and shutil.which(target.local[0]):
         runner = target.local
+    env = tool_env(runner)
     for path in files:
         rel = os.path.relpath(path, HERE)
         rc, errs, out = build(cfg, path, target)
@@ -322,7 +357,7 @@ def one_target(cfg, target, files, refusals, host):
         fails += reports(cfg, path, target, host)
         if runner is not None:
             trap = header(path).get('traps') if '-O' not in target.flags else None
-            why = execute(runner + [out], 20 if not runner else 60, trap)
+            why = execute(runner + [out], 20 if not runner else 60, env, trap)
             if why:
                 fails.append(fail(rel, target, why))
             ran += 1
@@ -431,6 +466,12 @@ def main():
             fails.append(f'{os.path.relpath(path, HERE)} names no `# refuse: <kind>`')
         else:
             refusals.append((path, h['refuse']))
+
+    if cfg.local:
+        for t in targets:
+            hooks = TOOL_ENV.get(os.path.basename(t.local[0])) if t.local else None
+            if hooks and shutil.which(t.local[0]):
+                hooks[0]()
 
     jobs = []
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
