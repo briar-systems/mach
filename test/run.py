@@ -260,7 +260,7 @@ def checks_on(flags):
         return True
     if '--no-checks' in flags:
         return False
-    return '-O' not in flags
+    return '-O' not in flags and '--optimize' not in flags
 
 
 def fail(rel, target, what):

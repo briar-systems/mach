@@ -89,11 +89,13 @@ default = true
 optimize = false
 debug = true
 simd = "scalarize"
+checks = true
 
 [profile.release]
 optimize = true
 debug = false
 simd = "scalarize"
+checks = false
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"

@@ -126,6 +126,7 @@ simd  = "scalarize"                    # SIMD lever: "scalarize" or "require"
 # symbols = false                      # optional: leave the symbol table out of the image
 # sections = false                     # optional: leave the section headers out of an executable
 # unwind = false                       # optional: leave unwind tables out of the image
+# checks = true                        # optional: the run-time checks, absent following optimize
 
 [artifact.demo]                        # a produced artifact
 kind    = "bin"                        # "bin" | "static" | "shared" | "object" | "module"

@@ -62,11 +62,12 @@ A build compiles every module the artifact's entry reaches and links the result 
 | `-o, --output <path>` | Write the linked artifact here. The selection must be one cell |
 | `-O, --optimize`, `--no-optimize` | Override the profile's `optimize` |
 | `--debug`, `--no-debug` | Override the profile's `debug` |
+| `--checks`, `--no-checks` | Override the profile's `checks` |
 | `--emit <asm\|ir\|ir-opt\|obj\|exe>` | A product to write. The default is `exe` |
 | `--no-cache` | Rebuild without reusing cached objects |
 | `--plan` | Print the build plan without building |
 
-In a project, `-O` and `--debug` change the selected profile, so the build must say where the different result goes: `mach build . -O -o out/fast`.
+In a project, `-O`, `--debug` and `--checks` change the selected profile, so the build must say where the different result goes: `mach build . -O -o out/fast`.
 
 ## `check`
 
