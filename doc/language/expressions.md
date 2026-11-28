@@ -82,7 +82,7 @@ fun main(argc: i64, argv: **u8) i64 {
 An index the compiler can fold is bounds-checked against a statically known
 length, such as a fixed array length `N` or a vector lane count, and an index
 past it is refused as `index.out_of_bounds`. A run-time index into an array is
-checked where the build does not optimise, and traps when it is out of bounds. See
+checked where the run-time checks are on, and traps when it is out of bounds. See
 [types.md](types.md).
 
 For tagged values:

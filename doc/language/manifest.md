@@ -1359,7 +1359,7 @@ naming come from `[target.*]` facts, and an absent optional feature such as a
 
 | Key     | Type    | Meaning |
 |---------|---------|---------|
-| `optimize` | bool | Whether the build runs mirl's optimization passes. Each pass the `passes` table does not name follows it. `false` also turns on the run-time checks, of a guarded tag payload read ([tag.md](tag.md)) and of a run-time array index ([types.md](types.md)), and `true` leaves them out. The legalization passes, which make the program something the target can execute, run at every setting. A non-boolean is a manifest error. |
+| `optimize` | bool | Whether the build runs mirl's optimization passes. Each pass the `passes` table does not name follows it. Where the profile states no `checks`, `false` also turns on the run-time checks and `true` leaves them out. The legalization passes, which make the program something the target can execute, run at every setting. A non-boolean is a manifest error. |
 | `passes` | table of booleans | **Optional.** The optimization passes turned on or off one by one over `optimize`, one key per pass, named as mirl's pass record names it. See [Passes](#passes). Absent, every pass follows `optimize`. |
 | `relax` | array of strings | **Optional.** The departures from exact semantics the build permits. The one there is, `"float-reassoc"`, is described under [Float reassociation](#float-reassociation). Absent, the build keeps exact semantics. |
 | `linker_relax` | bool | **Optional.** Whether the linker may relax the code, as RISC-V linker relaxation shortens a call or an address pair once the link has placed its target. The build hands it to mirl's `relax` build option on every target, and a target whose linker relaxes nothing takes it without effect. `false` keeps every instruction sequence at the length the compiler laid it out. Absent, it is `true`. It has no command-line form. A non-boolean is a manifest error. |
@@ -1369,6 +1369,7 @@ naming come from `[target.*]` facts, and an absent optional feature such as a
 | `sections` | bool | **Optional.** Whether an executable keeps its section header table. `false` leaves out an ELF executable's section headers and their name table, keeping the program headers and the loaded bytes, which is all a loader reads. It applies to a `bin` on an ELF target and to a flat image, which has no headers either way. A shared library and a static or object artifact keep their sections, since a linker reads them, and a `bin` on a PE, Mach-O or wasm target, whose loader reads the section table, is refused. Without section headers, `objdump`, `readelf -S` and a debugger see no sections, so `false` drops the symbol table and debug information with them. Absent, it is `true`. A non-boolean is a manifest error. |
 | `unwind` | bool | **Optional.** Whether the image holds unwind tables. `false` leaves out every unwind table: an ELF image's `.eh_frame`, `.eh_frame_hdr` and its `PT_GNU_EH_FRAME` header, a Mach-O image's `__unwind_info`, and a PE image's exception directory with `.pdata` and the `.xdata` only it reaches. The link drops them from prebuilt objects and archives too. Without them a debugger or profiler walks the stack by frame pointers or not at all, and nothing can unwind through the code. Absent, it is `true`. A non-boolean is a manifest error. |
 | `default` | bool | **Optional.** `true` marks the profile a build uses when several are declared and `--profile` is absent. Exactly one profile may carry it. See [Profile requirement and selection](#profile-requirement-and-selection). |
+| `checks` | bool | **Optional.** Whether the build emits the run-time checks: of a guarded tag payload read ([tag.md](tag.md)) and of a run-time array index ([types.md](types.md)). Stated, it decides them whatever `optimize` and `debug` say, so an optimised build can check and an unoptimised one can leave them out. Absent, the checks are on exactly when the build, `-O` or `--no-optimize` applied, does not optimise. `mach init` writes `checks = true` in its `debug` profile and `checks = false` in its `release` profile. A non-boolean is a manifest error. |
 | `allow` | array of strings | **Optional.** The warnings this profile silences, each entry a key or a family of keys from the [warning key table](#silencing-warnings), named once. An unknown key, an entry that covers only errors, a repeated entry or a non-string entry is a manifest error. Absent, nothing is silenced. |
 | `opt` | removed | Refused as a removed key: write `optimize = true` or `optimize = false`. |
 | `pass`, `skip` | removed | Refused as removed keys: `optimize` and the `passes` table set the passes a build runs. |
@@ -1655,12 +1656,13 @@ reassociate exactly.
 ### Levers on the command line
 
 `-p <name>` picks the profile, and every lever has its command-line form over
-it for one invocation. The two levers are `--key` and `--no-key` pairs:
+it for one invocation. The three levers are `--key` and `--no-key` pairs:
 
 | Key | Flags |
 |---|---|
 | `optimize` | `--optimize` (`-O`), `--no-optimize` |
 | `debug` | `--debug`, `--no-debug` |
+| `checks` | `--checks`, `--no-checks` |
 
 The levers apply in one order: the built-in defaults, then the selected profile,
 then the command line. Both flags of a pair are refused. The previous major's
@@ -1693,7 +1695,7 @@ the key's section for one invocation, a later `--set` of the same key winning.
 `--set` writes `platform`, `base`, `stack_reserve` and `stack_commit` over every
 target, the `native` one included, `subsystem` over every artifact, and the
 profile keys `optimize`, `passes`, `debug`, `simd`, `relax`, `linker_relax`,
-`symbols`, `sections`, `unwind` and `allow` over every profile, so the profile the build selects holds the value whichever
+`symbols`, `sections`, `unwind`, `allow` and `checks` over every profile, so the profile the build selects holds the value whichever
 it is. A single-file build's one profile takes them as well, so
 `mach build main.mach --set simd=require` builds that file under
 `simd = "require"`. A single-file build states its profile on the command line,
@@ -1710,7 +1712,7 @@ reasons as the key in `mach.toml`. A key no table holds is refused naming it,
 and so is a key `--set` does not write:
 
 ```
-error[cli.flag_value] --set does not apply to 'default'. it sets platform, base, stack_reserve, stack_commit, subsystem, optimize, debug, simd, passes, relax, linker_relax, symbols, sections, unwind, allow
+error[cli.flag_value] --set does not apply to 'default'. it sets platform, base, stack_reserve, stack_commit, subsystem, optimize, debug, simd, passes, relax, linker_relax, symbols, sections, unwind, allow, checks
 error[manifest.value_type] --set stack_reserve must be an integer
 ```
 
@@ -1736,8 +1738,11 @@ error[manifest.invalid_value] --set simd must be "scalarize" or "require", found
 ```
 
 `--set` writes the profile, so the levers' order below puts it with the
-profile: `-O`, `--no-optimize`, `--debug` and `--no-debug` apply after it and
-win, so `--set optimize=false -O` optimizes. A `mach build` of a project that
+profile: `-O`, `--no-optimize`, `--debug`, `--no-debug`, `--checks` and
+`--no-checks` apply after it and win, so `--set optimize=false -O` optimizes. A
+profile that states no `checks` takes it from `optimize` after the levers, so `-O`
+on such a profile turns the checks off, while one that states `checks` keeps it
+under `-O` unless `--checks` or `--no-checks` says otherwise. A `mach build` of a project that
 writes a profile key with `--set` changes the selected profile, so it must name
 where its artifacts go, as below.
 

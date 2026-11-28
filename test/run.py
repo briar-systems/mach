@@ -30,10 +30,11 @@
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
-# a `# traps: <what>` line says the program trips a run-time check, so on a target that does not
-# optimise, where the checks are on, its run must end by a trap: a signal, or a failing exit
-# under a `local` tool that reports a trap as one (wasmtime, wine). on an optimised target it
-# exits 0 as every run does.
+# a `# traps: <what>` line says the program trips a run-time check, so where the build's checks
+# are on its run must end by a trap: a signal, or a failing exit under a `local` tool that reports
+# a trap as one (wasmtime, wine). where they are off it exits 0 as every run does. the checks are
+# on where the target's and the file's flags say `--checks`, and otherwise where they say neither
+# `--no-checks` nor `-O`, as a profile that states no `checks` key has them.
 # --local also runs each artifact of a target the host cannot run under the tool its target
 # file names on a `local` line (an emulator, or a validator for a module), when it is installed.
 # it is for a developer's machine, never CI. wine runs in a prefix of its own under test/out, never
@@ -252,6 +253,16 @@ def manifest_refused(cfg, path, kind):
     return f'{rel} exits {rc} with {got}, and must be refused with {kind} and exit 1'
 
 
+def checks_on(flags):
+    # whether a build with `flags` emits the run-time checks: the lever where it is given, and
+    # otherwise exactly where it does not optimise
+    if '--checks' in flags:
+        return True
+    if '--no-checks' in flags:
+        return False
+    return '-O' not in flags
+
+
 def fail(rel, target, what):
     # one line per failure: the file, the target, what went wrong
     return f'{rel} [{target.name}] ' + ' '.join(str(what).split())
@@ -356,7 +367,7 @@ def one_target(cfg, target, files, refusals, host):
         built += 1
         fails += reports(cfg, path, target, host)
         if runner is not None:
-            trap = header(path).get('traps') if '-O' not in target.flags else None
+            trap = header(path).get('traps') if checks_on(target.flags + header(path).get('flags', '').split()) else None
             why = execute(runner + [out], 20 if not runner else 60, env, trap)
             if why:
                 fails.append(fail(rel, target, why))

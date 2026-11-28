@@ -773,14 +773,17 @@ takes the identical rule.
 An index out of bounds is refused with `index.out_of_bounds`, and a range with
 `range.out_of_bounds`. That refusal covers a **constant** index alone.
 
-**A run-time index is checked where the build does not optimise.** With a
-profile's `optimize = false`, or `--no-optimize` over it, an index into a
-`[N]T` the compiler cannot fold traps unless it is below `N`, and a range
-`x[start, count]` with a run-time `start` traps unless `start + count` is at most
-`N`. The check is the same run-time check a guarded tag payload read gets
-([tag.md](tag.md)). It follows `optimize` and not `debug`, so a profile with
-`optimize = false, debug = false` checks and one with `optimize = true, debug =
-true` does not, and an optimised build checks nothing and its code is unchanged.
+**A run-time index is checked where the run-time checks are on.** With checks on,
+an index into a `[N]T` the compiler cannot fold traps unless it is below `N`, and
+a range `x[start, count]` with a run-time `start` traps unless `start + count` is
+at most `N`. The check is the same run-time check a guarded tag payload read gets
+([tag.md](tag.md)), and the profile's `checks` key decides both
+([manifest.md](manifest.md#profilename)). A profile that states no `checks` checks
+exactly when it does not optimise, so `optimize = false` checks and `optimize =
+true` does not, and `debug` plays no part. `checks = true` checks in an optimised
+build too, where the optimiser removes only a check it proves cannot trip, and
+`checks = false` checks nothing in an unoptimised one. With checks off the code
+is the same as with no check at all.
 
 - It holds of an array place however it is reached: a local, a record member, an
   element of another array, or the array a pointer points to, as `(@p)[i]` with
@@ -796,10 +799,9 @@ true` does not, and an optimised build checks nothing and its code is unchanged.
   function the check branches on a public value.
 
 The trap is the target's trap instruction, and nothing is printed: `ud2` on
-x86-64, so the process dies of `SIGILL` on Linux and macOS and with
-`STATUS_ILLEGAL_INSTRUCTION` on Windows; `brk #1000` on aarch64, `SIGTRAP` on
-Linux and macOS and a breakpoint exception on Windows; `unimp` on RISC-V,
-`SIGILL`; and `unreachable` on WebAssembly, a trap of the runtime. On SPIR-V it
+x86-64 and `udf #0` on aarch64, so the process dies of `SIGILL` on Linux and macOS
+and with `STATUS_ILLEGAL_INSTRUCTION` on Windows; `unimp` on RISC-V, `SIGILL`; and
+`unreachable` on WebAssembly, a trap of the runtime. On SPIR-V it
 is `OpUnreachable`, which is no trap. The trap instruction carries the indexing
 expression's source location, so with debug info on a debugger or a core dump
 maps the faulting address to the indexing line.

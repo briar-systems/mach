@@ -386,9 +386,11 @@ fun second(replies: *Reply) i64 {
 A payload read whose case is no longer selected is undefined behavior of the
 same class as a stale pointer read. A raw pointer to a payload does not pin a
 case or extend a lifetime. There is no borrow checker, proof analysis or runtime
-validator. Where the build does not optimise only, a guarded payload access
-compares the discriminator and traps on mismatch, the run-time check a run-time
-array index gets ([types.md](types.md)). The comparison is left out where the value
+validator. Where the run-time checks are on, a guarded payload access compares
+the discriminator and traps on mismatch, the run-time check a run-time array index
+gets ([types.md](types.md)). The profile's `checks` key decides both, and a
+profile that states none checks exactly when it does not optimise
+([manifest.md](manifest.md#profilename)). The comparison is left out where the value
 is a local or parameter that nothing takes the address of, in whole or in part,
 since no pointer to it exists and a write by name under the guard is refused or
 ends the guard.
