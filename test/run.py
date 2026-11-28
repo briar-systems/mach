@@ -30,6 +30,10 @@
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
+# a `# traps: <what>` line says the program trips a run-time check, so on a target that does not
+# optimise, where the checks are on, its run must end by a trap: a signal, or a failing exit
+# under a `local` tool that reports a trap as one (wasmtime, wine). on an optimised target it
+# exits 0 as every run does.
 # --local also runs each artifact of a target the host cannot run under the tool its target
 # file names on a `local` line (an emulator, or a validator for a module), when it is installed.
 # it is for a developer's machine, never CI. exit 0: nothing failed.
@@ -252,12 +256,17 @@ def fail(rel, target, what):
     return f'{rel} [{target.name}] ' + ' '.join(str(what).split())
 
 
-def execute(argv, timeout):
-    # how a run ended, as text, or None when it exited 0
+def execute(argv, timeout, trap=None):
+    # how a run ended, as text, or None when it ended as it must: exited 0, or with `trap`
+    # naming the check it trips, by a trap (a signal, or a failing exit under a `local` tool)
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return f'ran and did not exit in {timeout}s'
+    if trap is not None:
+        if p.returncode < 0 or (p.returncode != 0 and len(argv) > 1):
+            return None
+        return f'ran and exited {p.returncode}, and must trap on {trap}'
     if p.returncode < 0:
         return f'ran and died of {signal.Signals(-p.returncode).name}'
     if p.returncode != 0:
@@ -312,7 +321,8 @@ def one_target(cfg, target, files, refusals, host):
         built += 1
         fails += reports(cfg, path, target, host)
         if runner is not None:
-            why = execute(runner + [out], 20 if not runner else 60)
+            trap = header(path).get('traps') if '-O' not in target.flags else None
+            why = execute(runner + [out], 20 if not runner else 60, trap)
             if why:
                 fails.append(fail(rel, target, why))
             ran += 1

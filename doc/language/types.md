@@ -771,9 +771,38 @@ same way. It is exactly the length `$length_of` reports
 takes the identical rule.
 
 An index out of bounds is refused with `index.out_of_bounds`, and a range with
-`range.out_of_bounds`. Only a **constant** index is checked. A runtime index is
-not, and a pointer is not indexed against any length at all, since `*T` carries
-none.
+`range.out_of_bounds`. That refusal covers a **constant** index alone.
+
+**A run-time index is checked where the build does not optimise.** With a
+profile's `optimize = false`, or `--no-optimize` over it, an index into a
+`[N]T` the compiler cannot fold traps unless it is below `N`, and a range
+`x[start, count]` with a run-time `start` traps unless `start + count` is at most
+`N`. The check is the same run-time check a guarded tag payload read gets
+([tag.md](tag.md)). It follows `optimize` and not `debug`, so a profile with
+`optimize = false, debug = false` checks and one with `optimize = true, debug =
+true` does not, and an optimised build checks nothing and its code is unchanged.
+
+- It holds of an array place however it is reached: a local, a record member, an
+  element of another array, or the array a pointer points to, as `(@p)[i]` with
+  `p: *[N]T`.
+- An index may be any integer type, signed or unsigned. A signed one is
+  sign-extended to the index width first, so the one unsigned compare against
+  `N` traps on a negative index and a too large one alike.
+- A pointer carries no length, so `p[i]` and `p[start, count]` on a `*T` are not
+  checked. That includes `p[i]` on a `*[N]T`, which steps `p` by whole arrays.
+- A vector's lane index and a vector range's start are constants, so the compile-time
+  rule above covers them, and nothing is checked at run time.
+- A secret index is refused (`secret.index`), so inside a `#[constant_time]`
+  function the check branches on a public value.
+
+The trap is the target's trap instruction, and nothing is printed: `ud2` on
+x86-64, so the process dies of `SIGILL` on Linux and macOS and with
+`STATUS_ILLEGAL_INSTRUCTION` on Windows; `brk #1000` on aarch64, `SIGTRAP` on
+Linux and macOS and a breakpoint exception on Windows; `unimp` on RISC-V,
+`SIGILL`; and `unreachable` on WebAssembly, a trap of the runtime. On SPIR-V it
+is `OpUnreachable`, which is no trap. The trap instruction carries the indexing
+expression's source location, so with debug info on a debugger or a core dump
+maps the faulting address to the indexing line.
 
 **A range** `x[start, count]` is `count` consecutive elements from `start`, as a
 `[count]T` value, over an array or through a pointer. `count` is a comptime
