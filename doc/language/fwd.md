@@ -13,6 +13,9 @@ fwd ALIAS: PATH;            # re-export with rename
 - `fwd` always publishes. There is no `pub fwd` form, and writing one is
   refused with `fwd.pub`, `` `pub fwd` is not allowed, because `fwd` always
   publishes ``.
+- A re-export imports nothing foreign, so `ext fwd` is refused with `fwd.ext`,
+  `` `ext fwd` is not allowed, because `fwd` re-exports a Mach declaration and
+  imports nothing foreign ``.
 - One name per line. No splat and no combined forms. Mirrors `use` grammar
   exactly, so `fwd foo.*;` or `fwd foo.{a, b};` is a syntax error,
   `expected ';' after 'fwd' declaration`.

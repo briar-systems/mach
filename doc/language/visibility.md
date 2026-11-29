@@ -37,15 +37,18 @@ fun peek() i64 {
 Applies to: `fun`, `rec`, `uni`, `tag`, `def`, `val`, `var`, `ext fun`,
 `ext val`, `ext var`.
 
-`pub` before `use` or `test` is accepted and has no effect. A `use` stays a
-private import, and a test is never part of a module's public surface.
+`pub` before `use` or `test` is refused, with `use.pub` or `test.pub`: a `use`
+stays a private import, and a test is never part of a module's public surface.
 
 `fwd` always publishes and does not take an explicit `pub` modifier.
 
 ## `ext`
 
 Declares a function or a data binding whose definition lives in another
-object, as a forward reference the linker resolves. An `ext fun` has no body
+object, as a forward reference the linker resolves. It applies to `fun`, `val`
+and `var` only. Before any other declaration it is refused, with the key named
+after that declaration: `use.ext`, `fwd.ext`, `test.ext`, `def.ext`, `rec.ext`,
+`uni.ext` or `tag.ext`. An `ext fun` has no body
 and follows the C ABI, and a body on one is refused with `ext.fun_body`. An `ext val` / `ext var` has no initializer and no
 storage of its own, and an initializer on one is refused with
 `ext.data_initializer`.

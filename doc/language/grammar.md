@@ -295,6 +295,18 @@ decl ::= comptime-decl
 flags ::= { "pub" | "ext" }          (* any order, any count; deduped to a bitfield *)
 ```
 
+Not every declaration takes every flag. The parser refuses a flag a declaration
+does not take at the flag, and the declaration is read as if it stood without
+it:
+
+| declaration | `pub` | `ext` |
+|---|---|---|
+| `use` | refused, `use.pub` | refused, `use.ext` |
+| `fwd` | refused, `fwd.pub` | refused, `fwd.ext` |
+| `test` | refused, `test.pub` | refused, `test.ext` |
+| `def`, `rec`, `uni`, `tag` | taken | refused, `def.ext`, `rec.ext`, `uni.ext`, `tag.ext` |
+| `fun`, `val`, `var` | taken | taken |
+
 A leading `$` at declaration scope routes to `comptime-decl` *before*
 flags are parsed (so `$if` / `$`-directives cannot carry `pub`/`ext`).
 
@@ -307,8 +319,9 @@ fwd-decl ::= "fwd" [ IDENT ":" ] dotted-path ";"
 dotted-path ::= IDENT { "." IDENT }
 ```
 
-`use` imports; `fwd` re-exports. `fwd` always publishes, so `pub fwd` is
-rejected by the parser (the `pub` flag is dropped and `fwd.pub` is reported).
+`use` imports; `fwd` re-exports. Neither takes a flag (see the table above):
+`fwd` always publishes and imports nothing foreign, and a `use` is a private
+import of a module.
 
 ### `def` - type alias
 
@@ -374,7 +387,8 @@ typed-name ::= [ "$" ] IDENT ":" type
 ```
 
 - A trailing `name: ...` declares a **comptime variadic pack parameter**
-  (`TYPE_KIND_PACK`). It must be the last parameter, and a parameter after it is
+  (`TYPE_KIND_PACK`). A pack is already unrolled at compile time, so a `$` before
+  its name is refused at the `$` with `pack.comptime`. It must be the last parameter, and a parameter after it is
   refused as `pack.not_last`, ``a variadic pack `...` must be the last parameter``.
 - A trailing **bare** `...` declares a **C-variadic** signature: the preceding
   parameters are the fixed arity and a call may pass further arguments, placed by

@@ -35,9 +35,10 @@ Related tests group under a common subject as `subject__case`
 does not check.
 
 `test` is a reserved keyword and appears at module (declaration) scope,
-the same level as `fun`, `rec`, and `val`. Visibility modifiers such as
-`pub` are syntactically accepted before `test` but carry no meaning. A
-test is never part of a module's public surface.
+the same level as `fun`, `rec`, and `val`. It takes no flag: a test is never
+part of a module's public surface, so `pub test` is refused with `test.pub`,
+and it has a body and imports nothing, so `ext test` is refused with
+`test.ext`.
 
 ## Examples
 
