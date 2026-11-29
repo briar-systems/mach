@@ -31,15 +31,15 @@
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
 # a `# traps: <what>` line says the program trips a run-time check, so where the build's checks
-# are on its run must end by a trap: a signal, or a failing exit under a `local` tool that reports
-# a trap as one (wasmtime, wine). where they are off it exits 0 as every run does. the checks are
+# are on its run must end by the trap: SIGILL, or the exit a `local` tool reports a trap with
+# (`TOOL_TRAP`). where they are off it exits 0 as every run does. the checks are
 # on where the target's and the file's flags say `--checks`, and otherwise where they say neither
 # `--no-checks` nor `-O`, as a profile that states no `checks` key has them.
 # --local also runs each artifact of a target the host cannot run under the tool its target
 # file names on a `local` line (an emulator, or a validator for a module), when it is installed.
 # it is for a developer's machine, never CI. wine runs in a prefix of its own under test/out, never
 # the caller's, with no display driver and no debugger. exit 0: nothing failed.
-import argparse, concurrent.futures, json, os, re, shutil, signal, subprocess, sys
+import argparse, concurrent.futures, json, os, re, resource, shutil, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -292,6 +292,18 @@ def wine_prepare():
 
 TOOL_ENV = {'wine': (wine_prepare, wine_env)}
 
+# how a trap ends a run, as its return code, by the tool's name: wasmtime exits 128 + SIGABRT, wine
+# with the low byte of STATUS_ILLEGAL_INSTRUCTION. natively and under every other tool (qemu
+# raises the guest's signal) the trap instruction ends the run by SIGILL
+TOOL_TRAP = {'wasmtime': 134, 'wine': 0xC000001D & 0xff}
+
+
+def trap_code(runner):
+    # the return code a trap of a run through `runner` ends with
+    if runner:
+        return TOOL_TRAP.get(os.path.basename(runner[0]), -signal.SIGILL)
+    return -signal.SIGILL
+
 
 def tool_env(runner):
     # the environment a run through `runner` gets, None for the caller's own
@@ -301,17 +313,17 @@ def tool_env(runner):
     return hooks[1]() if hooks else None
 
 
-def execute(argv, timeout, env=None, trap=None):
+def execute(argv, timeout, env=None, trap=None, code=None):
     # how a run ended, as text, or None when it ended as it must: exited 0, or with `trap`
-    # naming the check it trips, by a trap (a signal, or a failing exit under a `local` tool)
+    # naming the check it trips, by the trap's return code `code`
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return f'ran and did not exit in {timeout}s'
     if trap is not None:
-        if p.returncode < 0 or (p.returncode != 0 and len(argv) > 1):
+        if p.returncode == code:
             return None
-        return f'ran and exited {p.returncode}, and must trap on {trap}'
+        return f'ran and ended with {p.returncode}, not the trap ({code}) it must take on {trap}'
     if p.returncode < 0:
         return f'ran and died of {signal.Signals(-p.returncode).name}'
     if p.returncode != 0:
@@ -368,7 +380,7 @@ def one_target(cfg, target, files, refusals, host):
         fails += reports(cfg, path, target, host)
         if runner is not None:
             trap = header(path).get('traps') if checks_on(target.flags + header(path).get('flags', '').split()) else None
-            why = execute(runner + [out], 20 if not runner else 60, env, trap)
+            why = execute(runner + [out], 20 if not runner else 60, env, trap, trap_code(runner))
             if why:
                 fails.append(fail(rel, target, why))
             ran += 1
@@ -443,6 +455,8 @@ def one_project(cfg, path):
 
 
 def main():
+    # a run that traps leaves no core file, and every run inherits the limit
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     ap = argparse.ArgumentParser()
     ap.add_argument('--mach', default='mach')
     ap.add_argument('--mink', default='mink')
