@@ -793,6 +793,11 @@ is the same as with no check at all.
   against `N` traps on a negative index and a too large one alike.
 - A pointer carries no length, so `p[i]` and `p[start, count]` on a `*T` are not
   checked. That includes `p[i]` on a `*[N]T`, which steps `p` by whole arrays.
+- Taking an element's address is indexing, so `?a[i]` traps when `i` is `N`: the
+  one-past-the-end address is not below `N`. A constant `?a[N]` is refused as
+  `index.out_of_bounds` by the same rule. To form an end pointer, take the first
+  element's address and index the pointer, which is not checked:
+  `val first: *T = ?a[0]; val end: *T = ?first[N];`.
 - A vector's lane index and a vector range's start are constants, so the compile-time
   rule above covers them, and nothing is checked at run time.
 - A secret index is refused (`secret.index`), so inside a `#[constant_time]`
