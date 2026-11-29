@@ -56,9 +56,9 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | [`TEST_FAILED`](#kind) | a test that failed when it ran: it exited nonzero, was stopped by a signal, timed out or could not be run |
 | [`ARTIFACT_ENTRYLESS_BIN`](#kind) | a bin whose link leaves its system's optional entry absent, so it is a module of its exports, which `kind = "module"` states |
 | [`FWD_EXT`](#kind) | `ext` before `fwd`, which re-exports a Mach declaration and imports nothing foreign |
-| [`USE_PUB`](#kind) | `pub` before `use`, which is a private import |
+| [`USE_PUB`](#kind) | `pub` before `use` |
 | [`USE_EXT`](#kind) | `ext` before `use`, which imports a module and nothing foreign |
-| [`TEST_PUB`](#kind) | `pub` before `test`, which is never part of a module's surface |
+| [`TEST_PUB`](#kind) | `pub` before `test` |
 | [`TEST_EXT`](#kind) | `ext` before `test`, which has a body and imports nothing |
 | [`DEF_EXT`](#kind) | `ext` before `def`, which names a type, where `ext` declares foreign functions and data |
 | [`REC_EXT`](#kind) | `ext` before `rec`, which declares a type, where `ext` declares foreign functions and data |
@@ -602,9 +602,9 @@ pub def Kind: u16
 | `TEST_FAILED` | `541` | a test that failed when it ran: it exited nonzero, was stopped by a signal, timed out or could not be run |
 | `ARTIFACT_ENTRYLESS_BIN` | `542` | a bin whose link leaves its system's optional entry absent, so it is a module of its exports, which `kind = "module"` states |
 | `FWD_EXT` | `543` | `ext` before `fwd`, which re-exports a Mach declaration and imports nothing foreign |
-| `USE_PUB` | `544` | `pub` before `use`, which is a private import |
+| `USE_PUB` | `544` | `pub` before `use` |
 | `USE_EXT` | `545` | `ext` before `use`, which imports a module and nothing foreign |
-| `TEST_PUB` | `546` | `pub` before `test`, which is never part of a module's surface |
+| `TEST_PUB` | `546` | `pub` before `test` |
 | `TEST_EXT` | `547` | `ext` before `test`, which has a body and imports nothing |
 | `DEF_EXT` | `548` | `ext` before `def`, which names a type, where `ext` declares foreign functions and data |
 | `REC_EXT` | `549` | `ext` before `rec`, which declares a type, where `ext` declares foreign functions and data |

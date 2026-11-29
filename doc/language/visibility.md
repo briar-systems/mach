@@ -37,8 +37,8 @@ fun peek() i64 {
 Applies to: `fun`, `rec`, `uni`, `tag`, `def`, `val`, `var`, `ext fun`,
 `ext val`, `ext var`.
 
-`pub` before `use` or `test` is refused, with `use.pub` or `test.pub`: a `use`
-stays a private import, and a test is never part of a module's public surface.
+`pub` before `use` or `test` is refused, with `use.pub` or `test.pub`. A `use`
+is a private import, and a test is never part of a module's public surface.
 
 `fwd` always publishes and does not take an explicit `pub` modifier.
 
