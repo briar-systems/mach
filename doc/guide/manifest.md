@@ -91,7 +91,7 @@ A profile is a build variant. Every manifest declares at least one.
 | `optimize` | yes | Run the optimization passes |
 | `debug` | yes | Emit debug information |
 | `simd` | yes | `"scalarize"` expands a vector operation the target has no instruction for into scalar code. `"require"` refuses it |
-| `checks` | no | Emit the run-time checks of an array index and a tag payload read. Absent, they are on exactly when `optimize` is false |
+| `checks` | no | Emit the run-time checks of an array index and a tag payload read. Absent, they are on exactly when `optimize` is false and the target can trap, which SPIR-V cannot. `checks = true` on SPIR-V is refused. Needs mach 7.4.0 |
 | `default` | no | `true` marks the profile used when no `-p` is given |
 | `allow` | no | Warning keys this profile silences, such as `["import.unused"]` |
 

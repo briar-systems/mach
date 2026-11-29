@@ -779,8 +779,8 @@ a range `x[start, count]` with a run-time `start` traps unless `start + count` i
 at most `N`. The check is the same run-time check a guarded tag payload read gets
 ([tag.md](tag.md)), and the profile's `checks` key decides both
 ([manifest.md](manifest.md#profilename)). A profile that states no `checks` checks
-exactly when it does not optimise, so `optimize = false` checks and `optimize =
-true` does not, and `debug` plays no part. `checks = true` checks in an optimised
+exactly when it does not optimise and its target can trap, so `optimize = false`
+checks and `optimize = true` does not, and `debug` plays no part. `checks = true` checks in an optimised
 build too, where the optimiser removes only a check it proves cannot trip, and
 `checks = false` checks nothing in an unoptimised one. With checks off the code
 is the same as with no check at all.
@@ -801,8 +801,15 @@ is the same as with no check at all.
 The trap is the target's trap instruction, and nothing is printed: `ud2` on
 x86-64 and `udf #0` on aarch64, so the process dies of `SIGILL` on Linux and macOS
 and with `STATUS_ILLEGAL_INSTRUCTION` on Windows; `unimp` on RISC-V, `SIGILL`; and
-`unreachable` on WebAssembly, a trap of the runtime. On SPIR-V it
-is `OpUnreachable`, which is no trap. The trap instruction carries the indexing
+`unreachable` on WebAssembly, a trap of the runtime. SPIR-V has no instruction
+that ends execution: its `OpUnreachable` is undefined behaviour, which a driver's
+compiler may take as never reached, so a check that ended in it would cost the
+compare and promise nothing, and might let the driver assume the index in range.
+A SPIR-V build therefore emits no run-time check, and a profile or command line
+stating `checks = true` for it is refused where it is stated
+(`target.unsupported_op`). Whether a target can trap is mirl's declaration of the
+target (`mirl.target.capability.Unreachable`), not a rule mach keeps by name. The
+trap instruction carries the indexing
 expression's source location, so with debug info on a debugger or a core dump
 maps the faulting address to the indexing line.
 
