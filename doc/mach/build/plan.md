@@ -96,8 +96,10 @@ pub rec BuildUnit {
     target_entry: *mach.compile.project.TargetEntry;
     profile:      str;
     optimise:     mirl.pass.setting.Optimise;
-    goal:         mach.compile.request.BuildGoal;
-    out_path:     str;
+    # the run-time checks the build states, none where they follow optimize and the target
+    checks:   opt[bool];
+    goal:     mach.compile.request.BuildGoal;
+    out_path: str;
     # the expanded `[project].work`: the build owns the layout beneath it
     out_dir: str;
     obj_dir: str;

@@ -56,7 +56,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 
 | On `ProfileDef` | |
 | :--- | :--- |
-| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, and vectors scalarized |
+| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
 
 | On `LinkSource` | |
 | :--- | :--- |
@@ -421,6 +421,8 @@ pub rec ProfileDef {
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
+    checks:       opt[bool];
+    checks_at:    mach.base.source.Location;
     allow:        mach.base.diagnostic.kind.KindSet;
     written:      bool;
     at:           mach.base.source.Location;
@@ -445,6 +447,8 @@ least one
 | `unwind` | `bool` | the optional `unwind` key: whether the image keeps its unwind tables, true when the key is absent |
 | `debug` | `bool` | the required `debug` key |
 | `simd` | `SimdMode` | the required `simd` key |
+| `checks` | `opt[bool]` | the optional `checks` key: whether the run-time checks are on, none when the key is absent, and the build then checks exactly when it does not optimise and its target can trap |
+| `checks_at` | `mach.base.source.Location` | where the `checks` value is written, the zero place when absent or `--set` |
 | `allow` | `mach.base.diagnostic.kind.KindSet` | the optional `allow` key: the warning kinds the profile silences, empty when the key is absent |
 | `written` | `bool` | a `--set` wrote a key of it for this invocation |
 | `at` | `mach.base.source.Location` | where the table's key is written |
@@ -457,7 +461,8 @@ pub fun profile_def() ProfileDef
 ```
 
 a profile with every key a table may leave out at its default: not the default, no relax
-and no allow, the linker free to relax, and vectors scalarized. the caller sets the name
+and no allow, the linker free to relax, vectors scalarized, and checks following optimize.
+the caller sets the name
 
 ## DepDef
 

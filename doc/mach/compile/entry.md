@@ -70,6 +70,7 @@ pub rec EntryRequest {
     narrowing:    Narrowing;
     optimize:     bool;
     debug:        bool;
+    checks:       opt[bool];
 }
 ```
 
@@ -86,6 +87,7 @@ what the command line states of an entry build
 | `narrowing` | `Narrowing` | the flags that narrow the target |
 | `optimize` | `bool` | the build runs the optimization pass set |
 | `debug` | `bool` | the build emits debug information |
+| `checks` | `opt[bool]` | whether the build emits the run-time checks, none to follow optimize |
 
 ### entry_manifest
 
