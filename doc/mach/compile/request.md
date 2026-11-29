@@ -9,7 +9,7 @@ them, and `semantic_hash` digests the fields that decide what the build produces
 
 Source: [`src/compile/request.mach`](../../../src/compile/request.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.compile.view`](view.md), [`mach.manifest.model`](../manifest/model.md).
+Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.compile.view`](view.md), [`mach.manifest.model`](../manifest/model.md), [`mach.target.facts`](../target/facts.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -45,6 +45,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`validate`](#validate) | refuse a request whose goal or simd mode is outside its catalog |
 | [`shows_warnings`](#shows_warnings) | whether a build shows the warnings of a package, the project being built where `root` holds and a dependency otherwise: its own always, a dependency's only under `--dep-warnings` |
 | [`is_release`](#is_release) | whether the request optimizes |
+| [`target_checks`](#target_checks) | the run-time checks of request `r` on the target whose facts are `f`: those the build states, and where it states none exactly when it does not optimise and the target can trap |
 | [`for_cell`](#for_cell) | a copy of `base` aimed at one build cell |
 | [`semantic_hash`](#semantic_hash) | the sha-256 of the request fields that decide what the build produces |
 
@@ -86,6 +87,7 @@ pub rec Overrides {
     dep_warnings:   bool;
     optimize:       Lever;
     debug:          Lever;
+    checks:         Lever;
     threads:        u32;
     include_deps:   bool;
     no_cache:       bool;
@@ -106,6 +108,7 @@ a lever or value left unset leaves the profile's
 | `views` | `mach.compile.view.Set` | the views of each unit `--emit` names, written beside its object |
 | `optimize` | `Lever` | whether to optimize, or LEVER_PROFILE |
 | `debug` | `Lever` | whether to emit debug information, or LEVER_PROFILE |
+| `checks` | `Lever` | whether the run-time checks are on, or LEVER_PROFILE |
 | `threads` | `u32` | the worker count, 0 for the host's |
 
 ### overrides_init
@@ -228,6 +231,12 @@ pub rec BuildRequest {
     # the artifact's declared subsystem, none for the host's
     subsystem: opt[*mink.catalog.subsystem.Subsystem];
     simd:      mach.manifest.model.SimdMode;
+    # the run-time checks the profile or a lever states, none where nothing does
+    checks_stated: opt[bool];
+    # where the stated `checks` is written, the zero place for a lever, `--set` or none
+    checks_at: mach.base.source.Location;
+    # whether the selected target gets the run-time checks, set only by `target_checks`
+    checks: bool;
     # the warning kinds the profile silences: presentation only, so no part of the request hash
     allow: mach.base.diagnostic.kind.KindSet;
     # the build shows its dependencies' warnings too, each under that dependency's own `allow`:
@@ -310,6 +319,24 @@ whether the request optimizes
 | :--- | :--- |
 | `r` | the request |
 | **returns** | true when its optimisation setting is on |
+
+### target_checks
+
+```mach
+pub fun target_checks(a: *std.allocator.Allocator, r: *BuildRequest, f: *mach.target.facts.Facts) err[mach.base.fail.Fail]
+```
+
+the run-time checks of request `r` on the target whose facts are `f`: those the build states,
+and where it states none exactly when it does not optimise and the target can trap. a check
+that fails runs the target's trap, so a target with no trap that ends execution takes
+none, and a build stating them for it is refused where it states them
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocator for the refusal |
+| `r` | the request, whose `checks` is set |
+| `f` | the selected target's facts |
+| **returns** | ok, or the refusal of checks stated for a target that cannot trap |
 
 ### for_cell
 

@@ -663,7 +663,7 @@ the fields not listed here are described in place
 | `module` | `ModuleScope` | the scope of the module lowered |
 | `debug` | `bool` | whether debug information is kept |
 | `directory` | `mach.base.intern.StrId` | the directory the build runs in, which debug information names as the unit's compilation directory |
-| `checks` | `bool` | whether debug-profile runtime checks are emitted |
+| `checks` | `bool` | whether the run-time checks are emitted, as the build request composes it |
 
 ## LowerContext
 
@@ -691,7 +691,7 @@ pub rec LowerContext {
     shared_artifact:  bool;
     debug:            bool;
     standalone:       bool;
-    # debug-profile runtime checks: the release pipeline emits none
+    # whether the run-time checks are emitted, as the build request composes it
     checks:  bool;
     unit:    *Unit;
     m:       *mirl.ir.module.Module;
