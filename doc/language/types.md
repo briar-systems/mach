@@ -788,9 +788,9 @@ is the same as with no check at all.
 - It holds of an array place however it is reached: a local, a record member, an
   element of another array, or the array a pointer points to, as `(@p)[i]` with
   `p: *[N]T`.
-- An index may be any integer type, signed or unsigned. A signed one is
-  sign-extended to the index width first, so the one unsigned compare against
-  `N` traps on a negative index and a too large one alike.
+- An index may be any integer type, signed or unsigned. A signed one narrower
+  than the index width is sign-extended to it first, so the one unsigned compare
+  against `N` traps on a negative index and a too large one alike.
 - A pointer carries no length, so `p[i]` and `p[start, count]` on a `*T` are not
   checked. That includes `p[i]` on a `*[N]T`, which steps `p` by whole arrays.
 - A vector's lane index and a vector range's start are constants, so the compile-time
