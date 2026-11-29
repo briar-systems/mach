@@ -390,9 +390,9 @@ validator. Where the run-time checks are on, a guarded payload access compares
 the discriminator and traps on mismatch, the run-time check a run-time array index
 gets ([types.md](types.md)). The profile's `checks` key decides both, and a
 profile that states none checks exactly when it does not optimise and its target
-can trap ([manifest.md](manifest.md#profilename)). SPIR-V cannot: its only candidate,
-`OpUnreachable`, is itself undefined behaviour, so a check ending in it would add a
-compare and no safety. A SPIR-V build therefore leaves a wrong-case payload read
+can trap ([manifest.md](manifest.md#profilename)). SPIR-V cannot: the SPIR-V
+specification leaves executing `OpUnreachable` undefined, so a check ending in it
+would add a compare and no safety. A SPIR-V build therefore leaves a wrong-case payload read
 unchecked, the undefined behaviour this paragraph starts with, and a profile stating
 `checks = true` for it is refused. The comparison is left out where the value
 is a local or parameter that nothing takes the address of, in whole or in part,

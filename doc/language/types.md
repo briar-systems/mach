@@ -802,10 +802,10 @@ The trap is the target's trap instruction, and nothing is printed: `ud2` on
 x86-64 and `udf #0` on aarch64, so the process dies of `SIGILL` on Linux and macOS
 and with `STATUS_ILLEGAL_INSTRUCTION` on Windows; `unimp` on RISC-V, `SIGILL`; and
 `unreachable` on WebAssembly, a trap of the runtime. SPIR-V has no instruction
-that ends execution: its `OpUnreachable` is undefined behaviour, which a driver's
-compiler may take as never reached, so a check that ended in it would cost the
-compare and promise nothing, and might let the driver assume the index in range.
-A SPIR-V build therefore emits no run-time check, and a profile or command line
+that ends execution in every shader stage: the SPIR-V specification says of
+`OpUnreachable` "Behavior is undefined if this instruction is executed", and
+`OpTerminateInvocation` ends only a fragment shader's invocation. A check that
+ended in `OpUnreachable` would cost the compare and promise nothing. A SPIR-V build therefore emits no run-time check, and a profile or command line
 stating `checks = true` for it is refused where it is stated
 (`target.unsupported_op`). Whether a target can trap is mirl's declaration of the
 target (`mirl.target.capability.Unreachable`), not a rule mach keeps by name. The
