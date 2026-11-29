@@ -55,6 +55,16 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | [`RET_MISSING`](#kind) | a function with a result type whose body can reach its end without a `ret` |
 | [`TEST_FAILED`](#kind) | a test that failed when it ran: it exited nonzero, was stopped by a signal, timed out or could not be run |
 | [`ARTIFACT_ENTRYLESS_BIN`](#kind) | a bin whose link leaves its system's optional entry absent, so it is a module of its exports, which `kind = "module"` states |
+| [`FWD_EXT`](#kind) | `ext` before `fwd`, which re-exports a Mach declaration and imports nothing foreign |
+| [`USE_PUB`](#kind) | `pub` before `use` |
+| [`USE_EXT`](#kind) | `ext` before `use`, which imports a module and nothing foreign |
+| [`TEST_PUB`](#kind) | `pub` before `test` |
+| [`TEST_EXT`](#kind) | `ext` before `test`, which has a body and imports nothing |
+| [`DEF_EXT`](#kind) | `ext` before `def`, which names a type, where `ext` declares foreign functions and data |
+| [`REC_EXT`](#kind) | `ext` before `rec`, which declares a type, where `ext` declares foreign functions and data |
+| [`UNI_EXT`](#kind) | `ext` before `uni`, which declares a type, where `ext` declares foreign functions and data |
+| [`TAG_EXT`](#kind) | `ext` before `tag`, which declares a type, where `ext` declares foreign functions and data |
+| [`PACK_COMPTIME`](#kind) | a `$` on a variadic pack parameter, which is already unrolled at compile time |
 | [`spec`](#spec) | the row of `k`, nil for NONE or a kind no row declares |
 | [`is_error`](#is_error) | a diagnostic of kind `k` is an error: severity is the row's level, and a kind no row declares is a defect, raised as an error if at all |
 | [`is_warning`](#is_warning) | a diagnostic of kind `k` is a warning |
@@ -591,6 +601,16 @@ pub def Kind: u16
 | `RET_MISSING` | `540` | a function with a result type whose body can reach its end without a `ret` |
 | `TEST_FAILED` | `541` | a test that failed when it ran: it exited nonzero, was stopped by a signal, timed out or could not be run |
 | `ARTIFACT_ENTRYLESS_BIN` | `542` | a bin whose link leaves its system's optional entry absent, so it is a module of its exports, which `kind = "module"` states |
+| `FWD_EXT` | `543` | `ext` before `fwd`, which re-exports a Mach declaration and imports nothing foreign |
+| `USE_PUB` | `544` | `pub` before `use` |
+| `USE_EXT` | `545` | `ext` before `use`, which imports a module and nothing foreign |
+| `TEST_PUB` | `546` | `pub` before `test` |
+| `TEST_EXT` | `547` | `ext` before `test`, which has a body and imports nothing |
+| `DEF_EXT` | `548` | `ext` before `def`, which names a type, where `ext` declares foreign functions and data |
+| `REC_EXT` | `549` | `ext` before `rec`, which declares a type, where `ext` declares foreign functions and data |
+| `UNI_EXT` | `550` | `ext` before `uni`, which declares a type, where `ext` declares foreign functions and data |
+| `TAG_EXT` | `551` | `ext` before `tag`, which declares a type, where `ext` declares foreign functions and data |
+| `PACK_COMPTIME` | `552` | a `$` on a variadic pack parameter, which is already unrolled at compile time |
 
 ### spec
 
@@ -769,5 +789,5 @@ the selection covers no warning row
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COUNT` | `usize` | `542` |  |
+| `COUNT` | `usize` | `552` |  |
 
