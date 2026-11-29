@@ -20,6 +20,9 @@ fun name(va: ...) RetType { ... }
 fun name(fixed: T, va: ...) RetType { ... }   # leading fixed params are allowed
 ```
 
+A pack is already unrolled at compile time, so its name takes no `$`: `$va: ...`
+is refused at the `$` with `pack.comptime`.
+
 The pack parameter must be last. A parameter written after it is refused with
 `pack.not_last`, and `...` anywhere else a type is expected is refused with
 `syntax.expected_type`. Any number of fixed (typed) parameters may
