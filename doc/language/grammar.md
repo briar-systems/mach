@@ -245,12 +245,13 @@ module ::= { decl }
 ## Decorators
 
 Zero or more leading `#[...]` decorator clauses may appear before any
-declaration. Each clause is a decorator name, optionally followed by a
-parenthesized argument list of comptime expressions.
+declaration, before a tag case, and before an `asm` statement. Each clause is a
+decorator name, optionally followed by a parenthesized argument list of comptime
+expressions.
 
 ```ebnf
 decorator      ::= "#[" decorator-name [ "(" [ expr { "," expr } [ "," ] ] ")" ] "]"
-decorator-name ::= IDENT [ "." IDENT ]   (* no space around the "." *)
+decorator-name ::= IDENT { "." IDENT }   (* no space around a "." *)
 decorated-decl ::= { decorator } decl
 ```
 
@@ -268,9 +269,11 @@ decorated-decl ::= { decorator } decl
 - The decorator set is closed: the parser decodes each name to the decorator it
   names, and sema refuses a name that names none (`decorator.unknown`). The set,
   and where each decorator applies, is in [decorators.md](decorators.md#applicability).
-- Decorators stand only on module-level declarations and tag cases. One written
-  before a local statement is refused by name (`decorator.misplaced`), and the
-  statement after it is read as if it stood bare.
+- Decorators stand on module-level declarations, on tag cases, and as
+  `#[noreturn]` on an `asm` statement (see [Inline assembly](#inline-assembly)).
+  Every other decorator before a local statement is refused by name
+  (`decorator.misplaced`), and the statement after it is read as if it stood
+  bare.
 - `#[...]` is the only decorator surface; a backtick is an unexpected
   character.
 
@@ -362,9 +365,9 @@ param-list ::= "(" [ params ] ")"
 
 params ::= typed-name { "," typed-name } [ "," pack-param ] [ "," ]
          | typed-name { "," typed-name } [ "," c-variadic ]
-         | pack-param
+         | pack-param [ "," ]
 
-pack-param ::= IDENT ":" "..."
+pack-param ::= [ "$" ] IDENT ":" "..."
 c-variadic  ::= "..."
 
 typed-name ::= [ "$" ] IDENT ":" type
@@ -373,6 +376,8 @@ typed-name ::= [ "$" ] IDENT ":" type
 - A trailing `name: ...` declares a **comptime variadic pack parameter**
   (`TYPE_KIND_PACK`). It must be the last parameter, and a parameter after it is
   refused as `pack.not_last`, ``a variadic pack `...` must be the last parameter``.
+  The parser reads a pack's name as it reads any parameter's, so it takes the
+  leading `$` of a `typed-name` too (`$va: ...`).
 - A trailing **bare** `...` declares a **C-variadic** signature: the preceding
   parameters are the fixed arity and a call may pass further arguments, placed by
   the target's C variadic rules (see
@@ -476,7 +481,7 @@ named-type      ::= dotted-path [ type-args ]
 type-args       ::= "[" [ type { "," type } [ "," ] ] "]"
 
 fun-type ::= "fun" "(" [ fun-type-params ] ")" [ type ]
-fun-type-params ::= type { "," type } [ "," "..." ]
+fun-type-params ::= type { "," type } [ "," [ "..." ] ]
 
 rec-type ::= "rec" anon-field-block
 uni-type ::= "uni" anon-field-block
@@ -588,6 +593,7 @@ unary-op ::= "-"      (* numeric negation *)
 ```ebnf
 postfix ::= call-args
           | generic-call
+          | generic-instance
           | index
           | member
           | project
@@ -596,6 +602,7 @@ postfix ::= call-args
 call-args    ::= "(" [ call-arg { "," call-arg } [ "," ] ] ")"
 call-arg     ::= expr [ "..." ]     (* trailing "..." makes it a va... spread *)
 generic-call ::= type-args call-args        (* callee[T, U](args) *)
+generic-instance ::= type-args              (* f[T]: names an instance as a value *)
 index        ::= "[" expr [ "," expr ] "]"  (* x[i], or the range x[start, count] *)
 member       ::= "." IDENT
 project      ::= "." "[" expr "]"          (* v.[f]: comptime field projection *)
@@ -654,7 +661,7 @@ outcomes apply whether or not a `(` follows the `]`:
 
 ```ebnf
 typed-literal ::= named-type "{" [ member-init { "," member-init } [ "," ] ] "}"
-tag-literal   ::= named-type ( "." IDENT | "." "[" expr "]" ) "{" [ expr ] "}"
+tag-literal   ::= named-type ( "." IDENT | "." "[" expr "]" ) "{" [ member-init { "," member-init } [ "," ] ] "}"
 array-literal ::= array-type "{" [ expr { "," expr } [ "," ] ] "}"
 
 member-init ::= IDENT ":" expr | expr
@@ -755,13 +762,15 @@ stmt-branch-body ::= "{" { stmt } "}"
 
 comptime-each-stmt ::= "$" "each" IDENT "in" expr stmt-branch-body
 
-comptime-directive-stmt ::= "$" "error" call-args ";"
+comptime-directive-stmt ::= expr-no-assign ";"   (* begins "$" "error", as $error("msg"); *)
 ```
 
 `$each` is a compile-time unroll: the body is duplicated once per element of
 the sequence, which must be `$fields(T)`, `$cases(T)`, a variadic pack
 identifier, or a comptime-constant array `val` (see
 [comptime-intrinsics.md](comptime-intrinsics.md)). `in` is a contextual keyword.
+The sequence is read with no `typed-literal`, since a `Name {` there is the name
+followed by the body.
 
 Notes:
 - `if` / `or`: the `or` chain models both `else if` (`or (cond) { ... }`)
@@ -778,19 +787,33 @@ Notes:
   `$each` when it is `each`, and a `comptime-directive-stmt` when it is
   `error`. Any other leading `$` at statement position is parsed as an
   `expr-stmt` whose first atom is a `comptime-ident`.
+- `comptime-directive-stmt` is read as the declaration-scope
+  `comptime-directive` is: an expression at a binding power above assignment,
+  so a stray `=` after the call is refused where the `;` is expected.
+- A module-scope declaration keyword (`def`, `rec`, `uni`, `tag`, `fun`, `ext`,
+  `use`, `fwd`, `test`) followed by a name where a statement begins is refused
+  at the keyword (`syntax.expected_expr`), and the whole declaration is skipped.
 
 ### Inline assembly
 
 ```ebnf
-asm-stmt ::= "asm" asm-head "{" asm-body "}"
+asm-stmt ::= { decorator } "asm" asm-head "{" asm-body "}"
 ```
 
+- The one decorator an `asm` statement takes is `#[noreturn]`: the block never
+  falls through to the statement after it (see
+  [decorators.md](decorators.md#noreturn--control-never-comes-back)). It takes no
+  arguments, and one written with them is refused as `decorator.arity`. Any other
+  decorator before the statement is refused as `decorator.misplaced`.
 - `asm` beginning a statement is always an `asm-stmt`. A statement begins at the
-  start of a file or a body and after `;`, `{` or `}`, and there the lexer reads
+  start of a file or a body, after `;`, `{` or `}`, and after the `]` that closes a
+  decorator, and there the lexer reads
   `asm` followed on its line by a word as a block: `asm-head` and `asm-body` are each
   one token of raw text. `asm` elsewhere is an ordinary identifier.
 - `asm-head` is the mandatory **selection of masc's**: raw text from after `asm` to
-  the `{` on the same line, handed to masc unchanged (see [asm.md](asm.md)). A
+  the `{` on the same line, handed to masc unchanged (see [asm.md](asm.md)), with
+  the blanks around it left out. A `;` or the line's end before any `{` also ends
+  the head, and the statement is then refused as `syntax.expected_token`. A
   statement that begins with `asm` and no head, as `asm { ... }`, is rejected as
   `asm.isa_missing`.
 - `asm-body` is **raw text**, not a token grammar: the lexer takes the source
@@ -807,7 +830,7 @@ asm-stmt ::= "asm" asm-head "{" asm-body "}"
   clobber list.
 
 ```ebnf
-asm-head ::= (* raw source text to the "{" on its line; masc's selection syntax *)
+asm-head ::= (* raw source text to the "{", ";" or end of its line; masc's selection syntax *)
 asm-body ::= (* raw source text, brace-balanced in the head's dialect; not tokenized *)
 ```
 
