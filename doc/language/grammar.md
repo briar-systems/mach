@@ -367,7 +367,7 @@ params ::= typed-name { "," typed-name } [ "," pack-param ] [ "," ]
          | typed-name { "," typed-name } [ "," c-variadic ]
          | pack-param [ "," ]
 
-pack-param ::= [ "$" ] IDENT ":" "..."
+pack-param ::= IDENT ":" "..."
 c-variadic  ::= "..."
 
 typed-name ::= [ "$" ] IDENT ":" type
@@ -376,8 +376,6 @@ typed-name ::= [ "$" ] IDENT ":" type
 - A trailing `name: ...` declares a **comptime variadic pack parameter**
   (`TYPE_KIND_PACK`). It must be the last parameter, and a parameter after it is
   refused as `pack.not_last`, ``a variadic pack `...` must be the last parameter``.
-  The parser reads a pack's name as it reads any parameter's, so it takes the
-  leading `$` of a `typed-name` too (`$va: ...`).
 - A trailing **bare** `...` declares a **C-variadic** signature: the preceding
   parameters are the fixed arity and a call may pass further arguments, placed by
   the target's C variadic rules (see
