@@ -26,6 +26,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 
 | On `Facts` | |
 | :--- | :--- |
+| [`traps`](#traps) | whether the target has an instruction that ends execution, which a run-time check's failure runs, as mirl declares its `unreachable`: false where it is undefined behaviour, as SPIR-V's |
 | [`of`](#of) | the facts of the target `t` mirl assembled as `x`: mink's rows by their tag ids, masc's selection, and what mirl lays out and guarantees |
 | [`none`](#none) | no target's facts, as where no target is selected |
 
@@ -134,6 +135,8 @@ pub rec Facts {
     # the target's convention row, whose floors align a global array variable, nil where
     # its family names none
     convention: *mink.catalog.arch.Abi;
+    # whether the target's trap ends execution, as mirl declares its `unreachable`, read through `traps`
+    trap_ends: bool;
 }
 ```
 
@@ -141,6 +144,15 @@ what a program may ask of its target while it compiles: the tag ids, the
 extents of its primitives and vectors, the selection its extensions are read
 against, what a float operation makes of a NaN, and whether its functions take `asm`,
 as mirl's capabilities of the target state it
+
+### traps
+
+```mach
+pub fun traps(f: *Facts) bool
+```
+
+whether the target has an instruction that ends execution, which a run-time check's failure
+runs, as mirl declares its `unreachable`: false where it is undefined behaviour, as SPIR-V's
 
 ### of
 

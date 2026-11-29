@@ -71,7 +71,7 @@ val b: [_]i64 = [_]i64{1, 2, 3};
 
 - `[_]T` takes its length from the literal that initializes it, and is legal only there.
 - Arrays are values. Assigning, passing or returning one copies every element. To share one, pass a `*[N]T`, or a pointer and a length.
-- `N` is part of the type, so a constant index is checked at compile time. A runtime index is not.
+- `N` is part of the type, so a constant index is checked at compile time. A runtime index is checked where the profile's run-time checks are on, which they are by default in a build that does not optimize on a target that can trap (not SPIR-V), and traps when it is out of bounds. An index through a bare `*T` carries no length and is never checked.
 - `a[start, n]` is `n` elements from `start` as an `[n]T`, where `n` is a constant.
 
 ## Strings

@@ -47,7 +47,9 @@ catalog's spellings. A target's `isa` never changes it: `arch = "riscv32"` on
 named: `$mach.mode.release` when the build runs the optimization passes (the
 selected profile's `optimize = true`), and `$mach.mode.debug` when it does not. A
 `-O` or `--no-optimize` on the command line overrides the profile's `optimize`
-and the mode with it.
+and the mode with it. The mode says nothing of the run-time checks, which the
+profile's `checks` decides apart from it ([manifest.md](manifest.md#profilename)):
+a release build may check and a debug build may not.
 
 The members above are the whole subtree, and no manifest key adds one. The
 `ext` members are the selected architecture's own vocabulary, not the manifest's. A

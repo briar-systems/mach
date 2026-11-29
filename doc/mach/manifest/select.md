@@ -12,7 +12,7 @@ is chosen by table order
 
 Source: [`src/manifest/select.mach`](../../../src/manifest/select.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md).
+Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -253,6 +253,8 @@ pub rec ResolvedProfile {
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
+    checks:       opt[bool];
+    checks_at:    mach.base.source.Location;
     allow:        mach.base.diagnostic.kind.KindSet;
     written:      bool;
 }
@@ -273,6 +275,8 @@ the profile a selection resolves to, copied out of its `ProfileDef`
 | `unwind` | `bool` | as `ProfileDef` |
 | `debug` | `bool` | as `ProfileDef` |
 | `simd` | `SimdMode` | as `ProfileDef` |
+| `checks` | `opt[bool]` | as `ProfileDef` |
+| `checks_at` | `mach.base.source.Location` | as `ProfileDef` |
 | `allow` | `mach.base.diagnostic.kind.KindSet` | as `ProfileDef` |
 | `written` | `bool` | as `ProfileDef` |
 

@@ -67,6 +67,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`VERIFY`](#constants) | `--verify`, mach's and mirl's verifiers over every lowered module |
 | [`OPTIMIZE`](#constants) | `--optimize`, `-O`, the profile's `optimize = true` for this invocation, and `--no-optimize`, its `optimize = false` |
 | [`DEBUG`](#constants) | `--debug`, the profile's `debug = true` for this invocation, and `--no-debug`, its `debug = false` |
+| [`CHECKS`](#constants) | `--checks`, the profile's `checks = true` for this invocation, and `--no-checks`, its `checks = false` |
 | [`SOURCE`](#constants) | `--source <name=dir>`, a source root of an entry build |
 | [`KIND`](#constants) | `--kind <product>`, `-k`, the product of an entry build's artifact, by mink's name for it |
 | [`LINKAGE`](#constants) | `--linkage <linkage>`, how an entry build's executable is linked, by mink's name for it |
@@ -177,6 +178,7 @@ pub rec EntryArgs {
     exts:      Vector[str];
     optimize:  bool;
     debug:     bool;
+    checks:    opt[bool];
 }
 ```
 
@@ -458,6 +460,7 @@ command that takes no `-v`
 | `VERIFY` | `std.args.Flag` | `std_args.Flag{long: "verify", short: 0, value: nil, repeat: false, negatable: false, help: "run the module and code generation verifiers"}` | `--verify`, mach's and mirl's verifiers over every lowered module |
 | `OPTIMIZE` | `std.args.Flag` | `std_args.Flag{long: "optimize", short: 'O', value: nil, repeat: false, negatable: true, help: "optimize, or not with --no-optimize (default: the profile's)"}` | `--optimize`, `-O`, the profile's `optimize = true` for this invocation, and `--no-optimize`, its `optimize = false` |
 | `DEBUG` | `std.args.Flag` | `std_args.Flag{long: "debug", short: 0, value: nil, repeat: false, negatable: true, help: "emit debug information, or not with --no-debug (default: the profile's)"}` | `--debug`, the profile's `debug = true` for this invocation, and `--no-debug`, its `debug = false` |
+| `CHECKS` | `std.args.Flag` | `std_args.Flag{long: "checks", short: 0, value: nil, repeat: false, negatable: true, help: "emit the run-time checks, or not with --no-checks (default: the profile's)"}` | `--checks`, the profile's `checks = true` for this invocation, and `--no-checks`, its `checks = false` |
 | `SOURCE` | `std.args.Flag` | `std_args.Flag{long: "source", short: 0, value: "name=dir", repeat: true, negatable: false, help: "bind a module prefix to a directory (default: the entry's directory)"}` | `--source <name=dir>`, a source root of an entry build |
 | `KIND` | `std.args.Flag` | `std_args.Flag{long: "kind", short: 'k', value: "bin\|static\|shared\|object\|module", repeat: false, negatable: false, help: "the product to make (default: bin)"}` | `--kind <product>`, `-k`, the product of an entry build's artifact, by mink's name for it |
 | `LINKAGE` | `std.args.Flag` | `std_args.Flag{long: "linkage", short: 0, value: "pie\|dynamic\|static", repeat: false, negatable: false, help: "how the executable links (default: the target's)"}` | `--linkage <linkage>`, how an entry build's executable is linked, by mink's name for it |

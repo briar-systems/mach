@@ -771,9 +771,52 @@ same way. It is exactly the length `$length_of` reports
 takes the identical rule.
 
 An index out of bounds is refused with `index.out_of_bounds`, and a range with
-`range.out_of_bounds`. Only a **constant** index is checked. A runtime index is
-not, and a pointer is not indexed against any length at all, since `*T` carries
-none.
+`range.out_of_bounds`. That refusal covers a **constant** index alone.
+
+**A run-time index is checked where the run-time checks are on.** With checks on,
+an index into a `[N]T` the compiler cannot fold traps unless it is below `N`, and
+a range `x[start, count]` with a run-time `start` traps unless `start + count` is
+at most `N`. The check is the same run-time check a guarded tag payload read gets
+([tag.md](tag.md)), and the profile's `checks` key decides both
+([manifest.md](manifest.md#profilename)). A profile that states no `checks` checks
+exactly when it does not optimise and its target can trap, so `optimize = false`
+checks and `optimize = true` does not, and `debug` plays no part. `checks = true` checks in an optimised
+build too, where the optimiser removes only a check it proves cannot trip, and
+`checks = false` checks nothing in an unoptimised one. With checks off the code
+is the same as with no check at all.
+
+- It holds of an array place however it is reached: a local, a record member, an
+  element of another array, or the array a pointer points to, as `(@p)[i]` with
+  `p: *[N]T`.
+- An index may be any integer type, signed or unsigned. A signed one narrower
+  than the index width is sign-extended to it first, so the one unsigned compare
+  against `N` traps on a negative index and a too large one alike.
+- A pointer carries no length, so `p[i]` and `p[start, count]` on a `*T` are not
+  checked. That includes `p[i]` on a `*[N]T`, which steps `p` by whole arrays.
+- Taking an element's address is indexing, so `?a[i]` traps when `i` is `N`: the
+  one-past-the-end address is not below `N`. A constant `?a[N]` is refused as
+  `index.out_of_bounds` by the same rule. To form an end pointer, take the first
+  element's address and index the pointer, which is not checked:
+  `val first: *T = ?a[0]; val end: *T = ?first[N];`.
+- A vector's lane index and a vector range's start are constants, so the compile-time
+  rule above covers them, and nothing is checked at run time.
+- A secret index is refused (`secret.index`), so inside a `#[constant_time]`
+  function the check branches on a public value.
+
+The trap is the target's trap instruction, and nothing is printed: `ud2` on
+x86-64 and `udf #0` on aarch64, so the process dies of `SIGILL` on Linux and macOS
+and with `STATUS_ILLEGAL_INSTRUCTION` on Windows; `unimp` on RISC-V, `SIGILL`; and
+`unreachable` on WebAssembly, a trap of the runtime. SPIR-V has no instruction
+that ends execution in every shader stage: the SPIR-V specification says of
+`OpUnreachable` "Behavior is undefined if this instruction is executed", and
+`OpTerminateInvocation` ends only a fragment shader's invocation. A check that
+ended in `OpUnreachable` would cost the compare and promise nothing. A SPIR-V build therefore emits no run-time check, and a profile or command line
+stating `checks = true` for it is refused where it is stated
+(`target.unsupported_op`). Whether a target can trap is mirl's declaration of the
+target (`mirl.target.capability.Unreachable`), not a rule mach keeps by name. The
+trap instruction carries the indexing
+expression's source location, so with debug info on a debugger or a core dump
+maps the faulting address to the indexing line.
 
 **A range** `x[start, count]` is `count` consecutive elements from `start`, as a
 `[count]T` value, over an array or through a pointer. `count` is a comptime
