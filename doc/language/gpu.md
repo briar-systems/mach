@@ -152,6 +152,7 @@ location carries. The accepted set is closed:
 | `"vertex_index"`           | index of the current vertex            | `u32`   | read      | vertex   |
 | `"instance_index"`         | index of the current instance          | `u32`   | read      | vertex   |
 | `"frag_coord"`             | fragment window coordinate             | `f32x4` | read      | fragment |
+| `"frag_depth"`             | fragment depth, replacing the raster's | `f32`   | written   | fragment |
 | `"global_invocation"`      | compute global invocation id           | `u32x3` | read      | compute  |
 | `"local_invocation"`       | compute local invocation id            | `u32x3` | read      | compute  |
 | `"workgroup_id"`           | compute workgroup id                   | `u32x3` | read      | compute  |
@@ -180,12 +181,30 @@ The **stage** is a property of the built-in as well. Each row exists in the stag
 SPIR-V defines it in, in its direction: the pipeline supplies an input built-in to
 those execution models alone and consumes an output one from them alone, so
 `position` and `point_size` are a vertex stage's outputs, `frag_coord` is a
-fragment stage's input, the seven compute rows are the `GLCompute` execution
-model's, and `subgroup_size` and `subgroup_invocation` are every stage's, decorated
-`Flat` as a fragment stage's integer inputs. A stage that uses a built-in outside
-its row, directly or through a function it calls, is a compile error naming the
-built-in and both stages. The four subgroup built-ins need SPIR-V 1.3, and outside
-a compute stage the device's `subgroupSupportedStages`, as the subgroup operations do.
+fragment stage's input and `frag_depth` its output, the seven compute rows are the
+`GLCompute` execution model's, and `subgroup_size` and `subgroup_invocation` are
+every stage's, decorated `Flat` as a fragment stage's integer inputs. A stage that
+uses a built-in outside its row, directly or through a function it calls, is a
+compile error naming the built-in and both stages. The four subgroup built-ins need
+SPIR-V 1.3, and outside a compute stage the device's `subgroupSupportedStages`, as
+the subgroup operations do.
+
+A fragment stage that reaches `frag_depth`, directly or through a function it calls,
+replaces the depth the rasterizer computed with the value it writes, so its entry
+point states the `DepthReplacing` execution mode Vulkan requires of it. Like every
+written built-in, the variable starts at its initializer, or at zero, so a stage
+that writes it on only some paths gives those fragments that depth instead.
+
+```mach fragment
+#[gpu.builtin("frag_depth")] var depth: f32;
+#[gpu.output(0)] var colour: f32x4;
+
+#[gpu.stage("fragment")]
+fun main() {
+    colour = f32x4{1.0, 1.0, 1.0, 1.0};
+    depth  = 0.25;
+}
+```
 
 `gpu.uniform` binds a read-only block by descriptor set and binding. Its type **must
 be a `rec`**: a uniform is a block with a host-visible layout, and a bare scalar
