@@ -430,7 +430,7 @@ Intrinsics: `$size_of(T)`, `$align_of(T)`, `$length_of(T or binding)`, `$offset_
 | `testing` | declarations | exists only for tests |
 | `expect("key")` | fun, rec, uni, tag, val, var, test | acknowledge a warning |
 | `intrinsic`, `handle`, `abi_type("va_list")` | fun, def | target instructions and types |
-| `gpu.stage`, `gpu.workgroup`, `gpu.input`, `gpu.output`, `gpu.builtin`, `gpu.uniform`, `gpu.storage`, `gpu.sampler`, `gpu.attachment`, `gpu.push`, `gpu.spec`, `gpu.shared` | shader declarations | SPIR-V interface, see `doc/language/gpu.md` |
+| `gpu.stage`, `gpu.workgroup`, `gpu.depth`, `gpu.input`, `gpu.output`, `gpu.builtin`, `gpu.uniform`, `gpu.storage`, `gpu.sampler`, `gpu.attachment`, `gpu.push`, `gpu.spec`, `gpu.shared` | shader declarations | SPIR-V interface, see `doc/language/gpu.md` |
 
 ## Secrecy and constant time
 

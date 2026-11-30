@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.6.1] - 2026-11-30
+
+### Added
+- `#[gpu.builtin("frag_depth")]` names SPIR-V's `FragDepth`, an `f32` a fragment stage writes to replace the rasterized depth. The stage's entry point states `DepthReplacing`, as Vulkan requires of one that writes it (VUID-FragDepth-FragDepth-04216), and a vertex or compute stage that reaches it is refused with `spirv.interface`. mach builds against mirl 0.7.2, which states the mode and holds the built-in to the fragment stage (#5119, briar-systems/mirl#896).
+- `#[gpu.depth("greater")]`, `#[gpu.depth("less")]` and `#[gpu.depth("unchanged")]` on a `#[gpu.stage("fragment")]` function promise how the depth it writes relates to the rasterized one, stating `DepthGreater`, `DepthLess` or `DepthUnchanged` beside `DepthReplacing`, so the device keeps its early depth test. A reversed-Z ray march inside a rasterized box states `"less"`. It is refused with `decorator.requires` on a function with no stage or another stage (#5121).
+
 ## [7.6.0] - 2026-11-29
 
 ### Changed

@@ -1,9 +1,9 @@
 # GPU decorators
 
 The decorators a GPU target reads: the pipeline stage a function enters, its
-compute workgroup, the module bindings of the shader interface, specialization
-constants, the handle types a target mints, and functions that are target
-instructions. Every decorator, and where each one applies, is listed in
+compute workgroup, a fragment stage's depth mode, the module bindings of the shader
+interface, specialization constants, the handle types a target mints, and functions
+that are target instructions. Every decorator, and where each one applies, is listed in
 [decorators.md](decorators.md#applicability). The `spirv` target and its
 environments are described in [manifest.md](manifest.md#finished-module-targets).
 
@@ -111,6 +111,44 @@ refused. Two stages size a dimension the same way only where both name one
 `#[gpu.spec]` var or both write one number, since the host may specialize the var
 to any size. Give the stages one workgroup or put them in separate modules.
 
+## `gpu.depth(str)` — conservative fragment depth
+
+States how the depth a `#[gpu.stage("fragment")]` function writes to
+[`frag_depth`](#gpuinputn--gpuoutputn--gpubuiltinstr--gpuuniformset-binding--gpustorageset-binding--gpusamplerset-binding--gpupush--gpuspecid--gpushared--shader-interface)
+relates to the depth the rasterizer computed for the fragment. A stage that writes
+its depth states `DepthReplacing`, and with nothing more the device cannot test
+depth before the stage runs. A promise of which way the depth moves lets it keep
+that early test where the promise settles it.
+
+| Value         | The written depth is                        | SPIR-V           |
+|---------------|---------------------------------------------|------------------|
+| `"greater"`   | never less than the rasterized depth        | `DepthGreater`   |
+| `"less"`      | never greater than the rasterized depth     | `DepthLess`      |
+| `"unchanged"` | the rasterized depth                        | `DepthUnchanged` |
+
+A reversed-Z ray march inside a rasterized box finds every hit behind the face it
+starts from, so the depth it writes is always less:
+
+```mach fragment
+#[gpu.builtin("frag_depth")] var depth: f32;
+#[gpu.builtin("frag_coord")] var coord: f32x4;
+
+#[gpu.stage("fragment")]
+#[gpu.depth("less")]
+fun box() {
+    depth = coord[2] * 0.5;
+}
+```
+
+The entry point states the mode beside `DepthReplacing`. One decorator holds one
+mode, as SPIR-V allows a fragment entry point at most one of the three. It requires
+a fragment stage on the same function, since the fragment stage alone writes
+`frag_depth`, and a function with no stage or with another stage is refused with
+`decorator.requires`. Whether the stage writes `frag_depth` at all is a fact of
+what it reaches, and a stage that never does still states the mode, which then
+bounds nothing. The promise is the shader's to keep: a depth that breaks it leaves
+the depth test's result undefined.
+
 ## `gpu.input(n)` / `gpu.output(n)` / `gpu.builtin(str)` / `gpu.uniform(set, binding)` / `gpu.storage(set, binding)` / `gpu.sampler(set, binding)` / `gpu.push` / `gpu.spec(id)` / `gpu.shared` — shader interface
 
 A pipeline stage does not receive its inputs or return its results through a call.
@@ -152,6 +190,7 @@ location carries. The accepted set is closed:
 | `"vertex_index"`           | index of the current vertex            | `u32`   | read      | vertex   |
 | `"instance_index"`         | index of the current instance          | `u32`   | read      | vertex   |
 | `"frag_coord"`             | fragment window coordinate             | `f32x4` | read      | fragment |
+| `"frag_depth"`             | fragment depth, replacing the raster's | `f32`   | written   | fragment |
 | `"global_invocation"`      | compute global invocation id           | `u32x3` | read      | compute  |
 | `"local_invocation"`       | compute local invocation id            | `u32x3` | read      | compute  |
 | `"workgroup_id"`           | compute workgroup id                   | `u32x3` | read      | compute  |
@@ -180,12 +219,32 @@ The **stage** is a property of the built-in as well. Each row exists in the stag
 SPIR-V defines it in, in its direction: the pipeline supplies an input built-in to
 those execution models alone and consumes an output one from them alone, so
 `position` and `point_size` are a vertex stage's outputs, `frag_coord` is a
-fragment stage's input, the seven compute rows are the `GLCompute` execution
-model's, and `subgroup_size` and `subgroup_invocation` are every stage's, decorated
-`Flat` as a fragment stage's integer inputs. A stage that uses a built-in outside
-its row, directly or through a function it calls, is a compile error naming the
-built-in and both stages. The four subgroup built-ins need SPIR-V 1.3, and outside
-a compute stage the device's `subgroupSupportedStages`, as the subgroup operations do.
+fragment stage's input and `frag_depth` its output, the seven compute rows are the
+`GLCompute` execution model's, and `subgroup_size` and `subgroup_invocation` are
+every stage's, decorated `Flat` as a fragment stage's integer inputs. A stage that
+uses a built-in outside its row, directly or through a function it calls, is a
+compile error naming the built-in and both stages. The four subgroup built-ins need
+SPIR-V 1.3, and outside a compute stage the device's `subgroupSupportedStages`, as
+the subgroup operations do.
+
+A fragment stage that reaches `frag_depth`, directly or through a function it calls,
+replaces the depth the rasterizer computed with the value it writes, so its entry
+point states the `DepthReplacing` execution mode Vulkan requires of it, and
+[`gpu.depth`](#gpudepthstr--conservative-fragment-depth) may promise which way the
+depth moves so the device keeps its early depth test. Like every
+written built-in, the variable starts at its initializer, or at zero, so a stage
+that writes it on only some paths gives those fragments that depth instead.
+
+```mach fragment
+#[gpu.builtin("frag_depth")] var depth: f32;
+#[gpu.output(0)] var colour: f32x4;
+
+#[gpu.stage("fragment")]
+fun main() {
+    colour = f32x4{1.0, 1.0, 1.0, 1.0};
+    depth  = 0.25;
+}
+```
 
 `gpu.uniform` binds a read-only block by descriptor set and binding. Its type **must
 be a `rec`**: a uniform is a block with a host-visible layout, and a bare scalar
