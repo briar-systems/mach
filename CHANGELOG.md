@@ -9,6 +9,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.6.0] - 2026-11-29
+
+### Changed
+- A debug build drops the debugging information of the code its link collects. mach builds against mink 0.4.0, which cuts every DWARF unit, line table and list of a dropped function from the image, where each was kept with its addresses given a tombstone. A std hello world's debug image is 54 KiB where it was 386 KiB, mach's own with `--debug` 58.7 MB where it was 66.9 MB, and gdb no longer meets the dead subprograms it asserted on in an image that loads address 0 (#5116, briar-systems/mink#756).
+
 ## [7.5.1] - 2026-11-29
 
 ### Fixed
