@@ -58,6 +58,7 @@ uses generic words such as `input` and `shared`.
 #[abi_type("name")]   # a C type whose layout the target declares (bodyless def only)
 #[gpu.stage("name")]     # GPU pipeline stage; makes the function an entry point
 #[gpu.workgroup(x,y,z)]  # compute workgroup dimensions, constants or #[gpu.spec] vars (with #[gpu.stage("compute")])
+#[gpu.depth("mode")]     # how a fragment stage's written depth bounds the raster's: "greater", "less" or "unchanged" (with #[gpu.stage("fragment")])
 #[gpu.input(n)]          # shader interface input at location n (global only)
 #[gpu.output(n)]         # shader interface output at location n (global only)
 #[gpu.builtin("name")]   # pipeline built-in variable (global only)
@@ -130,7 +131,7 @@ arm selects are known when the module loads. A string only type checking can
 compute, such as `$type_name(T)`, is known only once types are checked, and it
 is accepted wherever nothing reads the decorator's strings before then:
 `section`, `inline`, `vectorize`, `extension`, `intrinsic`, `handle`,
-`abi_type`, `gpu.stage` and `gpu.builtin`.
+`abi_type`, `gpu.stage`, `gpu.depth` and `gpu.builtin`.
 
 ```mach
 rec Packet { len: u32; }
@@ -1404,6 +1405,7 @@ a further rule the decorator's own section states.
 | `abi_type` | `def` | a `def` with no type, checked by `abi_type` itself |
 | `gpu.stage` | `fun` |  |
 | `gpu.workgroup` | `fun` | a function that also carries `#[gpu.stage("compute")]` |
+| `gpu.depth` | `fun` | a function that also carries `#[gpu.stage("fragment")]` |
 | `gpu.input` | `val`, `var` | a `var`: an input takes no initializer and a `val` needs one, so a `val` is refused for its initializer (`decorator.conflict`) |
 | `gpu.output` | `val`, `var` |  |
 | `gpu.builtin` | `val`, `var` | a `var` where the built-in is an input, for the same reason |

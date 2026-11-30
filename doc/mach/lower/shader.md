@@ -4,11 +4,11 @@
 
 a shader declaration's decorators as the attributes of the target family that reads them
 
-a stage, its entry name and its workgroup size attach to the function, and an interface
-variable's storage class, descriptor set and binding, input attachment index, location,
-built-in and memory qualifiers to the global, each the number spir-v gives it, read from
-masc's grammar by its spir-v name. only a target whose family's schema is spir-v's takes
-them, so a machine target compiles a staged function as any other
+a stage, its entry name, its workgroup size and its depth mode attach to the function,
+and an interface variable's storage class, descriptor set and binding, input attachment
+index, location, built-in and memory qualifiers to the global, each the number spir-v
+gives it, read from masc's grammar by its spir-v name. only a target whose family's
+schema is spir-v's takes them, so a machine target compiles a staged function as any other
 
 Source: [`src/lower/shader.mach`](../../../src/lower/shader.mach)
 
@@ -30,7 +30,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`specialized`](#specialized) | whether the declaration `d` is a `#[gpu.spec]` var on a target that states specialization constants, which defines no global there: each read of it is the constant |
 | [`global_attributes`](#global_attributes) | the attributes of global `gix` its declaration `d` states, read in the scope `d` is written in |
 | [`extern_global_attributes`](#extern_global_attributes) | the attributes of the global `gix` declared here for another module's declaration of `sym`, read in the scope it is written in |
-| [`function_attributes`](#function_attributes) | the entry point function `fix` is: its stage, the bare source name a pipeline finds it by, and a compute stage's workgroup size, one in each dimension it does not state |
+| [`function_attributes`](#function_attributes) | the entry point function `fix` is: its stage, the bare source name a pipeline finds it by, a fragment stage's depth mode, and a compute stage's workgroup size, one in each dimension it does not state |
 
 ---
 
@@ -116,5 +116,6 @@ pub fun function_attributes(lc: *mach.lower.context.LowerContext, d: *mach.front
 ```
 
 the entry point function `fix` is: its stage, the bare source name a pipeline finds it
-by, and a compute stage's workgroup size, one in each dimension it does not state
+by, a fragment stage's depth mode, and a compute stage's workgroup size, one in each
+dimension it does not state
 
