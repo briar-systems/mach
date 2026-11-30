@@ -1,9 +1,9 @@
 # GPU decorators
 
 The decorators a GPU target reads: the pipeline stage a function enters, its
-compute workgroup, the module bindings of the shader interface, specialization
-constants, the handle types a target mints, and functions that are target
-instructions. Every decorator, and where each one applies, is listed in
+compute workgroup, a fragment stage's depth mode, the module bindings of the shader
+interface, specialization constants, the handle types a target mints, and functions
+that are target instructions. Every decorator, and where each one applies, is listed in
 [decorators.md](decorators.md#applicability). The `spirv` target and its
 environments are described in [manifest.md](manifest.md#finished-module-targets).
 
@@ -111,6 +111,44 @@ refused. Two stages size a dimension the same way only where both name one
 `#[gpu.spec]` var or both write one number, since the host may specialize the var
 to any size. Give the stages one workgroup or put them in separate modules.
 
+## `gpu.depth(str)` — conservative fragment depth
+
+States how the depth a `#[gpu.stage("fragment")]` function writes to
+[`frag_depth`](#gpuinputn--gpuoutputn--gpubuiltinstr--gpuuniformset-binding--gpustorageset-binding--gpusamplerset-binding--gpupush--gpuspecid--gpushared--shader-interface)
+relates to the depth the rasterizer computed for the fragment. A stage that writes
+its depth states `DepthReplacing`, and with nothing more the device cannot test
+depth before the stage runs. A promise of which way the depth moves lets it keep
+that early test where the promise settles it.
+
+| Value         | The written depth is                        | SPIR-V           |
+|---------------|---------------------------------------------|------------------|
+| `"greater"`   | never less than the rasterized depth        | `DepthGreater`   |
+| `"less"`      | never greater than the rasterized depth     | `DepthLess`      |
+| `"unchanged"` | the rasterized depth                        | `DepthUnchanged` |
+
+A reversed-Z ray march inside a rasterized box finds every hit behind the face it
+starts from, so the depth it writes is always less:
+
+```mach fragment
+#[gpu.builtin("frag_depth")] var depth: f32;
+#[gpu.builtin("frag_coord")] var coord: f32x4;
+
+#[gpu.stage("fragment")]
+#[gpu.depth("less")]
+fun box() {
+    depth = coord[2] * 0.5;
+}
+```
+
+The entry point states the mode beside `DepthReplacing`. One decorator holds one
+mode, as SPIR-V allows a fragment entry point at most one of the three. It requires
+a fragment stage on the same function, since the fragment stage alone writes
+`frag_depth`, and a function with no stage or with another stage is refused with
+`decorator.requires`. Whether the stage writes `frag_depth` at all is a fact of
+what it reaches, and a stage that never does still states the mode, which then
+bounds nothing. The promise is the shader's to keep: a depth that breaks it leaves
+the depth test's result undefined.
+
 ## `gpu.input(n)` / `gpu.output(n)` / `gpu.builtin(str)` / `gpu.uniform(set, binding)` / `gpu.storage(set, binding)` / `gpu.sampler(set, binding)` / `gpu.push` / `gpu.spec(id)` / `gpu.shared` — shader interface
 
 A pipeline stage does not receive its inputs or return its results through a call.
@@ -191,7 +229,9 @@ the subgroup operations do.
 
 A fragment stage that reaches `frag_depth`, directly or through a function it calls,
 replaces the depth the rasterizer computed with the value it writes, so its entry
-point states the `DepthReplacing` execution mode Vulkan requires of it. Like every
+point states the `DepthReplacing` execution mode Vulkan requires of it, and
+[`gpu.depth`](#gpudepthstr--conservative-fragment-depth) may promise which way the
+depth moves so the device keeps its early depth test. Like every
 written built-in, the variable starts at its initializer, or at zero, so a stage
 that writes it on only some paths gives those fragments that depth instead.
 
