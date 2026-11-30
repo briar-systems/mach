@@ -9,6 +9,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.5.1] - 2026-11-29
+
+### Fixed
+- gdb can set a breakpoint by source line in a debug build. mink gave every dead address in the debug information of dropped code all bits set, and gdb asserted on a DWARF 5 subprogram whose low address was all ones and whose length wrapped its end below it, which editors surfaced as "No source file named ...". mach builds against mink 0.3.1, which writes 0 there, 1 in the pre-5 range and location lists, and all ones only in an image that loads address 0 (#5112).
+
 ## [7.5.0] - 2026-11-29
 
 ### Changed
