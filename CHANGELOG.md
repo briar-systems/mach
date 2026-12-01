@@ -9,6 +9,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.7.0] - 2026-12-01
+
+### Added
+- `#[intrinsic("mirl", "ir", name)]` names mirl's float operations beside `popcnt`, `clz`, `ctz` and `bswap`: `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`, on a float or a float vector. A call is the operation on every target, the target's instruction where its selection has one, and folds on constants. `fmin` and `fmax` are IEEE 754's minimum and maximum, a NaN when either operand is one, and `fminnum` and `fmaxnum` its minimumNumber and maximumNumber. A secret float parameter of such a declaration is refused with `secret.variable_latency`, as a secret operand of any float operation is. mach builds against mirl 0.8.0, which selects `fmin`, `fmax`, `fminnum` and `fmaxnum` on x86-64 and `fminnum` and `fmaxnum` on wasm32 (#5126, briar-systems/mirl#900).
+
 ## [7.6.1] - 2026-11-30
 
 ### Added
