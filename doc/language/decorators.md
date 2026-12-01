@@ -1300,14 +1300,38 @@ pub fun clz(v: u32) u32;
 
 #[intrinsic("mirl", "ir", "ctz")]
 pub fun ctz(v: u8) u8;
+
+#[intrinsic("mirl", "ir", "fsqrt")]
+pub fun sqrt(x: f64) f64;
+
+#[intrinsic("mirl", "ir", "fminnum")]
+pub fun min_number(a: f32x4, b: f32x4) f32x4;
 ```
 
-The operations it may name are `popcnt`, `clz`, `ctz` and `bswap`: the bit count,
-the leading zero count, the trailing zero count and the byte reversal. A zero
-input counts as the operand's width, so `clz(0)` and `ctz(0)` of a `u64` are 64.
-`bswap` takes an integer of a whole number of bytes, and one byte reversed is
-itself. Every target computes them, with its own instruction where its selection
-has one and a short sequence where it does not.
+The operations it may name are the integer operations `popcnt`, `clz`, `ctz` and
+`bswap`, and the float operations `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`,
+`fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`.
+
+- `popcnt`, `clz`, `ctz` and `bswap` are the bit count, the leading zero count, the
+  trailing zero count and the byte reversal. A zero input counts as the operand's
+  width, so `clz(0)` and `ctz(0)` of a `u64` are 64. `bswap` takes an integer of a
+  whole number of bytes, and one byte reversed is itself.
+- `fsqrt` is the square root. `ffloor`, `fceil`, `fint` and `fnearest` round to an
+  integer toward negative infinity, toward positive infinity, toward zero and to
+  the nearest with ties to even, keeping the operand's sign on a zero result.
+  `fabs` clears the sign bit and `fcopysign` gives its first operand with the sign
+  of its second, both keeping every other bit, a NaN's payload included. `fma`
+  computes its first operand times its second plus its third with one rounding.
+- `fmin` and `fmax` are IEEE 754's minimum and maximum: a NaN when either operand
+  is one, and negative zero below positive zero. `fminnum` and `fmaxnum` are its
+  minimumNumber and maximumNumber: the other operand when exactly one is a NaN, a
+  NaN only when both are, and negative zero below positive zero.
+
+The float operations follow mirl's float semantics, rounding to nearest with ties
+to even, exactly on every CPU target. On SPIR-V each carries the precision the
+environment gives the instruction it becomes. Every target computes them, with its
+own instruction where its selection has one and a short sequence where it does
+not.
 
 A call is the operation itself, as pure as mirl states it, so it folds on
 constants and moves and merges as any arithmetic does. A function value of the
@@ -1319,10 +1343,14 @@ each is refused with `op.signature`. An owner of `"mirl"` with a set other than
 held to the operation's own typing where the function is declared, whether or not
 anything calls it: one parameter per operand, in order, refused with
 `op.operand_count`, each of the type the operand takes, and the return type the
-type the operation gives, each refused with `op.signature`. For all four that is
-one integer parameter, scalar or vector, and a return type of the same type, and
-for `bswap` the integer's width is a whole number of bytes. A
-secret parameter gives a secret result. These checks are part of building the
+type the operation gives, each refused with `op.signature`. For the integer
+operations that is one integer parameter, scalar or vector, and a return type of
+the same type, and for `bswap` the integer's width is a whole number of bytes. For
+the float operations it is one float parameter, two for `fcopysign` and the four
+bounds and three for `fma`, all of one type, scalar or vector, and a return type
+of that type. A secret parameter of an integer operation gives a secret result. A
+secret float parameter is refused with `secret.variable_latency`, as a secret
+operand of any floating-point operation is. These checks are part of building the
 module, so `mach check` does not make them.
 
 ### GPU decorators
