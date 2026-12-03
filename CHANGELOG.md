@@ -9,6 +9,15 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.8.0] - 2026-12-03
+
+### Added
+- `[]T` is a run-time array: a GPU storage buffer's trailing array, whose length only the bound buffer knows. It is legal only as the last field of a record bound as `gpu.storage`, lowers to `OpTypeRuntimeArray` and is what `OpArrayLength` takes. Its elements are indexed in place, through the binding or a pointer to the record. Neither it nor a record ending in one has a size, so sema refuses either as a value: `array.runtime.place` for `[]T` anywhere but a record's last field, `array.runtime.value` for such a record as a local, parameter, result, literal, whole assignment, nested field, array element, tag payload, type argument, `$size_of` operand or indexed pointee, `array.runtime.binding` for a binding of one that is not `gpu.storage`, and `array.runtime.target` on a target with no storage buffers. A refusal in a CPU-shaped position notes that mach has no slice: a pointer and a length (#5130).
+
+### Changed
+- **Breaking:** `[0]T` is an array of no elements everywhere, and no longer a run-time array as the last field of a storage record. `OpArrayLength` refuses a record ending in one (`op.signature`). To migrate, replace a trailing `[0]T` in a GPU storage record with `[]T` (#5130).
+- Builds against mirl 0.9.0, which adds the run-time array type and refuses an array of count 0 on SPIR-V (briar-systems/mirl#904).
+
 ## [7.7.0] - 2026-12-01
 
 ### Added
