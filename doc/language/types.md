@@ -841,6 +841,55 @@ stored value's type is exactly `[count]T`. A range read is a value, not a view:
 `::` to a vector of the same shape it is the vector load and store in
 [SIMD vectors](#simd-vectors).
 
+### Run-time array `[]T`
+
+`[]T` is a GPU storage buffer's trailing array, whose length the program learns only
+from the buffer bound at run time. SPIR-V calls it `OpTypeRuntimeArray`, GLSL and HLSL
+write it as an unsized last member, and C99 calls it a flexible array member. It is
+spelled in one place: **the last field of a record bound as `gpu.storage`**.
+
+```mach
+rec Particles { count: u32; items: []f32x4; }
+
+#[gpu.storage(0, 0)]
+var particles: Particles;
+
+#[intrinsic("spirv", "core", "OpArrayLength")]
+fun length(p: *Particles, member: u32) u32;
+
+#[gpu.stage("compute")]
+#[gpu.workgroup(64, 1, 1)]
+fun main() {
+    particles.count = length(?particles, 1); # the elements the bound buffer holds
+    particles.items[0] = f32x4{0.0, 0.0, 0.0, 1.0};
+}
+```
+
+Neither the array nor a record ending in one has a size, so neither is ever a value.
+An element is indexed in place, through the binding or through a pointer to the record
+(`p.items[i]`). Everything that would copy, size or lay one out is refused:
+
+- `[]T` anywhere but a record's last field is `array.runtime.place`: a field before
+  the last, a local, a parameter, an alias, an array element or behind a pointer
+  (`*[]T`).
+- A record ending in one is `array.runtime.value` as a local, a parameter, a result, a
+  literal, a whole assignment, a field of another record, an array element, a tag
+  payload, a type argument, the operand of `$size_of`, or the pointee of an indexed
+  pointer (`p[1]` steps by a size it does not have).
+- A module binding of such a record that is not `#[gpu.storage(set, binding)]` is
+  `array.runtime.binding`, since a storage buffer is the one place it has memory.
+- On a target with no storage buffers, every target but SPIR-V, indexing one or
+  binding one is `array.runtime.target`.
+
+A pointer to the record is a pointer like any other. Its bounds are the buffer's, so
+an index into `[]T` is never checked, at compile time or at run time.
+
+mach has no slice type. On the CPU, and on the GPU outside a storage buffer, a sequence
+whose length the program sets is a pointer and a length (`items: *T, count: usize`), and
+an array whose length the program knows is `[N]T`. `[0]T` is that array with no
+elements: it has a size of 0, is a value like any other array, and is not a run-time
+array, so `OpArrayLength` refuses a record ending in one (`op.signature`).
+
 ## Function type
 
 `fun(T1, T2) R` is a first-class function-pointer type.

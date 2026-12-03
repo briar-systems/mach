@@ -65,6 +65,10 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | [`UNI_EXT`](#kind) | `ext` before `uni`, which declares a type, where `ext` declares foreign functions and data |
 | [`TAG_EXT`](#kind) | `ext` before `tag`, which declares a type, where `ext` declares foreign functions and data |
 | [`PACK_COMPTIME`](#kind) | a `$` on a variadic pack parameter, which is already unrolled at compile time |
+| [`RUNTIME_ARRAY_PLACE`](#kind) | a run-time array `[]T` spelled anywhere but as the last field of a record |
+| [`RUNTIME_ARRAY_VALUE`](#kind) | a value of a type holding a run-time array, which has no size: a local, a parameter, a result, a literal, an assignment, an array element, a nested field or `$size_of` |
+| [`RUNTIME_ARRAY_TARGET`](#kind) | a run-time array used on a target with no gpu storage buffer to hold one |
+| [`RUNTIME_ARRAY_BINDING`](#kind) | a module binding of a type holding a run-time array that is not bound as gpu storage |
 | [`spec`](#spec) | the row of `k`, nil for NONE or a kind no row declares |
 | [`is_error`](#is_error) | a diagnostic of kind `k` is an error: severity is the row's level, and a kind no row declares is a defect, raised as an error if at all |
 | [`is_warning`](#is_warning) | a diagnostic of kind `k` is a warning |
@@ -611,6 +615,10 @@ pub def Kind: u16
 | `UNI_EXT` | `550` | `ext` before `uni`, which declares a type, where `ext` declares foreign functions and data |
 | `TAG_EXT` | `551` | `ext` before `tag`, which declares a type, where `ext` declares foreign functions and data |
 | `PACK_COMPTIME` | `552` | a `$` on a variadic pack parameter, which is already unrolled at compile time |
+| `RUNTIME_ARRAY_PLACE` | `553` | a run-time array `[]T` spelled anywhere but as the last field of a record |
+| `RUNTIME_ARRAY_VALUE` | `554` | a value of a type holding a run-time array, which has no size: a local, a parameter, a result, a literal, an assignment, an array element, a nested field or `$size_of` |
+| `RUNTIME_ARRAY_TARGET` | `555` | a run-time array used on a target with no gpu storage buffer to hold one |
+| `RUNTIME_ARRAY_BINDING` | `556` | a module binding of a type holding a run-time array that is not bound as gpu storage |
 
 ### spec
 
@@ -789,5 +797,5 @@ the selection covers no warning row
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COUNT` | `usize` | `552` |  |
+| `COUNT` | `usize` | `556` |  |
 

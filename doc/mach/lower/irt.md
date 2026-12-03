@@ -37,8 +37,9 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`handle_of`](#handle_of) | whether `ty` is a handle of the kind `kind` |
 | [`is_struct`](#is_struct) | whether `ty` is a structure |
 | [`is_array`](#is_array) | whether `ty` is an array |
+| [`is_runtime`](#is_runtime) | whether `ty` is a run-time array, whose length is the bound buffer's |
 | [`is_union`](#is_union) | whether `ty` is a union |
-| [`is_aggregate`](#is_aggregate) | a structure, union or array: what lowering holds in storage and passes by its address |
+| [`is_aggregate`](#is_aggregate) | a structure, union or array, sized or run-time: what lowering holds in storage and passes by its address |
 | [`is_float_like`](#is_float_like) | a float or a vector of floats |
 | [`is_ptr_like`](#is_ptr_like) | a pointer or a vector of pointers |
 | [`lanes`](#lanes) | a vector's lane count, 0 for any other type |
@@ -364,6 +365,20 @@ whether `ty` is an array
 | `ty` | the type to test |
 | **returns** | true for an array, false for any other type or NONE |
 
+### is_runtime
+
+```mach
+pub fun is_runtime(t: *mirl.ir.type.table.Table, ty: Type) bool
+```
+
+whether `ty` is a run-time array, whose length is the bound buffer's
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the module's type table |
+| `ty` | the type to test |
+| **returns** | true for a run-time array, false for any other type or NONE |
+
 ### is_union
 
 ```mach
@@ -384,7 +399,8 @@ whether `ty` is a union
 pub fun is_aggregate(t: *mirl.ir.type.table.Table, ty: Type) bool
 ```
 
-a structure, union or array: what lowering holds in storage and passes by its address
+a structure, union or array, sized or run-time: what lowering holds in storage and passes by
+its address
 
 ### is_float_like
 

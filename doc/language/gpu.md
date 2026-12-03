@@ -256,6 +256,8 @@ host wrote. Wrap a single value in a one-field record.
 `gpu.storage` binds a **read-write** buffer by descriptor set and binding, where
 `gpu.uniform` binds a read-only one. Both must be a `rec` for the same reason, and both
 are emitted as a `Block`-decorated struct with an explicit offset on every member.
+A storage record may end in a run-time array `[]T`, whose length the bound buffer sets
+and `OpArrayLength` reads ([types.md](types.md#run-time-array-t)).
 
 They differ in one place: their **layout rules**. A block keeps mach's own layout,
 and the layout is held to the rules Vulkan holds its class to, refused where it
@@ -1118,7 +1120,7 @@ is declared with.
 | `ModfStruct` | the result is a `rec` of two members, each the operand's type, a scalar or vector of floats |
 | `FrexpStruct` | the result is a `rec` of two members, the operand's type, a scalar or vector of floats, and 32-bit integers of its component count |
 | `OpIAddCarry`, `OpISubBorrow` | the result is a `rec` of two members, each the operands' type, unsigned integers |
-| `OpArrayLength` | the result is a `u32` or `u64` scalar, and the structure a pointer to a `rec` whose last member is a run-time array, `[0]T`. The member operand, the index of that last member, is not held |
+| `OpArrayLength` | the result is a `u32` or `u64` scalar, and the structure a pointer to a `rec` whose last member is a run-time array, `[]T` ([types.md](types.md#run-time-array-t)). The member operand, the index of that last member, is not held |
 | `OpReadClockKHR` | the result is a `u64` scalar or a `u32x2` vector |
 | `OpGroupNonUniformRotateKHR` | the result has the value's component count, class and width, the delta is an integer scalar, and the ClusterSize an integer constant power of two |
 | `OpSubgroupFirstInvocationKHR` | the result has the value's class and width, a 32-bit integer or float scalar |
