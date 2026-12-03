@@ -485,7 +485,7 @@ type ::= secret-type
 
 secret-type     ::= "^" type
 ptr-type        ::= "*" type
-array-type      ::= "[" ( expr | "_" ) "]" type
+array-type      ::= "[" [ expr | "_" ] "]" type
 constructed-type ::= "$" type-constructor "(" type ")"
 type-constructor ::= "pointee_of" | "discriminant_of"
 field-type      ::= IDENT "." "type"
@@ -536,6 +536,11 @@ Notes:
   else, including nested in another type (`*[_]u8`), it is rejected with
   `array.inferred_length`. See [types.md](types.md#inferred-length-_t) and
   [decorators.md](decorators.md#embedstr--compile-time-file-embedding).
+- `[]T` is a run-time array, a GPU storage buffer's trailing array whose length
+  only the bound buffer knows. It is legal only as the last field of a record,
+  and a record ending in one only as a `gpu.storage` binding. Anywhere else it
+  is rejected with `array.runtime.place`. See
+  [types.md](types.md#run-time-array-t).
 - `named-type` covers both plain names (`i64`, `Point`) and generic
   instantiations (`Pair[i64, u8]`, `Map[str, u32]`). The dotted path allows
   module-qualified names (`core.Thing`).

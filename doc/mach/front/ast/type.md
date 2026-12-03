@@ -15,6 +15,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 | [`TypePtr`](#typeptr) | `rec` | a pointer type `*T` |
 | [`TypeSecret`](#typesecret) | `rec` | a secret type `^T` |
 | [`TypeArray`](#typearray) | `rec` | an array type `[N]T` |
+| [`TypeRuntimeArray`](#typeruntimearray) | `rec` | a run-time array type `[]T`, whose length the program sets at run time |
 | [`TypeFun`](#typefun) | `rec` | a function type |
 | [`TypeRec`](#typerec) | `rec` | an anonymous `rec { ... }` type |
 | [`TypeUni`](#typeuni) | `rec` | an anonymous `uni { ... }` type |
@@ -25,7 +26,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 
 | On `TypeKind` | |
 | :--- | :--- |
-| [`TYPE_KIND_NAMED`](#typekind), [`TYPE_KIND_PTR`](#typekind), [`TYPE_KIND_ARRAY`](#typekind), [`TYPE_KIND_FUN`](#typekind), [`TYPE_KIND_REC`](#typekind), [`TYPE_KIND_UNI`](#typekind), [`TYPE_KIND_PACK`](#typekind), [`TYPE_KIND_SECRET`](#typekind), [`TYPE_KIND_FIELD_TYPE`](#typekind), [`TYPE_KIND_POINTEE_OF`](#typekind), [`TYPE_KIND_DISCRIMINANT_OF`](#typekind), [`TYPE_KIND_ERROR`](#typekind) | |
+| [`TYPE_KIND_NAMED`](#typekind), [`TYPE_KIND_PTR`](#typekind), [`TYPE_KIND_ARRAY`](#typekind), [`TYPE_KIND_FUN`](#typekind), [`TYPE_KIND_REC`](#typekind), [`TYPE_KIND_UNI`](#typekind), [`TYPE_KIND_PACK`](#typekind), [`TYPE_KIND_SECRET`](#typekind), [`TYPE_KIND_FIELD_TYPE`](#typekind), [`TYPE_KIND_POINTEE_OF`](#typekind), [`TYPE_KIND_DISCRIMINANT_OF`](#typekind), [`TYPE_KIND_RUNTIME_ARRAY`](#typekind), [`TYPE_KIND_ERROR`](#typekind) | |
 
 ---
 
@@ -48,6 +49,7 @@ pub def TypeKind: u8
 | `TYPE_KIND_FIELD_TYPE` | `8` |  |
 | `TYPE_KIND_POINTEE_OF` | `9` |  |
 | `TYPE_KIND_DISCRIMINANT_OF` | `10` |  |
+| `TYPE_KIND_RUNTIME_ARRAY` | `11` |  |
 | `TYPE_KIND_ERROR` | `255` |  |
 
 ## TypeNamed
@@ -120,6 +122,20 @@ an array type `[N]T`
 | Field | Type | |
 | :--- | :--- | :--- |
 | `length` | `mach.front.ast.id.ExprId` | the length expression, EXPR_NIL for `[_]` |
+| `element` | `mach.front.ast.id.TypeId` | the element type syntax |
+
+## TypeRuntimeArray
+
+```mach
+pub rec TypeRuntimeArray {
+    element: mach.front.ast.id.TypeId;
+}
+```
+
+a run-time array type `[]T`, whose length the program sets at run time
+
+| Field | Type | |
+| :--- | :--- | :--- |
 | `element` | `mach.front.ast.id.TypeId` | the element type syntax |
 
 ## TypeFun
@@ -227,6 +243,7 @@ pub rec Type {
         ptr: TypePtr;
         secret: TypeSecret;
         array: TypeArray;
+        runtime: TypeRuntimeArray;
         fun_: TypeFun;
         rec_: TypeRec;
         uni_: TypeUni;
@@ -243,5 +260,5 @@ one type-syntax node
 | :--- | :--- | :--- |
 | `span` | `mach.base.source.Span` | the whole type as written |
 | `kind` | `TypeKind` | which TYPE_KIND_ the node is, which names the active `data` field |
-| `data` | `uni { named: TypeNamed; ptr: TypePtr; secret: TypeSecret; array: TypeArray; fun_: TypeFun; rec_: TypeRec; uni_: TypeUni; field_type: TypeFieldType; pointee_of: TypePointeeOf; discriminant_of: TypeDiscriminantOf; }` | the payload of the node's kind |
+| `data` | `uni { named: TypeNamed; ptr: TypePtr; secret: TypeSecret; array: TypeArray; runtime: TypeRuntimeArray; fun_: TypeFun; rec_: TypeRec; uni_: TypeUni; field_type: TypeFieldType; pointee_of: TypePointeeOf; discriminant_of: TypeDiscriminantOf; }` | the payload of the node's kind |
 

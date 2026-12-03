@@ -36,6 +36,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`TypeSecret`](#typesecret) | `rec` | the parts of a secret type |
 | [`TypeHandle`](#typehandle) | `rec` | the parts of a target handle type |
 | [`TypeArray`](#typearray) | `rec` | the parts of an array type |
+| [`TypeRuntime`](#typeruntime) | `rec` | the parts of a run-time array type, `[]T`, which has an element type and no count |
 | [`TypeFun`](#typefun) | `rec` | the parts of a function type |
 | [`TypeOwner`](#typeowner) | `rec` | persistent source identity, independent of the current module registry |
 | [`TypeNominal`](#typenominal) | `rec` | the identity of a record, union or tag |
@@ -100,8 +101,11 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_pointer`](#intern_pointer) | the pointer type to `base` |
 | [`intern_secret`](#intern_secret) | the secret type over `base` |
 | [`intern_array`](#intern_array) | the array type of `count` elements of `base` |
+| [`intern_runtime_array`](#intern_runtime_array) | the run-time array type `[]base` |
+| [`is_runtime_array`](#is_runtime_array) | whether `tid` is a run-time array, `[]T`, through any secret |
+| [`is_unsized`](#is_unsized) | whether `tid` has no size: a run-time array, or a record whose last field has none, as a gpu storage buffer's record ending in a run-time array does |
 | [`intern_vector`](#intern_vector) | the vector type of `lanes` lanes of `element` |
-| [`intern_window`](#intern_window) | the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a vector of that width, or `count` elements of an array or through a pointer as `[count]T`; a secret object gives a secret window, as a whole read of it is secret |
+| [`intern_window`](#intern_window) | the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a vector of that width, or `count` elements of an array, a run-time array or through a pointer as `[count]T`; a secret object gives a secret window, as a whole read of it is secret |
 | [`intern_handle`](#intern_handle) | the handle type minted by `ctor` over `ops` a handle is identified by its constructor and operands alone, so an equal pair gives back the first handle whatever its name |
 | [`is_handle`](#is_handle) | whether `tid` is itself a handle type |
 | [`carries_handle`](#carries_handle) | a handle, or a pointer, array or secret over one: every shape that places a handle where the program would own its storage |
@@ -233,6 +237,20 @@ the parts of an array type
 | `base` | `TypeId` | the element type |
 | `count` | `u32` | the element count |
 
+## TypeRuntime
+
+```mach
+pub rec TypeRuntime {
+    base: TypeId;
+}
+```
+
+the parts of a run-time array type, `[]T`, which has an element type and no count
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `base` | `TypeId` | the element type |
+
 ## TypeFun
 
 ```mach
@@ -354,6 +372,7 @@ pub rec Type {
         pointer: TypePointer;
         secret: TypeSecret;
         array: TypeArray;
+        runtime: TypeRuntime;
         vector: TypeVector;
         handle: TypeHandle;
         abi: TypeAbi;
@@ -372,7 +391,7 @@ one interned type
 | :--- | :--- | :--- |
 | `kind` | `TypeKind` | which kind of type it is, which picks the member of `data` in use |
 | `facts` | `u8` | what the type spells (`FACT_*`) |
-| `data` | `uni { pointer: TypePointer; secret: TypeSecret; array: TypeArray; vector: TypeVector; handle: TypeHandle; abi: TypeAbi; fn: TypeFun; nominal: TypeNominal; generic_param: TypeGenericParam; instance: TypeInstance; case_selector: TypeCaseSelector; }` | the parts of the type, one member per kind that has any |
+| `data` | `uni { pointer: TypePointer; secret: TypeSecret; array: TypeArray; runtime: TypeRuntime; vector: TypeVector; handle: TypeHandle; abi: TypeAbi; fn: TypeFun; nominal: TypeNominal; generic_param: TypeGenericParam; instance: TypeInstance; case_selector: TypeCaseSelector; }` | the parts of the type, one member per kind that has any |
 
 ## Side
 
@@ -1011,6 +1030,43 @@ the array type of `count` elements of `base`
 | `count` | the element count |
 | **returns** | the interned type, or the failure growing the store |
 
+### intern_runtime_array
+
+```mach
+pub fun intern_runtime_array(ti: *TypeInterner, base: TypeId) res[TypeId, mach.base.fail.Fail]
+```
+
+the run-time array type `[]base`
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `base` | the element type |
+| **returns** | the interned type, or the failure growing the store |
+
+### is_runtime_array
+
+```mach
+pub fun is_runtime_array(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether `tid` is a run-time array, `[]T`, through any secret
+
+### is_unsized
+
+```mach
+pub fun is_unsized(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether `tid` has no size: a run-time array, or a record whose last field has none, as a
+gpu storage buffer's record ending in a run-time array does. such a type is never a value
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `tid` | the type asked about, looked through secret |
+| **returns** | true when it has no size |
+
 ### intern_vector
 
 ```mach
@@ -1033,8 +1089,8 @@ pub fun intern_window(ti: *TypeInterner, object: TypeId, count: u32) res[TypeId,
 ```
 
 the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a
-vector of that width, or `count` elements of an array or through a pointer as `[count]T`; a
-secret object gives a secret window, as a whole read of it is secret
+vector of that width, or `count` elements of an array, a run-time array or through a pointer as
+`[count]T`; a secret object gives a secret window, as a whole read of it is secret
 
 ### intern_handle
 
