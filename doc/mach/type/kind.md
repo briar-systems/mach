@@ -32,6 +32,7 @@ Source: [`src/type/kind.mach`](../../../src/type/kind.mach)
 | [`TYPE_F16`](#typekind) | IEEE binary16, appended like the 128-bit integers |
 | [`TYPE_U256`](#typekind) | the 256 and 512-bit integers and the 1-bit u1, appended like the 128-bit integers |
 | [`TYPE_I256`](#typekind), [`TYPE_U512`](#typekind), [`TYPE_I512`](#typekind), [`TYPE_U1`](#typekind) | |
+| [`TYPE_RUNTIME_ARRAY`](#typekind) | an array whose element count the program sets at run time, `[]T`, appended like the 128-bit integers |
 
 | Constants | |
 | :--- | :--- |
@@ -160,11 +161,12 @@ pub def TypeKind: u8
 | `TYPE_U512` | `30` |  |
 | `TYPE_I512` | `31` |  |
 | `TYPE_U1` | `32` |  |
+| `TYPE_RUNTIME_ARRAY` | `33` | an array whose element count the program sets at run time, `[]T`, appended like the 128-bit integers |
 
 ## Constants
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `TABLE_INDEX_TEXT` | `str` | `"type table index out of bounds"` | an index the type table issued no longer names a slot: a defect, never an input fault |
-| `TYPE_KIND_COUNT` | `u32` | `TYPE_U1::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
+| `TYPE_KIND_COUNT` | `u32` | `TYPE_RUNTIME_ARRAY::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
 
