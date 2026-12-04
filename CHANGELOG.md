@@ -16,6 +16,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 - Builds against mink 0.5.0, which lays every table of the C runtime in one read-only `.CRT` in group order (briar-systems/mink#799).
 
 ### Fixed
+- An `#[embed]` of a required artifact's output is aligned to that output's format word, 4 for a SPIR-V module and the target's address size for an ELF, COFF or Mach-O image, so a host reads its words in place, where it took the alignment of a byte array and needed an `#[align(4)]` on a target whose ABI states no floor for one, as aarch64 and riscv64 (#5139).
 - A windows link against a C runtime built with `-fdata-sections`, such as MinGW's `tlssup.obj`, links, where it failed with `link.input_invalid` on `_tls_used`. Its TLS callbacks and the C runtime's other tables of functions survive collection when a COMDAT holds them, and each thread starts with the program's thread-local initial values, where the program's `.tls$` data could land ahead of the runtime's `_tls_start` (briar-systems/mink#795, briar-systems/mink#796, briar-systems/mink#799, #5134).
 - A C++ initializer that states a priority, as clang writes `.CRT$XCA00150` or `.CRT$XCT00500` for an MSVC target, runs between the C runtime's bounds in priority order in a PE image, where it lay ahead of the first bound and never ran (briar-systems/mink#805).
 
