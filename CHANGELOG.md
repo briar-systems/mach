@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+- Builds against mink 0.5.0, which lays every table of the C runtime in one read-only `.CRT` in group order (briar-systems/mink#799).
+
+### Fixed
+- A windows link against a C runtime built with `-fdata-sections`, such as MinGW's `tlssup.obj`, links, where it failed with `link.input_invalid` on `_tls_used`. Its TLS callbacks and the C runtime's other tables of functions survive collection when a COMDAT holds them, and each thread starts with the program's thread-local initial values, where the program's `.tls$` data could land ahead of the runtime's `_tls_start` (briar-systems/mink#795, briar-systems/mink#796, briar-systems/mink#799, #5134).
+- A C++ initializer that states a priority, as clang writes `.CRT$XCA00150` or `.CRT$XCT00500` for an MSVC target, runs between the C runtime's bounds in priority order in a PE image, where it lay ahead of the first bound and never ran (briar-systems/mink#805).
+
 ## [7.8.0] - 2026-12-03
 
 ### Added
