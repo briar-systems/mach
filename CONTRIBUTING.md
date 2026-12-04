@@ -97,10 +97,18 @@ names another:
 python3 test/run.py --mach out/linux-x86_64/debug/bin/mach
 ```
 
-The compiler carries no unit `test` blocks and no goldens. `mach test` and the
-language's `test` blocks are features for the projects Mach builds. CI is the
-build: it builds the compiler from the seed release and then with itself, and
-nothing else.
+Unit tests are `test` blocks beside the code they cover, and `mach test` runs
+them. The language server under `src/lsp/` also has a suite that drives
+`mach lsp` over stdio as an editor does. Run both after a change to `src/lsp/`
+or to `src/editor.mach`:
+
+```bash
+./a test . --timeout 20m
+python3 test/lsp/protocol.py a
+```
+
+CI builds the compiler from the seed release and then with itself. It runs
+neither of these.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).

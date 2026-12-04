@@ -51,6 +51,7 @@ exception is the ring described below the table.
 | `build/` | Running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests. |
 | `package/`, `package.mach` | Dependencies, behind `mach dep` and `mach init`: resolution, pins, pulling and verification. |
 | `tool/` | Whole-source tools built on the front end: the formatter, the migrator and the documentation generator. |
+| `lsp/`, `lsp.mach` | The language server `mach lsp` runs: the supervisor and its analysis worker, the transport, and one module per protocol feature. |
 | `cli/` | The command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress. |
 | `bin/` | The entry of the `mach` executable. |
 | `editor.mach`, `lib/` | The analysis surface a language server builds on, and the entry of the `editor` artifact that keeps it checked, documented and built. |
@@ -97,6 +98,7 @@ ring belongs in a lower area or is shaped wrong.
 | The manifest's keys | `manifest/schema.mach` |
 | A command or its flags | `cli/cmd/`, `cli/args.mach` |
 | The formatter | `tool/format.mach` |
+| What an editor is answered | `lsp/` |
 | What `mach doc` writes | `tool/doc.mach`, `tool/doc/` |
 | `mach migrate` | `tool/migrate.mach`, `front/transition.mach` |
 | The compiler's version | `base/version.mach` |

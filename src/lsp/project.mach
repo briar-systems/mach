@@ -1,0 +1,2810 @@
+# retained per-root compiler snapshots for cross-module language features
+#
+# Each project root owns a separately allocated stable Session and at most one
+# live editor project snapshot. Open documents retain their own canonical path,
+# text, and revision; a snapshot is opened through editor.project_init with every
+# governing buffer read in place of its file, so imports, comptime context,
+# resolve, sema, and diagnostics share `mach check`'s exact semantics.
+#
+# ModuleId, FileId, interner, type, and query identities never cross Root
+# boundaries. Documents inside an already-loaded ancestor dependency graph route
+# to that graph; otherwise the nearest manifest owns them.
+#
+# A root that already has a snapshot rebuilds off the analysis thread. The
+# incoming snapshot is built into a SECOND Session, from a BuildInput captured
+# on the analysis thread, so the two never share mutable state and the old
+# snapshot keeps answering every request until the new one is swapped in. The
+# swap happens in `pump`, between messages, which is what makes it safe: every
+# request runs to completion on the analysis thread, so no borrowed pointer into
+# a Session outlives the message that took it. A root with no snapshot at all
+# has nothing to serve, so its FIRST build still runs inline.
+
+use lalloc:  mach.base.alloc;
+use lfail:   mach.base.fail;
+use lsrc:    mach.base.source;
+use lmodule: mach.session.module;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.allocator.reallocate;
+
+use chrono:      std.chrono.time;
+use fs:          std.filesystem;
+use strutil:     std.text.string;
+use pathlib:     std.types.path;
+use toml_error:  toml.error;
+use toml_lookup: toml.lookup;
+use toml_parse:  toml.parse;
+use toml_tree:   toml.tree;
+use toml_value:  toml.value;
+
+use std.allocator.page;
+use mem: std.memory;
+
+use diag: mach.base.diagnostic;
+use mach.base.intern;
+use src:          mach.base.source;
+use mach_compile: mach.compile;
+use dfront:       mach.compile.frontend;
+use dproject:     mach.compile.project;
+use mach.editor;
+use mach.front.ast;
+use adecl: mach.front.ast.decl;
+use mach.front.ast.id;
+use rslv:         mach.front.resolve;
+use sema_product: mach.front.sema.product;
+use report_phase: mach.report.phase;
+use sess:         mach.session;
+use mach.type;
+use type_kind: mach.type.kind;
+
+use mach.lsp.build;
+use mach.lsp.documents;
+use mach.lsp.json;
+use mach.lsp.notes;
+use mach.lsp.positions;
+use mach.lsp.progress;
+use mach.lsp.sideband;
+use mach.lsp.textdiff;
+use mach.lsp.trace;
+use mach.lsp.transport;
+use mtypes: mach.lsp.types;
+use mach.lsp.uris;
+
+use mach.base.fail;
+use std.allocator;
+use io_error: std.io.error;
+
+# where a resolved symbol's declaration lives - the Ast and SourceFile to
+# read its spans from, and the document URI to report. for a buffer-local symbol
+# this is the request's own buffer; for a cross-module symbol it is the defining
+# dependency module's on-disk file
+# ---
+# a:     Ast owning the symbol's decl (spans are decl-ids into this tree)
+# text:  SourceFile backing `a`, paired with its length (span text, positions)
+# uri:   document URI of `text.file`
+# owned: whether `uri` is heap-owned by this Site and must be freed
+pub rec Site {
+    a:     *ast.Ast;
+    text:  positions.Text;
+    uri:   str;
+    sym:   *rslv.Symbol;
+    owned: bool;
+}
+
+# a source file's change-detection state
+#
+# Stat metadata only. A content hash would suppress a rebuild after a touch
+# that did not change bytes, but reading and hashing every module to save that
+# case costs more than the case does: a spurious rebuild reuses the retained
+# session, where `Q_FILE_TEXT`'s byte-equality cutoff keeps every unchanged
+# module's parse, resolve, and sema entry valid. The compiler already owns
+# content-change detection, so the LSP does not duplicate it.
+# ---
+# mtime: modification time in unix nanoseconds, 0 when absent
+# size:  size in bytes
+rec SourceFingerprint {
+    mtime: i64;
+    size:  usize;
+}
+
+# one project root and its compiler-owned semantic snapshot
+# ---
+# path:              owned absolute directory containing mach.toml
+# loaded:            whether snap is live
+# snap:              retained editor project snapshot, valid only while loaded
+# mod_paths:         canonical source path per snapshot module index
+# mod_ids:           stable module identity per snapshot module index
+# mod_files:         source FileId per snapshot module index
+# mod_path_count:    number of mod_paths, mod_ids and mod_files entries
+# mod_fingerprints:  on-disk fingerprint per mod_paths entry
+# man_mtime:         last observed manifest mtime
+# lock_mtime:        last observed lockfile mtime
+# vendored:          whether the root belongs to an ancestor dependency tree
+# s:                 serving Session, owning every identity `snap` refers to
+# spare:             the idle Session the next build runs into
+# spare_snap:        a dead snapshot still held by `spare`, released by that build
+# spare_has_snap:    whether spare_snap is live
+# spare_cold:        the spare has never built, so its first build is a cold one
+# input_revision:    newest covered document revision mirrored into s
+# snapshot_revision: input revision captured by p
+# attempted_revision:last input revision analyzed, including a failed attempt
+# dirty:             explicit watcher/save invalidation requiring one attempt
+# manifest_notes:    what the client was last shown on this root's mach.toml
+# last_disk_scan_ns: last fallback fingerprint scan time
+# wins:              per module, where the snapshot's text differs from the open
+#                    buffer holding that module; valid for `wins_rev`, released
+#                    whenever the snapshot is replaced
+# wins_rev:          per module, the document revision `wins` was computed for,
+#                    0 when none
+# wins_len:          length of `wins` and `wins_rev`
+pub rec Root {
+    path:               str;
+    loaded:             bool;
+    analyzed_once:      bool;
+    snap:               editor.ProjectSnapshot;
+    mod_paths:          *str;
+    mod_ids:            *lmodule.StableModuleId;
+    mod_files:          *src.FileId;
+    mod_path_count:     u32;
+    mod_fingerprints:   *SourceFingerprint;
+    man_mtime:          i64;
+    lock_mtime:         i64;
+    vendored:           bool;
+    s:                  *sess.Session;
+    spare:              *sess.Session;
+    spare_snap:         editor.ProjectSnapshot;
+    spare_has_snap:     bool;
+    spare_cold:         bool;
+    input_revision:     u64;
+    snapshot_revision:  u64;
+    attempted_revision: u64;
+    dirty:              bool;
+    manifest_notes:     notes.Notes;
+    last_disk_scan_ns:  i64;
+    wins:               *textdiff.Windows;
+    wins_rev:           *u64;
+    wins_len:           u32;
+}
+
+# project roots and the standalone-editor fallback
+# ---
+# s:             fallback Session for documents outside projects
+# alloc:         workspace allocator
+# roots:         movable Root slots; each Root.s itself has a stable allocation
+# root_cap:      roots allocation length
+# load_epoch:    successful snapshot build counter
+# sema_epoch:    semantic snapshot build counter
+# docs:          borrowed live document store
+# builder:       the worker rebuilds run on, one build at a time
+# building:      a build is in flight or finished and uncollected
+# building_root: index of the root being built; Root slots move, so the build
+#                is tied to an index rather than a pointer
+pub rec Workspace {
+    s:             *sess.Session;
+    alloc:         *Allocator;
+    roots:         *Root;
+    root_cap:      u32;
+    load_epoch:    u32;
+    sema_epoch:    u32;
+    docs:          *documents.Store;
+    builder:       build.Builder;
+    building:      bool;
+    building_root: u32;
+}
+
+# construct an empty workspace over the server's sessions
+# ---
+# s:     compiler session the graphs load into
+# alloc: allocator for all workspace-owned storage
+# ret:   an empty, rootless Workspace
+pub fun init(s: *sess.Session, alloc: *Allocator) Workspace {
+    var w: Workspace;
+    w.s             = s;
+    w.alloc         = alloc;
+    w.roots         = nil;
+    w.root_cap      = 0;
+    w.load_epoch    = 0;
+    w.sema_epoch    = 0;
+    w.docs          = nil;
+    w.building      = false;
+    w.building_root = 0;
+    build.init(?w.builder, run_build, nil, nil);
+    ret w;
+}
+
+# attach the live document store after the mutually referring server fields are
+# initialized
+# ---
+# w:    workspace to configure
+# docs: borrowed live document store
+pub fun attach_documents(w: *Workspace, docs: *documents.Store) {
+    w.docs = docs;
+}
+
+# start the build worker and say how it should wake the analysis thread
+#
+# `wake` runs ON the build worker and must do nothing but wake: the analysis
+# thread is what looks at the result, in `pump`. Without a start the workspace
+# still works - `schedule_build` is refused and every build runs inline - so a
+# worker that cannot spawn degrades to the old behaviour rather than failing.
+# ---
+# w:    the workspace
+# wake: called on the worker once a build finishes
+# ctx:  opaque context handed to `wake`
+# ret:  true when the worker started
+pub fun start_builder(w: *Workspace, wake: build.WakeFn, ctx: ptr) bool {
+    build.init(?w.builder, run_build, wake, ctx);
+    ret build.start(?w.builder);
+}
+
+# the governing root's type interner, or the standalone fallback when root is nil
+# ---
+# w:    workspace containing the fallback
+# root: governing compiler root
+# ret:  the session's type interner
+pub fun type_interner(w: *Workspace, root: *Root) *type.TypeInterner {
+    if (root != nil && root.s != nil) { ret root.s.types; }
+    ret w.s.types;
+}
+
+# the governing root's string interner, or the standalone fallback when root is nil
+pub fun interner(w: *Workspace, root: *Root) *intern.Interner {
+    if (root != nil && root.s != nil) { ret root.s.interner; }
+    ret w.s.interner;
+}
+
+# the workspace's current load epoch - a counter bumped on every
+# successful root build. the server snapshots it around a feature request; a
+# change means a lazy project load completed, so the open buffers it now governs
+# can have their diagnostics re-published with semantic (dep-aware) results
+# without waiting for an edit (#96)
+# ---
+# w:   the workspace
+# ret: the current load epoch
+pub fun load_epoch(w: *Workspace) u32 {
+    ret w.load_epoch;
+}
+
+# the workspace's semantic snapshot epoch, bumped with each successful retained
+# frontend analysis
+# ---
+# w:   the workspace
+# ret: the current sema epoch
+pub fun sema_epoch(w: *Workspace) u32 {
+    ret w.sema_epoch;
+}
+
+# release every retained project and its stable per-root Session
+# ---
+# w: workspace to tear down; all owned fields are zeroed
+pub fun dnit(w: *Workspace) {
+    # the worker owns memory this is about to release, so it stops first
+    val stranded: ptr = build.dnit(?w.builder);
+    if (stranded != nil) { free_build_output(stranded::*BuildOutput); }
+    if (w.roots != nil) {
+        var i: u32 = 0;
+        for (i < w.root_cap) {
+            if (w.roots[i].path != nil) { free_root(w, ?w.roots[i]); }
+            i = i + 1;
+        }
+        deallocate[Root](w.alloc, w.roots, w.root_cap::usize);
+    }
+    w.roots    = nil;
+    w.root_cap = 0;
+}
+
+# the root governing the document at `uri`, loading it on first use,
+# or nil when the document resolves single-file (no ancestor `mach.toml`, or a
+# remembered failed load). a document that is a dependency module of a root
+# rooted elsewhere - whether that root is already loaded, or is an ancestor
+# project loaded here on demand - is routed to that root read-only, rather than
+# spun up as its own project, regardless of document open order
+# ---
+# w:   the workspace
+# uri: the document's URI
+# ret: a borrowed pointer to the governing Root, or nil
+pub fun root_for(w: *Workspace, uri: str) *Root {
+    if (uri == nil) { ret nil; }
+    val doc_root: str   = document_root(w, uri);
+    val twin:     *Root = containing_root(w, uri, doc_root);
+    if (twin != nil) {
+        if (doc_root != nil) { strutil.str_free(w.alloc, doc_root); }
+        ret twin;
+    }
+    if (doc_root == nil) { ret nil; }
+
+    val existing: *Root = find_root(w, doc_root);
+    if (existing != nil) {
+        strutil.str_free(w.alloc, doc_root);
+        maybe_reload(w, existing);
+        val res_refresh_inputs: res[bool, str] = refresh_inputs(w, existing);
+        if (sel res_refresh_inputs.err) { ret nil; }
+        if (!existing.loaded)           { ret nil; }
+        ret existing;
+    }
+    val outer: *Root = ancestor_root(w, uri, doc_root, doc_root);
+    if (outer != nil) {
+        strutil.str_free(w.alloc, doc_root);
+        ret outer;
+    }
+    ret load_root(w, doc_root);
+}
+
+# the root governing the document at `uri` ONLY when it is
+# already loaded - never triggering a build. unlike `root_for`, this neither
+# loads a fresh root nor speculatively loads a vendoring ancestor nor reloads a
+# stale one; it returns nil when no loaded root holds the document. the
+# diagnostics publish path uses this so opening or editing a buffer publishes
+# instantly (parse-only) instead of blocking on a ~tens-of-seconds project build
+# (#96); the project still loads lazily on the first feature request, where
+# `root_for` runs. a document already governed by a loaded root resolves
+# dep-aware as before (#78). matches `root_for`'s routing: a loaded twin rooted
+# elsewhere wins, else the document's own root when it is loaded
+# ---
+# w:   the workspace
+# uri: the document's URI
+# ret: a borrowed pointer to the governing loaded Root, or nil
+pub fun root_for_loaded(w: *Workspace, uri: str) *Root {
+    if (uri == nil) { ret nil; }
+    val twin: *Root = containing_root_loaded(w, uri);
+    if (twin != nil) { ret twin; }
+    val doc_root: str = document_root(w, uri);
+    if (doc_root == nil) { ret nil; }
+    val existing: *Root = find_root(w, doc_root);
+    strutil.str_free(w.alloc, doc_root);
+    if (existing != nil && existing.loaded) { ret existing; }
+    ret nil;
+}
+
+# load-and-prefer the outermost project that vendors the document
+# at `uri` (whose own fresh root is `doc_root`) and whose loaded graph holds it.
+# walks the chain of ancestor manifest dirs strictly above `dir` (`doc_root` on
+# the outer call), outermost first; an ancestor is only considered when its
+# manifest declares a dependency whose vendor dir encloses `doc_root`
+# (`vendors_enclosing`), so unrelated outer projects - a monorepo root, this repo
+# above its test fixtures - are never speculatively built. the outermost
+# considered ancestor whose loaded graph holds the document governs it; one that
+# loads but does not hold it stays loaded (it is a real project) and the walk
+# falls inward to the next vendoring ancestor - so a dependency nested inside
+# another dependency's tree reaches the outermost project that actually closes
+# over it, not merely its immediate parent. ancestors already tracked are
+# skipped: a loaded one was already offered by containing_root, and a failed one
+# is not retried here. nil when no ancestor claims the document
+fun ancestor_root(w: *Workspace, uri: str, doc_root: str, dir: str) *Root {
+    val res_parent: res[pathlib.Path, allocator.Error] = pathlib.parent(w.alloc, dir);
+    if (sel res_parent.err) { ret nil; }
+    val par: str = res_parent.ok;
+    if (str_equals(par, dir)) {
+        strutil.str_free(w.alloc, par);
+        ret nil;
+    }
+    val anc: str = project_root_for(w.alloc, par);
+    strutil.str_free(w.alloc, par);
+    if (anc == nil) { ret nil; }
+
+    val above: *Root = ancestor_root(w, uri, doc_root, anc);
+    if (above != nil) {
+        strutil.str_free(w.alloc, anc);
+        ret above;
+    }
+
+    val tracked: *Root = find_root(w, anc);
+    if (tracked != nil) {
+        maybe_reload(w, tracked);
+        refresh_inputs(w, tracked);
+        if (tracked.loaded && has_module_for_uri(module_for_uri(w, tracked, uri))) {
+            strutil.str_free(w.alloc, anc);
+            ret tracked;
+        }
+        strutil.str_free(w.alloc, anc);
+        ret nil;
+    }
+    if (!vendors_enclosing(w, anc, doc_root)) {
+        strutil.str_free(w.alloc, anc);
+        ret nil;
+    }
+
+    val r: *Root = load_root(w, anc);
+    if (r == nil)                                      { ret nil; }
+    if (has_module_for_uri(module_for_uri(w, r, uri))) { ret r; }
+    ret nil;
+}
+
+# whether the project at `root_path` declares a dependency
+# whose vendor dir encloses `dir` - i.e. `dir` equals or lies under
+# `<root>/<[project].dep>/<alias>` for some `[dep.<alias>]`, the same layout the
+# driver's dep resolution reads. one small manifest parse answers "could this
+# project's dependency tree contain that nested root?" without paying a full
+# graph build; the loaded graph remains the authority on actual containment.
+# enclosure rather than equality is the speculative-build gate that lets a dep
+# nested inside another dep's tree reach the outermost vendoring project, not
+# merely its immediate parent, while still never building unrelated outer
+# projects - a monorepo root, this repo above its test fixtures - whose declared
+# vendor dirs enclose nothing the document sits in. a manifest that fails to read
+# or parse vendors nothing. `get_str` and `table_key` borrow out of the table, so
+# it is torn down at scope exit rather than at the last read
+fun vendors_enclosing(w: *Workspace, root_path: str, dir: str) bool {
+    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(w.alloc, root_path, "mach.toml");
+    if (sel res_join.err) { ret false; }
+    val mp:       str                  = res_join.ok;
+    val res_text: res[str, fs.FsError] = fs.read_string(w.alloc, mp);
+    strutil.str_free(w.alloc, mp);
+    if (sel res_text.err) { ret false; }
+    val text:      str                                         = res_text.ok;
+    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(w.alloc, text);
+    strutil.str_free(w.alloc, text);
+    if (sel res_parse.err) { ret false; }
+    var t: toml_value.Table = res_parse.ok;
+    fin { toml_tree.dnit(w.alloc, ?t); }
+
+    val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?t, "dep");
+    if (sel opt_deps.none) { ret false; }
+    val deps:    *toml_value.Table = opt_deps.some;
+    var dir_dep: str               = "dep";
+    val opt_dir: opt[str]          = toml_lookup.get_str(?t, "project.dep");
+    if (sel opt_dir.some) { dir_dep = opt_dir.some; }
+
+    val want: str = uris.normalize(w.alloc, dir);
+    if (want == nil) { ret false; }
+
+    var found: bool  = false;
+    var i:     usize = 0;
+    for (i < toml_lookup.table_len(deps) && !found) {
+        val opt_alias: opt[str] = toml_lookup.table_key(deps, i);
+        if (sel opt_alias.some) {
+            val alias:    str                                = opt_alias.some;
+            val res_base: res[pathlib.Path, allocator.Error] = pathlib.join(w.alloc, root_path, dir_dep);
+            if (sel res_base.ok) {
+                val base:     str                                = res_base.ok;
+                val res_cand: res[pathlib.Path, allocator.Error] = pathlib.join(w.alloc, base, alias);
+                strutil.str_free(w.alloc, base);
+                if (sel res_cand.ok) {
+                    val cand: str = res_cand.ok;
+                    val norm: str = uris.normalize(w.alloc, cand);
+                    strutil.str_free(w.alloc, cand);
+                    if (norm != nil) {
+                        if (uris.is_under(want, norm)) { found = true; }
+                        strutil.str_free(w.alloc, norm);
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    strutil.str_free(w.alloc, want);
+    ret found;
+}
+
+# the tracked slot whose path equals `root_path`, or nil
+fun find_root(w: *Workspace, root_path: str) *Root {
+    if (w.roots == nil) { ret nil; }
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && str_equals(r.path, root_path)) { ret r; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# the outermost loaded root whose graph holds the document at
+# `uri` as a module (matched on the normalized filesystem path), skipping the
+# document's own root at `doc_root` (which find_root handles, with its
+# outside-the-closure files resolving against its dep set). when several loaded
+# roots hold the document - an outer project and a dependency nested within it -
+# the outermost wins (the shortest root path, since every holder is an ancestor
+# of the document on one root-to-file chain and so they nest), so a dependency
+# module routes to the project that vendors it regardless of which root loaded
+# first. each candidate is reload-checked and its containment re-verified before
+# it is accepted, so a twin-routed document does not bypass the staleness check.
+# nil when no other loaded root holds the document
+fun containing_root(w: *Workspace, uri: str, doc_root: str) *Root {
+    if (w.roots == nil) { ret nil; }
+    val norm: str = uris.path_of(w.alloc, uri);
+    if (norm == nil) { ret nil; }
+    var found: *Root = nil;
+    var i:     u32   = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.loaded
+            && (doc_root == nil || !str_equals(r.path, doc_root))
+            && has_module_for_norm(module_for_norm(r, norm))) {
+            maybe_reload(w, r);
+            refresh_inputs(w, r);
+            if (r.loaded && has_module_for_norm(module_for_norm(r, norm))
+                && (found == nil || str_len(r.path) < str_len(found.path))) {
+                found = r;
+            }
+        }
+        i = i + 1;
+    }
+    strutil.str_free(w.alloc, norm);
+    ret found;
+}
+
+# the load-free counterpart of `containing_root` for the
+# diagnostics publish path - the outermost already-loaded root whose graph holds
+# the document at `uri`, without the per-candidate `maybe_reload` (which would
+# rebuild a stale root). selection is identical otherwise: the shortest holding
+# root path wins, so a vendored module routes to the project that vendors it. nil
+# when no loaded root holds the document. staleness is reconciled on the feature
+# path's `root_for`, never on publish
+fun containing_root_loaded(w: *Workspace, uri: str) *Root {
+    if (w.roots == nil) { ret nil; }
+    val norm: str = uris.path_of(w.alloc, uri);
+    if (norm == nil) { ret nil; }
+    var found: *Root = nil;
+    var i:     u32   = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.loaded
+            && has_module_for_norm(module_for_norm(r, norm))
+            && (found == nil || str_len(r.path) < str_len(found.path))) {
+            found = r;
+        }
+        i = i + 1;
+    }
+    strutil.str_free(w.alloc, norm);
+    ret found;
+}
+
+# claim a slot for `root_path` (taking ownership of the string) and
+# build its graph. the vendored flag is stamped once here - intrinsic to the
+# path, so every root-creating path (root_for's fresh-root load, ancestor_root's
+# speculative loads) gets it correct, and it survives in-place reloads (which keep
+# the slot). on failure the slot is kept as a remembered failed load and nil is
+# returned; on success the loaded Root pointer is returned
+# a separately allocated, initialized Session, or nil
+fun new_session(alloc: *Allocator) *sess.Session {
+    val res_allocate: res[*sess.Session, allocator.Error] = allocate[sess.Session](alloc, 1);
+    if (sel res_allocate.err) { ret nil; }
+    val sn:            *sess.Session                = res_allocate.ok;
+    val res_sess_made: res[sess.Session, fail.Fail] = sess.init(alloc);
+    if (sel res_sess_made.err) {
+        deallocate[sess.Session](alloc, sn, 1);
+        ret nil;
+    }
+    @sn = res_sess_made.ok;
+    ret sn;
+}
+
+fun free_session(alloc: *Allocator, sn: *sess.Session) {
+    if (sn == nil) { ret; }
+    sess.dnit(sn);
+    deallocate[sess.Session](alloc, sn, 1);
+}
+
+fun load_root(w: *Workspace, root_path: str) *Root {
+    val slot: *Root = alloc_slot(w);
+    if (slot == nil) {
+        strutil.str_free(w.alloc, root_path);
+        ret nil;
+    }
+    # both sessions exist from the start: a root ping-pongs between them so the
+    # one not currently serving keeps its query cache warm for the next build
+    slot.s     = new_session(w.alloc);
+    slot.spare = new_session(w.alloc);
+    if (slot.s == nil || slot.spare == nil) {
+        free_session(w.alloc, slot.s);
+        free_session(w.alloc, slot.spare);
+        slot.s     = nil;
+        slot.spare = nil;
+        strutil.str_free(w.alloc, root_path);
+        ret nil;
+    }
+    slot.path     = root_path;
+    slot.vendored = vendored_under_ancestor(w, root_path);
+    if (try_load(w, slot)) { ret slot; }
+    ret nil;
+}
+
+# whether `root_path`'s own directory lies under some
+# strict-ancestor project's declared vendor dir - i.e. this root is a vendored
+# dependency of an outer project. climbs the chain of ancestor manifest dirs
+# strictly above `root_path` (the same dirs ancestor_root walks), asking
+# vendors_enclosing of each; true on the first whose declared dep vendor dir
+# encloses `root_path`. this is a property of the path, not of how the root was
+# reached: a root materialized as an outer vendoring project for a deeper dep is
+# still flagged when it itself sits under a grandparent's vendor dir, which is
+# correct - its own sources remain a vendored dependency. a root with no such
+# ancestor (a top-level project, even one that loads dep modules) is not vendored
+fun vendored_under_ancestor(w: *Workspace, root_path: str) bool {
+    var cur:    str  = root_path;
+    var result: bool = false;
+    var done:   bool = false;
+    for (!done) {
+        val anc: str = project_root_for(w.alloc, cur);
+        if (cur != root_path) { strutil.str_free(w.alloc, cur); }
+        if (anc == nil)       { done = true; }
+        or {
+            if (vendors_enclosing(w, anc, root_path)) {
+                strutil.str_free(w.alloc, anc);
+                result = true;
+                done   = true;
+            }
+            or { cur = anc; }
+        }
+    }
+    ret result;
+}
+
+# zero a Root slot's fields, marking it dead and reusable. owned
+# storage must already be released (free_root) or never allocated (a fresh
+# slot)
+fun reset_slot(r: *Root) {
+    r.path               = nil;
+    r.loaded             = false;
+    r.analyzed_once      = false;
+    r.mod_paths          = nil;
+    r.mod_ids            = nil;
+    r.mod_files          = nil;
+    r.mod_path_count     = 0;
+    r.mod_fingerprints   = nil;
+    r.man_mtime          = 0;
+    r.lock_mtime         = 0;
+    r.vendored           = false;
+    r.s                  = nil;
+    r.spare              = nil;
+    r.spare_has_snap     = false;
+    r.spare_cold         = true;
+    r.input_revision     = 0;
+    r.snapshot_revision  = 0;
+    r.attempted_revision = 0;
+    r.dirty              = false;
+    r.manifest_notes     = notes.empty();
+    r.last_disk_scan_ns  = 0;
+    r.wins               = nil;
+    r.wins_rev           = nil;
+    r.wins_len           = 0;
+}
+
+# a reusable dead slot, growing the array when every slot is
+# tracked. nil on allocation failure
+fun alloc_slot(w: *Workspace) *Root {
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        if (w.roots[i].path == nil) { ret ?w.roots[i]; }
+        i = i + 1;
+    }
+    val old_cap: u32 = w.root_cap;
+    var new_cap: u32 = old_cap;
+    if (new_cap == 0) { new_cap = 4; }
+    or                { new_cap = new_cap * 2; }
+    if (w.roots == nil) {
+        val res_allocate: res[*Root, allocator.Error] = allocate[Root](w.alloc, new_cap::usize);
+        if (sel res_allocate.err) { ret nil; }
+        w.roots = res_allocate.ok;
+    }
+    or {
+        val res_reallocate: res[*Root, allocator.Error] = reallocate[Root](w.alloc, w.roots, old_cap::usize, new_cap::usize);
+        if (sel res_reallocate.err) { ret nil; }
+        w.roots = res_reallocate.ok;
+    }
+    var z: u32 = old_cap;
+    for (z < new_cap) {
+        reset_slot(?w.roots[z]);
+        z = z + 1;
+    }
+    w.root_cap = new_cap;
+    ret ?w.roots[old_cap];
+}
+
+# everything one project analysis reads, captured on the analysis thread
+#
+# The worker gets this and nothing else. Every question whose answer lives in
+# the live workspace - which root mirrors this document - is decided here,
+# while the analysis thread still owns the answer, so what crosses the thread
+# boundary is a flat set of facts with no pointers back.
+# ---
+# path:    canonical document path, owned
+# text:    the buffer's text at capture, owned
+# belongs: whether the root reads this document in place of its file
+rec DocSnapshot {
+    path:    str;
+    text:    str;
+    belongs: bool;
+}
+
+# one root's pending build, owned by whoever holds it
+# ---
+# alloc:          allocator backing this input and the result built from it
+# root_path:      owned copy of the root directory
+# docs:           owned document snapshots
+# doc_count:      live entries in docs
+# span:           docs allocation length, which is the store's slot count, not doc_count
+# revision:       the input revision this build covers
+# sn:             BORROWED idle Session to build into; the Root owns it throughout
+# stale_snap:     a dead snapshot still held by `sn`
+# has_stale_snap: whether stale_snap must be released before building
+rec BuildInput {
+    alloc:          *Allocator;
+    root_path:      str;
+    docs:           *DocSnapshot;
+    doc_count:      u32;
+    span:           usize;
+    revision:       u64;
+    sn:             *sess.Session;
+    stale_snap:     editor.ProjectSnapshot;
+    has_stale_snap: bool;
+    warmup:         bool;
+}
+
+# one finished build, owned by whoever holds it
+#
+# `message` is an owned copy rather than a borrow: a failure's text usually
+# points into a Fail or a snapshot that is gone by the time the analysis thread
+# reads it, and the thread that may write to the client is not the thread that
+# produced the words.
+# ---
+# alloc:            allocator everything here came from
+# ok:               whether `snap` and the path snapshot are valid
+# s:                BORROWED Session the build ran into; the Root owns it
+# snap:             the retained snapshot, valid only when ok
+# stale:            a snapshot `s` still holds because its release was refused,
+#                   handed back to the Root's spare
+# has_stale:        whether stale is live
+# mod_paths:        canonical source path per snapshot module index
+# mod_ids:          stable module identity per snapshot module index
+# mod_files:        source FileId per snapshot module index
+# mod_fingerprints: on-disk fingerprint per mod_paths entry
+# mod_path_count:   mod_paths length
+# man_mtime:        manifest mtime observed at build start
+# lock_mtime:       lockfile mtime observed at build start
+# revision:         the input revision this build covered
+# warmup:           the build repeated the serving snapshot's input to warm the
+#                   spare, so nothing it says is news to the client
+# message:          owned failure text, nil on success
+# manifest_notes:   what this build says about the project rather than a file
+rec BuildOutput {
+    alloc:            *Allocator;
+    ok:               bool;
+    s:                *sess.Session;
+    snap:             editor.ProjectSnapshot;
+    stale:            editor.ProjectSnapshot;
+    has_stale:        bool;
+    mod_paths:        *str;
+    mod_ids:          *lmodule.StableModuleId;
+    mod_files:        *src.FileId;
+    mod_fingerprints: *SourceFingerprint;
+    mod_path_count:   u32;
+    man_mtime:        i64;
+    lock_mtime:       i64;
+    revision:         u64;
+    warmup:           bool;
+    message:          str;
+    manifest_notes:   notes.Notes;
+}
+
+# an owned copy of `text`, or nil
+fun dup_str(alloc: *Allocator, text: str) str {
+    if (text == nil) { ret nil; }
+    val res_str_dup: res[str, allocator.Error] = strutil.str_dup(alloc, text);
+    if (sel res_str_dup.err) { ret nil; }
+    ret res_str_dup.ok;
+}
+
+# capture everything `r`'s next build needs, and record what it will cover
+#
+# Also advances `r.input_revision` to the newest covered buffer, which is what
+# a later build result is compared against to decide whether input moved on
+# while it ran.
+fun capture_input(w: *Workspace, r: *Root) *BuildInput {
+    val res_allocate: res[*BuildInput, allocator.Error] = allocate[BuildInput](w.alloc, 1);
+    if (sel res_allocate.err) { ret nil; }
+    val in: *BuildInput = res_allocate.ok;
+    in.alloc          = w.alloc;
+    in.root_path      = nil;
+    in.docs           = nil;
+    in.doc_count      = 0;
+    in.span           = 0;
+    in.revision       = r.input_revision;
+    in.sn             = r.spare;
+    in.has_stale_snap = r.spare_has_snap;
+    in.warmup         = false;
+    if (r.spare_has_snap) { in.stale_snap = r.spare_snap; }
+    r.spare_has_snap = false;
+
+    in.root_path = dup_str(w.alloc, r.path);
+    if (in.root_path == nil) {
+        free_build_input(in);
+        ret nil;
+    }
+
+    var n: usize = 0;
+    if (w.docs != nil) { n = documents.slot_count(w.docs); }
+    if (n > 4294967295) {
+        free_build_input(in);
+        ret nil;
+    }
+    if (n > 0) {
+        val res_allocate: res[*DocSnapshot, allocator.Error] = allocate[DocSnapshot](w.alloc, n);
+        if (sel res_allocate.err) {
+            free_build_input(in);
+            ret nil;
+        }
+        in.docs = res_allocate.ok;
+        in.span = n;
+        var latest: u64   = r.input_revision;
+        var i:      usize = 0;
+        for (i < n) {
+            val d: *documents.Document = documents.at(w.docs, i);
+            if (d != nil && d.in_use && d.path != nil) {
+                val slot: *DocSnapshot = ?in.docs[in.doc_count];
+                slot.path    = dup_str(w.alloc, d.path);
+                slot.text    = dup_str(w.alloc, d.text);
+                slot.belongs = document_belongs(w, r, d.path);
+                if (slot.path == nil || slot.text == nil) {
+                    if (slot.path != nil) { strutil.str_free(w.alloc, slot.path); }
+                    if (slot.text != nil) { strutil.str_free(w.alloc, slot.text); }
+                    free_build_input(in);
+                    ret nil;
+                }
+                in.doc_count = in.doc_count + 1;
+                if (slot.belongs && d.revision > latest) { latest = d.revision; }
+            }
+            i = i + 1;
+        }
+        r.input_revision = latest;
+        in.revision      = latest;
+    }
+    ret in;
+}
+
+# whether the build handed the snapshot an open buffer for canonical `path`
+fun input_buffers(in: *BuildInput, path: str) bool {
+    var i: u32 = 0;
+    for (i < in.doc_count) {
+        if (in.docs[i].belongs && str_equals(in.docs[i].path, path)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# release an input that never reached a build, along with the stale snapshot
+# it carries, which nothing else would release
+fun free_build_input(in: *BuildInput) {
+    if (in == nil) { ret; }
+    val alloc: *Allocator = in.alloc;
+    if (in.has_stale_snap) {
+        release_snapshot(?in.stale_snap);
+        in.has_stale_snap = false;
+    }
+    if (in.docs != nil) {
+        var i: u32 = 0;
+        for (i < in.doc_count) {
+            if (in.docs[i].path != nil) { strutil.str_free(alloc, in.docs[i].path); }
+            if (in.docs[i].text != nil) { strutil.str_free(alloc, in.docs[i].text); }
+            i = i + 1;
+        }
+        # the array is sized by the document store's slot count, and doc_count
+        # only counts the live ones, so the allocation length is not doc_count
+        deallocate[DocSnapshot](alloc, in.docs, in.span);
+    }
+    if (in.root_path != nil) { strutil.str_free(alloc, in.root_path); }
+    deallocate[BuildInput](alloc, in, 1);
+}
+
+# release a snapshot, logging a refusal. a refused release leaves the snapshot
+# to its Session's teardown
+fun release_snapshot(snap: *editor.ProjectSnapshot) {
+    val err_project_dnit: err[fail.Fail] = editor.project_dnit(snap);
+    if (sel err_project_dnit.err) { trace.logf("project: a snapshot release was refused: {}", fail.describe(err_project_dnit.err)); }
+}
+
+# release a build result that was never installed
+#
+# `s` is borrowed from the Root and is deliberately not touched: an abandoned
+# result leaves the spare Session exactly where it was, ready for the next build.
+pub fun free_build_output(o: *BuildOutput) {
+    if (o == nil) { ret; }
+    val alloc: *Allocator = o.alloc;
+    if (o.ok)               { release_snapshot(?o.snap); }
+    if (o.has_stale)        { release_snapshot(?o.stale); }
+    if (o.mod_paths != nil) { free_path_snapshot(alloc, o.mod_paths, o.mod_ids, o.mod_files, o.mod_fingerprints, o.mod_path_count, o.mod_path_count); }
+    if (o.message != nil)   { strutil.str_free(alloc, o.message); }
+    notes.dnit(alloc, ?o.manifest_notes);
+    deallocate[BuildOutput](alloc, o, 1);
+}
+
+# run one project analysis into the Root's idle Session
+#
+# This is the whole of what runs off the analysis thread. It reads its input and
+# the filesystem, writes only into memory it allocated, and never touches the
+# workspace, the document store, or the transport - a failure is carried back as
+# text for the analysis thread to report, because the thread that may write to
+# the client is not this one. The allocator is page-backed and stateless, so it
+# is the one thing both threads may use at once.
+fun run_build(arg: ptr) ptr {
+    val in:    *BuildInput = arg::*BuildInput;
+    val alloc: *Allocator  = in.alloc;
+
+    val res_allocate: res[*BuildOutput, allocator.Error] = allocate[BuildOutput](alloc, 1);
+    if (sel res_allocate.err) {
+        free_build_input(in);
+        ret nil;
+    }
+    val o: *BuildOutput = res_allocate.ok;
+    o.alloc            = alloc;
+    o.ok               = false;
+    o.s                = in.sn;
+    o.has_stale        = false;
+    o.mod_paths        = nil;
+    o.mod_ids          = nil;
+    o.mod_files        = nil;
+    o.mod_fingerprints = nil;
+    o.mod_path_count   = 0;
+    o.man_mtime        = 0;
+    o.lock_mtime       = 0;
+    o.revision         = in.revision;
+    o.warmup           = in.warmup;
+    o.message          = nil;
+    o.manifest_notes   = notes.empty();
+
+    if (o.s == nil) {
+        o.message = dup_str(alloc, "project: no session to build into");
+        free_build_input(in);
+        ret (o)::ptr;
+    }
+
+    # the session being built into was serving until the last swap, so it still
+    # holds that snapshot, and a Session holds one snapshot at a time. Releasing
+    # it is the worker's job precisely because it is real work on a big closure,
+    # and the analysis thread is what this whole design exists to keep free.
+    if (in.has_stale_snap) {
+        in.has_stale_snap = false;
+        val err_project_dnit: err[fail.Fail] = editor.project_dnit(?in.stale_snap);
+        if (sel err_project_dnit.err) {
+            o.message   = dup_str(alloc, fail.describe(err_project_dnit.err));
+            o.stale     = in.stale_snap;
+            o.has_stale = true;
+            free_build_input(in);
+            ret (o)::ptr;
+        }
+    }
+
+    stat_mtimes(alloc, in.root_path, ?o.man_mtime, ?o.lock_mtime);
+    val started_ns: i64 = trace.now_ns();
+    analyze_into(in, o);
+    trace.logf("project: rebuilt {} in {}ms", in.root_path, (trace.now_ns() - started_ns) / 1000000);
+    free_build_input(in);
+    ret (o)::ptr;
+}
+
+# the analysis proper, split out so every failure path is one `ret` and the
+# session and input cleanup stay with the caller
+fun analyze_into(in: *BuildInput, o: *BuildOutput) {
+    val alloc: *Allocator    = in.alloc;
+    val sn:    *sess.Session = o.s;
+
+    var buffers: *editor.ProjectBuffer = nil;
+    var count:   u32                   = 0;
+    if (in.doc_count > 0) {
+        val res_allocate: res[*editor.ProjectBuffer, allocator.Error] = allocate[editor.ProjectBuffer](alloc, in.doc_count::usize);
+        if (sel res_allocate.err) {
+            o.message = dup_str(alloc, lalloc.text(res_allocate.err));
+            ret;
+        }
+        buffers = res_allocate.ok;
+    }
+    var i: u32 = 0;
+    for (i < in.doc_count) {
+        if (in.docs[i].belongs) {
+            buffers[count] = editor.ProjectBuffer{path: in.docs[i].path, text: in.docs[i].text};
+            count          = count + 1;
+        }
+        i = i + 1;
+    }
+
+    # the snapshot keeps the project through a rejected phase, so the products
+    # behind the diagnostics stay readable while the user types. the root set is
+    # every artifact's closure with the open buffers' modules beside it, so a file
+    # is checked in the artifact its entry reaches
+    val manifest: str = manifest_uri(alloc, in.root_path);
+    fin {
+        if (manifest != nil) { strutil.str_free(alloc, manifest); }
+    }
+    var req: editor.ProjectRequest = editor.project_request(in.root_path, mach_compile.FRONTEND_SEMA);
+    req.buffers      = buffers;
+    req.buffer_count = count;
+    val res_opened: res[editor.ProjectSnapshot, fail.Fail] = editor.project_init(sn, ?req);
+    if (buffers != nil) { deallocate[editor.ProjectBuffer](alloc, buffers, in.doc_count::usize); }
+    if (sel res_opened.err) {
+        var f: fail.Fail = res_opened.err;
+        refuse(o, ?f, sn.sources, manifest);
+        fail.dnit(sn.alloc, f);
+        ret;
+    }
+
+    var snap: editor.ProjectSnapshot = res_opened.ok;
+    o.manifest_notes = notes.capture(alloc, ?snap, sn.sources, manifest);
+    if (!snap.loaded) {
+        o.message = dup_str(alloc, snapshot_message(?snap));
+        if (sel snap.failure.some) {
+            if (!fail.is_reported(snap.failure.some)) {
+                notes.dnit(alloc, ?o.manifest_notes);
+                o.manifest_notes = notes.refusal(alloc, snap.failure.some, sn.sources, o.message, manifest);
+            }
+        }
+        park_snapshot(o, ?snap);
+        ret;
+    }
+    val opt_internal: opt[fail.Fail] = report_phase.internal_failure(snap.status);
+    if (sel opt_internal.some) { trace.logf("project: {} analyzed with an internal failure: {}", in.root_path, fail.describe(opt_internal.some)); }
+
+    val res_snapshot_mod_paths: res[bool, str] = snapshot_mod_paths(alloc, sn, in, ?snap, o);
+    if (sel res_snapshot_mod_paths.err) {
+        o.message = dup_str(alloc, res_snapshot_mod_paths.err);
+        park_snapshot(o, ?snap);
+        ret;
+    }
+    o.snap = snap;
+    o.ok   = true;
+}
+
+# release a snapshot the build will not install; one whose release is refused
+# goes back to the Root's spare with the Session that still holds it
+fun park_snapshot(o: *BuildOutput, snap: *editor.ProjectSnapshot) {
+    val err_project_dnit: err[fail.Fail] = editor.project_dnit(snap);
+    if (sel err_project_dnit.err) {
+        o.stale     = @snap;
+        o.has_stale = true;
+    }
+}
+
+# the text to show for a snapshot that could not load its project
+fun snapshot_message(snap: *editor.ProjectSnapshot) str {
+    if (snap.message != nil && str_len(snap.message) > 0) { ret snap.message; }
+    ret "the project does not compile; see the diagnostics on its source files";
+}
+
+# record why a load was refused: the text the server reports, and, unless the
+# detail already went to located diagnostics, a note for the manifest
+fun refuse(o: *BuildOutput, f: *lfail.Fail, sources: *src.SourceMap, manifest: str) {
+    o.message = dup_str(o.alloc, fail_message(f));
+    if (!lfail.is_reported(@f)) { o.manifest_notes = notes.refusal(o.alloc, @f, sources, o.message, manifest); }
+}
+
+# the owned uri of the manifest at `root_path`, or nil
+fun manifest_uri(alloc: *Allocator, root_path: str) str {
+    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, root_path, "mach.toml");
+    if (sel res_join.err) { ret nil; }
+    val uri: str = uris.of_path(alloc, res_join.ok);
+    strutil.str_free(alloc, res_join.ok);
+    ret uri;
+}
+
+# install a finished build as `r`'s serving snapshot, releasing the old one
+#
+# The incoming Session replaces the outgoing one wholesale. Every identity a
+# feature borrowed - Ast, SourceFile, Symbol, TypeId - belongs to the outgoing
+# Session, which is why this may only run between messages: a request that has
+# already returned holds nothing, and one that has not started has taken
+# nothing.
+fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
+    r.attempted_revision = o.revision;
+    r.man_mtime          = o.man_mtime;
+    r.lock_mtime         = o.lock_mtime;
+    show_notes(w, r, o);
+
+    if (!o.ok) {
+        # the previous snapshot keeps serving; only the attempt is recorded. a
+        # snapshot the spare could not release stays with it for the next build
+        if (o.has_stale && !r.spare_has_snap) {
+            r.spare_snap     = o.stale;
+            r.spare_has_snap = true;
+            o.has_stale      = false;
+        }
+        if (o.message != nil) { report_load_failure(w, r.path, o.message); }
+        free_build_output(o);
+        ret false;
+    }
+
+    # the outgoing Session becomes the spare and KEEPS its query cache. That
+    # cache is the whole reason a rebuild costs a fraction of a cold build, and
+    # building into a fresh session each time would discard it - measured on
+    # this repo, a rebuild goes from ~7s to ~34s without it. Its snapshot rides
+    # along to be released by the next build, on the worker.
+    free_mod_paths(w, r);
+    free_windows(w, r);
+    if (r.loaded) {
+        r.spare_snap     = r.snap;
+        r.spare_has_snap = true;
+    }
+    # the outgoing session has built only if it was serving; at the first load
+    # it is the empty one made beside it
+    r.spare      = r.s;
+    r.spare_cold = !r.loaded;
+
+    r.s                 = o.s;
+    r.snap              = o.snap;
+    r.loaded            = true;
+    r.mod_paths         = o.mod_paths;
+    r.mod_ids           = o.mod_ids;
+    r.mod_files         = o.mod_files;
+    r.mod_fingerprints  = o.mod_fingerprints;
+    r.mod_path_count    = o.mod_path_count;
+    r.snapshot_revision = o.revision;
+    r.analyzed_once     = true;
+    w.load_epoch        = w.load_epoch + 1;
+    w.sema_epoch        = w.sema_epoch + 1;
+
+    # the snapshot and the path snapshot moved into the Root; the Session was
+    # only ever borrowed from it
+    o.s         = nil;
+    o.ok        = false;
+    o.mod_paths = nil;
+    deallocate[BuildOutput](w.alloc, o, 1);
+    ret true;
+}
+
+# publish what a build says about the manifest when it differs from what the
+# client already has, moving it into `r`. a list that went empty is published
+# too, which is what takes a fixed manifest's complaint away
+fun show_notes(w: *Workspace, r: *Root, o: *BuildOutput) {
+    if (notes.equal(?r.manifest_notes, ?o.manifest_notes)) {
+        notes.dnit(w.alloc, ?o.manifest_notes);
+        ret;
+    }
+    notes.publish(w.alloc, ?r.manifest_notes, ?o.manifest_notes);
+    notes.dnit(w.alloc, ?r.manifest_notes);
+    r.manifest_notes = o.manifest_notes;
+    o.manifest_notes = notes.empty();
+}
+
+# build `r`'s first snapshot on this thread
+#
+# A root with no snapshot has nothing to serve, so there is no latency to hide:
+# deferring the first build would only mean answering from a project that does
+# not exist yet. This is also the only build that reports progress - a
+# revalidation is short, and a spinner on every keystroke teaches the reader to
+# ignore the one that means something.
+fun try_load(w: *Workspace, r: *Root) bool {
+    val started_ns: i64 = trace.now_ns();
+    fin { trace.logf("project: analyzed {} in {}ms", r.path, (trace.now_ns() - started_ns) / 1000000); }
+
+    # the requests waiting behind this load are not stuck, and the supervisor
+    # cannot tell that from outside. the end is declared after the report's
+    # close so it is sent before it: once the report ends, the load has
+    sideband.loading(w.alloc, true);
+    var token: str = nil;
+    if (!r.analyzed_once) { token = progress.start(w.alloc, "mach: analyzing project"); }
+    fin { progress.finish(w.alloc, token, nil); }
+    fin { sideband.loading(w.alloc, false); }
+
+    r.dirty = false;
+    val in: *BuildInput = capture_input(w, r);
+    if (in == nil) { ret false; }
+    val out: ptr = run_build((in)::ptr);
+    if (out == nil) { ret false; }
+    ret apply_build(w, r, out::*BuildOutput);
+}
+
+# start `r`'s rebuild on the build worker, keeping the current snapshot serving
+#
+# Refused, harmlessly, when a build is already in flight: the root stays stale
+# and `pump` schedules it again once the slot frees.
+# ---
+# warmup: build the input the snapshot already covers, to warm the spare (#252)
+fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
+    if (build.busy(?w.builder)) { ret false; }
+    r.dirty = false;
+    val in: *BuildInput = capture_input(w, r);
+    if (in == nil) { ret false; }
+    in.warmup = warmup;
+    if (!build.submit(?w.builder, (in)::ptr)) {
+        free_build_input(in);
+        ret false;
+    }
+    w.building      = true;
+    w.building_root = index;
+    if (warmup) { trace.logf("project: warming the spare session of {} off the analysis thread", r.path); }
+    or          { trace.logf("project: rebuilding {} off the analysis thread", r.path); }
+    ret true;
+}
+
+# whether `r` should be built again
+#
+# `attempted_revision` is what stops a failing root from spinning. A build that
+# failed still recorded the input it failed on, and rebuilding that same input
+# would fail identically while holding the one build slot - starving every other
+# root. So a retry waits for the input to actually move, or for `dirty`, which
+# is how a disk change says the same input may now produce a different result.
+fun snapshot_stale(r: *Root) bool {
+    if (r.dirty)                                  { ret true; }
+    if (r.input_revision == r.attempted_revision) { ret false; }
+    if (!r.loaded)                                { ret true; }
+    ret r.input_revision != r.snapshot_revision;
+}
+
+# what `pump` did, so the caller knows whether diagnostics moved
+pub val PUMP_IDLE:    u8 = 0;
+pub val PUMP_SWAPPED: u8 = 1;
+
+# collect a finished rebuild and start the next one
+#
+# The analysis thread calls this at every message boundary and whenever the
+# build worker signals. It is the only place a Root's Session changes, and it is
+# by construction between messages, which is the whole safety argument for
+# rebuilding off-thread.
+#
+# Coalescing lives here: a swap is immediately followed by at most one new build,
+# and only when input actually advanced past what the finished one covered. A
+# burst of edits during a build therefore costs one follow-up, not one per edit.
+#
+# A root's spare Session starts empty, and the first build into it is a cold
+# one, twenty times a warm rebuild on this repository (#252). When the slot is
+# free and nothing waits to be handled, the spare is warmed by building the
+# snapshot's own input into it. Real work takes the slot first, and input that
+# has already arrived is never made to wait behind a warm-up.
+# ---
+# w:    the workspace
+# idle: no message is waiting to be handled, so a warm-up may take the slot
+# ret:  PUMP_SWAPPED when a snapshot changed and diagnostics must republish
+pub fun pump(w: *Workspace, idle: bool) u8 {
+    var moved: u8 = PUMP_IDLE;
+
+    val done: ptr = build.take(?w.builder);
+    if (done != nil) {
+        val idx:    u32  = w.building_root;
+        val warmup: bool = (done::*BuildOutput).warmup;
+        w.building = false;
+        if (idx < w.root_cap && w.roots[idx].path != nil) {
+            if (apply_build(w, ?w.roots[idx], done::*BuildOutput) && !warmup) { moved = PUMP_SWAPPED; }
+        }
+        or { free_build_output(done::*BuildOutput); }
+    }
+    or {
+        # a run that produced nothing frees the slot without a result
+        if (w.building && !build.busy(?w.builder)) { w.building = false; }
+    }
+
+    if (w.roots == nil || build.busy(?w.builder)) { ret moved; }
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.s != nil && r.loaded && snapshot_stale(r)) {
+            if (schedule_build(w, r, i, false)) { ret moved; }
+        }
+        i = i + 1;
+    }
+    if (!idle) { ret moved; }
+
+    # nothing is waiting on the slot: warm a cold spare with the input the
+    # snapshot already covers, so the first edit's rebuild is as fast as every
+    # later one. the result swaps in like any other, and reports nothing
+    i = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.s != nil && r.loaded && r.spare_cold) {
+            if (schedule_build(w, r, i, true)) { ret moved; }
+        }
+        i = i + 1;
+    }
+    ret moved;
+}
+
+# snapshot every loaded module's normalized source path, stable identity and
+# FileId, indexed by snapshot module, so the per-request uri -> module lookups
+# are allocation-free compares. replacement is transactional: a failed
+# allocation or normalization rejects the new snapshot and preserves the last
+# successful path/fingerprint set for disk-change retry detection.
+fun snapshot_mod_paths(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, snap: *editor.ProjectSnapshot, o: *BuildOutput) res[bool, str] {
+    val n: u32 = editor.project_module_count(snap);
+    if (n == 0) { ret res[bool, str].ok{true}; }
+    val res_allocate: res[*str, allocator.Error] = allocate[str](alloc, n::usize);
+    if (sel res_allocate.err) { ret res[bool, str].err{lalloc.text(res_allocate.err)}; }
+    val res_allocate_alloc: res[*lmodule.StableModuleId, allocator.Error] = allocate[lmodule.StableModuleId](alloc, n::usize);
+    if (sel res_allocate_alloc.err) {
+        deallocate[str](alloc, res_allocate.ok, n::usize);
+        ret res[bool, str].err{lalloc.text(res_allocate_alloc.err)};
+    }
+    val res_file: res[*src.FileId, allocator.Error] = allocate[src.FileId](alloc, n::usize);
+    if (sel res_file.err) {
+        deallocate[str](alloc, res_allocate.ok, n::usize);
+        deallocate[lmodule.StableModuleId](alloc, res_allocate_alloc.ok, n::usize);
+        ret res[bool, str].err{lalloc.text(res_file.err)};
+    }
+    val res_allocate_usize: res[*SourceFingerprint, allocator.Error] = allocate[SourceFingerprint](alloc, n::usize);
+    if (sel res_allocate_usize.err) {
+        deallocate[str](alloc, res_allocate.ok, n::usize);
+        deallocate[lmodule.StableModuleId](alloc, res_allocate_alloc.ok, n::usize);
+        deallocate[src.FileId](alloc, res_file.ok, n::usize);
+        ret res[bool, str].err{lalloc.text(res_allocate_usize.err)};
+    }
+    val paths:        *str                    = res_allocate.ok;
+    val ids:          *lmodule.StableModuleId = res_allocate_alloc.ok;
+    val files:        *src.FileId             = res_file.ok;
+    val fingerprints: *SourceFingerprint      = res_allocate_usize.ok;
+
+    var i: u32 = 0;
+    for (i < n) {
+        paths[i]              = nil;
+        ids[i]                = lmodule.STABLE_MODULE_NIL;
+        files[i]              = src.FILE_NIL;
+        fingerprints[i].mtime = 0;
+        fingerprints[i].size  = 0;
+        val res_project_module_file: res[src.FileId, fail.Fail] = editor.project_module_file(snap, i);
+        if (sel res_project_module_file.err) {
+            free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
+            ret res[bool, str].err{fail.describe(res_project_module_file.err)};
+        }
+        files[i] = res_project_module_file.ok;
+        # a module the load reached but could not read has no source, and nothing addresses it
+        if (src.file_is_nil(files[i])) {
+            i = i + 1;
+            cnt;
+        }
+        val opt_sources_entry: opt[*src.SourceFile] = src.get(sn.sources, res_project_module_file.ok);
+        if (sel opt_sources_entry.none) {
+            free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
+            ret res[bool, str].err{"project: loaded module source is unavailable"};
+        }
+        val res_project_module_fqn: res[str, fail.Fail] = editor.project_module_fqn(snap, i);
+        if (sel res_project_module_fqn.err) {
+            free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
+            ret res[bool, str].err{fail.describe(res_project_module_fqn.err)};
+        }
+        val res_interner_added: res[intern.StrId, allocator.Error] = intern.add(sn.interner, res_project_module_fqn.ok);
+        if (sel res_interner_added.err) {
+            free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
+            ret res[bool, str].err{lalloc.text(res_interner_added.err)};
+        }
+        ids[i]   = lmodule.stable_module_id_lookup(?sn.modules, res_interner_added.ok);
+        paths[i] = uris.normalize(alloc, opt_sources_entry.some.path);
+        if (paths[i] == nil) {
+            free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
+            ret res[bool, str].err{"project: failed to normalize loaded module path"};
+        }
+        fingerprints[i] = verified_fingerprint(alloc, in, opt_sources_entry.some, paths[i]);
+        i               = i + 1;
+    }
+    o.mod_paths        = paths;
+    o.mod_ids          = ids;
+    o.mod_files        = files;
+    o.mod_fingerprints = fingerprints;
+    o.mod_path_count   = n;
+    ret res[bool, str].ok{true};
+}
+
+fun free_path_snapshot(alloc: *Allocator, paths: *str, ids: *lmodule.StableModuleId, files: *src.FileId, fingerprints: *SourceFingerprint, cap: u32, initialized: u32) {
+    var i: u32 = 0;
+    for (i < initialized) {
+        if (paths[i] != nil) { strutil.str_free(alloc, paths[i]); }
+        i = i + 1;
+    }
+    deallocate[str](alloc, paths, cap::usize);
+    deallocate[lmodule.StableModuleId](alloc, ids, cap::usize);
+    deallocate[src.FileId](alloc, files, cap::usize);
+    deallocate[SourceFingerprint](alloc, fingerprints, cap::usize);
+}
+
+# release the per-module normalized path snapshot
+fun free_mod_paths(w: *Workspace, r: *Root) {
+    if (r.mod_paths == nil) { ret; }
+    free_path_snapshot(w.alloc, r.mod_paths, r.mod_ids, r.mod_files, r.mod_fingerprints, r.mod_path_count, r.mod_path_count);
+    r.mod_paths        = nil;
+    r.mod_ids          = nil;
+    r.mod_files        = nil;
+    r.mod_fingerprints = nil;
+    r.mod_path_count   = 0;
+}
+
+# mark `r` stale when its manifest or lockfile changed on
+# disk since the last load attempt - the conservative fallback for clients that
+# do not deliver `workspace/didChangeWatchedFiles`, and the retry path for a
+# root whose previous load failed. watcher delivery improves latency but does
+# not disable this correctness fallback. a no-op when nothing changed.
+#
+# Marking, not rebuilding: this runs on the analysis thread inside a request,
+# and `refresh_inputs` is what decides whether the rebuild it implies can go
+# off-thread.
+fun maybe_reload(w: *Workspace, r: *Root) {
+    val now: i64 = trace.now_ns();
+    if (now == 0) { ret; }
+
+    if (!r.dirty && r.last_disk_scan_ns != 0 && now - r.last_disk_scan_ns < 250000000) { ret; }
+    r.last_disk_scan_ns = now;
+    var man:  i64 = 0;
+    var lock: i64 = 0;
+    stat_mtimes(w.alloc, r.path, ?man, ?lock);
+    var changed: bool = man != r.man_mtime || lock != r.lock_mtime;
+    var i:       u32  = 0;
+    for (!changed && i < r.mod_path_count) {
+        if (r.mod_paths[i] != nil
+            && !fingerprint_matches(r.mod_paths[i], ?r.mod_fingerprints[i])) { changed = true; }
+        i = i + 1;
+    }
+    if (!changed) { ret; }
+    r.dirty = true;
+}
+
+# load every root whose last load failed and whose files have changed since
+#
+# A root with a snapshot is rebuilt by `pump` once a change marks it dirty. A
+# root without one is otherwise retried only when a request reaches it, so a
+# manifest fixed outside the editor would keep showing its refusal until then.
+# A retry that is refused again counts too: the reason its buffers show can move.
+# ---
+# ret: whether any root was retried
+pub fun retry_failed(w: *Workspace) bool {
+    var any: bool = false;
+    var i:   u32  = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.s != nil && !r.loaded && r.dirty) {
+            try_load(w, r);
+            any = true;
+        }
+        i = i + 1;
+    }
+    ret any;
+}
+
+# bring `r`'s snapshot up to date with its input
+#
+# A root with a snapshot never blocks here: the rebuild is handed to the build
+# worker and the existing snapshot answers this request, one revision behind.
+# That staleness is bounded by one build and resolved by `pump`, and it is the
+# whole point - the alternative is the request waiting seconds for a snapshot
+# the next keystroke would invalidate anyway.
+#
+# A root with no snapshot has nothing to answer from, so its build runs inline.
+fun refresh_inputs(w: *Workspace, r: *Root) res[bool, str] {
+    if (!snapshot_stale(r)) { ret res[bool, str].ok{r.loaded}; }
+    if (r.loaded) {
+        schedule_build(w, r, root_index(w, r), false);
+        ret res[bool, str].ok{true};
+    }
+    try_load(w, r);
+    ret res[bool, str].ok{r.loaded};
+}
+
+# a root's slot index, or root_cap when it is not one of ours
+fun root_index(w: *Workspace, r: *Root) u32 {
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        if (?w.roots[i] == r) { ret i; }
+        i = i + 1;
+    }
+    ret w.root_cap;
+}
+
+# mirror a changed document into every already-tracked root it belongs to and
+# mark those snapshots stale. a not-yet-tracked root picks it up during load.
+pub fun document_changed(w: *Workspace, d: *documents.Document) res[bool, str] {
+    if (d == nil || d.path == nil || w.roots == nil) { ret res[bool, str].ok{true}; }
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
+            r.input_revision = d.revision;
+        }
+        i = i + 1;
+    }
+    ret res[bool, str].ok{true};
+}
+
+# mark every root a closing document belonged to stale. the serving snapshot
+# keeps reading the buffer's last text until the rebuild, which reads the file
+pub fun document_closed(w: *Workspace, d: *documents.Document) {
+    if (d == nil || d.path == nil || w.roots == nil) { ret; }
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
+            r.input_revision = d.revision;
+        }
+        i = i + 1;
+    }
+}
+
+# drop every loaded root whose tree contains the changed file, so
+# the next request rebuilds it from disk. the LSP trigger is
+# `workspace/didChangeWatchedFiles`; a changed `mach.toml` / `mach.lock` or any
+# source under a root (including a vendored dependency under `dep/`) invalidates
+# that root. each dropped root's cached results are evicted per-root by free_root
+# ---
+# w:   the workspace
+# uri: the URI of the changed file
+pub fun invalidate_uri(w: *Workspace, uri: str) {
+    if (uri == nil || w.roots == nil) { ret; }
+    val norm: str = uris.path_of(w.alloc, uri);
+    if (norm == nil) { ret; }
+
+    var i: u32 = 0;
+    for (i < w.root_cap) {
+        val r: *Root = ?w.roots[i];
+        if (r.path != nil && (root_covers(w, norm, r.path)
+            || has_module_for_norm(module_for_norm(r, norm)))) {
+            # the snapshot is kept, not dropped: it is what answers requests
+            # until the rebuild this schedules has actually produced a
+            # replacement, and a root left with nothing serves nothing
+            r.man_mtime  = 0 - 1;
+            r.lock_mtime = 0 - 1;
+            r.dirty      = true;
+        }
+        i = i + 1;
+    }
+    strutil.str_free(w.alloc, norm);
+}
+
+# whether `file_norm` (a normalized absolute path) lies within the
+# project rooted at `root_path` - equal to it or under it
+fun root_covers(w: *Workspace, file_norm: str, root_path: str) bool {
+    if (root_path == nil) { ret false; }
+    val rn: str = uris.normalize(w.alloc, root_path);
+    if (rn == nil) { ret false; }
+    val covered: bool = uris.is_under(file_norm, rn);
+    strutil.str_free(w.alloc, rn);
+    ret covered;
+}
+
+fun document_belongs(w: *Workspace, r: *Root, path: str) bool {
+    val own: str = project_root_for(w.alloc, path);
+    if (own != nil && str_equals(own, r.path)) {
+        strutil.str_free(w.alloc, own);
+        ret true;
+    }
+    if (has_module_for_norm(module_for_norm(r, path))) {
+        if (own != nil) { strutil.str_free(w.alloc, own); }
+        ret true;
+    }
+    # Before the first successful graph there are no retained module paths to
+    # identify an open vendored dependency. Its declaring ancestor is the only
+    # additional root allowed to mirror it; unrelated nested projects remain
+    # isolated.
+    var vendored: bool = false;
+    if (own != nil && r.mod_path_count == 0) { vendored = vendors_enclosing(w, r.path, own); }
+    if (own != nil)                          { strutil.str_free(w.alloc, own); }
+    ret vendored;
+}
+
+# whether `d` is mirrored into `r`'s session, and so shares its snapshot
+#
+# Diagnostics for a document can only move when the root that analyzes it is
+# rebuilt, so this is the republish set after a change: the documents a root
+# actually governs, not every open buffer in the session.
+# ---
+# w:   the workspace
+# r:   the root to test against, or nil
+# d:   the open document
+# ret: true when `r` governs `d`
+pub fun root_covers_document(w: *Workspace, r: *Root, d: *documents.Document) bool {
+    if (r == nil || d == nil || d.path == nil || r.path == nil || r.s == nil) { ret false; }
+    ret document_belongs(w, r, d.path);
+}
+
+# release a root's retained snapshots, source index, Sessions, and owned path
+fun free_root(w: *Workspace, r: *Root) {
+    free_windows(w, r);
+    free_root_graph(w, r);
+    free_mod_paths(w, r);
+    if (r.spare_has_snap) {
+        release_snapshot(?r.spare_snap);
+        r.spare_has_snap = false;
+    }
+    free_session(w.alloc, r.s);
+    free_session(w.alloc, r.spare);
+    r.s     = nil;
+    r.spare = nil;
+    if (r.path != nil) { strutil.str_free(w.alloc, r.path); }
+    notes.dnit(w.alloc, ?r.manifest_notes);
+    reset_slot(r);
+}
+
+# release the retained snapshot while preserving the root, Session, and last
+# successful source index so a failed rebuild can detect a later disk repair
+fun free_root_graph(w: *Workspace, r: *Root) {
+    if (r.loaded) {
+        release_snapshot(?r.snap);
+        r.loaded = false;
+    }
+}
+
+# snapshot the root's manifest / lockfile mtimes for the
+# conservative reload check
+fun record_mtimes(w: *Workspace, r: *Root) {
+    stat_mtimes(w.alloc, r.path, ?r.man_mtime, ?r.lock_mtime);
+}
+
+# write the mtimes of `<root_path>/mach.toml` and
+# `<root_path>/mach.lock` (0 when absent) into `man` / `lock`
+fun stat_mtimes(alloc: *Allocator, root_path: str, man: *i64, lock: *i64) {
+    @man  = join_mtime(alloc, root_path, "mach.toml");
+    @lock = join_mtime(alloc, root_path, "mach.lock");
+}
+
+# the mtime of `<dir>/<name>` in unix nanoseconds, or 0 when the file is
+# absent or cannot be joined. nanosecond resolution matters: the check is an
+# equality test, and a save followed immediately by a request lands inside the
+# same second
+fun join_mtime(alloc: *Allocator, dir: str, name: str) i64 {
+    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, dir, name);
+    if (sel res_join.err) { ret 0; }
+    val p:            str                              = res_join.ok;
+    var m:            i64                              = 0;
+    val res_metadata: res[fs.Metadata, io_error.Error] = fs.metadata(p);
+    if (sel res_metadata.ok) {
+        var fi: fs.Metadata = res_metadata.ok;
+        m = chrono.time_unix_nsec(fi.modified);
+    }
+    strutil.str_free(alloc, p);
+    ret m;
+}
+
+# the `(mtime, size)` of `path`, zeroed when it is absent or unreadable
+# ---
+# path: absolute source path to stat
+# ret:  the file's stat fingerprint
+fun file_fingerprint(path: str) SourceFingerprint {
+    var fp: SourceFingerprint;
+    fp.mtime = 0;
+    fp.size  = 0;
+    val res_metadata: res[fs.Metadata, io_error.Error] = fs.metadata(path);
+    if (sel res_metadata.err) { ret fp; }
+    var fi: fs.Metadata = res_metadata.ok;
+    fp.mtime = chrono.time_unix_nsec(fi.modified);
+    fp.size  = fi.size;
+    ret fp;
+}
+
+# a fingerprint no stat produces, so the next scan always reports a change
+fun unknown_fingerprint() SourceFingerprint {
+    var fp: SourceFingerprint;
+    fp.mtime = -1;
+    fp.size  = ~(0::usize);
+    ret fp;
+}
+
+# the on-disk fingerprint of `path`, provided the file still holds exactly the
+# text the build analyzed
+#
+# A fingerprint taken after the build can describe bytes written after the
+# compiler read the file. Recorded as-is, that change would read as the
+# snapshot's own and never be rebuilt. So the stat comes first and the file is
+# then compared with what was analyzed, through the same read the loader uses: a
+# write that landed in between is a mismatch, recorded as unknown so the next
+# scan rebuilds it. An open document is analyzed from the buffer the build
+# handed the snapshot, whose bytes the disk is not expected to hold, and is not
+# compared.
+fun verified_fingerprint(alloc: *Allocator, in: *BuildInput, file: *src.SourceFile, path: str) SourceFingerprint {
+    val fp: SourceFingerprint = file_fingerprint(path);
+    if (input_buffers(in, path)) { ret fp; }
+    val res_read_string: res[str, fs.FsError] = fs.read_string(alloc, path);
+    var same:            bool                 = false;
+    if (sel res_read_string.ok) {
+        same = str_equals(res_read_string.ok, file.text);
+        strutil.str_free(alloc, res_read_string.ok);
+    }
+    if (same) { ret fp; }
+    ret unknown_fingerprint();
+}
+
+# whether `path` still matches the fingerprint recorded in `prev`
+#
+# `prev` is refreshed on a mismatch so one disk change triggers one rebuild
+# rather than one per scan until the snapshot is replaced.
+# ---
+# path: absolute source path to check
+# prev: recorded fingerprint, updated in place on a mismatch
+# ret:  true when the file looks unchanged
+fun fingerprint_matches(path: str, prev: *SourceFingerprint) bool {
+    val now: SourceFingerprint = file_fingerprint(path);
+    if (now.mtime == prev.mtime && now.size == prev.size) { ret true; }
+    @prev = now;
+    ret false;
+}
+
+# where symbol `sym` is declared, as an Ast / SourceFile / URI triple.
+# a buffer-local symbol (origin equals the buffer's module) reports against the
+# request buffer; a cross-module symbol reports against the defining dependency
+# module's on-disk file, read from `root`'s own project module array (whose ids
+# are private to that root), with a freshly built `file://` URI the caller must
+# free (see `free_site`). none when there is no project, or the defining module
+# cannot be located
+# ---
+# w:        the workspace
+# root:     the root the buffer resolved against, or nil
+# own:      the buffer's own module id
+# own_a:    the buffer's Ast
+# own_text: the buffer's text, as the request reads it
+# uri:      the request document's URI
+# sym:      the symbol whose declaration site is wanted
+# ret:      some(Site), or none when the defining module cannot be located
+pub fun site_of(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_a: *ast.Ast, own_text: positions.Text, uri: str, sym: *rslv.Symbol) opt[Site] {
+    if (lmodule.stable_same(sym.origin, own)) {
+        var s: Site;
+        s.a     = own_a;
+        s.text  = own_text;
+        s.uri   = uri;
+        s.sym   = sym;
+        s.owned = false;
+        ret opt[Site].some{s};
+    }
+
+    val opt_module_index: opt[u32] = module_index(root, sym.origin);
+    if (sel opt_module_index.none) { ret opt[Site].none{}; }
+    val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_index.some);
+    if (sel opt_module_source.none) { ret opt[Site].none{}; }
+    val local: *rslv.Symbol = defining_symbol(module_resolve(root, opt_module_index.some), sym);
+    if (local == nil) { ret opt[Site].none{}; }
+
+    val furi: str = module_uri(w, root, sym.origin);
+    if (furi == nil) { ret opt[Site].none{}; }
+
+    var s: Site;
+    s.a     = module_ast(root, opt_module_index.some);
+    s.text  = module_text(w, root, opt_module_index.some, opt_module_source.some);
+    s.uri   = furi;
+    s.sym   = local;
+    s.owned = true;
+    ret opt[Site].some{s};
+}
+
+# the declaration-bearing symbol `sym` names within `root`: `sym` itself when it
+# carries its declaration, otherwise the defining module's own symbol, or nil
+# when that module is not loaded
+# ---
+# root: the root the symbol was resolved under, or nil
+# sym:  any symbol, including a `use` or `fwd` binding
+# ret:  the defining symbol, or nil
+pub fun defining_symbol_in(root: *Root, sym: *rslv.Symbol) *rslv.Symbol {
+    if (!id.decl_is_nil(sym.decl)) { ret sym; }
+    val opt_module_index: opt[u32] = module_index(root, sym.origin);
+    if (sel opt_module_index.none) { ret nil; }
+    ret defining_symbol(module_resolve(root, opt_module_index.some), sym);
+}
+
+# the defining module's own symbol for `sym`. a `use` or `fwd` binding names
+# its definition by canonical name and kind and carries no DeclId of its own
+# (a `use` binding is SYM_IMPORTED over `definition_kind`, a `fwd` binding
+# carries the definition's kind directly); the origin module's table holds
+# the declaration-bearing symbol
+# ---
+# rr:  the origin module's resolve result
+# sym: a symbol whose origin is that module
+# ret: the local symbol, `sym` itself when it already carries its declaration, or nil
+fun defining_symbol(rr: *rslv.ResolveResult, sym: *rslv.Symbol) *rslv.Symbol {
+    if (!id.decl_is_nil(sym.decl)) { ret sym; }
+    if (rr == nil)                 { ret nil; }
+    var kind: rslv.SymKind = sym.kind;
+    if (kind == rslv.SYM_IMPORTED) { kind = sym.definition_kind; }
+    var i: u32 = 0;
+    for (i < rr.symbol_count) {
+        val cand: *rslv.Symbol = ?rr.symbols[i];
+        if (cand.kind == kind && intern.str_same(cand.canon, sym.canon)
+            && lmodule.stable_same(cand.origin, sym.origin) && !id.decl_is_nil(cand.decl)) { ret cand; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# the source of `fid` in `root`'s session, read against the client's buffer
+# when an open document holds it and has moved past the snapshot. a file that is
+# not a loaded module pairs as it is
+# ---
+# w:    the workspace
+# root: the loaded root whose session `fid` belongs to
+# fid:  a file id in that session
+# ret:  the pairing; its file is nil when `fid` is unknown
+pub fun file_text(w: *Workspace, root: *Root, fid: src.FileId) positions.Text {
+    if (root == nil || !root.loaded) { ret positions.text_of(nil); }
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(root.s.sources, fid);
+    if (sel opt_sources_entry.none) { ret positions.text_of(nil); }
+    val opt_module_for_file: opt[u32] = module_for_file(root, fid);
+    if (sel opt_module_for_file.none) { ret positions.text_of(opt_sources_entry.some); }
+    ret module_text(w, root, opt_module_for_file.some, opt_sources_entry.some);
+}
+
+# whether `i` indexes a module of `root`'s live snapshot
+fun module_live(root: *Root, i: u32) bool {
+    ret root != nil && root.loaded && i < root.mod_path_count;
+}
+
+# the snapshot index of the loaded module whose source is `file`, or none
+fun module_for_file(root: *Root, file: src.FileId) opt[u32] {
+    if (root == nil || !root.loaded) { ret opt[u32].none{}; }
+    var i: u32 = 0;
+    for (i < root.mod_path_count) {
+        if (src.file_same(root.mod_files[i], file)) { ret opt[u32].some{i}; }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the snapshot index of the module whose identity is `mid`, or none when no
+# loaded module carries it
+fun module_index(root: *Root, mid: lmodule.StableModuleId) opt[u32] {
+    if (root == nil || !root.loaded || lmodule.stable_is_nil(mid)) { ret opt[u32].none{}; }
+    var i: u32 = 0;
+    for (i < root.mod_path_count) {
+        if (lmodule.stable_same(root.mod_ids[i], mid)) { ret opt[u32].some{i}; }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the identity of the module at snapshot index `i` in [0, module_count), the
+# id its symbols carry as their origin; nil when there is none
+pub fun module_id_at(root: *Root, i: u32) lmodule.StableModuleId {
+    if (!module_live(root, i)) { ret lmodule.STABLE_MODULE_NIL; }
+    ret root.mod_ids[i];
+}
+
+# the source file the module at snapshot index `i` was read from, or none
+fun module_source(root: *Root, i: u32) opt[*src.SourceFile] {
+    if (!module_live(root, i)) { ret opt[*src.SourceFile].none{}; }
+    ret src.get(root.s.sources, root.mod_files[i]);
+}
+
+# a snapshot module's products: its tree, resolve and sema results, each nil
+# when its phase did not run. the snapshot's view expires with its Session's
+# next query operation, and nothing but a build runs one, so an expiry is
+# logged rather than served
+fun module_ast(root: *Root, i: u32) *ast.Ast {
+    if (!module_live(root, i)) { ret nil; }
+    val res_project_ast_of: res[*ast.Ast, fail.Fail] = editor.project_ast_of(?root.snap, i);
+    if (sel res_project_ast_of.err) {
+        trace.logf("project: module tree unavailable: {}", fail.describe(res_project_ast_of.err));
+        ret nil;
+    }
+    ret res_project_ast_of.ok;
+}
+
+fun module_resolve(root: *Root, i: u32) *rslv.ResolveResult {
+    if (!module_live(root, i)) { ret nil; }
+    val res_project_resolve_of: res[*rslv.ResolveResult, fail.Fail] = editor.project_resolve_of(?root.snap, i);
+    if (sel res_project_resolve_of.err) {
+        trace.logf("project: module resolution unavailable: {}", fail.describe(res_project_resolve_of.err));
+        ret nil;
+    }
+    ret res_project_resolve_of.ok;
+}
+
+fun module_sema(root: *Root, i: u32) *sema_product.SemaResult {
+    if (!module_live(root, i)) { ret nil; }
+    val res_project_sema_of: res[*sema_product.SemaResult, fail.Fail] = editor.project_sema_of(?root.snap, i);
+    if (sel res_project_sema_of.err) {
+        trace.logf("project: module types unavailable: {}", fail.describe(res_project_sema_of.err));
+        ret nil;
+    }
+    ret res_project_sema_of.ok;
+}
+
+# whether the snapshot's own parse of the module at index `i` was accepted. the
+# module's standing would not do: it also takes resolve and sema, and a module
+# that parsed with a name error is what a stale buffer carries diagnostics from
+fun module_parse_ok(root: *Root, i: u32) bool {
+    if (module_ast(root, i) == nil) { ret false; }
+    val m:         *dproject.ModuleEntry    = dproject.module_at(?root.snap.project, i);
+    val opt_shown: opt[dfront.ParsedModule] = dfront.parsed(?root.snap.project, m);
+    if (sel opt_shown.none) { ret false; }
+    ret report_phase.is_accepted(opt_shown.some.status);
+}
+
+# release a Site's URI when it owns one
+# ---
+# w:    the workspace
+# site: the site to release
+pub fun free_site(w: *Workspace, site: *Site) {
+    if (site.owned && site.uri != nil) { strutil.str_free(w.alloc, site.uri); }
+    site.uri   = nil;
+    site.owned = false;
+}
+
+# a borrowed view of one loaded module for the workspace-wide
+# use-site walk - its parsed Ast, resolve side tables, and backing source file
+# ---
+# a:       the module's parsed Ast (decl / expr / type ids index into it)
+# rr:      the module's ResolveResult side tables
+# sr:      the module's SemaResult, or nil when its sema did not run
+# text:    the SourceFile backing `a`, paired with its length (positions, span text)
+# file_id: FileId of that source file, the identity a nominal type names
+pub rec ModuleView {
+    a:       *ast.Ast;
+    rr:      *rslv.ResolveResult;
+    sr:      *sema_product.SemaResult;
+    text:    positions.Text;
+    file_id: src.FileId;
+}
+
+# compiler-owned snapshot of one open document.
+# ---
+# stale:    the snapshot predates the document's current text; `text` then maps
+#           the snapshot's offsets into the client's buffer
+# parse_ok: the snapshot's own parse of this module was accepted
+pub rec DocumentView {
+    root:     *Root;
+    module:   lmodule.StableModuleId;
+    a:        *ast.Ast;
+    rr:       *rslv.ResolveResult;
+    sr:       *sema_product.SemaResult;
+    text:     positions.Text;
+    interner: *intern.Interner;
+    revision: u64;
+    file_id:  src.FileId;
+    stale:    bool;
+    parse_ok: bool;
+}
+
+# analyze through the retained project containing `d` and return its exact
+# ModuleEntry, current or not
+#
+# A snapshot built before `d`'s current text describes EARLIER text. It is
+# still returned, marked `stale`, with its `text` read against the client's
+# buffer: every offset it reports is carried through the one window where the
+# two texts differ, and nothing inside that window crosses (#251). A feature that
+# can answer from earlier semantics does so with no further knowledge; one that
+# cannot - a rename, a reference list - refuses a stale view, and the server
+# holds it until the rebuild already scheduled here lands.
+#
+# The test is per document, not per root, and that distinction is load-bearing
+# rather than merely tighter. A root-wide test says "stale" whenever ANY covered
+# buffer has moved, including when the move was a rebuild that FAILED: the
+# attempt is recorded, the snapshot revision is not, and the root is then
+# permanently stale with nothing left to schedule. Keyed on the document, a
+# failed rebuild leaves every buffer the last good snapshot still describes
+# exactly where it was, which is what "a failure keeps serving" has to mean.
+pub fun document_view(w: *Workspace, d: *documents.Document) res[DocumentView, str] {
+    val root: *Root = root_for(w, d.uri);
+    if (root == nil || !root.loaded) { ret res[DocumentView, str].err{"project: document has no compiler project"}; }
+    ret view_from_root(w, root, d);
+}
+
+# return a document view only when an already-loaded project captured its latest
+# input; this never loads, rebuilds, or runs sema and is safe on notifications
+# ---
+# w:   workspace containing retained roots
+# d:   live document
+# ret: current compiler view, or an error requiring fallback diagnostics
+pub fun document_view_loaded(w: *Workspace, d: *documents.Document) res[DocumentView, str] {
+    val root: *Root = root_for_loaded(w, d.uri);
+    if (root == nil || !root.loaded || d.revision > root.snapshot_revision) {
+        ret res[DocumentView, str].err{"project: no current loaded snapshot"};
+    }
+    ret view_from_root(w, root, d);
+}
+
+# whether `root`'s snapshot covers the current text of every buffer it mirrors
+#
+# A request whose answer must be complete or must edit text - a rename, a
+# reference list - needs this rather than the per-document test: an edit to a
+# SIBLING buffer leaves the requesting one current while the snapshot's picture
+# of the sibling, and so of what the answer covers there, is out of date.
+# ---
+# root: a root, or nil
+# ret:  true when the root is loaded and caught up
+pub fun root_current(root: *Root) bool {
+    if (root == nil || !root.loaded) { ret false; }
+    ret root.input_revision == root.snapshot_revision;
+}
+
+# whether `d`'s text has moved past the snapshot that analyzes it
+pub fun document_behind(w: *Workspace, d: *documents.Document) bool {
+    val root: *Root = root_for_loaded(w, d.uri);
+    if (root == nil || !root.loaded) { ret false; }
+    ret d.revision > root.snapshot_revision;
+}
+
+# start the build that will bring `d`'s root up to date, when the slot is free.
+# never swaps a snapshot in, so it is safe while a request's tree is live
+pub fun catch_up(w: *Workspace, d: *documents.Document) {
+    val root: *Root = root_for_loaded(w, d.uri);
+    if (root == nil || !root.loaded || !snapshot_stale(root)) { ret; }
+    schedule_build(w, root, root_index(w, root), false);
+}
+
+# whether a request on `d` that needs a current root can wait for one: the root
+# is behind, and a build that would bring it up to date is scheduled or running.
+# a failed attempt at this input is not pending, and waiting for it would wait
+# forever
+# ---
+# w:   the workspace
+# d:   an open document
+# ret: true when a current snapshot for `d`'s root is on its way
+pub fun current_pending(w: *Workspace, d: *documents.Document) bool {
+    val root: *Root = root_for_loaded(w, d.uri);
+    if (root == nil || root_current(root)) { ret false; }
+    if (snapshot_stale(root))              { ret true; }
+    ret w.building && w.building_root == root_index(w, root);
+}
+
+fun view_from_root(w: *Workspace, root: *Root, d: *documents.Document) res[DocumentView, str] {
+    val opt_module_for_norm: opt[u32] = module_for_norm(root, d.path);
+    if (sel opt_module_for_norm.none) { ret res[DocumentView, str].err{"project: document module was not loaded"}; }
+    val mi: u32 = opt_module_for_norm.some;
+    # a module whose own parse was rejected carries its tree and resolve result
+    # but no sema product; the view says so through a nil `sr` rather than
+    # falling back to single-buffer analysis
+    val a:  *ast.Ast            = module_ast(root, mi);
+    val rr: *rslv.ResolveResult = module_resolve(root, mi);
+    if (a == nil || rr == nil) { ret res[DocumentView, str].err{"project: document analysis unavailable"}; }
+    val opt_module_source: opt[*src.SourceFile] = module_source(root, mi);
+    if (sel opt_module_source.none) { ret res[DocumentView, str].err{"project: document source unavailable"}; }
+    var v: DocumentView;
+    v.root   = root;
+    v.module = root.mod_ids[mi];
+    v.a      = a;
+    v.rr     = rr;
+    v.sr     = module_sema(root, mi);
+    v.stale  = d.revision > root.snapshot_revision;
+    v.text   = positions.text_of(opt_module_source.some);
+    if (v.stale) { v.text = positions.text_against(opt_module_source.some, documents.live_file(w.docs, d), module_windows(w, root, mi, opt_module_source.some, d)); }
+    v.interner = root.s.interner;
+    v.revision = root.snapshot_revision;
+    v.file_id  = root.mod_files[mi];
+    v.parse_ok = module_parse_ok(root, mi);
+    ret res[DocumentView, str].ok{v};
+}
+
+# the number of loaded modules in `root`, or 0 when root is nil /
+# not loaded. the workspace-wide references / rename walk iterates [0, count)
+# ---
+# root: the root governing the request, or nil
+# ret:  the loaded module count
+pub fun module_count(root: *Root) u32 {
+    if (root == nil || !root.loaded) { ret 0; }
+    ret root.mod_path_count;
+}
+
+# a borrowed view of loaded module `mid` in `root` for the use-site
+# walk, or none when there is no project, the id is out of range, the module did
+# not resolve, or its source is missing. the returned pointers are owned by the
+# loaded project / session
+# ---
+# w:    the workspace
+# root: the root governing the request, or nil
+# mid:  a loaded module id in [0, module_count)
+# ret:  some(ModuleView), or none
+pub fun module_view(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) opt[ModuleView] {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret opt[ModuleView].none{}; }
+    val rr: *rslv.ResolveResult = module_resolve(root, opt_module_index.some);
+    if (rr == nil) { ret opt[ModuleView].none{}; }
+    val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_index.some);
+    if (sel opt_module_source.none) { ret opt[ModuleView].none{}; }
+    var v: ModuleView;
+    v.a       = module_ast(root, opt_module_index.some);
+    v.rr      = rr;
+    v.sr      = module_sema(root, opt_module_index.some);
+    v.text    = module_text(w, root, opt_module_index.some, opt_module_source.some);
+    v.file_id = root.mod_files[opt_module_index.some];
+    ret opt[ModuleView].some{v};
+}
+
+# where loaded module `mid`'s snapshot text differs from `d`'s current buffer,
+# computed once per document revision for this snapshot, or nil when it cannot
+# be computed
+#
+# The list is owned by the root and lives until the snapshot is replaced, which
+# only happens between messages, so every Text that borrows it during a request
+# stays valid for the whole request.
+# ---
+# w:    the workspace
+# root: the loaded root
+# mid:  the module
+# file: the module's snapshot source
+# d:    the open document holding the module
+# ret:  the windows, or nil
+fun module_windows(w: *Workspace, root: *Root, mi: u32, file: *src.SourceFile, d: *documents.Document) *textdiff.Windows {
+    val live: *src.SourceFile = documents.live_file(w.docs, d);
+    if (live == nil) { ret nil; }
+    if (root.wins == nil) {
+        val n:            u32                                     = root.mod_path_count;
+        val res_allocate: res[*textdiff.Windows, allocator.Error] = allocate[textdiff.Windows](w.alloc, n::usize);
+        if (sel res_allocate.err) { ret nil; }
+        val res_allocate_alloc: res[*u64, allocator.Error] = allocate[u64](w.alloc, n::usize);
+        if (sel res_allocate_alloc.err) {
+            deallocate[textdiff.Windows](w.alloc, res_allocate.ok, n::usize);
+            ret nil;
+        }
+        root.wins     = res_allocate.ok;
+        root.wins_rev = res_allocate_alloc.ok;
+        root.wins_len = n;
+        var i: u32 = 0;
+        for (i < n) {
+            root.wins[i]     = textdiff.empty();
+            root.wins_rev[i] = 0;
+            i                = i + 1;
+        }
+    }
+    if (mi >= root.wins_len) { ret nil; }
+    val slot: *textdiff.Windows = ?root.wins[mi];
+    if (root.wins_rev[mi] == d.revision) { ret slot; }
+    root.wins_rev[mi] = 0;
+    if (!textdiff.compute(w.alloc, file, str_len(file.text), live, str_len(live.text), slot)) { ret nil; }
+    root.wins_rev[mi] = d.revision;
+    ret slot;
+}
+
+# release a root's window cache, which describes the snapshot being replaced
+fun free_windows(w: *Workspace, r: *Root) {
+    if (r.wins == nil) { ret; }
+    var i: u32 = 0;
+    for (i < r.wins_len) {
+        textdiff.dnit(w.alloc, ?r.wins[i]);
+        i = i + 1;
+    }
+    deallocate[textdiff.Windows](w.alloc, r.wins, r.wins_len::usize);
+    deallocate[u64](w.alloc, r.wins_rev, r.wins_len::usize);
+    r.wins     = nil;
+    r.wins_rev = nil;
+    r.wins_len = 0;
+}
+
+# loaded module `mid`'s source read against the client's buffer, when an open
+# document holds that module and has moved past the snapshot
+#
+# Every Text a feature can report through is built here or in `view_from_root`,
+# so a site in a sibling buffer the user is also editing is mapped exactly like
+# one in the buffer the request names.
+# ---
+# w:    the workspace
+# root: the loaded root
+# mid:  the module
+# file: the module's snapshot source
+# ret:  the pairing
+fun module_text(w: *Workspace, root: *Root, mi: u32, file: *src.SourceFile) positions.Text {
+    val d: *documents.Document = ahead_at(w, root, mi);
+    if (d == nil) { ret positions.text_of(file); }
+    ret positions.text_against(file, documents.live_file(w.docs, d), module_windows(w, root, mi, file, d));
+}
+
+# the open document mirroring module `mid` of `root` whose text has moved past
+# the snapshot, or nil when no open buffer is ahead of what the snapshot saw of
+# that module. the one place a snapshot module is paired with a live buffer
+# ---
+# w:    the workspace
+# root: the module's root, or nil
+# mid:  a module of `root`'s snapshot
+# ret:  the ahead document, or nil
+pub fun ahead_document(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) *documents.Document {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret nil; }
+    ret ahead_at(w, root, opt_module_index.some);
+}
+
+# `ahead_document` for the module at snapshot index `mi`
+fun ahead_at(w: *Workspace, root: *Root, mi: u32) *documents.Document {
+    if (w.docs == nil || root == nil || root.mod_paths == nil || mi >= root.mod_path_count) { ret nil; }
+    val path: str = root.mod_paths[mi];
+    if (path == nil) { ret nil; }
+    val n: usize = documents.slot_count(w.docs);
+    var i: usize = 0;
+    for (i < n) {
+        val d: *documents.Document = documents.at(w.docs, i);
+        if (d != nil && d.in_use && d.path != nil && str_equals(d.path, path)) {
+            if (d.revision <= root.snapshot_revision) { ret nil; }
+            ret d;
+        }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL
+# when `sr` is nil or `eid` is out of range. the narrow read the feature layer
+# makes to learn an expression's type - handed a retained SemaResult, never the
+# session. delegates to the pure helper so the rule lives
+# in one unit-testable place
+# ---
+# sr:  a buffer's / module's SemaResult, or nil
+# eid: the expression id to type
+# ret: the expression's TypeId, or TYPE_NIL
+pub fun type_of(sr: *sema_product.SemaResult, eid: id.ExprId) type_kind.TypeId {
+    ret mtypes.type_of(sr, eid);
+}
+
+# the declared (or inferred) type of decl `did` in SemaResult `sr`,
+# or TYPE_NIL when unavailable. the decl-keyed twin of `type_of`
+# ---
+# sr:  a buffer's / module's SemaResult, or nil
+# did: the declaration id to type
+# ret: the declaration's TypeId, or TYPE_NIL
+pub fun decl_type_of(sr: *sema_product.SemaResult, did: id.DeclId) type_kind.TypeId {
+    ret mtypes.decl_type_of(sr, did);
+}
+
+# the semantic type a written Ast type node denotes, or TYPE_NIL when
+# unavailable. the type-position twin of `type_of`, for a cursor sitting on a
+# type annotation rather than on a value
+# ---
+# sr:  a buffer's / module's SemaResult, or nil
+# tid: the Ast type id to resolve
+# ret: the written type's TypeId, or TYPE_NIL
+pub fun type_ref_of(sr: *sema_product.SemaResult, tid: id.TypeId) type_kind.TypeId {
+    ret mtypes.type_ref_of(sr, tid);
+}
+
+# the nominal back-link from a record / union TypeId to its declaring
+# site - what a field go-to-def / rename follows from a value's type to the `rec` /
+# `uni` declaration whose fields it must walk. carries the field range (uniform
+# across rec / uni, both being TypedName slices in `a.typed_names`) and the
+# module's Ast / source so field spans can be read directly
+# ---
+# origin:       ModuleId of the declaring module
+# decl:         DeclId of the rec / uni declaration in `origin`'s Ast
+# a:            the declaring module's parsed Ast (field spans index into it)
+# text:         SourceFile backing `a`, paired with its length
+# fields_start: start index into `a.typed_names` of the first field
+# fields_len:   number of fields (record fields / union variants)
+# is_rec:       true for a record, false for a union
+pub rec RecordSite {
+    origin:       lmodule.StableModuleId;
+    decl:         id.DeclId;
+    file:         src.FileId;
+    name:         intern.StrId;
+    name_span:    lsrc.Span;
+    a:            *ast.Ast;
+    text:         positions.Text;
+    fields_start: u32;
+    fields_len:   u32;
+    is_rec:       bool;
+}
+
+# the declaring site a record / union TypeId nominally refers to,
+# resolved against the session's type interner and the root's loaded module array -
+# the nominal back-link field features follow. peels a pointer to its pointee and
+# maps a generic instance to its template. none when `tid` is not a nominal type,
+# the declaring module is not a loaded project module, or the declaration is not a
+# rec / uni. the returned Ast / file pointers are owned by the loaded project /
+# session. a record declared in the active buffer (whose synthetic module id is not
+# in the loaded array) is not found here - use `record_decl_in`, which falls back to
+# the buffer's live Ast for that case
+# ---
+# w:    the workspace
+# root: the root the type was resolved under, or nil
+# tid:  a TypeId, typically read from a SemaResult via `type_of`
+# ret:  some(RecordSite), or none
+pub fun record_decl(w: *Workspace, root: *Root, tid: type_kind.TypeId) opt[RecordSite] {
+    val opt_nominal_of_tid: opt[mtypes.Nominal] = nominal_of_tid(w, root, tid);
+    if (sel opt_nominal_of_tid.none) { ret opt[RecordSite].none{}; }
+    val n: mtypes.Nominal = opt_nominal_of_tid.some;
+
+    val opt_module_for_file: opt[u32] = module_for_file(root, n.file);
+    if (sel opt_module_for_file.none) { ret opt[RecordSite].none{}; }
+    val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_for_file.some);
+    if (sel opt_module_source.none) { ret opt[RecordSite].none{}; }
+    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_ast(root, opt_module_for_file.some), positions.text_of(opt_module_source.some), root.s.interner, n);
+    if (sel opt_decl.none) { ret opt[RecordSite].none{}; }
+    ret record_site_from(root.mod_ids[opt_module_for_file.some], opt_decl.some, root.mod_files[opt_module_for_file.some], n.name, module_ast(root, opt_module_for_file.some), module_text(w, root, opt_module_for_file.some, opt_module_source.some));
+}
+
+# `record_decl` extended to resolve a record / union declared in
+# the active buffer. a buffer's own nominal type is interned under its synthetic
+# module id (`own`), which is not in the loaded module array, so `record_decl`
+# alone would miss a field access on a record the edited buffer itself declares.
+# when the nominal's origin is `own`, the declaration is read from the buffer's
+# live Ast / text (`own_a` / `own_text`); otherwise it defers to a loaded module
+# ---
+# w:        the workspace
+# root:     the root the type was resolved under, or nil
+# own:      the buffer's own module id
+# own_a:    the buffer's live Ast
+# own_text: the buffer's text, as the request reads it
+# tid:      a TypeId, typically read from a SemaResult via `type_of`
+# ret:      some(RecordSite), or none
+pub fun record_decl_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_text: positions.Text, tid: type_kind.TypeId) opt[RecordSite] {
+    val opt_nominal_of_tid: opt[mtypes.Nominal] = nominal_of_tid(w, root, tid);
+    if (sel opt_nominal_of_tid.none) { ret opt[RecordSite].none{}; }
+    val n: mtypes.Nominal = opt_nominal_of_tid.some;
+    if (own_text.file != nil && src.file_same(n.file, own_fid)) {
+        val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(own_a, own_text, interner(w, root), n);
+        if (sel opt_decl.none) { ret opt[RecordSite].none{}; }
+        ret record_site_from(own, opt_decl.some, own_fid, n.name, own_a, own_text);
+    }
+    ret record_decl(w, root, tid);
+}
+
+# the TypeSite a module's public type name resolves to, following a `fwd`
+# re-export to the declaring module (#332, #334)
+#
+# The text bridge for member completion while the buffer is ahead of the
+# snapshot: the buffer names a module and a type as bytes, and this is where
+# those bytes cross into the snapshot's identity. It admits any type-declaring
+# kind, so a `tag` (whose members are named through the type) resolves as well
+# as a rec / uni. A public symbol that carries its own DeclId is a local
+# declaration; one that does not is a `fwd` re-export, followed to the module
+# that declares it, however many hops sit between them.
+pub fun type_in_module(w: *Workspace, root: *Root, module_fqn: str, type_name: str) opt[TypeSite] {
+    if (root == nil || module_fqn == nil || type_name == nil) { ret opt[TypeSite].none{}; }
+    val opt_module_by_fqn: opt[lmodule.StableModuleId] = module_by_fqn(w, root, module_fqn);
+    if (sel opt_module_by_fqn.none) { ret opt[TypeSite].none{}; }
+    val opt_module_view: opt[ModuleView] = module_view(w, root, opt_module_by_fqn.some);
+    if (sel opt_module_view.none) { ret opt[TypeSite].none{}; }
+    val mv: ModuleView = opt_module_view.some;
+    if (mv.rr == nil) { ret opt[TypeSite].none{}; }
+    var i: u32 = 0;
+    for (i < mv.rr.pub_count) {
+        val sym:                *rslv.Symbol = ?mv.rr.symbols[i];
+        val opt_interner_entry: opt[str]     = intern.get(root.s.interner, sym.name);
+        if (sel opt_interner_entry.some) {
+            if (str_equals(opt_interner_entry.some, type_name)) {
+                val opt_site: opt[TypeSite] = type_site_for_symbol(w, root, opt_module_by_fqn.some, mv, sym);
+                if (sel opt_site.some) { ret opt_site; }
+            }
+        }
+        i = i + 1;
+    }
+    ret opt[TypeSite].none{};
+}
+
+# the TypeSite a module's public symbol names, following a `fwd` re-export to the
+# declaring module. `defining_symbol_in` walks the re-export to the
+# declaration-bearing symbol, and the compiler flattens the origin, so a chain
+# of re-exports resolves in one step (#332)
+fun type_site_for_symbol(w: *Workspace, root: *Root, mid: lmodule.StableModuleId, mv: ModuleView, sym: *rslv.Symbol) opt[TypeSite] {
+    if (!id.decl_is_nil(sym.decl)) {
+        ret type_site_from(mid, sym.decl, mv.file_id, mv.a, mv.text);
+    }
+    val def: *rslv.Symbol = defining_symbol_in(root, sym);
+    if (def == nil || id.decl_is_nil(def.decl)) { ret opt[TypeSite].none{}; }
+    val opt_module_view: opt[ModuleView] = module_view(w, root, def.origin);
+    if (sel opt_module_view.none) { ret opt[TypeSite].none{}; }
+    val dmv: ModuleView = opt_module_view.some;
+    ret type_site_from(def.origin, def.decl, dmv.file_id, dmv.a, dmv.text);
+}
+
+# a RecordSite for the rec / uni declaration `decl` in the active
+# buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni.
+# the buffer-side entry point for a cursor sitting on a field's own declaration
+# name: the decl is in the buffer being edited, so its Ast / file are the live
+# ones. the resulting site carries the declaring file and the interned record
+# name, the identity every other module's references are matched against
+# ---
+# itn:      the interner the session's nominal types name records in
+# alloc:    scratch allocator for the name copy handed to the interner
+# own:      the buffer's own module id
+# own_fid:  the buffer's own FileId
+# own_a:    the buffer's live Ast
+# own_text: the buffer's text, as the request reads it
+# decl:     the rec / uni DeclId in the buffer
+# ret:      some(RecordSite), or none
+pub fun record_site_at(itn: *intern.Interner, alloc: *Allocator, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_text: positions.Text, decl: id.DeclId) opt[RecordSite] {
+    if (id.decl_is_nil(decl)) { ret opt[RecordSite].none{}; }
+    val opt_site: opt[RecordSite] = record_site_from(own, decl, own_fid, intern.STR_NIL, own_a, own_text);
+    if (sel opt_site.none) { ret opt_site; }
+    var rs:   RecordSite = opt_site.some;
+    val text: str        = positions.span_text(rs.text, rs.name_span, alloc);
+    if (text == nil) { ret opt[RecordSite].none{}; }
+    val res_itn_added: res[intern.StrId, allocator.Error] = intern.add(itn, text);
+    strutil.str_free(alloc, text);
+    if (sel res_itn_added.err) { ret opt[RecordSite].none{}; }
+    rs.name = res_itn_added.ok;
+    ret opt[RecordSite].some{rs};
+}
+
+# the declaring site of a nominal type, whatever kind declares it
+# ---
+# origin:    ModuleId of the declaring module
+# decl:      DeclId of the rec / uni / tag declaration in `origin`'s Ast
+# file:      FileId of the declaring source file
+# name_span: byte span of the declared type name in `text`
+# a:         the declaring module's parsed Ast
+# text:      SourceFile backing `a`, paired with its length
+# kind:      the declaration kind that named the type
+pub rec TypeSite {
+    origin:    lmodule.StableModuleId;
+    decl:      id.DeclId;
+    file:      src.FileId;
+    name_span: lsrc.Span;
+    a:         *ast.Ast;
+    text:      positions.Text;
+    kind:      adecl.DeclKind;
+}
+
+# the declaring site of a nominal TypeId, whatever its declaration
+# kind - the back-link `textDocument/typeDefinition` follows from a value to the
+# declaration that names its type
+#
+# `RecordSite` answers the narrower question a field feature asks (where are this
+# type's fields), so it admits rec / uni only. A type reference carries no such
+# restriction, and a `tag` is the type of every `opt` and `res` a cursor can land
+# on, so reusing RecordSite here would answer null for the most common types in
+# the language. A pointer is peeled and a generic instance maps to its template,
+# both through `nominal_of`.
+#
+# A type declared in the active buffer is interned under the buffer's synthetic
+# module id, which is not in the loaded module array, so the buffer's live Ast is
+# consulted first - the same split `record_decl_in` makes.
+# ---
+# w:        the workspace
+# root:     the root the type was resolved under, or nil
+# own:      the buffer's own module id
+# own_fid:  the buffer's own FileId
+# own_a:    the buffer's live Ast
+# own_text: the buffer's text, as the request reads it
+# tid:      a TypeId, typically read from a SemaResult
+# ret:      some(TypeSite), or none for a type with no nominal declaration
+pub fun type_site_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_text: positions.Text, tid: type_kind.TypeId) opt[TypeSite] {
+    val opt_nominal_of_tid: opt[mtypes.Nominal] = nominal_of_tid(w, root, tid);
+    if (sel opt_nominal_of_tid.none) { ret opt[TypeSite].none{}; }
+    val n: mtypes.Nominal = opt_nominal_of_tid.some;
+
+    if (own_text.file != nil && src.file_same(n.file, own_fid)) {
+        val opt_own_decl: opt[id.DeclId] = mtypes.nominal_decl(own_a, own_text, interner(w, root), n);
+        if (sel opt_own_decl.none) { ret opt[TypeSite].none{}; }
+        ret type_site_from(own, opt_own_decl.some, own_fid, own_a, own_text);
+    }
+
+    val opt_module_for_file: opt[u32] = module_for_file(root, n.file);
+    if (sel opt_module_for_file.none) { ret opt[TypeSite].none{}; }
+    val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_for_file.some);
+    if (sel opt_module_source.none) { ret opt[TypeSite].none{}; }
+    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_ast(root, opt_module_for_file.some), positions.text_of(opt_module_source.some), root.s.interner, n);
+    if (sel opt_decl.none) { ret opt[TypeSite].none{}; }
+    ret type_site_from(root.mod_ids[opt_module_for_file.some], opt_decl.some, root.mod_files[opt_module_for_file.some], module_ast(root, opt_module_for_file.some), module_text(w, root, opt_module_for_file.some, opt_module_source.some));
+}
+
+# build a TypeSite for the decl `decl` in `a` (backed by `file`), or
+# none when the decl is absent or declares no type name. the one place a new
+# type-declaring kind is admitted
+pub fun type_site_from(origin: lmodule.StableModuleId, decl: id.DeclId, fid: src.FileId, a: *ast.Ast, text: positions.Text) opt[TypeSite] {
+    val opt_decl: opt[*adecl.Decl] = ast.get_decl(a, decl);
+    if (sel opt_decl.none) { ret opt[TypeSite].none{}; }
+    val d: *adecl.Decl = opt_decl.some;
+
+    var ts: TypeSite;
+    if (d.kind == adecl.DECL_KIND_REC) { ts.name_span = d.data.rec_.name; }
+    or (d.kind == adecl.DECL_KIND_UNI) { ts.name_span = d.data.uni_.name; }
+    or (d.kind == adecl.DECL_KIND_TAG) { ts.name_span = d.data.tag_.name; }
+    or                                 { ret opt[TypeSite].none{}; }
+
+    ts.origin = origin;
+    ts.decl   = decl;
+    ts.file   = fid;
+    ts.a      = a;
+    ts.text   = text;
+    ts.kind   = d.kind;
+    ret opt[TypeSite].some{ts};
+}
+
+# the nominal back-link of `tid` against the type interner the request's
+# analysis ran under: the root's when there is one, else the standalone
+# session's. none when `tid` is not nominal or the root is not loaded
+fun nominal_of_tid(w: *Workspace, root: *Root, tid: type_kind.TypeId) opt[mtypes.Nominal] {
+    if (root != nil && !root.loaded) { ret opt[mtypes.Nominal].none{}; }
+    ret mtypes.nominal_of(type_interner(w, root), tid);
+}
+
+# build a RecordSite for the rec / uni decl `decl` in `a` (backed
+# by `file`), or none when the decl is absent or not a rec / uni. the shared core
+# of `record_decl` / `record_decl_in` - both having chosen which Ast / file the
+# declaration lives in
+fun record_site_from(origin: lmodule.StableModuleId, decl: id.DeclId, fid: src.FileId, name: intern.StrId, a: *ast.Ast, text: positions.Text) opt[RecordSite] {
+    val opt_decl: opt[*adecl.Decl] = ast.get_decl(a, decl);
+    if (sel opt_decl.none) { ret opt[RecordSite].none{}; }
+    val d:      *adecl.Decl = opt_decl.some;
+    val is_rec: bool        = d.kind == adecl.DECL_KIND_REC;
+    if (!is_rec && d.kind != adecl.DECL_KIND_UNI) { ret opt[RecordSite].none{}; }
+
+    var rs: RecordSite;
+    rs.origin = origin;
+    rs.decl   = decl;
+    rs.file   = fid;
+    rs.name   = name;
+    rs.a      = a;
+    rs.text   = text;
+    rs.is_rec = is_rec;
+    if (is_rec) {
+        rs.name_span    = d.data.rec_.name;
+        rs.fields_start = d.data.rec_.fields_start;
+        rs.fields_len   = d.data.rec_.fields_len;
+    }
+    or {
+        rs.name_span    = d.data.uni_.name;
+        rs.fields_start = d.data.uni_.fields_start;
+        rs.fields_len   = d.data.uni_.fields_len;
+    }
+    ret opt[RecordSite].some{rs};
+}
+
+# a freshly built, normalized `file://` URI for loaded module `mid`'s
+# source file in `root` (from the root's path snapshot), owned by the caller, or
+# nil when there is no project, the id is out of range, or allocation fails
+# ---
+# w:    the workspace
+# root: the root governing the request, or nil
+# mid:  a loaded module id
+# ret:  an owned URI, or nil
+pub fun module_uri(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret nil; }
+    val mi: u32 = opt_module_index.some;
+    if (mi >= root.mod_path_count || root.mod_paths[mi] == nil) { ret nil; }
+    ret uris.of_norm(w.alloc, root.mod_paths[mi]);
+}
+
+# the diagnostics a root's live snapshot recorded, located through the root's
+# Session sources; nil when no snapshot is live
+pub fun diagnostics_of(root: *Root) *diag.DiagnosticStore {
+    if (root == nil || !root.loaded) { ret nil; }
+    ret root.snap.diagnostics;
+}
+
+# the session a root's types and interners belong to
+#
+# Rendering a type needs the session that interned it; a type id is meaningless
+# against any other.
+pub fun root_session(r: *Root) *sess.Session {
+    if (r == nil) { ret nil; }
+    ret r.s;
+}
+
+# how many root slots the workspace holds
+#
+# Slots are stable addresses, so an index is a durable handle across a walk;
+# some slots are empty and some hold roots that failed to load.
+pub fun root_count(w: *Workspace) u32 {
+    ret w.root_cap;
+}
+
+# the root in slot `i`, or nil when the slot is empty
+pub fun root_at(w: *Workspace, i: u32) *Root {
+    if (w.roots == nil || i >= w.root_cap) { ret nil; }
+    val r: *Root = ?w.roots[i];
+    if (r.path == nil || r.s == nil) { ret nil; }
+    ret r;
+}
+
+# whether `r` holds a live snapshot that can be queried without rebuilding
+pub fun root_is_loaded(r: *Root) bool {
+    if (r == nil) { ret false; }
+    ret r.loaded;
+}
+
+# the interned FQN of a loaded module, or nil
+#
+# The name a module alias stands for. `module_uri` gives where it lives; this
+# gives what it is called, so hover can say `module std.text.string` rather than
+# echoing the `use` line the cursor is already on.
+# ---
+# w:    the workspace
+# root: the root owning the module
+# mid:  module id within that root
+# ret:  borrowed FQN text, or nil when the module is not loaded
+pub fun module_fqn(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret nil; }
+    val res_project_module_fqn: res[str, fail.Fail] = editor.project_module_fqn(?root.snap, opt_module_index.some);
+    if (sel res_project_module_fqn.err) { ret nil; }
+    ret res_project_module_fqn.ok;
+}
+
+# the loaded module in `root` called `fqn`, or none
+#
+# A name is the one identity that can cross from the client's buffer into this
+# root's snapshot: a `use` typed since the snapshot resolves to nothing there,
+# but the path it names is text, and this finds what that text means here.
+# ---
+# w:    the workspace
+# root: the root to search, or nil
+# fqn:  a module path as written, `std.print`
+# ret:  some(ModuleId), or none when no loaded module has that name
+pub fun module_by_fqn(w: *Workspace, root: *Root, fqn: str) opt[lmodule.StableModuleId] {
+    if (root == nil || !root.loaded || fqn == nil) { ret opt[lmodule.StableModuleId].none{}; }
+    val opt_project_module_by_fqn: opt[u32] = editor.project_module_by_fqn(?root.snap, fqn);
+    if (sel opt_project_module_by_fqn.none) { ret opt[lmodule.StableModuleId].none{}; }
+    ret opt[lmodule.StableModuleId].some{module_id_at(root, opt_project_module_by_fqn.some)};
+}
+
+# the loaded module in `root` whose source file is the document
+# at `uri` (matched on the normalized filesystem path), or none. This is the
+# canonical document-to-ModuleEntry identity used for routing and views.
+# matching is lexical (`.` / `..` collapse only): the std fs surface exposes
+# neither realpath nor inode identity, so a buffer opened through a symlinked or
+# differently-cased path does not match its twin and that file is walked as a
+# separate module - yielding duplicate locations / a duplicate WorkspaceEdit key
+# for the same physical file
+# ---
+# w:    the workspace
+# root: the root governing the request, or nil
+# uri:  a document URI
+# ret:  some(ModuleId), or none
+pub fun module_for_uri(w: *Workspace, root: *Root, uri: str) opt[lmodule.StableModuleId] {
+    if (root == nil || !root.loaded || uri == nil) { ret opt[lmodule.StableModuleId].none{}; }
+    val norm: str = uris.path_of(w.alloc, uri);
+    if (norm == nil) { ret opt[lmodule.StableModuleId].none{}; }
+    val opt_module_for_norm: opt[u32] = module_for_norm(root, norm);
+    strutil.str_free(w.alloc, norm);
+    if (sel opt_module_for_norm.none) { ret opt[lmodule.StableModuleId].none{}; }
+    ret opt[lmodule.StableModuleId].some{module_id_at(root, opt_module_for_norm.some)};
+}
+
+# the loaded module in `root` whose normalized source path
+# equals `norm`, or none. the allocation-free core of module_for_uri, also used
+# where one normalized document path is matched against several roots
+fun has_module_for_uri(o: opt[lmodule.StableModuleId]) bool {
+    ret sel o.some;
+}
+
+fun has_module_for_norm(o: opt[u32]) bool {
+    ret sel o.some;
+}
+
+fun module_for_norm(root: *Root, norm: str) opt[u32] {
+    if (root == nil || norm == nil) { ret opt[u32].none{}; }
+    var i: u32 = 0;
+    for (i < root.mod_path_count) {
+        if (root.mod_paths[i] != nil && str_equals(root.mod_paths[i], norm)) {
+            ret opt[u32].some{i};
+        }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# whether loaded module `mid` in `root` belongs to the user's
+# own editable project rather than a dependency. False when the whole root is
+# vendored; otherwise the snapshot's own root-membership answer.
+# ---
+# w:    the workspace
+# root: the root governing the request, or nil
+# mid:  a loaded module id
+# ret:  true for a project-owned module
+pub fun is_project_module(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) bool {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret false; }
+    if (root.vendored)             { ret false; }
+    val res_project_module_is_root: res[bool, fail.Fail] = editor.project_module_is_root(?root.snap, opt_module_index.some);
+    if (sel res_project_module_is_root.err) { ret false; }
+    ret res_project_module_is_root.ok;
+}
+
+# the project root governing `uri` - the nearest ancestor of its
+# decoded filesystem path holding a `mach.toml` - as an owned string, or nil
+# for a non-file URI or a document outside any project
+# the project root governing `uri`, in the SAME spelling a document path uses
+#
+# `project_root_for` keeps whatever spelling it is handed, so feeding it the raw
+# URI path while documents carry the normalized one gives the same directory two
+# names - `C:/x/alpha` against `C:\x\alpha` on windows - and every later
+# `str_equals` between a root and a document's own root silently says no. That
+# is what decides whether a buffer is mirrored into a root at all, so on windows
+# a root's first build captured no open buffer and its snapshot revision never
+# left zero. One canonical spelling, produced here, is what keeps those
+# comparisons meaning what they read as.
+fun document_root(w: *Workspace, uri: str) str {
+    val path: str = uris.path_of(w.alloc, uri);
+    if (path == nil) { ret nil; }
+    val root: str = project_root_for(w.alloc, path);
+    strutil.str_free(w.alloc, path);
+    ret root;
+}
+
+# whether a file URI has an ancestor mach.toml, without loading a project
+# ---
+# w:   workspace allocator owner
+# uri: document URI
+# ret: true when project analysis is required
+pub fun has_project(w: *Workspace, uri: str) bool {
+    val root: str = document_root(w, uri);
+    if (root == nil) { ret false; }
+    strutil.str_free(w.alloc, root);
+    ret true;
+}
+
+# log the loader error and warn the user through
+# window/showMessage so a manifest that fails to load (a malformed or
+# unparseable mach.toml) is distinguishable from "no project found". the slot
+# itself remembers the failure (tracked + !loaded), so the load is only retried
+# when the manifest / lockfile changes
+# the text to show for a build-layer `Fail`.
+#
+# `lfail.Fail` carries a message only when the failure was NOT already filed
+# as a located diagnostic; a reported failure leaves `message` empty because the
+# compiler's own render step would have printed the diagnostics. the lsp has no
+# render step for a project load, so an empty message would surface as a blank
+# warning - name the channel the detail actually went to instead
+fun fail_message(f: *lfail.Fail) str {
+    if (sel f.message) { ret "internal compiler error while loading the project"; }
+    val opt_text: opt[str] = lfail.text(@f);
+    if (sel opt_text.some) { ret opt_text.some; }
+    ret "the project does not compile; see the diagnostics on its source files";
+}
+
+fun report_load_failure(w: *Workspace, root: str, msg: str) {
+    trace.log("project: failed to load project at ");
+    trace.log(root);
+    trace.log(": ");
+    trace.log(msg);
+    trace.log("\n");
+
+    val p1:           str                       = "mach lsp: failed to load project at ";
+    val p2:           str                       = ": ";
+    val p3:           str                       = " (cross-module features disabled for this project)";
+    val total:        usize                     = str_len(p1) + str_len(root) + str_len(p2) + str_len(msg) + str_len(p3);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](w.alloc, total + 1);
+    if (sel res_allocate.err) { ret; }
+    val buf: *u8   = res_allocate.ok;
+    var off: usize = 0;
+    off      = append(buf, off, p1);
+    off      = append(buf, off, root);
+    off      = append(buf, off, p2);
+    off      = append(buf, off, msg);
+    off      = append(buf, off, p3);
+    buf[off] = 0;
+    show_warning(w, buf::str);
+    deallocate[u8](w.alloc, buf, total + 1);
+}
+
+# send a window/showMessage notification with Warning severity
+fun show_warning(w: *Workspace, text: str) {
+    val qmsg: str = json.quote(text, w.alloc);
+    if (qmsg == nil) { ret; }
+    val n1:           str                       = "{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":2,\"message\":";
+    val n2:           str                       = "}}";
+    val total:        usize                     = str_len(n1) + str_len(qmsg) + str_len(n2);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](w.alloc, total + 1);
+    if (sel res_allocate.err) {
+        json.free_str(qmsg, w.alloc);
+        ret;
+    }
+    val buf: *u8   = res_allocate.ok;
+    var off: usize = 0;
+    off      = append(buf, off, n1);
+    off      = append(buf, off, qmsg);
+    off      = append(buf, off, n2);
+    buf[off] = 0;
+    transport.send_message(buf::str, w.alloc);
+    deallocate[u8](w.alloc, buf, total + 1);
+    json.free_str(qmsg, w.alloc);
+}
+
+# the nearest ancestor directory of `file_path` that holds a
+# `mach.toml`, as an owned string, or nil when none exists. walks up to the
+# filesystem root with `path.parent` / `path.join`
+fun project_root_for(alloc: *Allocator, file_path: str) str {
+    val res_first: res[pathlib.Path, allocator.Error] = pathlib.parent(alloc, file_path);
+    if (sel res_first.err) { ret nil; }
+    var dir: str = res_first.ok;
+
+    for (true) {
+        val res_cand: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, dir, "mach.toml");
+        if (sel res_cand.err) {
+            strutil.str_free(alloc, dir);
+            ret nil;
+        }
+        val cand:      str                       = res_cand.ok;
+        val res_found: res[bool, io_error.Error] = fs.is_file(cand);
+        var found:     bool                      = false;
+        if (sel res_found.ok) { found = res_found.ok; }
+        strutil.str_free(alloc, cand);
+        if (found) { ret dir; }
+
+        val res_parent: res[pathlib.Path, allocator.Error] = pathlib.parent(alloc, dir);
+        if (sel res_parent.err) {
+            strutil.str_free(alloc, dir);
+            ret nil;
+        }
+        val up: str = res_parent.ok;
+        if (str_equals(up, dir)) {
+            strutil.str_free(alloc, up);
+            strutil.str_free(alloc, dir);
+            ret nil;
+        }
+        strutil.str_free(alloc, dir);
+        dir = up;
+    }
+    ret nil;
+}
+
+# copy `s` into `buf` at `offset`, returning the new offset
+fun append(buf: *u8, offset: usize, s: str) usize {
+    if (s == nil) { ret offset; }
+    val n: usize = str_len(s);
+    if (n > 0) { mem.raw_copy((buf::usize + offset)::ptr, s::ptr, n); }
+    ret offset + n;
+}

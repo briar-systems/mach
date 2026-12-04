@@ -1,0 +1,831 @@
+# byte-offset <-> LSP position conversions and span helpers
+#
+# the LSP addresses text by 0-based (line, character); the compiler addresses
+# it by byte offset (and reports 1-based line/col via `source.position`). the
+# language features pivot on byte offset - `ast.offset_to_*` takes an offset
+# and the resolve side tables index by node id - so every request first maps
+# the incoming LSP position to an offset, and every response maps a `src.Span`
+# back to an LSP range. these helpers are the single conversion point.
+#
+# the compiler core is byte-oriented (parser spans, `source.position`), so the
+# byte representation stays internal and the conversion to and from the
+# protocol's `character` column happens only here, at the boundary. lines are
+# encoding-agnostic (newlines are single-byte), so only the column is converted:
+# inbound, a column walks the line's UTF-8 to a byte offset; outbound, a byte
+# offset's line prefix is measured in the client's units.
+#
+# which units those are is negotiated at `initialize` (#269) and set through
+# `use_encoding`. UTF-16 is the default and what 1.0 promised: a client that
+# advertises no `positionEncoding` still gets it. A client that offers UTF-8
+# gets UTF-8, where the column is the byte offset and no conversion is needed
+# against the compiler's own offsets; UTF-32 counts codepoints. Every column
+# measurement runs through `col_units`, so the encoding lives in one place.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+
+use mem: std.memory;
+
+use src: mach.base.source;
+
+use mach.lsp.textdiff;
+
+# the LSP position encoding in force: which code units the `character` column
+# counts. UTF-16 is the protocol default and the 1.0 contract; UTF-8 counts
+# bytes (so the column is the byte offset outright); UTF-32 counts codepoints.
+pub def Encoding: u8;
+pub val ENC_UTF16: Encoding = 0;
+pub val ENC_UTF8:  Encoding = 1;
+pub val ENC_UTF32: Encoding = 2;
+
+# negotiated once at `initialize`; the worker re-runs `initialize` on a respawn,
+# so this is re-established with it. requests only convert positions after
+# `initialize`, so the UTF-16 default covers the gap.
+var g_encoding: Encoding = ENC_UTF16;
+
+# set the negotiated encoding. the single point that changes what a `character`
+# column means across every conversion below.
+pub fun use_encoding(e: Encoding) {
+    g_encoding = e;
+}
+
+# a 0-based LSP range, the form a `Location` / hover range needs
+# ---
+# start_line: 0-based start line
+# start_char: 0-based start character (in the negotiated encoding)
+# end_line:   0-based end line
+# end_char:   0-based end character (in the negotiated encoding)
+pub rec LspRange {
+    start_line: usize;
+    start_char: usize;
+    end_line:   usize;
+    end_char:   usize;
+}
+
+# a source file paired with the byte length of its text
+#
+# `src.SourceFile` does not carry its length, so the only way to learn it is to
+# scan for the terminating NUL. Doing that inside `span_text` meant every symbol
+# name copied out of a document rescanned the whole document, which made the
+# cost of a response grow with the PRODUCT of how many spans it names and how
+# big the file is. On a 2000-line module that was two thirds of documentSymbol's
+# time, spent entirely on rediscovering one number.
+#
+# The length travels with the file rather than beside it because a bound passed
+# separately is a bound a caller can take from the wrong file, and a span copied
+# against another file's length reads off the end of this one. `text_of` is the
+# only way to build one, so the pair is correct by construction.
+#
+# A Text may also be READ AGAINST a newer buffer. A project snapshot built before
+# the client's latest edits indexes text the client no longer has, and answering
+# from it is still better than not answering (#251), provided no position crosses
+# the boundary unmapped. So the analyzed file can carry the client's `live` file
+# and the windows where the two differ (`textdiff`): every offset the analysis
+# reports is carried into `live` on the way out, and every position the client
+# sends is carried back on the way in. This is the single conversion point, so a
+# feature answering from a stale snapshot needs no knowledge that it is doing so.
+# ---
+# file:      the source file every analysis offset indexes
+# len:       byte length of `file.text`, excluding the terminator
+# live:      the client's buffer when it differs from `file`, else nil
+# live_len:  byte length of `live.text`
+# wins:      where `file` and `live` differ, ordered, borrowed; meaningful only
+#            when `live` is set
+# win_count: how many windows `wins` holds
+# blind:     the differences could not be computed, so nothing maps
+pub rec Text {
+    file:      *src.SourceFile;
+    len:       usize;
+    live:      *src.SourceFile;
+    live_len:  usize;
+    wins:      *textdiff.Window;
+    win_count: usize;
+    blind:     bool;
+}
+
+# pair `file` with its text length, scanning once
+# ---
+# file: the source file to measure, may be nil
+# ret:  the file paired with its length
+pub fun text_of(file: *src.SourceFile) Text {
+    var t: Text;
+    t.file      = file;
+    t.len       = 0;
+    t.live      = nil;
+    t.live_len  = 0;
+    t.wins      = nil;
+    t.win_count = 0;
+    t.blind     = false;
+    if (file != nil) { t.len = str_len(file.text); }
+    ret t;
+}
+
+# `analyzed` read against the client's `live` buffer through `wins`
+#
+# Texts with no differences pair as `text_of` would. `wins` is borrowed and must
+# outlive the pairing; nil means the differences are unknown, and the pairing
+# then maps nothing rather than guessing.
+# ---
+# analyzed: the file the analysis offsets index
+# live:     the client's current buffer
+# wins:     the windows where `analyzed` became `live`, or nil when unknown
+# ret:      the pairing
+pub fun text_against(analyzed: *src.SourceFile, live: *src.SourceFile, wins: *textdiff.Windows) Text {
+    var t: Text = text_of(analyzed);
+    if (analyzed == nil || live == nil || analyzed == live) { ret t; }
+    if (wins != nil && wins.len == 0)                       { ret t; }
+    t.live     = live;
+    t.live_len = str_len(live.text);
+    if (wins == nil) {
+        t.blind = true;
+        ret t;
+    }
+    t.wins      = wins.items;
+    t.win_count = wins.len;
+    ret t;
+}
+
+# the first window ending after analyzed offset `a`; a window that inserted text
+# exactly at `a` ends at `a`, so it counts as before
+fun first_after_old(t: Text, a: usize) usize {
+    var lo: usize = 0;
+    var hi: usize = t.win_count;
+    for (lo < hi) {
+        val mid: usize = (lo + hi) / 2;
+        if (t.wins[mid].old_end > a) { hi = mid; }
+        or                           { lo = mid + 1; }
+    }
+    ret lo;
+}
+
+# the first window ending after client offset `q`
+fun first_after_new(t: Text, q: usize) usize {
+    var lo: usize = 0;
+    var hi: usize = t.win_count;
+    for (lo < hi) {
+        val mid: usize = (lo + hi) / 2;
+        if (t.wins[mid].new_end > q) { hi = mid; }
+        or                           { lo = mid + 1; }
+    }
+    ret lo;
+}
+
+# how far the text between window `i - 1` and window `i` moved
+fun shift_before(t: Text, i: usize) i64 {
+    if (i == 0) { ret 0; }
+    ret t.wins[i - 1].new_end::i64 - t.wins[i - 1].old_end::i64;
+}
+
+# `span` carried into the client's buffer, or none when it cannot be
+#
+# A span between two windows moves by what the windows before it changed. A span
+# that ENCLOSES windows - a declaration around an edit - still has both ends
+# between windows and keeps its meaning, so it is carried when `enclosing`
+# allows; a caller whose span's content is the claim refuses it. A span with an
+# end inside a window has no counterpart.
+# ---
+# t:         the pairing the span's offsets index
+# span:      a span of `t.file`
+# enclosing: whether a span around whole windows may be carried
+# ret:       the same bytes' span in the client's buffer, or none
+pub fun live_span(t: Text, span: src.Span, enclosing: bool) opt[src.Span] {
+    if (t.live == nil) { ret opt[src.Span].some{span}; }
+    if (t.blind)       { ret opt[src.Span].none{}; }
+    val a:   usize = span.offset;
+    val b:   usize = span.offset + span.len;
+    val i:   usize = first_after_old(t, a);
+    var out: src.Span;
+    out.offset = (a::i64 + shift_before(t, i))::usize;
+    out.len    = span.len;
+    if (i == t.win_count || b <= t.wins[i].old_start) { ret opt[src.Span].some{out}; }
+
+    # the span reaches window `i`: it maps only by enclosing whole windows
+    if (!enclosing || a >= t.wins[i].old_start) { ret opt[src.Span].none{}; }
+    var j: usize = i;
+    for (j + 1 < t.win_count && t.wins[j + 1].old_start < b) { j = j + 1; }
+    if (b < t.wins[j].old_end) { ret opt[src.Span].none{}; }
+    val end: usize = (b::i64 + shift_before(t, j + 1))::usize;
+    out.len = end - out.offset;
+    ret opt[src.Span].some{out};
+}
+
+# whether `span` can be reported to the client
+#
+# A span that encloses the window is refused: a name, a reference, a highlight
+# is a claim about exactly those bytes, and a change inside them changed what it
+# names. A declaration's full range is not such a claim; see `maps_around`.
+pub fun maps(t: Text, span: src.Span) bool {
+    val opt_live_span: opt[src.Span] = live_span(t, span, false);
+    ret sel opt_live_span.some;
+}
+
+# as `maps`, for a range that merely surrounds what it describes - a
+# declaration around an edit to its body is still that declaration
+pub fun maps_around(t: Text, span: src.Span) bool {
+    val opt_live_span: opt[src.Span] = live_span(t, span, true);
+    ret sel opt_live_span.some;
+}
+
+# the analyzed offset for the client's offset `q`, or none inside a window. a
+# cursor at the start of inserted or replaced text touches text the analysis
+# never saw, so it is inside
+fun analyzed_offset(t: Text, q: usize) opt[usize] {
+    if (t.live == nil) { ret opt[usize].some{q}; }
+    if (t.blind)       { ret opt[usize].none{}; }
+    val i: usize = first_after_new(t, q);
+    if (i < t.win_count && q >= t.wins[i].new_start) { ret opt[usize].none{}; }
+    ret opt[usize].some{(q::i64 - shift_before(t, i))::usize};
+}
+
+# a span of the client's buffer carried into the analysis, or none when either
+# end lies inside a window: bytes the analysis never saw name nothing in it
+# ---
+# t:    the pairing
+# span: a non-empty span of `client_file(t)`
+# ret:  the same bytes' span in `t.file`, or none
+pub fun analyzed_span(t: Text, span: src.Span) opt[src.Span] {
+    if (span.len == 0) { ret opt[src.Span].none{}; }
+    val opt_analyzed_offset: opt[usize] = analyzed_offset(t, span.offset);
+    if (sel opt_analyzed_offset.none) { ret opt[src.Span].none{}; }
+    val opt_usize: opt[usize] = analyzed_offset(t, span.offset + span.len - 1);
+    if (sel opt_usize.none) { ret opt[src.Span].none{}; }
+    val a: usize = opt_analyzed_offset.some;
+    val b: usize = opt_usize.some;
+    if (b < a) { ret opt[src.Span].none{}; }
+    var out: src.Span;
+    out.offset = a;
+    out.len    = b - a + 1;
+    ret opt[src.Span].some{out};
+}
+
+# the analysis offset the client's offset `q` stands at, widened to the start
+# of the window when `q` lies inside one: what the analysis last saw before
+# the edit, which is where a name typed inside the edit is looked up
+# ---
+# t:   the pairing
+# q:   an offset into `client_file(t)`
+# ret: an offset into `t.file`
+pub fun analyzed_anchor(t: Text, q: usize) usize {
+    val opt_analyzed_offset: opt[usize] = analyzed_offset(t, q);
+    if (sel opt_analyzed_offset.some) { ret opt_analyzed_offset.some; }
+    if (t.blind)                      { ret 0; }
+    val i: usize = first_after_new(t, q);
+    if (i >= t.win_count) { ret t.len; }
+    ret t.wins[i].old_start;
+}
+
+# the file the client's positions index: its live buffer when one is paired
+pub fun client_file(t: Text) *src.SourceFile {
+    if (t.live != nil) { ret t.live; }
+    ret t.file;
+}
+
+# the byte length of `client_file(t)`
+fun client_len(t: Text) usize {
+    if (t.live != nil) { ret t.live_len; }
+    ret t.len;
+}
+
+# the analysis offset of a 0-based LSP (line, character), or none when the
+# line is out of range or the position lies in a paired buffer's window. the
+# position indexes the client's buffer; its column is resolved, in the negotiated encoding, by walking
+# that line's UTF-8, clamped to the line's end
+# ---
+# t:    the pairing the analysis indexes
+# line: 0-based LSP line
+# ch:   0-based LSP character, in the negotiated encoding
+# ret:  some(offset) into `t.file`, or none
+pub fun offset_at(t: Text, line: usize, ch: usize) opt[usize] {
+    val opt_client_offset: opt[usize] = client_offset(t, line, ch);
+    if (sel opt_client_offset.none) { ret opt_client_offset; }
+    ret analyzed_offset(t, opt_client_offset.some);
+}
+
+# as `offset_at`, for one end of a range the client uses as a filter rather
+# than a cursor: a bound inside a window widens to that window's edge instead
+# of failing, so a visible range that spans an edit still covers what the
+# analysis can say about either side of it
+# ---
+# t:      the pairing the analysis indexes
+# line:   0-based LSP line
+# ch:     0-based LSP character
+# is_end: whether this is the range's end
+# ret:    some(offset) into `t.file`, or none for an out-of-range line
+pub fun bound_at(t: Text, line: usize, ch: usize, is_end: bool) opt[usize] {
+    val opt_client_offset: opt[usize] = client_offset(t, line, ch);
+    if (sel opt_client_offset.none) { ret opt_client_offset; }
+    val opt_analyzed_offset: opt[usize] = analyzed_offset(t, opt_client_offset.some);
+    if (sel opt_analyzed_offset.some) { ret opt_analyzed_offset; }
+    if (t.blind) {
+        if (is_end) { ret opt[usize].some{t.len}; }
+        ret opt[usize].some{0};
+    }
+    val i: usize = first_after_new(t, opt_client_offset.some);
+    if (is_end) { ret opt[usize].some{t.wins[i].old_end}; }
+    ret opt[usize].some{t.wins[i].old_start};
+}
+
+# the byte offset of a 0-based LSP position in the client's buffer
+fun client_offset(t: Text, line: usize, ch: usize) opt[usize] {
+    val file: *src.SourceFile = client_file(t);
+    if (file == nil) { ret opt[usize].none{}; }
+    val opt_line_start: opt[usize] = src.line_start(file, line + 1);
+    if (sel opt_line_start.none) { ret opt[usize].none{}; }
+    val ls_off: usize = opt_line_start.some;
+
+    var le_off: usize = client_len(t);
+    if (line + 1 < file.lines.len) { le_off = file.lines.starts[line + 1]; }
+
+    ret opt[usize].some{byte_of_col(file, ls_off, le_off, ch)};
+}
+
+# the client's LSP range for a span of the analyzed text, or none when the span
+# cannot be carried into the client's buffer (see `maps`)
+# ---
+# t:    the pairing the span indexes
+# span: a span of `t.file`
+# ret:  the 0-based range in the client's buffer, or none
+pub fun span_range(t: Text, span: src.Span) opt[LspRange] {
+    if (t.file == nil) { ret opt[LspRange].none{}; }
+    val opt_live_span: opt[src.Span] = live_span(t, span, false);
+    if (sel opt_live_span.none) { ret opt[LspRange].none{}; }
+    ret opt[LspRange].some{range_of(client_file(t), opt_live_span.some)};
+}
+
+# as `span_range`, carrying a range that surrounds the window; see `maps_around`
+pub fun span_range_around(t: Text, span: src.Span) opt[LspRange] {
+    if (t.file == nil) { ret opt[LspRange].none{}; }
+    val opt_live_span: opt[src.Span] = live_span(t, span, true);
+    if (sel opt_live_span.none) { ret opt[LspRange].none{}; }
+    ret opt[LspRange].some{range_of(client_file(t), opt_live_span.some)};
+}
+
+# the LSP range covering a byte span in `file`. a zero-length span
+# yields an empty range at its offset. columns are reported in the negotiated encoding's code-unit
+# offsets within their line
+# ---
+# file: the source file the span addresses
+# span: the byte range to convert
+# ret:  the equivalent 0-based LSP range
+pub fun range_of(file: *src.SourceFile, span: src.Span) LspRange {
+    var r:  LspRange;
+    val sp: src.Position = src.position(file, span.offset);
+    r.start_line = dec(sp.line);
+    r.start_char = col_of(file, sp.line, span.offset);
+
+    var end_off: usize = span.offset + span.len;
+    if (span.len == 0) { end_off = span.offset; }
+    val ep: src.Position = src.position(file, end_off);
+    r.end_line = dec(ep.line);
+    r.end_char = col_of(file, ep.line, end_off);
+    if (r.end_line == r.start_line && r.end_char < r.start_char) { r.end_char = r.start_char; }
+    ret r;
+}
+
+# whether the bytes under `span` in `t` spell `name`, without copying
+# ---
+# t:    the source file paired with its length
+# span: the byte range to compare
+# name: the text to compare against
+# ret:  true when the span is in bounds and spells `name` exactly
+pub fun span_equals(t: Text, span: src.Span, name: str) bool {
+    if (name == nil || t.file == nil)                           { ret false; }
+    if (span.offset >= t.len || span.offset + span.len > t.len) { ret false; }
+    if (span.len != str_len(name))                              { ret false; }
+    var i: usize = 0;
+    for (i < span.len) {
+        if (t.file.text[span.offset + i] != name[i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# an owned copy of the source text a span covers, nil-terminated, or
+# nil on an empty span / allocation failure. used to render the spelling of a
+# decl name or type as written
+# ---
+# t:     the source file paired with its length
+# span:  the byte range to copy
+# alloc: allocator backing the returned string
+# ret:   owned copy of the span text, or nil
+pub fun span_text(t: Text, span: src.Span, alloc: *Allocator) str {
+    if (span.len == 0 || t.file == nil) { ret nil; }
+    if (span.offset >= t.len)           { ret nil; }
+    var len: usize = span.len;
+    if (span.offset + len > t.len) { len = t.len - span.offset; }
+
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, len + 1);
+    if (sel res_allocate.err) { ret nil; }
+    val buf: *u8 = res_allocate.ok;
+    mem.raw_copy(buf::ptr, (t.file.text::usize + span.offset)::ptr, len);
+    buf[len] = 0;
+    ret buf::str;
+}
+
+# the 0-based `character` column of a byte `offset` on its 1-based `line`, in
+# the negotiated encoding, measured by walking the line prefix's UTF-8
+# ---
+# file:   the source file the offset addresses
+# line:   1-based line the offset falls on (as `source.position` reports)
+# offset: byte offset whose column is measured
+# ret:    0-based column in the negotiated encoding
+fun col_of(file: *src.SourceFile, line: usize, offset: usize) usize {
+    var o:     usize = file.lines.starts[line - 1];
+    var units: usize = 0;
+    for (o < offset) {
+        val b: u8 = file.text[o];
+        units = units + col_units(b);
+        o     = o + u8_seq_len(b);
+    }
+    ret units;
+}
+
+# the byte offset of a 0-based `character` column (in the negotiated encoding)
+# on the line spanning [start, end), or `end` when the column runs past the
+# line. a column landing inside a codepoint snaps to that codepoint's start
+# ---
+# file:  the source file
+# start: byte offset of the line's first byte
+# end:   byte offset just past the line (exclusive walk bound)
+# col:   0-based column, in the negotiated encoding, to locate
+# ret:   the byte offset at that column, clamped to `end`
+fun byte_of_col(file: *src.SourceFile, start: usize, end: usize, col: usize) usize {
+    var o:     usize = start;
+    var units: usize = 0;
+    for (o < end) {
+        val b: u8    = file.text[o];
+        val u: usize = col_units(b);
+        if (units + u > col) { brk; }
+        units = units + u;
+        o     = o + u8_seq_len(b);
+    }
+    ret o;
+}
+
+# the byte length of the UTF-8 sequence led by `b`; a stray
+# continuation byte counts as 1 so malformed input still advances
+fun u8_seq_len(b: u8) usize {
+    if (b < 0xC0) { ret 1; }
+    if (b < 0xE0) { ret 2; }
+    if (b < 0xF0) { ret 3; }
+    ret 4;
+}
+
+# the LSP `character` units the codepoint led by `b` contributes, in the
+# negotiated encoding. this is the whole of the encoding difference: UTF-8
+# counts the sequence's bytes, UTF-32 one per codepoint, and UTF-16 a surrogate
+# pair (2) for a 4-byte sequence and 1 otherwise.
+fun col_units(b: u8) usize {
+    if (g_encoding == ENC_UTF8)  { ret u8_seq_len(b); }
+    if (g_encoding == ENC_UTF32) { ret 1; }
+    if (b >= 0xF0)               { ret 2; }
+    ret 1;
+}
+
+# clamp `n - 1` at 0 (1-based compiler position -> 0-based LSP position)
+fun dec(n: usize) usize {
+    if (n == 0) { ret 0; }
+    ret n - 1;
+}
+
+# the byte offset of a 0-based LSP (line, character) within raw text
+#
+# The file-based `offset_at` needs a `SourceFile` and its line index, which an
+# open document does not carry: it owns text. Incremental sync applies edits to
+# that text before any of it reaches the compiler, so the conversion has to work
+# from the bytes alone. Same column rule, same clamping - a character
+# past the end of its line lands at the line's end rather than failing, which is
+# what a client sends when it means "end of line".
+# ---
+# text: the buffer to index
+# line: 0-based LSP line
+# ch:   0-based LSP character, in the negotiated encoding
+# ret:  some(offset), or none when the line is past the end of the text
+pub fun offset_in_text(text: str, line: usize, ch: usize) opt[usize] {
+    if (text == nil) { ret opt[usize].none{}; }
+    val n: usize = str_len(text);
+
+    var start: usize = 0;
+    var seen:  usize = 0;
+    for (seen < line && start < n) {
+        if (text[start] == '\n') { seen = seen + 1; }
+        start = start + 1;
+    }
+    # a client may address the position one past the last line, which is where
+    # an append lands; anything beyond that is out of range
+    if (seen < line) {
+        if (seen + 1 == line && start == n) { ret opt[usize].some{n}; }
+        ret opt[usize].none{};
+    }
+
+    var end: usize = start;
+    for (end < n && text[end] != '\n') { end = end + 1; }
+
+    var o:     usize = start;
+    var units: usize = 0;
+    for (o < end) {
+        val b: u8    = text[o];
+        val u: usize = col_units(b);
+        if (units + u > ch) { brk; }
+        units = units + u;
+        o     = o + u8_seq_len(b);
+    }
+    ret opt[usize].some{o};
+}
+
+use std.allocator.page;
+use std.types.string.str_equals;
+
+use std.allocator;
+
+# test helpers over an optional offset, since a call result cannot be guarded
+#[testing]
+fun some_is(o: opt[usize], want: usize) bool {
+    if (sel o.some) { ret o.some == want; }
+    ret false;
+}
+
+#[testing]
+fun some_present(o: opt[usize]) bool {
+    ret sel o.some;
+}
+
+test a_text_offset_resolves_line_and_utf_16_column {
+    var fail: bool = false;
+    val t:    str  = "ab\ncdef\n";
+    if (!some_is(offset_in_text(t, 0, 0), 0)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 2), 2)) { fail = true; }
+    if (!some_is(offset_in_text(t, 1, 0), 3)) { fail = true; }
+    if (!some_is(offset_in_text(t, 1, 3), 6)) { fail = true; }
+    # a column past the end of its line clamps to the line's end
+    if (!some_is(offset_in_text(t, 0, 99), 2)) { fail = true; }
+    # the position one past the final newline is where an append lands
+    if (!some_is(offset_in_text(t, 2, 0), 8))  { fail = true; }
+    if (some_present(offset_in_text(t, 9, 0))) { fail = true; }
+    if (fail)                                  { ret 1; }
+    ret 0;
+}
+
+# the negotiated encoding decides what a `character` column counts, so the same
+# byte offset is reached by a different column in each. against "a"+U+1F600+"b"
+# the trailing "b" sits at byte 5: three utf-16 units, five utf-8 bytes, two
+# utf-32 codepoints in. the astral codepoint is exactly where they diverge.
+test the_negotiated_encoding_decides_the_column_units {
+    var fail: bool = false;
+    # "a" + U+1F600 (4 bytes) + "b"
+    val t: str = "a\xF0\x9F\x98\x80b";
+
+    use_encoding(ENC_UTF16);
+    if (!some_is(offset_in_text(t, 0, 3), 5)) { fail = true; }
+    use_encoding(ENC_UTF8);
+    if (!some_is(offset_in_text(t, 0, 5), 5)) { fail = true; }
+    use_encoding(ENC_UTF32);
+    if (!some_is(offset_in_text(t, 0, 2), 5)) { fail = true; }
+
+    # the astral codepoint's own start is byte 1 in every encoding
+    use_encoding(ENC_UTF16);
+    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
+    use_encoding(ENC_UTF8);
+    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
+    use_encoding(ENC_UTF32);
+    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
+
+    # restore the default so tests that assume utf-16 are unaffected by order
+    use_encoding(ENC_UTF16);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# the bound is what stops a span from a stale tree reading past the buffer it is
+# applied to; dropping it was the whole cost of pairing the length with the file
+test span_text_stays_inside_the_file_it_is_bounded_by {
+    var pa: Allocator;
+    page.make(?pa);
+    var starts: [1]usize;
+    starts[0] = 0;
+    var f:    src.SourceFile = t_file("abcdef", ?starts[0], 1);
+    val t:    Text           = text_of(?f);
+    var fail: bool           = false;
+
+    val whole: str = span_text(t, t_span(0, 6), ?pa);
+    if (whole == nil || !str_equals(whole, "abcdef")) { fail = true; }
+
+    # a span running past the end is clamped, not read out of bounds
+    val over: str = span_text(t, t_span(4, 99), ?pa);
+    if (over == nil || !str_equals(over, "ef")) { fail = true; }
+
+    # a span starting past the end has nothing to copy
+    if (span_text(t, t_span(6, 1), ?pa) != nil)            { fail = true; }
+    if (span_text(t, t_span(0, 0), ?pa) != nil)            { fail = true; }
+    if (span_text(text_of(nil), t_span(0, 1), ?pa) != nil) { fail = true; }
+
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# `offset_at` reads the final line's end from the pairing rather than rescanning
+test the_last_line_ends_at_the_paired_length {
+    var starts: [2]usize;
+    starts[0] = 0;
+    starts[1] = 3;
+    var f:    src.SourceFile = t_file("ab\ncdef", ?starts[0], 2);
+    val t:    Text           = text_of(?f);
+    var fail: bool           = false;
+    if (!some_is(offset_at(t, 1, 4), 7)) { fail = true; }
+    # a column past the last line's end clamps to that end, not to the file's
+    if (!some_is(offset_at(t, 1, 99), 7))            { fail = true; }
+    if (some_present(offset_at(text_of(nil), 0, 0))) { fail = true; }
+    if (fail)                                        { ret 1; }
+    ret 0;
+}
+
+# a stale analysis is answered through the window: before it offsets hold, after
+# it they move by the length change, inside it nothing crosses
+test a_paired_text_maps_spans_around_the_window {
+    var old_starts: [3]usize;
+    old_starts[0] = 0;
+    old_starts[1] = 7;
+    old_starts[2] = 8;
+    var new_starts: [3]usize;
+    new_starts[0] = 0;
+    new_starts[1] = 10;
+    new_starts[2] = 11;
+    # "val a;" became "val abcd;" on line 0; the rest is untouched
+    var old: src.SourceFile = t_file("val a;\n\nfoo bar", ?old_starts[0], 3);
+    var new: src.SourceFile = t_file("val abcd;\n\nfoo bar", ?new_starts[0], 3);
+    var pa:  Allocator;
+    page.make(?pa);
+    var wins: textdiff.Windows = textdiff.empty();
+    val t:    Text             = t_against(?pa, ?old, ?new, ?wins);
+    var fail: bool             = false;
+    if (t.live != (?new))                              { fail = true; }
+    if (t.win_count != 1 || !win_is(t, 0, 5, 5, 5, 8)) { fail = true; }
+
+    # "val " is before the window
+    if (!span_is(live_span(t, t_span(0, 3), false), 0, 3)) { fail = true; }
+    # "foo" moves by three bytes
+    if (!span_is(live_span(t, t_span(8, 3), false), 11, 3)) { fail = true; }
+    # "a" ends at an insertion point and keeps its place
+    if (!span_is(live_span(t, t_span(4, 1), false), 4, 1)) { fail = true; }
+    # ";" starts at the insertion point and moves with what follows
+    if (!span_is(live_span(t, t_span(5, 1), false), 8, 1)) { fail = true; }
+    # "a;" encloses the insertion: carried only when enclosing is allowed
+    if (!span_is(live_span(t, t_span(4, 2), true), 4, 5)) { fail = true; }
+    if (span_present(live_span(t, t_span(4, 2), false)))  { fail = true; }
+
+    # a cursor on the inserted "bcd" has no analysis; one on "foo" does
+    if (some_present(offset_at(t, 0, 6))) { fail = true; }
+    if (!some_is(offset_at(t, 2, 1), 9))  { fail = true; }
+    if (!some_is(offset_at(t, 0, 2), 2))  { fail = true; }
+    # a range bound inside the window widens to its edge
+    if (!some_is(bound_at(t, 0, 6, false), 5)) { fail = true; }
+    if (!some_is(bound_at(t, 0, 6, true), 5))  { fail = true; }
+
+    # the reported range indexes the client's lines
+    val opt_span_range: opt[LspRange] = span_range(t, t_span(8, 3));
+    if (sel opt_span_range.some) {
+        if (opt_span_range.some.start_line != 2 || opt_span_range.some.start_char != 0) { fail = true; }
+    }
+    or { fail = true; }
+    textdiff.dnit(?pa, ?wins);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# a replacement removes bytes, so a span inside what was replaced has no
+# counterpart even at the window's first byte
+test a_replaced_range_refuses_what_it_replaced {
+    var starts: [1]usize;
+    starts[0] = 0;
+    var old: src.SourceFile = t_file("abcXYZdef", ?starts[0], 1);
+    var new: src.SourceFile = t_file("abcQdef", ?starts[0], 1);
+    var pa:  Allocator;
+    page.make(?pa);
+    var wins: textdiff.Windows = textdiff.empty();
+    val t:    Text             = t_against(?pa, ?old, ?new, ?wins);
+    var fail: bool             = false;
+    if (!win_is(t, 0, 3, 6, 3, 4))                         { fail = true; }
+    if (span_present(live_span(t, t_span(3, 1), true)))    { fail = true; }
+    if (span_present(live_span(t, t_span(5, 2), true)))    { fail = true; }
+    if (!span_is(live_span(t, t_span(6, 3), false), 4, 3)) { fail = true; }
+    # an empty span at the window's start is a point before it
+    if (!span_is(live_span(t, t_span(3, 0), false), 3, 0)) { fail = true; }
+    # the cursor at the replacement's first byte is in text the analysis never saw
+    if (some_present(offset_at(t, 0, 3))) { fail = true; }
+    if (!some_is(offset_at(t, 0, 4), 6))  { fail = true; }
+    textdiff.dnit(?pa, ?wins);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# the edit a single window cannot serve: an import at the top and its use far
+# below leave everything between them answerable
+test text_between_two_windows_moves_by_the_first_one {
+    var old_starts: [5]usize;
+    old_starts[0] = 0;
+    old_starts[1] = 6;
+    old_starts[2] = 10;
+    old_starts[3] = 14;
+    old_starts[4] = 18;
+    var new_starts: [7]usize;
+    new_starts[0] = 0;
+    new_starts[1] = 6;
+    new_starts[2] = 12;
+    new_starts[3] = 16;
+    new_starts[4] = 20;
+    new_starts[5] = 25;
+    new_starts[6] = 29;
+    # "use b\n" is added after "use a\n", and "b();\n" after "x2;\n"
+    var old: src.SourceFile = t_file("use a\nx1;\nx2;\nx3;\n", ?old_starts[0], 5);
+    var new: src.SourceFile = t_file("use a\nuse b\nx1;\nx2;\nb();\nx3;\n", ?new_starts[0], 7);
+    var pa:  Allocator;
+    page.make(?pa);
+    var wins: textdiff.Windows = textdiff.empty();
+    val t:    Text             = t_against(?pa, ?old, ?new, ?wins);
+    var fail: bool             = false;
+    if (t.win_count != 2) { fail = true; }
+    # "x1" sits between the windows and moves by six
+    if (!span_is(live_span(t, t_span(6, 2), false), 12, 2)) { fail = true; }
+    # "x3" sits after both and moves by eleven
+    if (!span_is(live_span(t, t_span(14, 2), false), 25, 2)) { fail = true; }
+    # a cursor on "x2" in the client's text is x2 in the analysis
+    if (!some_is(offset_at(t, 3, 1), 11)) { fail = true; }
+    # a cursor on the inserted "b();" is not
+    if (some_present(offset_at(t, 4, 1))) { fail = true; }
+    # a span from "x1" through "x3" encloses the second window
+    if (!span_is(live_span(t, t_span(6, 10), true), 12, 15)) { fail = true; }
+    if (span_present(live_span(t, t_span(6, 10), false)))    { fail = true; }
+    textdiff.dnit(?pa, ?wins);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# identical texts pair as an unmapped text, so a current snapshot costs nothing,
+# and unknown differences map nothing at all
+test identical_texts_carry_no_window {
+    var starts: [1]usize;
+    starts[0] = 0;
+    var a:  src.SourceFile = t_file("same", ?starts[0], 1);
+    var b:  src.SourceFile = t_file("same", ?starts[0], 1);
+    var pa: Allocator;
+    page.make(?pa);
+    var wins: textdiff.Windows = textdiff.empty();
+    val t:    Text             = t_against(?pa, ?a, ?b, ?wins);
+    if (t.live != nil) { ret 1; }
+    val u: Text = text_against(?a, ?b, nil);
+    if (!u.blind || maps(u, t_span(0, 1))) { ret 1; }
+    ret 0;
+}
+
+#[testing]
+fun t_against(pa: *Allocator, old: *src.SourceFile, new: *src.SourceFile, wins: *textdiff.Windows) Text {
+    textdiff.compute(pa, old, str_len(old.text), new, str_len(new.text), wins);
+    ret text_against(old, new, wins);
+}
+
+#[testing]
+fun win_is(t: Text, i: usize, os: usize, oe: usize, ns: usize, ne: usize) bool {
+    if (i >= t.win_count) { ret false; }
+    val w: textdiff.Window = t.wins[i];
+    ret w.old_start == os && w.old_end == oe && w.new_start == ns && w.new_end == ne;
+}
+
+#[testing]
+fun span_is(o: opt[src.Span], offset: usize, len: usize) bool {
+    if (sel o.some) { ret o.some.offset == offset && o.some.len == len; }
+    ret false;
+}
+
+#[testing]
+fun span_present(o: opt[src.Span]) bool {
+    ret sel o.some;
+}
+
+# a SourceFile over `text` with a real line index, for the tests above
+#[testing]
+fun t_file(text: str, starts: *usize, nlines: usize) src.SourceFile {
+    var f: src.SourceFile;
+    f.present  = true;
+    f.revision = 0;
+    f.path     = "t.mach";
+    f.text     = text;
+    f.lines    = src.Lines{starts: starts, len: nlines, n: str_len(text)};
+    ret f;
+}
+
+#[testing]
+fun t_span(offset: usize, len: usize) src.Span {
+    var s: src.Span;
+    s.offset = offset;
+    s.len    = len;
+    ret s;
+}
