@@ -1,0 +1,328 @@
+# parameter hints for the call being written
+#
+# This is the one feature that runs almost exclusively over source that does not
+# parse. It fires the moment `(` is typed and again after every comma, when the
+# argument list is by definition incomplete, so the enclosing call cannot be
+# located by walking the Ast for a call node - there may not be one yet.
+#
+# The call is found by scanning the text backwards from the cursor for the
+# innermost unclosed `(`, tracking nesting and skipping string and character
+# literals so a paren inside `"f("` does not open a call. The identifier before
+# that paren is the callee, and it resolves through the ordinary symbol pivot;
+# commas at that same nesting depth give the active parameter.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.size.usize;
+use std.types.string.str;
+
+use std.allocator.Allocator;
+
+use sj:  json.value;
+use src: mach.base.source;
+use mach.editor;
+use mach.front.ast;
+use mach.front.ast.decl;
+use mach.front.ast.id;
+use atype: mach.front.ast.type;
+use rslv:  mach.front.resolve;
+
+use mach.lsp.analysis;
+use mach.lsp.documents;
+use mach.lsp.features;
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+
+# the call the cursor sits inside
+# ---
+# callee_offset: byte offset of a character within the callee identifier
+# active:        zero-based index of the argument being written
+rec CallSite {
+    callee_offset: usize;
+    active:        usize;
+}
+
+# answer textDocument/signatureHelp for the call surrounding the cursor
+pub fun signature_help(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, req_id: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(req_id, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:      analysis.Analyzed;
+    val opt_off: opt[usize] = analysis.locate(ws, es, docs, params, uri, ?an);
+    if (sel opt_off.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    val offset: usize = opt_off.some;
+
+    val opt_enclosing_call: opt[CallSite] = enclosing_call(an.text, offset);
+    if (sel opt_enclosing_call.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    val call: CallSite = opt_enclosing_call.some;
+
+    val opt_ref_at: opt[features.SymbolRef] =
+        features.ref_at(an.a, an.rr, an.own, an.text.file, call.callee_offset);
+    if (sel opt_ref_at.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    val sr: features.SymbolRef = opt_ref_at.some;
+
+    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, sr.sym_id);
+    if (sel opt_symbol.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    val sym: *rslv.Symbol = opt_symbol.some;
+
+    val opt_site: opt[project.Site] = project.site_of(ws, an.root, an.own, an.a, an.text, uri, sym);
+    if (sel opt_site.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    var site: project.Site = opt_site.some;
+
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(site.a, site.sym.decl);
+    if (sel opt_decl.none) {
+        project.free_site(ws, ?site);
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.kind != decl.DECL_KIND_FUN) {
+        project.free_site(ws, ?site);
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+
+    emit(alloc, id_raw, site.a, site.text, d, call.active);
+    project.free_site(ws, ?site);
+}
+
+# send the SignatureHelp for function declaration `d`
+fun emit(alloc: *Allocator, id_raw: str, a: *ast.Ast, file: positions.Text,
+    d: *decl.Decl, active: usize) {
+    val n: u32 = d.data.fun_.params_len;
+
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    json.buf_push(?b, "{\"signatures\":[{\"label\":");
+
+    # the label must be one string, and each parameter's label is a byte range
+    # into it, so the offsets are recorded while it is built rather than
+    # recomputed against a finished string
+    var starts: [64]usize;
+    var ends:   [64]usize;
+    var label:  json.Buf = json.buf_init(alloc);
+    val name:   str      = decl_name_text(file, d, alloc);
+    if (name != nil) { json.buf_push(?label, name); }
+    json.buf_push_byte(?label, '(');
+    var i: u32 = 0;
+    for (i < n) {
+        if (i > 0)         { json.buf_push(?label, ", "); }
+        if (i::usize < 64) { starts[i::usize] = json.buf_len(?label); }
+        push_param_text(?label, a, file, d.data.fun_.params_start + i, alloc);
+        if (i::usize < 64) { ends[i::usize] = json.buf_len(?label); }
+        i = i + 1;
+    }
+    json.buf_push_byte(?label, ')');
+    val ret_text: str = return_type_text(a, file, d, alloc);
+    if (ret_text != nil) {
+        json.buf_push_byte(?label, ' ');
+        json.buf_push(?label, ret_text);
+        json.free_str(ret_text, alloc);
+    }
+    if (name != nil) { json.free_str(name, alloc); }
+
+    val label_text: str = json.buf_str(?label);
+    json.buf_push_quoted(?b, label_text);
+
+    json.buf_push(?b, ",\"parameters\":[");
+    var p: u32 = 0;
+    for (p < n) {
+        if (p > 0) { json.buf_push_byte(?b, ','); }
+        json.buf_push(?b, "{\"label\":[");
+        if (p::usize < 64) {
+            json.buf_push_usize(?b, starts[p::usize]);
+            json.buf_push_byte(?b, ',');
+            json.buf_push_usize(?b, ends[p::usize]);
+        }
+        or { json.buf_push(?b, "0,0"); }
+        json.buf_push(?b, "]}");
+        p = p + 1;
+    }
+    json.buf_push(?b, "]}],\"activeSignature\":0,\"activeParameter\":");
+
+    # a cursor past the last parameter clamps rather than pointing at nothing,
+    # which is what a variadic or an over-long argument list produces
+    var act: usize = active;
+    if (n == 0)          { act = 0; }
+    or (act >= n::usize) { act = (n - 1)::usize; }
+    json.buf_push_usize(?b, act);
+    json.buf_push_byte(?b, '}');
+
+    json.buf_dnit(?label);
+    render.send(?b, alloc, id_raw);
+}
+
+# `name: Type` for the parameter in `typed_names` slot `slot`
+fun push_param_text(b: *json.Buf, a: *ast.Ast, file: positions.Text, slot: u32, alloc: *Allocator) {
+    if (a.typed_names.data == nil) { ret; }
+    val tn:    *decl.TypedName = ?a.typed_names.data[slot::usize];
+    val pname: str             = positions.span_text(file, tn.name, alloc);
+    if (pname != nil) {
+        json.buf_push(b, pname);
+        json.free_str(pname, alloc);
+    }
+    if (!id.type_is_nil(tn.ty)) {
+        val opt_type: opt[*atype.Type] = ast.get_type(a, tn.ty);
+        if (sel opt_type.some) {
+            val tt: str = positions.span_text(file, opt_type.some.span, alloc);
+            if (tt != nil) {
+                json.buf_push(b, ": ");
+                json.buf_push(b, tt);
+                json.free_str(tt, alloc);
+            }
+        }
+    }
+}
+
+# the declared return type as written, or nil when there is none
+fun return_type_text(a: *ast.Ast, file: positions.Text, d: *decl.Decl, alloc: *Allocator) str {
+    if (id.type_is_nil(d.data.fun_.return_type)) { ret nil; }
+    val opt_type: opt[*atype.Type] = ast.get_type(a, d.data.fun_.return_type);
+    if (sel opt_type.none) { ret nil; }
+    ret positions.span_text(file, opt_type.some.span, alloc);
+}
+
+# the function's own name as written
+fun decl_name_text(file: positions.Text, d: *decl.Decl, alloc: *Allocator) str {
+    val opt_decl_name_span: opt[src.Span] = features.decl_name_span(d);
+    if (sel opt_decl_name_span.none) { ret nil; }
+    ret positions.span_text(file, opt_decl_name_span.some, alloc);
+}
+
+# find the call the cursor is inside by scanning back for an unclosed `(`
+#
+# Text rather than Ast because this request exists while the source does not
+# parse. String and character literals are skipped so their contents cannot open
+# or close a call, and nesting is tracked so an inner call's parens do not end
+# the search early.
+# ---
+# t:      the buffer, paired with its length
+# offset: cursor byte offset
+# ret:    the enclosing call, or none when the cursor is not inside one
+fun enclosing_call(t: positions.Text, offset: usize) opt[CallSite] {
+    if (t.file == nil) { ret opt[CallSite].none{}; }
+    val text: str = t.file.text;
+    if (offset == 0 || offset > t.len) { ret opt[CallSite].none{}; }
+
+    var depth:  i64   = 0;
+    var commas: usize = 0;
+    var i:      usize = offset;
+    for (i > 0) {
+        i = i - 1;
+        val c: u8 = text[i];
+
+        if (c == '"' || c == '\'') {
+            # skip the literal this quote closes, honouring escapes
+            val quote:  u8    = c;
+            var j:      usize = i;
+            var closed: bool  = false;
+            for (j > 0 && !closed) {
+                j = j - 1;
+                if (text[j] == quote && !escaped_at(text, j)) { closed = true; }
+            }
+            if (!closed) { ret opt[CallSite].none{}; }
+            i = j;
+        }
+        or (c == ')') { depth = depth + 1; }
+        or (c == '(') {
+            if (depth == 0) {
+                val opt_ident_end_before: opt[usize] = ident_end_before(text, i);
+                if (sel opt_ident_end_before.none) { ret opt[CallSite].none{}; }
+                var call: CallSite;
+                call.callee_offset = opt_ident_end_before.some;
+                call.active        = commas;
+                ret opt[CallSite].some{call};
+            }
+            depth = depth - 1;
+        }
+        or (c == ',') {
+            if (depth == 0) { commas = commas + 1; }
+        }
+        or (c == ';' || c == '{' || c == '}') {
+            # a statement boundary at depth zero means the cursor is not inside
+            # a call at all; without this the scan runs to the top of the file
+            if (depth == 0) { ret opt[CallSite].none{}; }
+        }
+        i = i;
+    }
+    ret opt[CallSite].none{};
+}
+
+# whether the byte at `i` is backslash-escaped
+fun escaped_at(text: str, i: usize) bool {
+    var n: usize = 0;
+    var j: usize = i;
+    for (j > 0) {
+        j = j - 1;
+        if (text[j] != '\\') { brk; }
+        n = n + 1;
+    }
+    ret (n % 2) == 1;
+}
+
+# the offset of the last identifier byte before `paren`, skipping whitespace and
+# a generic argument list
+#
+# A generic call spells the type arguments between the name and the paren -
+# `take[i32](b)` - so the identifier is not necessarily adjacent to the paren.
+fun ident_end_before(text: str, paren: usize) opt[usize] {
+    var i:                usize = paren;
+    var skipped_generics: bool  = false;
+    for (i > 0) {
+        i = i - 1;
+        val c: u8 = text[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { i = i; }
+        or (c == ']' && !skipped_generics) {
+            val opt_matching_bracket_before: opt[usize] = matching_bracket_before(text, i);
+            if (sel opt_matching_bracket_before.none) { ret opt[usize].none{}; }
+            i                = opt_matching_bracket_before.some;
+            skipped_generics = true;
+        }
+        or (is_ident_byte(c)) { ret opt[usize].some{i}; }
+        or                    { ret opt[usize].none{}; }
+    }
+    ret opt[usize].none{};
+}
+
+# the offset of the `[` matching the `]` at `close`, or none
+fun matching_bracket_before(text: str, close: usize) opt[usize] {
+    var depth: i64   = 0;
+    var i:     usize = close + 1;
+    for (i > 0) {
+        i = i - 1;
+        val c: u8 = text[i];
+        if (c == ']') { depth = depth + 1; }
+        or (c == '[') {
+            depth = depth - 1;
+            if (depth == 0) { ret opt[usize].some{i}; }
+        }
+    }
+    ret opt[usize].none{};
+}
+
+fun is_ident_byte(c: u8) bool {
+    if (c >= 'a' && c <= 'z') { ret true; }
+    if (c >= 'A' && c <= 'Z') { ret true; }
+    if (c >= '0' && c <= '9') { ret true; }
+    ret c == '_';
+}

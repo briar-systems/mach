@@ -1,0 +1,1751 @@
+# offset -> id -> symbol queries over the editor resolve tables
+#
+# the shared core of the language features (hover, definition, references,
+# rename, documentSymbol, completion). each starts from an `editor` buffer's
+# parsed `ast.Ast` and resolved `rslv.ResolveResult`, pivots on a byte offset
+# through `ast.offset_to_{expr,type}`, and reads the parallel side tables
+# (`expr_resolved` / `type_resolved` / `decl_symbol`) to recover the
+# `rslv.Symbol` a position references. this module owns that pivot and the
+# symbol-shaped helpers the per-feature renderers build on; the JSON shaping
+# lives in `server`.
+#
+# scope: resolution is single-file (the editor resolves a buffer in isolation
+# with an empty dep set), so a reference to a locally declared symbol binds
+# fully - its decl is in this same Ast - while a reference imported through a
+# `use` resolves to a symbol whose `decl` lives in a dependency Ast this server
+# never loaded. those are reported as cross-module: hover still renders the
+# name and kind, but definition / references that need the decl span are
+# confined to symbols whose `origin` is this buffer's module.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.allocator.page;
+
+use mach.base.intern;
+use src: mach.base.source;
+use mach.front.ast;
+use mach.front.ast.decl;
+use mach.front.ast.expr;
+use mach.front.ast.id;
+use mach.front.ast.module;
+use mach.front.ast.stmt;
+use atype: mach.front.ast.type;
+use fedoc: mach.front.doc;
+use mach.front.literal;
+use rslv:         mach.front.resolve;
+use sema_product: mach.front.sema.product;
+use sess:         mach.session;
+use lmodule:      mach.session.module;
+use mach.type;
+use type_kind: mach.type.kind;
+
+use mtypes: mach.lsp.types;
+
+use mach.base.fail;
+use std.allocator;
+
+# a symbol a position references, joined with the location of the
+# name token that referenced it
+# ---
+# sym_id:    SymbolId into the ResolveResult symbol table
+# name_span: byte span of the referencing name token (the IDENT / type name)
+# local:     true when the symbol's decl lives in this buffer's Ast (origin is
+#            this module), false for a cross-module `use`d / imported symbol
+pub rec SymbolRef {
+    sym_id:    rslv.SymbolId;
+    name_span: src.Span;
+    local:     bool;
+}
+
+# the symbol referenced at a byte offset, or none when no resolved
+# expression or type name covers it. prefers the tightest expression; falls
+# back to a type-name position (a type annotation, return type, field type)
+# ---
+# a:      the buffer's parsed Ast
+# rr:     the buffer's ResolveResult side tables
+# own:    this buffer's module id (Symbol.origin equals it for local symbols)
+# offset: byte offset into the buffer
+# ret:    some(SymbolRef) for a resolved position, or none
+pub fun ref_at(a: *ast.Ast, rr: *rslv.ResolveResult, own: lmodule.StableModuleId, file: *src.SourceFile, offset: usize) opt[SymbolRef] {
+    val eid: id.ExprId = ast.offset_to_expr(a, offset);
+    if (!id.expr_is_nil(eid) && rr.expr_resolved != nil && id.expr_index(eid) < rr.expr_count) {
+        val sid: rslv.SymbolId = rr.expr_resolved[id.expr_index(eid)];
+        if (!rslv.symbol_is_nil(sid) && rslv.symbol_index(sid) < rr.symbol_count) {
+            val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+            if (sel opt_expr.some) {
+                ret opt[SymbolRef].some{make_ref(rr, own, sid, name_span_of_expr(opt_expr.some))};
+            }
+        }
+    }
+
+    val tid: id.TypeId = ast.offset_to_type(a, offset);
+    if (!id.type_is_nil(tid) && rr.type_resolved != nil && id.type_index(tid) < rr.type_count) {
+        val sid: rslv.SymbolId = rr.type_resolved[id.type_index(tid)];
+        if (!rslv.symbol_is_nil(sid) && rslv.symbol_index(sid) < rr.symbol_count) {
+            val opt_type_name_span: opt[src.Span] = type_name_span(a, tid);
+            if (sel opt_type_name_span.some) {
+                ret opt[SymbolRef].some{make_ref(rr, own, sid, opt_type_name_span.some)};
+            }
+        }
+    }
+
+    # the cursor may sit on a declaration's own name (the binding site), which
+    # is not an expr or type node - resolve it through the decl_symbol table
+    # when the offset falls inside the decl's name span
+    val did: id.DeclId = ast.offset_to_decl(a, offset);
+    if (!id.decl_is_nil(did)) {
+        if (rr.decl_symbol != nil && id.decl_index(did) < rr.decl_count) {
+            val sid: rslv.SymbolId = rr.decl_symbol[id.decl_index(did)];
+            if (!rslv.symbol_is_nil(sid) && rslv.symbol_index(sid) < rr.symbol_count) {
+                val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+                if (sel opt_decl.some) {
+                    val opt_decl_name_span: opt[src.Span] = decl_name_span(opt_decl.some);
+                    if (sel opt_decl_name_span.some) {
+                        val nspan: src.Span = opt_decl_name_span.some;
+                        if (ast.span_contains(nspan, offset)) {
+                            ret opt[SymbolRef].some{make_ref(rr, own, sid, nspan)};
+                        }
+                    }
+                }
+            }
+        }
+
+        # a function's parameter and generic binding names are not decls - they
+        # bind SYM_PARAM / SYM_GENERIC symbols carrying (decl, slot). resolve a
+        # cursor on one of those binding names through the symbol table
+        val opt_binding_ref_in_decl: opt[SymbolRef] = binding_ref_in_decl(a, rr, own, did, offset);
+        if (sel opt_binding_ref_in_decl.some) { ret opt_binding_ref_in_decl; }
+
+        # a `use` / `fwd` path is neither an expr nor a type, and an import decl
+        # has no name span, so nothing above reaches it - yet decl_symbol holds
+        # exactly the symbol the import binds
+        val opt_import_ref_in_decl: opt[SymbolRef] = import_ref_in_decl(a, rr, own, did, file, offset);
+        if (sel opt_import_ref_in_decl.some) { ret opt_import_ref_in_decl; }
+    }
+
+    ret opt[SymbolRef].none{};
+}
+
+# a SymbolRef when `offset` falls on an import declaration's alias or anywhere in
+# its dotted path, or none
+#
+# The resolver binds a single-symbol import under the path's leaf and records the
+# imported symbol in `decl_symbol`, so the whole import line resolves to one
+# symbol. The reported name span is the leaf rather than the cursor's own token:
+# a rename must rewrite the leaf, and hover wants the symbol's own name, not the
+# package qualifier the cursor happened to land on.
+# ---
+# a:      the Ast holding the decl
+# rr:     the ResolveResult side tables
+# own:    the buffer's module id
+# did:    decl id under the cursor
+# file:   source file backing the import path, to locate the leaf
+# offset: cursor byte offset
+# ret:    some(ref) when the cursor is on an import path or alias, else none
+fun import_ref_in_decl(a: *ast.Ast, rr: *rslv.ResolveResult, own: lmodule.StableModuleId, did: id.DeclId, file: *src.SourceFile, offset: usize) opt[SymbolRef] {
+    if (file == nil)                                                  { ret opt[SymbolRef].none{}; }
+    if (rr.decl_symbol == nil || id.decl_index(did) >= rr.decl_count) { ret opt[SymbolRef].none{}; }
+    val sid: rslv.SymbolId = rr.decl_symbol[id.decl_index(did)];
+    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= rr.symbol_count) { ret opt[SymbolRef].none{}; }
+
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret opt[SymbolRef].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+
+    var path:  src.Span;
+    var alias: src.Span;
+    if (d.kind == decl.DECL_KIND_USE) {
+        path  = d.data.use_.path;
+        alias = d.data.use_.alias;
+    }
+    or (d.kind == decl.DECL_KIND_FWD) {
+        path  = d.data.fwd_.path;
+        alias = d.data.fwd_.alias;
+    }
+    or { ret opt[SymbolRef].none{}; }
+
+    val on_path:  bool = ast.span_contains(path, offset);
+    val on_alias: bool = alias.len > 0 && ast.span_contains(alias, offset);
+    if (!on_path && !on_alias) { ret opt[SymbolRef].none{}; }
+
+    ret opt[SymbolRef].some{make_ref(rr, own, sid, import_leaf_span(file, path))};
+}
+
+# a SymbolRef when `offset` falls on a function
+# parameter or generic binding name within decl `did`, or none. params and
+# generics carry no Decl node - their symbol is found by matching (decl, slot)
+# in the symbol table
+fun binding_ref_in_decl(a: *ast.Ast, rr: *rslv.ResolveResult, own: lmodule.StableModuleId, did: id.DeclId, offset: usize) opt[SymbolRef] {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret opt[SymbolRef].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+
+    val gstart: u32 = generics_start_of(d);
+    val glen:   u32 = generics_len_of(d);
+    var gi:     u32 = 0;
+    for (gi < glen) {
+        val gname: src.Span = a.generic_names.data[gstart + gi];
+        if (ast.span_contains(gname, offset)) {
+            val sid: rslv.SymbolId = find_binding_symbol(rr, rslv.SYM_GENERIC, did, gi);
+            if (!rslv.symbol_is_nil(sid)) { ret opt[SymbolRef].some{make_ref(rr, own, sid, gname)}; }
+        }
+        gi = gi + 1;
+    }
+
+    # only functions bind value parameters; rec / uni generics are handled above.
+    if (d.kind == decl.DECL_KIND_FUN) {
+        var pi: u32 = 0;
+        for (pi < d.data.fun_.params_len) {
+            val tn: *decl.TypedName = ?a.typed_names.data[d.data.fun_.params_start + pi];
+            if (ast.span_contains(tn.name, offset)) {
+                val sid: rslv.SymbolId = find_binding_symbol(rr, rslv.SYM_PARAM, did, pi);
+                if (!rslv.symbol_is_nil(sid)) { ret opt[SymbolRef].some{make_ref(rr, own, sid, tn.name)}; }
+            }
+            pi = pi + 1;
+        }
+    }
+
+    ret opt[SymbolRef].none{};
+}
+
+# the written type of the function parameter whose binding name holds `offset`
+# in decl `did`, or TYPE_NIL. a parameter carries no Decl node, so neither the
+# decl nor the expr side tables can answer for a cursor on its name
+pub fun param_type_at(a: *ast.Ast, did: id.DeclId, offset: usize) id.TypeId {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret id.TYPE_NIL; }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.kind != decl.DECL_KIND_FUN) { ret id.TYPE_NIL; }
+
+    var pi: u32 = 0;
+    for (pi < d.data.fun_.params_len) {
+        val tn: *decl.TypedName = ?a.typed_names.data[d.data.fun_.params_start + pi];
+        if (ast.span_contains(tn.name, offset)) { ret tn.ty; }
+        pi = pi + 1;
+    }
+    ret id.TYPE_NIL;
+}
+
+# generics_start_of / generics_len_of: the generic-name pool slice of a decl
+# that may declare generics (fun / rec / uni), or 0 otherwise
+fun generics_start_of(d: *decl.Decl) u32 {
+    if (d.kind == decl.DECL_KIND_FUN) { ret d.data.fun_.generics_start; }
+    if (d.kind == decl.DECL_KIND_REC) { ret d.data.rec_.generics_start; }
+    if (d.kind == decl.DECL_KIND_UNI) { ret d.data.uni_.generics_start; }
+    ret 0;
+}
+
+fun generics_len_of(d: *decl.Decl) u32 {
+    if (d.kind == decl.DECL_KIND_FUN) { ret d.data.fun_.generics_len; }
+    if (d.kind == decl.DECL_KIND_REC) { ret d.data.rec_.generics_len; }
+    if (d.kind == decl.DECL_KIND_UNI) { ret d.data.uni_.generics_len; }
+    ret 0;
+}
+
+# the SymbolId of the `kind` symbol declared by decl
+# `did` at `slot` (the param / generic index), or SYMBOL_NIL
+fun find_binding_symbol(rr: *rslv.ResolveResult, kind: rslv.SymKind, did: id.DeclId, slot: u32) rslv.SymbolId {
+    var i: u32 = 0;
+    for (i < rr.symbol_count) {
+        val sym: *rslv.Symbol = ?rr.symbols[i];
+        if (sym.kind == kind && id.decl_same(sym.decl, did) && sym.slot == slot) { ret rslv.symbol_id(i); }
+        i = i + 1;
+    }
+    ret rslv.SYMBOL_NIL;
+}
+
+# the binding name span of a SYM_PARAM / SYM_GENERIC symbol
+# (looked up by its (decl, slot) in the owning decl), or none. lets the
+# references / rename walk include a param / generic's binding site, which the
+# expr / type / decl side tables never record. value parameters belong to a
+# function; generics may belong to a function, record, or union
+# ---
+# a:   the Ast holding the declaration
+# sym: the param / generic symbol whose binding span is wanted
+# ret: some(name span) of the binding, or none
+pub fun binding_name_span(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    if (sym.kind != rslv.SYM_PARAM && sym.kind != rslv.SYM_GENERIC) { ret opt[src.Span].none{}; }
+    if (id.decl_is_nil(sym.decl))                                   { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+
+    if (sym.kind == rslv.SYM_GENERIC) {
+        if (sym.slot >= generics_len_of(d)) { ret opt[src.Span].none{}; }
+        ret opt[src.Span].some{a.generic_names.data[generics_start_of(d) + sym.slot]};
+    }
+    if (d.kind != decl.DECL_KIND_FUN || sym.slot >= d.data.fun_.params_len) { ret opt[src.Span].none{}; }
+    ret opt[src.Span].some{(?a.typed_names.data[d.data.fun_.params_start + sym.slot]).name};
+}
+
+# build a SymbolRef, flagging whether the symbol is local to this
+# buffer's module
+fun make_ref(rr: *rslv.ResolveResult, own: lmodule.StableModuleId, sid: rslv.SymbolId, name_span: src.Span) SymbolRef {
+    var sr: SymbolRef;
+    sr.sym_id    = sid;
+    sr.name_span = name_span;
+    sr.local     = symbol_is_local(rr, own, sid);
+    ret sr;
+}
+
+# whether `sid`'s decl is owned by `own` (this buffer's
+# module) and so addressable in this Ast. primitives and imported / used
+# symbols originate elsewhere
+pub fun symbol_is_local(rr: *rslv.ResolveResult, own: lmodule.StableModuleId, sid: rslv.SymbolId) bool {
+    if (rslv.symbol_index(sid) >= rr.symbol_count) { ret false; }
+    val sym: *rslv.Symbol = ?rr.symbols[rslv.symbol_index(sid)];
+    if (sym.kind == rslv.SYM_PRIM) { ret false; }
+    if (id.decl_is_nil(sym.decl))  { ret false; }
+    ret lmodule.stable_same(sym.origin, own);
+}
+
+# the SymbolId in `rr` whose declaration is the module-scoped
+# pair (origin, decl) - the identity the same logical symbol shares across every
+# module's resolve result, since an imported reference copies its referent's
+# origin ModuleId and DeclId. lets the workspace-wide references / rename walk
+# find a module's own id for a symbol declared elsewhere. param / generic
+# bindings (whose decl is their owning function) are skipped so a module-scope
+# decl resolves to its declaration, not one of its parameters. SYMBOL_NIL when
+# no symbol in `rr` resolves to that declaration
+# ---
+# rr:     the module's resolve side tables
+# origin: ModuleId owning the declaration
+# decl:   DeclId of the declaration in `origin`'s Ast
+# ret:    the local SymbolId, or SYMBOL_NIL
+pub fun symbol_by_decl(rr: *rslv.ResolveResult, origin: lmodule.StableModuleId, decl: id.DeclId) rslv.SymbolId {
+    if (id.decl_is_nil(decl)) { ret rslv.SYMBOL_NIL; }
+    var i: u32 = 0;
+    for (i < rr.symbol_count) {
+        val sym: *rslv.Symbol = ?rr.symbols[i];
+        if (sym.kind != rslv.SYM_PARAM && sym.kind != rslv.SYM_GENERIC
+            && id.decl_same(sym.decl, decl) && lmodule.stable_same(sym.origin, origin)) { ret rslv.symbol_id(i); }
+        i = i + 1;
+    }
+    ret rslv.SYMBOL_NIL;
+}
+
+# the kind a symbol was declared as
+#
+# A `use` binding's own kind is only SYM_IMPORTED; what it was imported as rides
+# `definition_kind`. Every discriminator on "what is this really" has to ask here.
+# ---
+# sym: the symbol
+# ret: the declaring kind
+pub fun definition_kind_of(sym: *rslv.Symbol) rslv.SymKind {
+    if (sym.kind == rslv.SYM_IMPORTED) { ret sym.definition_kind; }
+    ret sym.kind;
+}
+
+# whether symbol `sid` in `rr` names the declaration (`origin`,
+# `decl`) declared as `canon` / `kind`
+#
+# `symbol_by_decl` answers the same question by DeclId alone, which is enough only
+# for a module that can see the declaration. A `use`d symbol carries its referent's
+# origin but no DeclId of its own, so a decl-keyed test reports that no module
+# importing a function calls it - which is every caller outside its own file. The
+# interned canonical name is the identity those bindings do carry, and it is
+# comparable across a project because every module in a root shares one interner.
+#
+# Kind is part of the test because a canonical name is not unique on its own: a
+# record and a function can share one.
+# ---
+# rr:     the module's resolve side tables
+# sid:    the symbol to test
+# origin: ModuleId declaring the target
+# decl:   DeclId of the target in `origin`'s Ast
+# canon:  the target's interned canonical name
+# kind:   the kind the target was declared as
+# ret:    true when `sid` names that declaration
+pub fun symbol_denotes(rr: *rslv.ResolveResult, sid: rslv.SymbolId, origin: lmodule.StableModuleId,
+    decl: id.DeclId, canon: intern.StrId, kind: rslv.SymKind) bool {
+    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= rr.symbol_count) { ret false; }
+    val sym: *rslv.Symbol = ?rr.symbols[rslv.symbol_index(sid)];
+    if (!lmodule.stable_same(sym.origin, origin))                   { ret false; }
+    if (sym.kind == rslv.SYM_PARAM || sym.kind == rslv.SYM_GENERIC) { ret false; }
+    if (!id.decl_is_nil(sym.decl))                                  { ret id.decl_same(sym.decl, decl); }
+    if (intern.str_is_nil(canon))                                   { ret false; }
+    ret intern.str_same(sym.canon, canon) && definition_kind_of(sym) == kind;
+}
+
+# the number of declarations at the buffer's module scope -
+# the count documentSymbol enumerates. zero when the Ast has no root module
+# ---
+# a:   the buffer's parsed Ast
+# ret: the module-scope decl count
+pub fun top_level_count(a: *ast.Ast) u32 {
+    val opt_module: opt[*module.Module] = ast.get_module(a, a.root_module);
+    if (sel opt_module.none) { ret 0; }
+    ret opt_module.some.decls_len;
+}
+
+# the DeclId of the `i`-th module-scope declaration, or DECL_NIL
+# when out of range. resolves through the module's decl-id list rather than the
+# flat `Ast.decls` array, so nested declarations (a `val` inside a function
+# body) are excluded
+# ---
+# a:   the buffer's parsed Ast
+# i:   index into the module's top-level decl list
+# ret: the DeclId, or DECL_NIL
+pub fun top_level_decl(a: *ast.Ast, i: u32) id.DeclId {
+    val opt_module: opt[*module.Module] = ast.get_module(a, a.root_module);
+    if (sel opt_module.none) { ret id.DECL_NIL; }
+    val m: *module.Module = opt_module.some;
+    if (i >= m.decls_len) { ret id.DECL_NIL; }
+    ret a.decl_ids.data[m.decls_start + i];
+}
+
+# the Symbol for a SymbolId, or none when out of range
+# ---
+# rr:  the ResolveResult holding the symbol table
+# sid: symbol id to look up
+# ret: some(*Symbol) into rr.symbols, or none
+pub fun symbol(rr: *rslv.ResolveResult, sid: rslv.SymbolId) opt[*rslv.Symbol] {
+    if (rslv.symbol_index(sid) >= rr.symbol_count) { ret opt[*rslv.Symbol].none{}; }
+    ret opt[*rslv.Symbol].some{?rr.symbols[rslv.symbol_index(sid)]};
+}
+
+# the full declaration span of a local symbol's decl, or none
+# when the decl id is absent / out of range. drives go-to-definition
+# ---
+# a:   the Ast owning the decl
+# sym: the symbol whose decl span is wanted
+# ret: some(span) of the decl, or none
+pub fun decl_span_of(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    if (id.decl_is_nil(sym.decl)) { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    ret opt[src.Span].some{opt_decl.some.span};
+}
+
+# the span of a local symbol's declared name identifier (the
+# selection range for go-to-definition / documentSymbol), or none. for a decl
+# the resolver attached the symbol to, the symbol's name lives at a known span
+# within the decl node
+# ---
+# a:   the Ast owning the decl
+# sym: the symbol whose name span is wanted
+# ret: some(span) of the name identifier, or none
+pub fun decl_name_span_of(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    if (id.decl_is_nil(sym.decl)) { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    ret decl_name_span(opt_decl.some);
+}
+
+# the span go-to-definition should land on for a local
+# symbol - the binding name. for a param / generic this is its binding site in
+# the function signature; for every other symbol it is the decl's name. none
+# when the symbol has no addressable binding in this Ast
+# ---
+# a:   the Ast owning the symbol's declaration
+# sym: the symbol whose definition span is wanted
+# ret: some(span) of the binding name, or none
+pub fun definition_name_span(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    if (sym.kind == rslv.SYM_PARAM || sym.kind == rslv.SYM_GENERIC) {
+        ret binding_name_span(a, sym);
+    }
+    ret decl_name_span_of(a, sym);
+}
+
+# the name identifier span of a decl node, or none for a decl
+# without a single name (use / fwd / comptime / error)
+pub fun decl_name_span(d: *decl.Decl) opt[src.Span] {
+    if (d.kind == decl.DECL_KIND_FUN)  { ret opt[src.Span].some{d.data.fun_.name}; }
+    if (d.kind == decl.DECL_KIND_REC)  { ret opt[src.Span].some{d.data.rec_.name}; }
+    if (d.kind == decl.DECL_KIND_UNI)  { ret opt[src.Span].some{d.data.uni_.name}; }
+    if (d.kind == decl.DECL_KIND_TAG)  { ret opt[src.Span].some{d.data.tag_.name}; }
+    if (d.kind == decl.DECL_KIND_DEF)  { ret opt[src.Span].some{d.data.def_.name}; }
+    if (d.kind == decl.DECL_KIND_VAL)  { ret opt[src.Span].some{d.data.bind.name}; }
+    if (d.kind == decl.DECL_KIND_VAR)  { ret opt[src.Span].some{d.data.bind.name}; }
+    if (d.kind == decl.DECL_KIND_TEST) { ret opt[src.Span].some{d.data.test_.name}; }
+    ret opt[src.Span].none{};
+}
+
+# the byte span of a local symbol's declaration header - the
+# text to render on hover. for a function with a body it runs from the decl
+# start up to (not into) the body block, so the parameter list and return type
+# show without the body; for every other decl it is the whole decl span. none
+# when the decl id is absent / out of range
+# ---
+# a:   the Ast owning the decl
+# sym: the symbol whose signature span is wanted
+# ret: some(span) of the header text, or none
+pub fun signature_span(a: *ast.Ast, file: *src.SourceFile, sym: *rslv.Symbol) opt[src.Span] {
+    if (sym.kind == rslv.SYM_GENERIC) { ret binding_name_span(a, sym); }
+    if (sym.kind == rslv.SYM_PARAM)   { ret param_signature_span(a, sym); }
+
+    if (id.decl_is_nil(sym.decl)) { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+
+    if (d.kind == decl.DECL_KIND_FUN && !id.stmt_is_nil(d.data.fun_.body)) {
+        val opt_stmt: opt[*stmt.Stmt] = ast.get_stmt(a, d.data.fun_.body);
+        if (sel opt_stmt.some) {
+            val body_off: usize = opt_stmt.some.span.offset;
+            if (body_off > d.span.offset) {
+                var sp: src.Span;
+                sp.offset = d.span.offset;
+                sp.len    = body_off - d.span.offset;
+                ret opt[src.Span].some{sp};
+            }
+        }
+    }
+    # a record or union's declaration span covers every field. hover is a
+    # summary, not a source viewer: a 13-field record renders as a wall that
+    # buries the one line the reader asked about. trim to the header.
+    if (d.kind == decl.DECL_KIND_REC || d.kind == decl.DECL_KIND_UNI) {
+        val opt_header_span: opt[src.Span] = header_span(file, d.span, '{');
+        if (sel opt_header_span.some) { ret opt_header_span; }
+    }
+
+    # a binding whose initialiser runs over several lines has the same problem;
+    # its type is what hover is for, and that ends at the `=`
+    if (d.kind == decl.DECL_KIND_VAL || d.kind == decl.DECL_KIND_VAR) {
+        if (spans_multiple_lines(file, d.span)) {
+            val opt_header_span: opt[src.Span] = header_span(file, d.span, '=');
+            if (sel opt_header_span.some) { ret opt_header_span; }
+        }
+    }
+
+    ret opt[src.Span].some{d.span};
+}
+
+# the leading part of `span` up to the first `stop` byte, trailing whitespace
+# removed, or none when `stop` does not occur
+fun header_span(file: *src.SourceFile, span: src.Span, stop: u8) opt[src.Span] {
+    if (file == nil || file.text == nil) { ret opt[src.Span].none{}; }
+    val text: str   = file.text;
+    var i:    usize = span.offset;
+    val end:  usize = span.offset + span.len;
+    for (i < end) {
+        if (text[i] == stop) {
+            var n: usize = i - span.offset;
+            for (n > 0 && is_space(text[span.offset + n - 1])) { n = n - 1; }
+            if (n == 0) { ret opt[src.Span].none{}; }
+            var out: src.Span;
+            out.offset = span.offset;
+            out.len    = n;
+            ret opt[src.Span].some{out};
+        }
+        i = i + 1;
+    }
+    ret opt[src.Span].none{};
+}
+
+# whether `span` covers a line break
+fun spans_multiple_lines(file: *src.SourceFile, span: src.Span) bool {
+    if (file == nil || file.text == nil) { ret false; }
+    val text: str   = file.text;
+    var i:    usize = span.offset;
+    val end:  usize = span.offset + span.len;
+    for (i < end) {
+        if (text[i] == '\n') { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun is_space(c: u8) bool {
+    ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+# the `name: type` span of a parameter symbol - from its
+# binding name through the end of its type annotation - for hover. falls back
+# to just the name span when the type node is unavailable. none for a non-param
+fun param_signature_span(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    val opt_binding_name_span: opt[src.Span] = binding_name_span(a, sym);
+    if (sel opt_binding_name_span.none) { ret opt[src.Span].none{}; }
+    val name: src.Span = opt_binding_name_span.some;
+
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].some{name}; }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.kind != decl.DECL_KIND_FUN || sym.slot >= d.data.fun_.params_len) { ret opt[src.Span].some{name}; }
+
+    val tn: *decl.TypedName = ?a.typed_names.data[d.data.fun_.params_start + sym.slot];
+    if (id.type_is_nil(tn.ty)) { ret opt[src.Span].some{name}; }
+    val opt_type: opt[*atype.Type] = ast.get_type(a, tn.ty);
+    if (sel opt_type.none) { ret opt[src.Span].some{name}; }
+    val tspan: src.Span = opt_type.some.span;
+
+    val end: usize = tspan.offset + tspan.len;
+    if (end <= name.offset) { ret opt[src.Span].some{name}; }
+    var sp: src.Span;
+    sp.offset = name.offset;
+    sp.len    = end - name.offset;
+    ret opt[src.Span].some{sp};
+}
+
+# the first-class doc-block span the parser attached to a local
+# symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the
+# decl with its `#[...]` attribute lines excluded, or none. the attribute-aware
+# replacement for the old source line-scan: it carries no `#[attr]` bytes, so the
+# rendered doc never folds in attribute syntax. none for a param / generic (which
+# carry no Decl node), a decl with no docstring (empty `doc` span), or an absent /
+# out-of-range decl
+# ---
+# a:   the Ast owning the decl
+# sym: the symbol whose doc block is wanted
+# ret: some(span) covering the doc block within the file text, or none
+pub fun doc_span_of(a: *ast.Ast, sym: *rslv.Symbol) opt[src.Span] {
+    if (sym.kind == rslv.SYM_PARAM || sym.kind == rslv.SYM_GENERIC) { ret opt[src.Span].none{}; }
+    if (id.decl_is_nil(sym.decl))                                   { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, sym.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.doc.len == 0) { ret opt[src.Span].none{}; }
+    ret opt[src.Span].some{d.doc};
+}
+
+# the description span of the component in the record / union doc
+# block `doc` whose component name matches the field name `field_name` - scanned
+# through `front/doc.mach`'s component cursor, comparing each component's `name_span`
+# bytes against the field-name bytes. both spans index into the declaring module's
+# `source`, since the doc block and the field declaration share that file. none
+# when the doc block has no matching component, no component block at all, or an
+# empty matching description
+# ---
+# source:     the declaring module's source text (both spans point into it)
+# doc:        the record / union declaration's `Decl.doc` span
+# field_name: the field's declared-name span in `source`
+# ret:        some(description span) for the matching component, or none
+pub fun field_doc_desc(source: str, doc: src.Span, field_name: src.Span) opt[src.Span] {
+    if (doc.len == 0 || field_name.len == 0) { ret opt[src.Span].none{}; }
+    var it: fedoc.DocComponentIter = fedoc.component_iter(source, doc);
+    var c:  fedoc.DocComponent;
+    for (fedoc.component_next(?it, ?c)) {
+        if (same_source_span_equal(source, c.name_span, field_name)) {
+            if (c.desc_span.len == 0) { ret opt[src.Span].none{}; }
+            ret opt[src.Span].some{c.desc_span};
+        }
+    }
+    ret opt[src.Span].none{};
+}
+
+# the description a doc block gives for one of a declaration's named parts
+#
+# `field_doc_desc` answers the same question for a field, whose name it already
+# holds as a span into the same source. A parameter or a generic is reached from
+# a resolved Symbol instead, where the name is an interned string rather than a
+# span, and where the component head may carry syntax the name does not: the
+# spec writes a generic as `[T]` and a comptime parameter as `$order`. Both are
+# stripped before comparing, so a doc block spelled the way the spec asks for is
+# still found by a lookup that only knows the binding's name.
+# ---
+# source:     the declaring module's source text (the doc block points into it)
+# doc:        the owning decl's `Decl.doc` span
+# name:       the binding's name as resolution knows it
+# is_generic: true to read the bracket form `# [T]:`
+# ret:        some(description span) for the matching component, or none
+pub fun component_desc_named(source: str, doc: src.Span, name: str, is_generic: bool) opt[src.Span] {
+    if (doc.len == 0 || name == nil) { ret opt[src.Span].none{}; }
+    var it: fedoc.DocComponentIter = fedoc.component_iter(source, doc);
+    var c:  fedoc.DocComponent;
+    for (fedoc.component_next(?it, ?c)) {
+        val ident: src.Span = component_ident(source, c.name_span, is_generic);
+        if (ident.len == 0) { cnt; }
+        if (ident_names(source, ident, name)) {
+            if (c.desc_span.len == 0) { ret opt[src.Span].none{}; }
+            ret opt[src.Span].some{c.desc_span};
+        }
+    }
+    ret opt[src.Span].none{};
+}
+
+# whether component identifier `ident` names the binding `name`, ignoring a
+# leading `$` on either side
+fun ident_names(source: str, ident: src.Span, name: str) bool {
+    val s:  *u8   = source::*u8;
+    val n:  *u8   = name::*u8;
+    var io: usize = ident.offset;
+    var il: usize = ident.len;
+    if (il > 0 && s[io] == '$') {
+        io = io + 1;
+        il = il - 1;
+    }
+    var no: usize = 0;
+    var nl: usize = str_len(name);
+    if (nl > 0 && n[0] == '$') {
+        no = 1;
+        nl = nl - 1;
+    }
+    if (il != nl) { ret false; }
+    var i: usize = 0;
+    for (i < il) {
+        if (s[io + i] != n[no + i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# true when spans `a` and `b` cover identical bytes within
+# the single source text `source`. the same-file analogue of `span_bytes_equal`,
+# used to match a doc component's name against a field name (both spans into the
+# declaring module's source)
+fun same_source_span_equal(source: str, a: src.Span, b: src.Span) bool {
+    if (a.len != b.len) { ret false; }
+    var i: usize = 0;
+    for (i < a.len) {
+        if (source[a.offset + i] != source[b.offset + i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# a human-readable label for a symbol kind, for hover rendering
+# ---
+# kind: a rslv.SYM_* value
+# ret:  a short lowercase keyword-like label
+pub fun kind_label(kind: rslv.SymKind) str {
+    if (kind == rslv.SYM_FUN)      { ret "fun"; }
+    if (kind == rslv.SYM_REC)      { ret "rec"; }
+    if (kind == rslv.SYM_UNI)      { ret "uni"; }
+    if (kind == rslv.SYM_TAG)      { ret "tag"; }
+    if (kind == rslv.SYM_DEF)      { ret "def"; }
+    if (kind == rslv.SYM_VAL)      { ret "val"; }
+    if (kind == rslv.SYM_VAR)      { ret "var"; }
+    if (kind == rslv.SYM_PARAM)    { ret "param"; }
+    if (kind == rslv.SYM_GENERIC)  { ret "generic"; }
+    if (kind == rslv.SYM_USE)      { ret "module"; }
+    if (kind == rslv.SYM_IMPORTED) { ret "import"; }
+    if (kind == rslv.SYM_TEST)     { ret "test"; }
+    if (kind == rslv.SYM_PRIM)     { ret "type"; }
+    if (kind == rslv.SYM_VECTOR)   { ret "type"; }
+    ret "symbol";
+}
+
+# the LSP SymbolKind number for a symbol kind (documentSymbol).
+# 12 = Function, 23 = Struct, 10 = Enum, 13 = Variable, 14 = Constant,
+# 26 = TypeParameter, 5 = Method, 8 = Field, 2 = Module, 6 = Property
+# ---
+# kind: a rslv.SYM_* value
+# ret:  the LSP SymbolKind code
+pub fun lsp_symbol_kind(kind: rslv.SymKind) i64 {
+    if (kind == rslv.SYM_FUN)     { ret 12; }
+    if (kind == rslv.SYM_REC)     { ret 23; }
+    if (kind == rslv.SYM_UNI)     { ret 10; }
+    if (kind == rslv.SYM_TAG)     { ret 10; }
+    if (kind == rslv.SYM_DEF)     { ret 26; }
+    if (kind == rslv.SYM_VAL)     { ret 14; }
+    if (kind == rslv.SYM_VAR)     { ret 13; }
+    if (kind == rslv.SYM_PARAM)   { ret 13; }
+    if (kind == rslv.SYM_GENERIC) { ret 26; }
+    if (kind == rslv.SYM_TEST)    { ret 12; }
+    ret 13;
+}
+
+# the LSP CompletionItemKind number for a symbol kind.
+# 3 = Function, 22 = Struct, 13 = Enum, 6 = Variable, 21 = Constant,
+# 25 = TypeParameter, 9 = Module, 5 = Field
+# ---
+# kind: a rslv.SYM_* value
+# ret:  the LSP CompletionItemKind code
+pub fun lsp_completion_kind(kind: rslv.SymKind) i64 {
+    if (kind == rslv.SYM_FUN)      { ret 3; }
+    if (kind == rslv.SYM_REC)      { ret 22; }
+    if (kind == rslv.SYM_UNI)      { ret 13; }
+    if (kind == rslv.SYM_TAG)      { ret 13; }
+    if (kind == rslv.SYM_DEF)      { ret 25; }
+    if (kind == rslv.SYM_VAL)      { ret 21; }
+    if (kind == rslv.SYM_VAR)      { ret 6; }
+    if (kind == rslv.SYM_PARAM)    { ret 6; }
+    if (kind == rslv.SYM_GENERIC)  { ret 25; }
+    if (kind == rslv.SYM_USE)      { ret 9; }
+    if (kind == rslv.SYM_IMPORTED) { ret 3; }
+    if (kind == rslv.SYM_PRIM)     { ret 25; }
+    ret 6;
+}
+
+# the name span of expr `eid` when it resolves to `target`, or
+# none. used to enumerate every reference to a symbol (references / rename):
+# the server walks all expr ids and collects the spans this returns
+# ---
+# a:      the Ast holding the expr
+# rr:     the ResolveResult side tables
+# eid:    expr id to test
+# target: the symbol every reference must resolve to
+# ret:    some(name span) when eid references target, or none
+pub fun expr_ref_span(a: *ast.Ast, rr: *rslv.ResolveResult, eid: id.ExprId, target: rslv.SymbolId) opt[src.Span] {
+    if (rr.expr_resolved == nil || id.expr_index(eid) >= rr.expr_count)  { ret opt[src.Span].none{}; }
+    if (!rslv.symbol_same(rr.expr_resolved[id.expr_index(eid)], target)) { ret opt[src.Span].none{}; }
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret opt[src.Span].none{}; }
+    ret opt[src.Span].some{name_span_of_expr(opt_expr.some)};
+}
+
+# the name span of type `tid` when it resolves to `target`, or
+# none. the type-position analogue of expr_ref_span
+# ---
+# a:      the Ast holding the type
+# rr:     the ResolveResult side tables
+# tid:    type id to test
+# target: the symbol every reference must resolve to
+# ret:    some(name span) when tid references target, or none
+pub fun type_ref_span(a: *ast.Ast, rr: *rslv.ResolveResult, tid: id.TypeId, target: rslv.SymbolId) opt[src.Span] {
+    if (rr.type_resolved == nil || id.type_index(tid) >= rr.type_count)  { ret opt[src.Span].none{}; }
+    if (!rslv.symbol_same(rr.type_resolved[id.type_index(tid)], target)) { ret opt[src.Span].none{}; }
+    ret type_name_span(a, tid);
+}
+
+# whether symbol `sid` should be offered as a top-level
+# completion, i.e. a name a statement/expression position could reference. the
+# editor resolves a single file with no exposed scope chain, so completion
+# offers the file's module-level declarations, its `use` aliases and imports,
+# and the primitive type names - not lexically scoped locals, which need the
+# resolver's scope stack. duplicate-name symbols are deduped by the caller
+# ---
+# rr:  the ResolveResult holding the symbol table
+# sid: symbol id to test
+# ret: true when the symbol is a top-level completion candidate
+pub fun completion_candidate(rr: *rslv.ResolveResult, sid: rslv.SymbolId) bool {
+    if (rslv.symbol_index(sid) >= rr.symbol_count) { ret false; }
+    val sym: *rslv.Symbol = ?rr.symbols[rslv.symbol_index(sid)];
+    if (intern.str_is_nil(sym.name))  { ret false; }
+    if (sym.kind == rslv.SYM_PARAM)   { ret false; }
+    if (sym.kind == rslv.SYM_GENERIC) { ret false; }
+    if (sym.kind == rslv.SYM_TEST)    { ret false; }
+    ret true;
+}
+
+# the name span of decl `did` when its declared symbol is
+# `target`, or none. lets the references / rename walk include the declaration
+# site itself, which the expr / type side tables never record (a decl binds its
+# name through `decl_symbol`, not `expr_resolved`)
+# ---
+# a:      the Ast holding the decl
+# rr:     the ResolveResult side tables
+# did:    decl id to test
+# target: the symbol the decl must declare
+# ret:    some(name span) when did declares target, or none
+pub fun decl_ref_span(a: *ast.Ast, rr: *rslv.ResolveResult, did: id.DeclId, target: rslv.SymbolId) opt[src.Span] {
+    if (rr.decl_symbol == nil || id.decl_index(did) >= rr.decl_count)  { ret opt[src.Span].none{}; }
+    if (!rslv.symbol_same(rr.decl_symbol[id.decl_index(did)], target)) { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    ret decl_name_span(opt_decl.some);
+}
+
+# the byte span of the final dotted segment of import `path`
+# (the leaf component that names the imported symbol), or the whole span for a
+# single-segment path. mirrors the resolver's own leaf computation so a
+# cross-file rename can rewrite an imported name inside a `use` / `fwd` path
+# without touching its module prefix or an alias
+# ---
+# file: the source file backing the path span
+# path: byte span covering the dotted import path
+# ret:  the leaf segment span
+pub fun import_leaf_span(file: *src.SourceFile, path: src.Span) src.Span {
+    val s:     *u8   = file.text::*u8;
+    val start: usize = path.offset;
+    val end:   usize = path.offset + path.len;
+    var dot:   usize = start;
+    var found: bool  = false;
+    var i:     usize = start;
+    for (i < end) {
+        if (s[i] == '.') {
+            dot   = i;
+            found = true;
+        }
+        i = i + 1;
+    }
+    var out: src.Span;
+    if (!found) {
+        out.offset = path.offset;
+        out.len    = path.len;
+        ret out;
+    }
+    out.offset = dot + 1;
+    out.len    = end - (dot + 1);
+    ret out;
+}
+
+# the leaf-name span of import decl `did` (a `use` or `fwd`)
+# when it imports `target`, or none. the resolver binds a single-symbol import
+# under the path's leaf and records the imported symbol in `decl_symbol`, but
+# `decl_name_span` has no name for an import decl, so this recovers the leaf the
+# references / rename walk must include to keep an importer compiling
+# ---
+# a:      the Ast holding the decl
+# rr:     the ResolveResult side tables
+# did:    decl id to test
+# target: the symbol the import must bind
+# file:   the source file backing the import path
+# ret:    some(leaf span) when did imports target, or none
+pub fun import_ref_span(a: *ast.Ast, rr: *rslv.ResolveResult, did: id.DeclId, target: rslv.SymbolId, file: *src.SourceFile) opt[src.Span] {
+    if (rr.decl_symbol == nil || id.decl_index(did) >= rr.decl_count)  { ret opt[src.Span].none{}; }
+    if (!rslv.symbol_same(rr.decl_symbol[id.decl_index(did)], target)) { ret opt[src.Span].none{}; }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.kind == decl.DECL_KIND_USE) { ret opt[src.Span].some{import_leaf_span(file, d.data.use_.path)}; }
+    if (d.kind == decl.DECL_KIND_FWD) { ret opt[src.Span].some{import_leaf_span(file, d.data.fwd_.path)}; }
+    ret opt[src.Span].none{};
+}
+
+# true when the bytes of `span` in `file` exactly equal the
+# identifier `name`. the rename walk guards body references with it so a symbol
+# bound under an alias - whose references are spelled with the alias, not the
+# declared name - is not rewritten when the declaration is renamed
+# ---
+# file: the source file backing the span
+# span: byte span to compare
+# name: identifier text to match
+# ret:  true on an exact byte match
+pub fun span_text_equals(file: *src.SourceFile, span: src.Span, name: str) bool {
+    if (name == nil) { ret false; }
+    val nlen: usize = str_len(name);
+    if (span.len != nlen) { ret false; }
+    val s: *u8   = file.text::*u8;
+    var i: usize = 0;
+    for (i < nlen) {
+        if (s[span.offset + i] != name[i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# the span of the name an expression writes - the member name for a
+# member access, the token for a name or literal, the whole expression
+# otherwise. what a client should highlight for a reference, and the only name
+# an unresolved expression has
+# ---
+# e:   the expression
+# ret: its name span
+pub fun name_span_of_expr(e: *expr.Expr) src.Span {
+    if (e.kind == expr.EXPR_KIND_MEMBER) { ret e.data.member.name; }
+    ret text_span_of_expr(e);
+}
+
+# the token of a token-backed expression (a name or a literal), or none
+#
+# An expression's `span` is its visual extent, grouping parentheses included,
+# so `(x)` spans three bytes while its name is one. The token is what the
+# expression's text is read through.
+# ---
+# e:   the expression
+# ret: some(its token) for the seven token-backed kinds, none for any other
+pub fun token_span_of_expr(e: *expr.Expr) opt[src.Span] {
+    if (e.kind == expr.EXPR_KIND_IDENT)          { ret opt[src.Span].some{e.data.ident.tok}; }
+    if (e.kind == expr.EXPR_KIND_COMPTIME_IDENT) { ret opt[src.Span].some{e.data.comptime_ident.tok}; }
+    if (e.kind == expr.EXPR_KIND_LIT_INT)        { ret opt[src.Span].some{e.data.lit_int.tok}; }
+    if (e.kind == expr.EXPR_KIND_LIT_FLOAT)      { ret opt[src.Span].some{e.data.lit_float.tok}; }
+    if (e.kind == expr.EXPR_KIND_LIT_CHAR)       { ret opt[src.Span].some{e.data.lit_char.tok}; }
+    if (e.kind == expr.EXPR_KIND_LIT_STR)        { ret opt[src.Span].some{e.data.lit_str.tok}; }
+    if (e.kind == expr.EXPR_KIND_LIT_NIL)        { ret opt[src.Span].some{e.data.lit_nil.tok}; }
+    ret opt[src.Span].none{};
+}
+
+# the token of a multiline string, the run of lines led by `\\` that mach's lexer
+# reads as one string literal, or none for any other expression
+# ---
+# a:    the tree
+# text: the source the tree's spans index
+# eid:  the expression
+pub fun multiline_string(a: *ast.Ast, text: str, eid: id.ExprId) opt[src.Span] {
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none)                            { ret opt[src.Span].none{}; }
+    if (opt_expr.some.kind != expr.EXPR_KIND_LIT_STR) { ret opt[src.Span].none{}; }
+    val tok: src.Span = opt_expr.some.data.lit_str.tok;
+    if (text == nil || !literal.str_multiline(src.span_view(text, tok))) { ret opt[src.Span].none{}; }
+    ret opt[src.Span].some{tok};
+}
+
+# the span an expression's own text occupies: its token for a name or a
+# literal, its whole extent otherwise
+# ---
+# e:   the expression
+# ret: the token when there is one, else the expression's span
+pub fun text_span_of_expr(e: *expr.Expr) src.Span {
+    val opt_token_span_of_expr: opt[src.Span] = token_span_of_expr(e);
+    if (sel opt_token_span_of_expr.some) { ret opt_token_span_of_expr.some; }
+    ret e.span;
+}
+
+# the name span of a named type node, or none when the type at
+# `tid` is not a named reference (a pointer / array / fun type wrapping it)
+fun type_name_span(a: *ast.Ast, tid: id.TypeId) opt[src.Span] {
+    val opt_type: opt[*atype.Type] = ast.get_type(a, tid);
+    if (sel opt_type.none) { ret opt[src.Span].none{}; }
+    val t: *atype.Type = opt_type.some;
+    if (t.kind == atype.TYPE_KIND_NAMED) { ret opt[src.Span].some{t.data.named.name}; }
+    ret opt[src.Span].none{};
+}
+
+# a record / union field a cursor position references, before the field
+# is typed. name resolution leaves a value-field access unbound (`expr_resolved`
+# is SYMBOL_NIL for a MEMBER node), so this is the type-driven parallel to
+# `SymbolRef`: the feature layer resolves it to a field declaration through a
+# TypeId rather than the symbol table. `host` is the expression whose semantic
+# type names the record / union the field belongs to - the receiver for a member
+# access `foo.bar`, the struct literal itself for `T{ bar: ... }` (whose inferred
+# type is the record). the caller types `host`, peels it to a record site, then
+# matches `name_span` against the site's fields
+# ---
+# host:      expression id to type (member receiver, or the struct literal itself)
+# name_span: byte span of the referenced field-name token (`.bar` / `bar`)
+pub rec FieldRef {
+    host:      id.ExprId;
+    name_span: src.Span;
+}
+
+# the record / union field a byte offset references through a member
+# access or a struct-literal field name, or none. the type-driven pivot for
+# go-to-definition on fields: `expr_resolved` never binds a value-field access, so
+# this recovers the field name and the expression whose type names the field's
+# record directly from the syntax. it is consulted only when the symbol-table
+# pivot (`ref_at`) finds nothing, so an ordinary symbol still wins. pure over the
+# Ast - the actual field-decl lookup needs types and runs in the caller via
+# `field_decl_span`
+# ---
+# a:      the buffer's parsed Ast
+# offset: byte offset into the buffer
+# ret:    some(FieldRef) on a field-name position, or none
+pub fun field_ref_at(a: *ast.Ast, offset: usize) opt[FieldRef] {
+    val eid: id.ExprId = ast.offset_to_expr(a, offset);
+    if (id.expr_is_nil(eid)) { ret opt[FieldRef].none{}; }
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret opt[FieldRef].none{}; }
+    val e: *expr.Expr = opt_expr.some;
+
+    if (e.kind == expr.EXPR_KIND_MEMBER) {
+        if (!ast.span_contains(e.data.member.name, offset)) { ret opt[FieldRef].none{}; }
+        var fr: FieldRef;
+        fr.host      = e.data.member.object;
+        fr.name_span = e.data.member.name;
+        ret opt[FieldRef].some{fr};
+    }
+
+    if (e.kind == expr.EXPR_KIND_STRUCT_LIT) {
+        val start: u32 = e.data.struct_lit.fields_start;
+        val len:   u32 = e.data.struct_lit.fields_len;
+        var i:     u32 = 0;
+        for (i < len) {
+            val fi: *expr.FieldInit = ?a.field_inits.data[start + i];
+            if (ast.span_contains(fi.name, offset)) {
+                var fr: FieldRef;
+                fr.host      = eid;
+                fr.name_span = fi.name;
+                ret opt[FieldRef].some{fr};
+            }
+            i = i + 1;
+        }
+    }
+
+    ret opt[FieldRef].none{};
+}
+
+# the name span of the field declared in `decl_a` (its rec / uni
+# field range `[fields_start, fields_start + fields_len)` in `decl_a.typed_names`)
+# whose name bytes equal the referencing token `query` in `query_file`, or none
+# when no field matches. pure and session-free - the field-decl locator the
+# go-to-definition path drives once a value's type has been resolved to its record
+# site. comparing bytes across the two files lets the receiver and the declaration
+# live in different modules
+# ---
+# decl_a:       the declaring module's Ast (its typed_names hold the fields)
+# decl_file:    the SourceFile backing `decl_a` (field-name bytes)
+# fields_start: start index of the field range in `decl_a.typed_names`
+# fields_len:   number of fields
+# query_file:   the SourceFile backing the referencing token
+# query:        byte span of the referenced field name
+# ret:          some(field name span in `decl_a`), or none
+pub fun field_decl_span(decl_a: *ast.Ast, decl_file: *src.SourceFile, fields_start: u32, fields_len: u32, query_file: *src.SourceFile, query: src.Span) opt[src.Span] {
+    if (query.len == 0) { ret opt[src.Span].none{}; }
+    var i: u32 = 0;
+    for (i < fields_len) {
+        val tn: *decl.TypedName = ?decl_a.typed_names.data[fields_start + i];
+        if (span_bytes_equal(decl_file, tn.name, query_file, query)) {
+            ret opt[src.Span].some{tn.name};
+        }
+        i = i + 1;
+    }
+    ret opt[src.Span].none{};
+}
+
+# the name span of the rec / uni field whose own declaration
+# name covers `offset`, or none. resolves the field's declaration
+# site to itself (go-to-definition on a field where it is declared). scans the
+# field range `[fields_start, fields_start + fields_len)` in `decl_a.typed_names`
+# ---
+# decl_a:       the Ast holding the field declarations
+# fields_start: start index of the field range in `decl_a.typed_names`
+# fields_len:   number of fields
+# offset:       byte offset into the declaring module's source
+# ret:          some(field name span) when the offset is on a field name, or none
+pub fun field_decl_self_at(decl_a: *ast.Ast, fields_start: u32, fields_len: u32, offset: usize) opt[src.Span] {
+    var i: u32 = 0;
+    for (i < fields_len) {
+        val tn: *decl.TypedName = ?decl_a.typed_names.data[fields_start + i];
+        if (ast.span_contains(tn.name, offset)) { ret opt[src.Span].some{tn.name}; }
+        i = i + 1;
+    }
+    ret opt[src.Span].none{};
+}
+
+# the cross-module identity of a record / union field - the nominal
+# declaration site of its record (`origin`, `decl`) paired with the field name as
+# bytes in the declaring module's source. the field-reference / field-rename walk
+# carries it across every loaded module: a member access or struct-literal init
+# names this field iff its host expression's type peels to the keyed record and the
+# referenced name bytes equal the keyed field name. the name is held as a file +
+# span (not interned) because a field has no Symbol and so no StrId
+# ---
+# origin:     ModuleId of the module declaring the record / union
+# decl:       DeclId of the rec / uni declaration in `origin`'s Ast
+# decl_file:  SourceFile backing the declaring module (the field-name bytes)
+# field_name: byte span of the field's declared name in `decl_file`
+pub rec FieldKey {
+    origin:     lmodule.StableModuleId;
+    decl:       id.DeclId;
+    file:       src.FileId;
+    name:       intern.StrId;
+    decl_file:  *src.SourceFile;
+    field_name: src.Span;
+}
+
+# the field-name span of expr `eid` in module (`a`, `sr`) when
+# it references the keyed field, or none. the field analogue of `expr_ref_span`:
+# resolution never binds a value-field access, so a field reference is recovered
+# by typing the host expression and peeling it to its record's nominal site rather
+# than reading a Symbol. two expression shapes name a field:
+#   - a member access `obj.field`: types the receiver `member.object` and, when
+#     that peels to the keyed record and the member name bytes equal the field
+#     name, yields the member name span;
+#   - a struct literal `T{ field: ... }`: types the literal itself and, when that
+#     peels to the keyed record, yields the matching init-name span.
+# the host type is read from `sr` (the module's SemaResult) and peeled through the
+# session type interner `ti`, so a field reached through `*T` or a generic instance
+# of the record matches the same key. pure over (`a`, `sr`, `ti`) - the caller
+# walks `[0, a.exprs.len)` feeding the spans this returns to a sink
+# ---
+# a:   the module's parsed Ast
+# sr:  the module's SemaResult (per-expr typing)
+# ti:  the session type interner (for nominal peeling)
+# eid: the expr id to test
+# qf:  the SourceFile backing `a` (the referenced name bytes)
+# key: the field identity to match
+# ret: some(name span) when `eid` references the keyed field, or none
+pub fun field_ref_span_at(a: *ast.Ast, sr: *sema_product.SemaResult, ti: *type.TypeInterner, eid: id.ExprId, qf: *src.SourceFile, key: FieldKey) opt[src.Span] {
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret opt[src.Span].none{}; }
+    val e: *expr.Expr = opt_expr.some;
+
+    if (e.kind == expr.EXPR_KIND_MEMBER) {
+        if (!host_matches(sr, ti, e.data.member.object, key))                         { ret opt[src.Span].none{}; }
+        if (!span_bytes_equal(qf, e.data.member.name, key.decl_file, key.field_name)) { ret opt[src.Span].none{}; }
+        ret opt[src.Span].some{e.data.member.name};
+    }
+
+    if (e.kind == expr.EXPR_KIND_STRUCT_LIT) {
+        if (!host_matches(sr, ti, eid, key)) { ret opt[src.Span].none{}; }
+        val start: u32 = e.data.struct_lit.fields_start;
+        val len:   u32 = e.data.struct_lit.fields_len;
+        var i:     u32 = 0;
+        for (i < len) {
+            val fi: *expr.FieldInit = ?a.field_inits.data[start + i];
+            if (span_bytes_equal(qf, fi.name, key.decl_file, key.field_name)) {
+                ret opt[src.Span].some{fi.name};
+            }
+            i = i + 1;
+        }
+    }
+
+    ret opt[src.Span].none{};
+}
+
+# whether host expression `eid`'s type peels to the keyed record's
+# nominal declaration site. the type-identity half of `field_ref_span_at`: a
+# member receiver or a struct literal whose `(origin, decl)` equals the key names
+# the same record across modules, regardless of pointer / generic-instance wrapping
+# (peeled by `nominal_of`)
+fun host_matches(sr: *sema_product.SemaResult, ti: *type.TypeInterner, eid: id.ExprId, key: FieldKey) bool {
+    val tid:            type_kind.TypeId    = mtypes.type_of(sr, eid);
+    val opt_nominal_of: opt[mtypes.Nominal] = mtypes.nominal_of(ti, tid);
+    if (sel opt_nominal_of.none) { ret false; }
+    val n: mtypes.Nominal = opt_nominal_of.some;
+    ret src.file_same(n.file, key.file) && intern.str_same(n.name, key.name);
+}
+
+# write into `out` (up to `cap` spans) every site naming the
+# keyed field in module (`a`, `sr`) and return the count. the spans are, in walk
+# order: every member-access / struct-literal init whose host type peels to the
+# keyed record (`field_ref_span_at` over `[0, a.exprs.len)`), and - when `declaring`
+# (this module declares the record) - the field declaration's own name span, then
+# (when `want_doc` and the record's `doc` block carries a matching component) that
+# component's name token. this is the complete edit set a field rename applies to
+# one module and the location set references reports; it is pulled out of the JSON
+# emission so it can be asserted directly. the doc block is read from the declaring
+# module's source (`decl_src`), the same file `key.field_name` indexes into
+# ---
+# a:         the module's Ast
+# sr:        the module's SemaResult
+# ti:        the session type interner
+# qf:        the SourceFile backing `a`
+# key:       the field identity
+# declaring: true when this module declares the record
+# want_doc:  true to include the doc component (rename); false for references
+# decl_src:  the declaring module's source text (for the doc block)
+# doc:       the record decl's `Decl.doc` span (empty when none)
+# out:       array of at least `cap` Span slots
+# cap:       capacity of `out`
+# ret:       number of spans written
+pub fun collect_field_sites(a: *ast.Ast, sr: *sema_product.SemaResult, ti: *type.TypeInterner, qf: *src.SourceFile, key: FieldKey, declaring: bool, want_doc: bool, decl_src: str, doc: src.Span, out: *src.Span, cap: usize) usize {
+    var n:  usize = 0;
+    var ei: usize = 0;
+    for (ei < a.exprs.len && n < cap) {
+        val opt_field_ref_span_at: opt[src.Span] = field_ref_span_at(a, sr, ti, id.expr(ei::u32), qf, key);
+        if (sel opt_field_ref_span_at.some) {
+            out[n] = opt_field_ref_span_at.some;
+            n      = n + 1;
+        }
+        ei = ei + 1;
+    }
+    if (declaring && n < cap) {
+        out[n] = key.field_name;
+        n      = n + 1;
+        if (want_doc && doc.len != 0 && n < cap) {
+            val opt_doc_component_name_span: opt[src.Span] = doc_component_name_span(decl_src, doc, key.decl_file, key.field_name, false);
+            if (sel opt_doc_component_name_span.some) {
+                out[n] = opt_doc_component_name_span.some;
+                n      = n + 1;
+            }
+        }
+    }
+    ret n;
+}
+
+# the byte span to rewrite when a doc component's name is
+# renamed - the component in doc block `doc` (within `source`) whose name matches
+# the binding `query` (in `qf`), narrowed to the exact identifier token a rename
+# replaces. for a field or value parameter the component head is `# <name>:` and
+# the whole component `name_span` is the identifier, so it is returned as-is. for a
+# generic the component head keeps its syntactic `# [T]:` bracket form (see
+# `mach.front.doc`), so the returned span is the inner `T` only - the brackets
+# are preserved. none when no component matches, or (for a generic) the matched
+# component carries no bracketed identifier. matching compares the inner identifier
+# against `query` so a `# [T]:` head matches the generic named `T`
+# ---
+# source:     the declaring module's source text (the doc block points into it)
+# doc:        the owning decl's `Decl.doc` span
+# qf:         the SourceFile backing `query`
+# query:      byte span of the field / param / generic binding name
+# is_generic: true to match / rewrite the bracket form `# [T]:`
+# ret:        some(span to rewrite) for the matching component, or none
+pub fun doc_component_name_span(source: str, doc: src.Span, qf: *src.SourceFile, query: src.Span, is_generic: bool) opt[src.Span] {
+    if (doc.len == 0 || query.len == 0) { ret opt[src.Span].none{}; }
+    var it: fedoc.DocComponentIter = fedoc.component_iter(source, doc);
+    var c:  fedoc.DocComponent;
+    for (fedoc.component_next(?it, ?c)) {
+        val ident: src.Span = component_ident(source, c.name_span, is_generic);
+        if (ident.len == 0)                               { cnt; }
+        if (span_bytes_equal_2(source, ident, qf, query)) { ret opt[src.Span].some{ident}; }
+    }
+    ret opt[src.Span].none{};
+}
+
+# the identifier token within a component name span - the whole
+# span for a plain `name`, or the bracketed inner identifier for a generic's `[T]`
+# head. an empty span when a generic head has no `[...]` enclosed single-word
+# identifier. the narrowing `doc_component_name_span` applies so a generic rename
+# rewrites `T` inside `[T]` without disturbing the brackets
+fun component_ident(source: str, name: src.Span, is_generic: bool) src.Span {
+    if (!is_generic)  { ret name; }
+    if (name.len < 3) { ret empty_span(); }
+    val lo: usize = name.offset;
+    val hi: usize = name.offset + name.len;
+    if (source[lo] != '[' || source[hi - 1] != ']') { ret empty_span(); }
+    var sp: src.Span;
+    sp.offset = lo + 1;
+    sp.len    = (hi - 1) - (lo + 1);
+    ret sp;
+}
+
+# a zero-length span, the "absent" marker for component_ident
+fun empty_span() src.Span {
+    var s: src.Span;
+    s.offset = 0;
+    s.len    = 0;
+    ret s;
+}
+
+# true when span `sa` in `source` and span `sb` in `fb` cover
+# identical bytes. a cross-source compare where one side is a raw `str` (a doc
+# block lives in the declaring module's source) and the other a SourceFile (the
+# binding name) - bridging `same_source_span_equal` and `span_bytes_equal`
+fun span_bytes_equal_2(source: str, sa: src.Span, fb: *src.SourceFile, sb: src.Span) bool {
+    if (sa.len != sb.len) { ret false; }
+    val b: *u8   = fb.text::*u8;
+    var i: usize = 0;
+    for (i < sa.len) {
+        if (source[sa.offset + i] != b[sb.offset + i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# true when the bytes of `sa` in `fa` exactly equal the bytes of
+# `sb` in `fb`. the cross-file identifier compare the field-decl locator matches a
+# field name against the referencing token with - the two may sit in different
+# source files (a field declared in a dependency, referenced in the buffer)
+# ---
+# fa:  source file backing span `sa`
+# sa:  byte span in `fa`
+# fb:  source file backing span `sb`
+# sb:  byte span in `fb`
+# ret: true on an exact byte-for-byte match
+pub fun span_bytes_equal(fa: *src.SourceFile, sa: src.Span, fb: *src.SourceFile, sb: src.Span) bool {
+    if (sa.len != sb.len) { ret false; }
+    val a: *u8   = fa.text::*u8;
+    val b: *u8   = fb.text::*u8;
+    var i: usize = 0;
+    for (i < sa.len) {
+        if (a[sa.offset + i] != b[sb.offset + i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# a Span over `[offset, offset + len)`. the test builder for field-name /
+# query spans into a stub SourceFile
+#[testing]
+fun span_at(offset: usize, len: usize) src.Span {
+    var sp: src.Span;
+    sp.offset = offset;
+    sp.len    = len;
+    ret sp;
+}
+
+# a SourceFile carrying just `text`, enough for the byte-level field-name
+# compares the pure locator does (it reads `file.text` only)
+#[testing]
+fun stub_file(text: str) src.SourceFile {
+    var f: src.SourceFile;
+    f.path  = nil;
+    f.text  = text;
+    f.lines = src.Lines{starts: nil, len: 0, n: 0};
+    ret f;
+}
+
+# append a field TypedName named over `[offset, offset + len)` to `a`,
+# returning its index into `a.typed_names`
+#[testing]
+fun add_field(a: *ast.Ast, offset: usize, len: usize) u32 {
+    var tn: decl.TypedName;
+    tn.name     = span_at(offset, len);
+    tn.ty       = id.TYPE_NIL;
+    tn.comptime = false;
+    val res_add_typed_name: res[u32, fail.Fail] = ast.add_typed_name(a, tn);
+    if (sel res_add_typed_name.err) { ret 0; }
+    ret res_add_typed_name.ok;
+}
+
+test field_decl_span_matches_a_field_across_two_sources {
+    var pa: Allocator;
+    page.make(?pa);
+    # the declaring "module" file holds the record fields
+    var da:    ast.Ast = ast.init(?pa, src.file_id(0));
+    val start: u32     = add_field(?da, 0, 4); # "name"
+    add_field(?da, 5, 3); # "age"
+    var df: src.SourceFile = stub_file("name age");
+    # the referencing buffer file holds a member access "p.age"
+    var qf: src.SourceFile = stub_file("p.age");
+
+    var fail:                bool          = false;
+    val opt_field_decl_span: opt[src.Span] = field_decl_span(?da, ?df, start, 2, ?qf, span_at(2, 3));
+    if (sel opt_field_decl_span.some) {
+        val sp: src.Span = opt_field_decl_span.some;
+        if (sp.offset != 5 || sp.len != 3) { fail = true; }
+    }
+    or { fail = true; }
+    # "a" names no field
+    val opt_unknown: opt[src.Span] = field_decl_span(?da, ?df, start, 2, ?qf, span_at(2, 1));
+    if (sel opt_unknown.some) { fail = true; }
+
+    ast.dnit(?da);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+test field_doc_desc_finds_the_matching_component_s_description {
+    # the doc block and the rec body share one source, so the field-name query
+    # span and the component name span both point into `text` - the same-file
+    # match field_doc_desc performs in `field_hover_markdown`.
+    #              0         1         2         3         4         5         6         7         8         9
+    #              0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456
+    val text: str = "# a point\n# ---\n# x: the horizontal coordinate\n# y: the vertical coordinate\nrec P { x: i32; y: i32; }";
+    var doc:  src.Span;
+    doc.offset = 0;
+    doc.len    = 75; # through the end of the `# y: ...` component, before the rec body
+    # the rec-body field names: "x" at offset 84, "y" at offset 92.
+
+    var fail: bool = false;
+    # "y" field -> the "y" component description
+    val opt_field_doc_desc: opt[src.Span] = field_doc_desc(text, doc, span_at(92, 1));
+    if (sel opt_field_doc_desc.some) {
+        val sp: src.Span = opt_field_doc_desc.some;
+        if (!region_eq(text, sp, "the vertical coordinate")) { fail = true; }
+    }
+    or { fail = true; }
+    # "x" field -> the "x" component description
+    val opt_field_doc_desc_text: opt[src.Span] = field_doc_desc(text, doc, span_at(84, 1));
+    if (sel opt_field_doc_desc_text.some) {
+        val sp: src.Span = opt_field_doc_desc_text.some;
+        if (!region_eq(text, sp, "the horizontal coordinate")) { fail = true; }
+    }
+    or { fail = true; }
+
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# true when `span` of `source` equals the byte content of `expect`
+#[testing]
+fun region_eq(source: str, span: src.Span, expect: str) bool {
+    val n: usize = str_len(expect);
+    if (span.len != n) { ret false; }
+    var i: usize = 0;
+    for (i < n) {
+        if (source[span.offset + i] != expect[i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# a FieldKey naming the field at `[off, off + len)` in `decl_file` of the
+# record (`origin`, `decl`), the test builder for the field-reference matcher
+#[testing]
+fun fk(origin: u32, decl: u32, decl_file: *src.SourceFile, off: usize, len: usize) FieldKey {
+    var k: FieldKey;
+    k.origin     = lmodule.stable_id(origin);
+    k.decl       = id.decl(decl);
+    k.file       = src.file_id(origin);
+    k.name       = intern.str_id(decl);
+    k.decl_file  = decl_file;
+    k.field_name = span_at(off, len);
+    ret k;
+}
+
+# a standalone SemaResult with an `expr_type` array of `n` slots, every
+# slot TYPE_NIL. the test stand-in for sema's own typing output, so the field
+# matcher can be driven without a whole analysis. released with `free_sema`
+#[testing]
+fun mk_sema(pa: *Allocator, n: u32) sema_product.SemaResult {
+    var sr: sema_product.SemaResult;
+    sr.alloc            = pa;
+    sr.expr_type        = nil;
+    sr.type_resolved_ty = nil;
+    sr.decl_type        = nil;
+    sr.expr_count       = 0;
+    sr.type_count       = 0;
+    sr.decl_count       = 0;
+    if (n > 0) {
+        val res_allocate: res[*type_kind.TypeId, allocator.Error] = allocate[type_kind.TypeId](pa, n::usize);
+        if (sel res_allocate.ok) {
+            sr.expr_type  = res_allocate.ok;
+            sr.expr_count = n;
+            var i: u32 = 0;
+            for (i < n) {
+                sr.expr_type[i] = type_kind.TYPE_NIL;
+                i               = i + 1;
+            }
+        }
+    }
+    ret sr;
+}
+
+#[testing]
+fun free_sema(pa: *Allocator, sr: *sema_product.SemaResult) {
+    if (sr.expr_type != nil && sr.expr_count > 0) {
+        deallocate[type_kind.TypeId](pa, sr.expr_type, sr.expr_count::usize);
+    }
+}
+
+# append an IDENT expr spanning `[off, off + len)`, returning its id.
+# the receiver of a member access is an IDENT whose type the SemaResult carries
+#[testing]
+fun add_ident(a: *ast.Ast, off: usize, len: usize) id.ExprId {
+    var e: expr.Expr;
+    e.span           = span_at(off, len);
+    e.kind           = expr.EXPR_KIND_IDENT;
+    e.data.ident.tok = span_at(off, len);
+    val res_add_expr: res[id.ExprId, fail.Fail] = ast.add_expr(a, e);
+    if (sel res_add_expr.err) { ret id.EXPR_NIL; }
+    ret res_add_expr.ok;
+}
+
+# append a member access `obj.<name>` where `obj` is expr `object`
+# and the field-name token spans `[name_off, name_off + name_len)`, returning the
+# member expr id
+#[testing]
+fun add_member(a: *ast.Ast, object: id.ExprId, name_off: usize, name_len: usize) id.ExprId {
+    var e: expr.Expr;
+    e.span               = span_at(name_off, name_len);
+    e.kind               = expr.EXPR_KIND_MEMBER;
+    e.data.member.object = object;
+    e.data.member.name   = span_at(name_off, name_len);
+    val res_add_expr: res[id.ExprId, fail.Fail] = ast.add_expr(a, e);
+    if (sel res_add_expr.err) { ret id.EXPR_NIL; }
+    ret res_add_expr.ok;
+}
+
+# append a struct literal with a single field init named over
+# `[name_off, name_off + name_len)`, returning the struct-lit expr id
+#[testing]
+fun add_struct_lit(a: *ast.Ast, name_off: usize, name_len: usize) id.ExprId {
+    var fi: expr.FieldInit;
+    fi.name  = span_at(name_off, name_len);
+    fi.value = id.EXPR_NIL;
+    val res_add_field_init: res[u32, fail.Fail] = ast.add_field_init(a, fi);
+    if (sel res_add_field_init.err) { ret id.EXPR_NIL; }
+    val start: u32 = res_add_field_init.ok;
+
+    var e: expr.Expr;
+    e.span                         = span_at(name_off, name_len);
+    e.kind                         = expr.EXPR_KIND_STRUCT_LIT;
+    e.data.struct_lit.ty           = id.TYPE_NIL;
+    e.data.struct_lit.fields_start = start;
+    e.data.struct_lit.fields_len   = 1;
+    val res_add_expr: res[id.ExprId, fail.Fail] = ast.add_expr(a, e);
+    if (sel res_add_expr.err) { ret id.EXPR_NIL; }
+    ret res_add_expr.ok;
+}
+
+# whether `field_ref_span_at` answers `eid` with the span `[off, off + len)`,
+# or with none when `len` is 0
+#[testing]
+fun ref_is(a: *ast.Ast, sr: *sema_product.SemaResult, ti: *type.TypeInterner, eid: id.ExprId, qf: *src.SourceFile, key: FieldKey, off: usize, len: usize) bool {
+    val opt_field_ref_span_at: opt[src.Span] = field_ref_span_at(a, sr, ti, eid, qf, key);
+    if (sel opt_field_ref_span_at.none) { ret len == 0; }
+    ret len != 0 && opt_field_ref_span_at.some.offset == off && opt_field_ref_span_at.some.len == len;
+}
+
+# a member access and a struct literal init of the keyed record's field match at
+# the field name; a receiver that is not a member access, another field name,
+# another record and an untyped receiver do not
+test field_ref_span_at_matches_only_the_keyed_field_of_the_keyed_record {
+    var pa: Allocator;
+    page.make(?pa);
+    var a:             ast.Ast        = ast.init(?pa, src.file_id(0));
+    var ti:            type.TypeInterner;
+    val err_type_made: err[fail.Fail] = type.init(?ti, ?pa);
+    if (sel err_type_made.err) { ret 1; }
+    # the record P is declared in module 2, decl 4; its field "x" lives at offset
+    # 8 of the declaring source. the buffer carries "p.x" and "P{ x: 1 }"
+    val res_recp: res[type_kind.TypeId, fail.Fail] = type.intern_nominal(?ti, intern.str_id(4), t_owner(2), type_kind.TYPE_REC);
+    if (sel res_recp.err) { ret 1; }
+    val recp:  type_kind.TypeId = res_recp.ok;
+    var declf: src.SourceFile   = stub_file("rec P { x: i32; }"); # "x" at offset 8
+    var decly: src.SourceFile   = stub_file("y");
+    var buf:   src.SourceFile   = stub_file("p.x\nP{ x: 1 }"); # init "x" at offset 7
+
+    # expr 0 = receiver "p" (typed P), expr 1 = member access "x"@2, expr 2 = the
+    # struct literal (typed P) whose single init names "x"@7
+    val recv: id.ExprId               = add_ident(?a, 0, 1);
+    val mem:  id.ExprId               = add_member(?a, recv, 2, 1);
+    val lit:  id.ExprId               = add_struct_lit(?a, 7, 1);
+    var sr:   sema_product.SemaResult = mk_sema(?pa, 3);
+    sr.expr_type[id.expr_index(recv)] = recp;
+    sr.expr_type[id.expr_index(lit)]  = recp;
+
+    val key:  FieldKey = fk(2, 4, ?declf, 8, 1);
+    var fail: bool     = false;
+    if (!ref_is(?a, ?sr, ?ti, mem, ?buf, key, 2, 1))                    { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, lit, ?buf, key, 7, 1))                    { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, recv, ?buf, key, 0, 0))                   { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, mem, ?buf, fk(2, 4, ?decly, 0, 1), 0, 0)) { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, lit, ?buf, fk(2, 4, ?decly, 0, 1), 0, 0)) { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, mem, ?buf, fk(2, 9, ?declf, 8, 1), 0, 0)) { fail = true; }
+    if (!ref_is(?a, ?sr, ?ti, lit, ?buf, fk(2, 9, ?declf, 8, 1), 0, 0)) { fail = true; }
+    sr.expr_type[id.expr_index(recv)] = type_kind.TYPE_NIL;
+    if (!ref_is(?a, ?sr, ?ti, mem, ?buf, key, 0, 0)) { fail = true; }
+
+    free_sema(?pa, ?sr);
+    type.dnit(?ti);
+    ast.dnit(?a);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+test collect_field_sites_gathers_the_body_sites_the_decl_and_the_doc_component {
+    var pa: Allocator;
+    page.make(?pa);
+    var a:             ast.Ast        = ast.init(?pa, src.file_id(0));
+    var ti:            type.TypeInterner;
+    val err_type_made: err[fail.Fail] = type.init(?ti, ?pa);
+    if (sel err_type_made.err) { ret 1; }
+    val res_recp: res[type_kind.TypeId, fail.Fail] = type.intern_nominal(?ti, intern.str_id(4), t_owner(0), type_kind.TYPE_REC);
+    if (sel res_recp.err) { ret 1; }
+    val recp: type_kind.TypeId = res_recp.ok;
+
+    # the declaring module's source: the doc block then `rec P { x: i32; y: i32; }`.
+    # the doc `# x:` component name is at offset 18 (after "# a point\n# ---\n# ")
+    val declsrc: str            = "# a point\n# ---\n# x: the abscissa\nrec P { x: i32; y: i32; }";
+    var declf:   src.SourceFile = stub_file(declsrc);
+    var doc:     src.Span;
+    doc.offset = 0;
+    doc.len    = 33; # through the `# x: ...` component, before the rec body
+    # the field "x" name in the rec body sits at offset 42 (within `rec P { x`)
+    val xoff: usize = 42;
+
+    # the module under walk also contains two member accesses and a struct lit on x
+    var buf: src.SourceFile          = stub_file("p.x q.x P{ x: 1 }");
+    val r1:  id.ExprId               = add_ident(?a, 0, 1); # "p"
+    val m1:  id.ExprId               = add_member(?a, r1, 2, 1); # "p.x" name @2
+    val r2:  id.ExprId               = add_ident(?a, 4, 1); # "q"
+    val m2:  id.ExprId               = add_member(?a, r2, 6, 1); # "q.x" name @6
+    val lit: id.ExprId               = add_struct_lit(?a, 11, 1); # "P{ x" name @11
+    var sr:  sema_product.SemaResult = mk_sema(?pa, 5);
+    sr.expr_type[id.expr_index(r1)]  = recp;
+    sr.expr_type[id.expr_index(r2)]  = recp;
+    sr.expr_type[id.expr_index(lit)] = recp;
+
+    val key: FieldKey = fk(0, 4, ?declf, xoff, 1);
+    var out: [8]src.Span;
+
+    var fail: bool = false;
+    # rename over the declaring module: two members, one init, the decl, the doc
+    val n: usize = collect_field_sites(?a, ?sr, ?ti, ?buf, key, true, true, declsrc, doc, ?out[0], 8);
+    if (n != 5) { fail = true; }
+    or {
+        # the three body sites in walk order: m1@2, m2@6, lit@11.
+        if (out[0].offset != 2 || out[0].len != 1)  { fail = true; }
+        if (out[1].offset != 6 || out[1].len != 1)  { fail = true; }
+        if (out[2].offset != 11 || out[2].len != 1) { fail = true; }
+        # the field declaration name.
+        if (out[3].offset != xoff || out[3].len != 1) { fail = true; }
+        # the doc component name token "x" at offset 18.
+        if (!region_eq(declsrc, out[4], "x"))  { fail = true; }
+        if (declsrc[out[4].offset - 2] != '#') { fail = true; }
+    }
+    # references leave the doc component out
+    if (collect_field_sites(?a, ?sr, ?ti, ?buf, key, true, false, declsrc, doc, ?out[0], 8) != 4) { fail = true; }
+    # a module that does not declare the record contributes its body sites only
+    if (collect_field_sites(?a, ?sr, ?ti, ?buf, key, false, true, declsrc, doc, ?out[0], 8) != 3) { fail = true; }
+    # a record with no doc block has no doc component to rename
+    var no_doc: src.Span;
+    no_doc.offset = 0;
+    no_doc.len    = 0;
+    if (collect_field_sites(?a, ?sr, ?ti, ?buf, key, true, true, declsrc, no_doc, ?out[0], 8) != 4) { fail = true; }
+
+    free_sema(?pa, ?sr);
+    type.dnit(?ti);
+    ast.dnit(?a);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+test doc_component_name_span_rewrites_a_plain_field_param_component {
+    val txt: str = "# sums\n# ---\n# a: the addend\n# b: the augend\n";
+    var doc: src.Span;
+    doc.offset = 0;
+    doc.len    = str_len(txt);
+    var qf: src.SourceFile = stub_file("b");
+
+    var fail:                        bool          = false;
+    val opt_doc_component_name_span: opt[src.Span] = doc_component_name_span(txt, doc, ?qf, span_at(0, 1), false);
+    if (sel opt_doc_component_name_span.some) {
+        val sp: src.Span = opt_doc_component_name_span.some;
+        if (!region_eq(txt, sp, "b")) { fail = true; }
+        if (sp.len != 1)              { fail = true; }
+        # it must be the component head "b", not the "b" inside "the augend".
+        if (txt[sp.offset - 2] != '#') { fail = true; }
+    }
+    or { fail = true; }
+
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+test doc_component_name_span_rewrites_the_inner_identifier_of_a_generic_t {
+    val txt: str = "# a box\n# ---\n# [T]: the element\n# v: the value\n";
+    var doc: src.Span;
+    doc.offset = 0;
+    doc.len    = str_len(txt);
+    var qf: src.SourceFile = stub_file("T");
+
+    var fail: bool = false;
+    # generic match: the inner "T" only, brackets preserved
+    val opt_doc_component_name_span: opt[src.Span] = doc_component_name_span(txt, doc, ?qf, span_at(0, 1), true);
+    if (sel opt_doc_component_name_span.some) {
+        val sp: src.Span = opt_doc_component_name_span.some;
+        if (!region_eq(txt, sp, "T")) { fail = true; }
+        if (sp.len != 1)              { fail = true; }
+        # the byte before the matched span is the '[' and after is the ']'.
+        if (txt[sp.offset - 1] != '[' || txt[sp.offset + sp.len] != ']') { fail = true; }
+    }
+    or { fail = true; }
+    # the same query in non-generic mode must NOT match "[T]" (it is not "T").
+    val opt_doc_component_name_span_txt: opt[src.Span] = doc_component_name_span(txt, doc, ?qf, span_at(0, 1), false);
+    if (sel opt_doc_component_name_span_txt.some) { fail = true; }
+
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# a TypeOwner whose stable module and file are both `file`, the test stand-in
+#[testing]
+fun t_owner(file: u32) type.TypeOwner {
+    var o: type.TypeOwner;
+    o.module = lmodule.stable_id(file);
+    o.file   = src.file_id(file);
+    ret o;
+}
+
+test symbol_denotes_matches_a_use_imported_binding_by_canonical_name {
+    var syms: [4]rslv.Symbol;
+    # the declaration itself, in the module that declares it
+    syms[0].kind   = rslv.SYM_FUN;
+    syms[0].origin = lmodule.stable_id(3);
+    syms[0].decl   = id.decl(7);
+    syms[0].canon  = intern.str_id(11);
+    # a `use` binding of it: the referent's origin, no decl of its own
+    syms[1].kind            = rslv.SYM_IMPORTED;
+    syms[1].definition_kind = rslv.SYM_FUN;
+    syms[1].origin          = lmodule.stable_id(3);
+    syms[1].decl            = id.DECL_NIL;
+    syms[1].canon           = intern.str_id(11);
+    # a record sharing the canonical name, which the kind has to separate
+    syms[2].kind            = rslv.SYM_IMPORTED;
+    syms[2].definition_kind = rslv.SYM_REC;
+    syms[2].origin          = lmodule.stable_id(3);
+    syms[2].decl            = id.DECL_NIL;
+    syms[2].canon           = intern.str_id(11);
+    # that name imported from a different module
+    syms[3].kind            = rslv.SYM_IMPORTED;
+    syms[3].definition_kind = rslv.SYM_FUN;
+    syms[3].origin          = lmodule.stable_id(4);
+    syms[3].decl            = id.DECL_NIL;
+    syms[3].canon           = intern.str_id(11);
+
+    var rr: rslv.ResolveResult;
+    rr.symbols      = ?syms[0];
+    rr.symbol_count = 4;
+
+    val org:  lmodule.StableModuleId = lmodule.stable_id(3);
+    val dcl:  id.DeclId              = id.decl(7);
+    val cnon: intern.StrId           = intern.str_id(11);
+
+    var fail: bool = false;
+    if (!symbol_denotes(?rr, rslv.symbol_id(0), org, dcl, cnon, rslv.SYM_FUN)) { fail = true; }
+    if (!symbol_denotes(?rr, rslv.symbol_id(1), org, dcl, cnon, rslv.SYM_FUN)) { fail = true; }
+    if (symbol_denotes(?rr, rslv.symbol_id(2), org, dcl, cnon, rslv.SYM_FUN))  { fail = true; }
+    if (symbol_denotes(?rr, rslv.symbol_id(3), org, dcl, cnon, rslv.SYM_FUN))  { fail = true; }
+    if (symbol_denotes(?rr, rslv.SYMBOL_NIL, org, dcl, cnon, rslv.SYM_FUN))    { fail = true; }
+    if (symbol_denotes(?rr, rslv.symbol_id(9), org, dcl, cnon, rslv.SYM_FUN))  { fail = true; }
+    # the canonical name does not rescue a symbol that carries another decl
+    if (symbol_denotes(?rr, rslv.symbol_id(0), org, id.decl(8), cnon, rslv.SYM_FUN)) { fail = true; }
+    if (fail)                                                                        { ret 1; }
+    ret 0;
+}

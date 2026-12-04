@@ -1,0 +1,758 @@
+# call hierarchy: who calls this function, and what does it call
+#
+# The three requests share one contract, and the whole feature turns on it: how a
+# CallHierarchyItem is addressed. `prepareCallHierarchy` is positional, but the
+# two follow-ups are not - they hand back an item the server itself minted, and
+# the server has to recover what it stood for. Two designs are available. One
+# keeps a server-side handle table keyed by an opaque `data` token, which then has
+# to be invalidated on every rebuild and leaks if a client abandons a tree. The
+# other re-derives the item from what the protocol already carries: `uri` plus
+# `selectionRange.start` is a position, and a position is exactly what the
+# ordinary cursor pivot consumes. This module takes the second. Nothing is
+# retained between requests, a moved declaration simply stops resolving, and the
+# hierarchy costs no lifetime rules.
+#
+# That only works because an item's uri is usually a module the editor never
+# opened - one step out from the cursor is already someone else's file - so item
+# resolution goes through `analysis.analyze_uri`, which reaches the project's
+# module snapshot rather than the open-document store.
+#
+# Calls through a `fun` value are the part worth stating plainly, because the
+# target is not statically known and the honest answers are not "omit". Outgoing
+# calls report every call expression in the body, in one of three shapes:
+#
+#   - the callee resolves to a `fun` declaration: an item for that function.
+#   - the callee resolves to a binding of function type - a `val` / `var` / a
+#     parameter, possibly imported: an item for that binding's declaration,
+#     SymbolKind.Variable, carrying `detail` that says the target is not
+#     statically known. The call is reported; what it reaches is not claimed.
+#   - the callee resolves to no symbol at all - a `fun` held in a record field, an
+#     entry in a table of handlers, an immediately-called expression: an item
+#     anchored on the callee expression itself, in the caller's own file, with the
+#     same `detail`. Navigating it lands on the call, which is the only site that
+#     exists; drilling further finds nothing, which is the true answer.
+#
+# What the callee is and where it is declared are decided separately. A buffer
+# analyzed outside a project resolves an imported name to a symbol whose module
+# was never loaded: the kind is known, the site is not, so the item keeps the
+# function kind and falls back to the call-site anchor rather than claiming the
+# target is unknown.
+#
+# Incoming calls are the mirror and are deliberately narrower: they report call
+# sites whose callee resolves to this exact declaration. A call made through a
+# `fun` value that happens to hold this function is not attributed to it, because
+# which function a value holds is a runtime fact. Taking a function's address
+# (`indirect(helper, ...)`) is a reference, not a call, and `references` already
+# answers that question.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+
+use mach.base.intern;
+use src: mach.base.source;
+use mach.editor;
+use mach.front.ast;
+use mach.front.ast.decl;
+use aexpr: mach.front.ast.expr;
+use mach.front.ast.id;
+use rslv:    mach.front.resolve;
+use sess:    mach.session;
+use lmodule: mach.session.module;
+
+use mach.lsp.analysis;
+use mach.lsp.documents;
+use mach.lsp.features;
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+
+use sj:      json.value;
+use strutil: std.text.string;
+
+use std.allocator;
+
+# LSP SymbolKind values used for hierarchy items
+val LSP_FUNCTION: i64 = 12;
+val LSP_VARIABLE: i64 = 13;
+
+# what an item says about a call whose target is not statically known
+val INDIRECT_DETAIL: str = "fun value: the call target is not statically known";
+
+# the function a hierarchy request is anchored on
+#
+# `site` owns its uri when the declaration is in another module, so every exit
+# releases it through `project.free_site`.
+# ---
+# site:      the declaring module's Ast, source, uri and symbol
+# origin:    ModuleId declaring the function
+# decl:      DeclId of the `fun` declaration in `origin`'s Ast
+# canon:     the function's interned canonical name
+# name_span: the declared name, the item's selectionRange
+# decl_span: the whole declaration, the item's range and the body's bounds
+rec Anchor {
+    site:      project.Site;
+    origin:    lmodule.StableModuleId;
+    decl:      id.DeclId;
+    canon:     intern.StrId;
+    name_span: src.Span;
+    decl_span: src.Span;
+}
+
+# one call site naming the anchored function, with the declaration it was made
+# from
+# ---
+# caller: the module-scope declaration whose span covers the call, or DECL_NIL
+# span:   the callee name span, which is the LSP fromRange
+rec Hit {
+    caller: id.DeclId;
+    span:   src.Span;
+}
+
+# one call made by the anchored function, resolved to what it names
+# ---
+# uri:       document holding the callee's declaration, owned when `owned`
+# owned:     whether `uri` must be freed
+# text:      source backing `name_span` / `decl_span`
+# name_span: the callee's declared name, the item's selectionRange
+# decl_span: the callee's declaration, the item's range
+# kind:      LSP SymbolKind for the item
+# indirect:  whether the call goes through a value rather than to a function
+# from:      the call site, the LSP fromRange
+# from_text: the caller's source, which is what `from` indexes - a callee in
+#            another module has a different line index, and rendering the range
+#            against it puts the call on an unrelated line
+rec Callee {
+    uri:       str;
+    owned:     bool;
+    text:      positions.Text;
+    name_span: src.Span;
+    decl_span: src.Span;
+    kind:      i64;
+    indirect:  bool;
+    from:      src.Span;
+    from_text: positions.Text;
+}
+
+# answer textDocument/prepareCallHierarchy with the function under the cursor
+#
+# Only a `fun` declaration anchors a hierarchy. A cursor on a binding that holds a
+# function is not a function: its incoming calls would be calls to whatever it
+# currently holds, which is not a static fact, so it answers null rather than
+# minting an item that cannot be honoured.
+pub fun prepare(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, req: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(req, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:      analysis.Analyzed;
+    val opt_off: opt[usize] = analysis.locate(ws, es, docs, params, uri, ?an);
+    if (sel opt_off.none) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+
+    var t: Anchor;
+    if (!anchor_at(ws, ?an, uri, opt_off.some, ?t)) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+
+    if (!item_maps(t.site.text, t.name_span, t.decl_span)) {
+        render.reply_null(alloc, id_raw);
+        project.free_site(ws, ?t.site);
+        ret;
+    }
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    json.buf_push_byte(?b, '[');
+    push_item(?b, alloc, t.site.uri, t.site.text, t.name_span, t.decl_span, LSP_FUNCTION, nil);
+    json.buf_push_byte(?b, ']');
+    render.send(?b, alloc, id_raw);
+    project.free_site(ws, ?t.site);
+}
+
+# answer callHierarchy/incomingCalls with every call site naming the item's
+# function, across every loaded module
+#
+# The module walk is the one `references` makes, for the same reason: a caller in
+# another module resolves the callee to its own SymbolId, and only the canonical
+# (origin, decl) pair is shared across modules.
+pub fun incoming(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, req: *sj.Value, params: *sj.Value) {
+    val id_raw: str = json.id_text(req, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:       analysis.Analyzed;
+    var t:        Anchor;
+    var item_uri: str = nil;
+    if (!anchor_of_item(ws, es, docs, alloc, params, ?an, ?item_uri, ?t)) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    json.buf_push_byte(?b, '[');
+
+    var groups: usize = 0;
+
+    # a buffer outside any project has no module array to walk, and its own
+    # callers are the only ones that exist; the single-buffer shape `build_refs`
+    # falls back to, rather than an empty answer
+    if (an.root == nil) {
+        var own: project.ModuleView;
+        own.a       = an.a;
+        own.rr      = an.rr;
+        own.sr      = an.sr;
+        own.text    = an.text;
+        own.file_id = an.own_fid;
+        emit_module_incoming(?b, alloc, ?own, item_uri, ?t, ?groups);
+    }
+
+    val mc:  u32 = project.module_count(an.root);
+    var mid: u32 = 0;
+    for (mid < mc) {
+        val cur:             lmodule.StableModuleId  = project.module_id_at(an.root, mid);
+        val opt_module_view: opt[project.ModuleView] = project.module_view(ws, an.root, cur);
+        if (sel opt_module_view.none) {
+            mid = mid + 1;
+            cnt;
+        }
+        val mv:   project.ModuleView = opt_module_view.some;
+        var muri: str                = nil;
+        if (lmodule.stable_same(cur, an.own)) { muri = item_uri; }
+        or                                    { muri = project.module_uri(ws, an.root, cur); }
+        if (muri == nil) {
+            mid = mid + 1;
+            cnt;
+        }
+        emit_module_incoming(?b, alloc, ?mv, muri, ?t, ?groups);
+        if (!lmodule.stable_same(cur, an.own)) { strutil.str_free(ws.alloc, muri); }
+        mid = mid + 1;
+    }
+
+    json.buf_push_byte(?b, ']');
+    render.send(?b, alloc, id_raw);
+    project.free_site(ws, ?t.site);
+    json.free_str(item_uri, alloc);
+}
+
+# answer callHierarchy/outgoingCalls with every call the item's function makes
+#
+# One module only: the body is where the calls are. Each call is reported whether
+# or not its target is statically known - see the module header for what the three
+# shapes mean.
+pub fun outgoing(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, req: *sj.Value, params: *sj.Value) {
+    val id_raw: str = json.id_text(req, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:       analysis.Analyzed;
+    var t:        Anchor;
+    var item_uri: str = nil;
+    if (!anchor_of_item(ws, es, docs, alloc, params, ?an, ?item_uri, ?t)) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    # the item's uri is the declaring module's, so the anchor's spans index the
+    # analysis just built from it; anything else is an item this server did not
+    # mint and its spans would be read against the wrong Ast
+    if (!lmodule.stable_same(t.origin, an.own)) {
+        render.reply_empty_array(alloc, id_raw);
+        project.free_site(ws, ?t.site);
+        json.free_str(item_uri, alloc);
+        ret;
+    }
+
+    val n: usize = count_body_calls(?an, t.decl_span);
+    if (n == 0) {
+        render.reply_empty_array(alloc, id_raw);
+        project.free_site(ws, ?t.site);
+        json.free_str(item_uri, alloc);
+        ret;
+    }
+    val res_allocate: res[*Callee, allocator.Error] = allocate[Callee](alloc, n);
+    if (sel res_allocate.err) {
+        render.reply_empty_array(alloc, id_raw);
+        project.free_site(ws, ?t.site);
+        json.free_str(item_uri, alloc);
+        ret;
+    }
+    val callees: *Callee = res_allocate.ok;
+    val found:   usize   = collect_body_calls(ws, ?an, item_uri, t.decl_span, callees, n);
+
+    emit_outgoing(alloc, id_raw, callees, found);
+
+    free_callees(ws, callees, found);
+    deallocate[Callee](alloc, callees, n);
+    project.free_site(ws, ?t.site);
+    json.free_str(item_uri, alloc);
+}
+
+# resolve the `item` a follow-up request carries to its function
+#
+# The item is re-derived from `uri` + `selectionRange.start` rather than from a
+# retained handle; see the module header. On success `uri_out` owns a string the
+# caller frees and `out.site` owns whatever `project.free_site` releases.
+# ---
+# ws:      the workspace
+# es:      the standalone editor session
+# docs:    the open-document registry
+# alloc:   request allocator
+# params:  the request params, holding `item`
+# an_out:  receives the item module's analysis
+# uri_out: receives the item's owned uri
+# out:     receives the anchor
+# ret:     true when the item resolved to a function declaration
+fun anchor_of_item(ws: *project.Workspace, es: *editor.EditorSession, docs: *documents.Store, alloc: *Allocator,
+    params: *sj.Value, an_out: *analysis.Analyzed, uri_out: *str, out: *Anchor) bool {
+    val item: *sj.Value = json.member(params, "item");
+    if (item == nil) { ret false; }
+    val iuri: str = json.text(json.member(item, "uri"), alloc);
+    if (iuri == nil) { ret false; }
+    if (!analysis.analyze_uri(ws, es, docs, iuri, an_out)) {
+        json.free_str(iuri, alloc);
+        ret false;
+    }
+
+    val pos:  *sj.Value = json.member2(item, "selectionRange", "start");
+    val line: i64       = json.number(json.member(pos, "line"), -1);
+    val ch:   i64       = json.number(json.member(pos, "character"), -1);
+    if (line < 0 || ch < 0) {
+        json.free_str(iuri, alloc);
+        ret false;
+    }
+    val opt_offset_at: opt[usize] = positions.offset_at(an_out.text, line::usize, ch::usize);
+    if (sel opt_offset_at.none) {
+        json.free_str(iuri, alloc);
+        ret false;
+    }
+    if (!anchor_at(ws, an_out, iuri, opt_offset_at.some, out)) {
+        json.free_str(iuri, alloc);
+        ret false;
+    }
+    @uri_out = iuri;
+    ret true;
+}
+
+# the function declaration `offset` names, or false
+#
+# The pivot is the ordinary one, so a cursor on a call, on an import path, or on
+# the declaration's own name all reach the same function. The declaring site is
+# recovered through `project.site_of`, which is what makes a cross-module callee
+# addressable at all.
+fun anchor_at(ws: *project.Workspace, an: *analysis.Analyzed, uri: str, offset: usize, out: *Anchor) bool {
+    val opt_ref_at: opt[features.SymbolRef] = features.ref_at(an.a, an.rr, an.own, an.text.file, offset);
+    if (sel opt_ref_at.none) { ret false; }
+    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, opt_ref_at.some.sym_id);
+    if (sel opt_symbol.none) { ret false; }
+
+    val opt_site: opt[project.Site] = project.site_of(ws, an.root, an.own, an.a, an.text, uri, opt_symbol.some);
+    if (sel opt_site.none) { ret false; }
+    var site: project.Site = opt_site.some;
+    if (id.decl_is_nil(site.sym.decl)) {
+        project.free_site(ws, ?site);
+        ret false;
+    }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(site.a, site.sym.decl);
+    if (sel opt_decl.none) {
+        project.free_site(ws, ?site);
+        ret false;
+    }
+    val d: *decl.Decl = opt_decl.some;
+    if (d.kind != decl.DECL_KIND_FUN) {
+        project.free_site(ws, ?site);
+        ret false;
+    }
+
+    out.site      = site;
+    out.origin    = site.sym.origin;
+    out.decl      = site.sym.decl;
+    out.canon     = site.sym.canon;
+    out.name_span = d.data.fun_.name;
+    out.decl_span = d.span;
+    ret true;
+}
+
+# append every caller in one module, grouped by the declaration the call was made
+# from and ordered by that declaration
+fun emit_module_incoming(b: *json.Buf, alloc: *Allocator, mv: *project.ModuleView, muri: str,
+    t: *Anchor, groups: *usize) {
+    val n: usize = count_calls_to(mv.a, mv.rr, t);
+    if (n == 0) { ret; }
+    val res_allocate: res[*Hit, allocator.Error] = allocate[Hit](alloc, n);
+    if (sel res_allocate.err) { ret; }
+    val hits: *Hit = res_allocate.ok;
+    collect_calls_to(mv.a, mv.rr, t, hits, n);
+
+    val dn: u32 = features.top_level_count(mv.a);
+    var di: u32 = 0;
+    for (di < dn) {
+        val did:  id.DeclId = features.top_level_decl(mv.a, di);
+        var open: bool      = false;
+        # a caller whose own item cannot be reported has no group to hold its calls
+        val shown: bool  = decl_item_maps(mv.a, mv.text, did);
+        var i:     usize = 0;
+        for (shown && i < n) {
+            if (id.decl_same(hits[i].caller, did) && positions.maps(mv.text, hits[i].span)) {
+                if (!open) {
+                    if (@groups > 0) { json.buf_push_byte(b, ','); }
+                    json.buf_push(b, "{\"from\":");
+                    push_decl_item(b, alloc, mv.a, muri, mv.text, did);
+                    json.buf_push(b, ",\"fromRanges\":[");
+                    open = true;
+                }
+                or { json.buf_push_byte(b, ','); }
+                render.span_range(b, mv.text, hits[i].span);
+            }
+            i = i + 1;
+        }
+        if (open) {
+            json.buf_push(b, "]}");
+            @groups = @groups + 1;
+        }
+        di = di + 1;
+    }
+
+    deallocate[Hit](alloc, hits, n);
+}
+
+# how many call expressions in `a` name the anchored function
+fun count_calls_to(a: *ast.Ast, rr: *rslv.ResolveResult, t: *Anchor) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < a.exprs.len) {
+        var span: src.Span;
+        if (call_to(a, rr, id.expr(i::u32), t, ?span)) { n = n + 1; }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# fill `out` with each call to the anchored function and the declaration it was
+# made from
+fun collect_calls_to(a: *ast.Ast, rr: *rslv.ResolveResult, t: *Anchor, out: *Hit, cap: usize) {
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < a.exprs.len && n < cap) {
+        var span: src.Span;
+        if (call_to(a, rr, id.expr(i::u32), t, ?span)) {
+            out[n].span   = span;
+            out[n].caller = enclosing_decl(a, span.offset);
+            n             = n + 1;
+        }
+        i = i + 1;
+    }
+}
+
+# whether expr `eid` is a call naming the anchored function, and where its name is
+# written
+#
+# The test is on the identity rather than on one precomputed SymbolId, because a
+# module can bind the same declaration more than once - `use nav.defs.helper;`
+# beside `use h: nav.defs.helper;` - and a call through either is a call.
+#
+# The callee of a qualified call (`mod.fn()`) is a member expression, and the span
+# a client should highlight is the member name rather than the whole `mod.fn`.
+fun call_to(a: *ast.Ast, rr: *rslv.ResolveResult, eid: id.ExprId, t: *Anchor, span_out: *src.Span) bool {
+    val opt_expr: opt[*aexpr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret false; }
+    val e: *aexpr.Expr = opt_expr.some;
+    if (e.kind != aexpr.EXPR_KIND_CALL) { ret false; }
+
+    val callee: id.ExprId     = e.data.call.callee;
+    val sid:    rslv.SymbolId = resolved_symbol(rr, callee);
+    if (!features.symbol_denotes(rr, sid, t.origin, t.decl, t.canon, rslv.SYM_FUN)) { ret false; }
+    val opt_expr_callee: opt[*aexpr.Expr] = ast.get_expr(a, callee);
+    if (sel opt_expr_callee.none) { ret false; }
+    @span_out = features.name_span_of_expr(opt_expr_callee.some);
+    ret true;
+}
+
+# the module-scope declaration whose span covers `offset`, or DECL_NIL
+#
+# Functions do not nest, so a module-scope span is the whole answer; the flat
+# decl array is not, since a `val` inside a body would win the containment test.
+fun enclosing_decl(a: *ast.Ast, offset: usize) id.DeclId {
+    val n: u32 = features.top_level_count(a);
+    var i: u32 = 0;
+    for (i < n) {
+        val did:      id.DeclId       = features.top_level_decl(a, i);
+        val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+        if (sel opt_decl.some) {
+            if (ast.span_contains(opt_decl.some.span, offset)) { ret did; }
+        }
+        i = i + 1;
+    }
+    ret id.DECL_NIL;
+}
+
+# how many call expressions `body` contains
+fun count_body_calls(an: *analysis.Analyzed, body: src.Span) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < an.a.exprs.len) {
+        if (is_body_call(an.a, id.expr(i::u32), body)) { n = n + 1; }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# whether expr `eid` is a call written inside `body`
+fun is_body_call(a: *ast.Ast, eid: id.ExprId, body: src.Span) bool {
+    val opt_expr: opt[*aexpr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret false; }
+    val e: *aexpr.Expr = opt_expr.some;
+    if (e.kind != aexpr.EXPR_KIND_CALL) { ret false; }
+    ret ast.span_contains(body, e.span.offset);
+}
+
+# resolve every call in `body` to what it names
+fun collect_body_calls(ws: *project.Workspace, an: *analysis.Analyzed, uri: str, body: src.Span,
+    out: *Callee, cap: usize) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < an.a.exprs.len && n < cap) {
+        if (is_body_call(an.a, id.expr(i::u32), body)) {
+            val opt_expr: opt[*aexpr.Expr] = ast.get_expr(an.a, id.expr(i::u32));
+            if (sel opt_expr.some) {
+                if (resolve_callee(ws, an, uri, opt_expr.some.data.call.callee, ?out[n])) { n = n + 1; }
+            }
+        }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# resolve one callee expression to the item it should be reported as
+#
+# See the module header for the three shapes. The discriminator for "is this a
+# function" is the symbol's kind rather than its declaration's: a parameter of
+# function type has no declaration of its own and carries its owning function's
+# DeclId, so reading the decl would report the enclosing function as the callee.
+fun resolve_callee(ws: *project.Workspace, an: *analysis.Analyzed, uri: str, callee: id.ExprId, out: *Callee) bool {
+    val opt_expr: opt[*aexpr.Expr] = ast.get_expr(an.a, callee);
+    if (sel opt_expr.none) { ret false; }
+    val here: src.Span = features.name_span_of_expr(opt_expr.some);
+
+    out.uri       = uri;
+    out.owned     = false;
+    out.text      = an.text;
+    out.name_span = here;
+    out.decl_span = here;
+    out.kind      = LSP_VARIABLE;
+    out.indirect  = true;
+    out.from      = here;
+    out.from_text = an.text;
+
+    val sid: rslv.SymbolId = resolved_symbol(an.rr, callee);
+    if (rslv.symbol_is_nil(sid)) { ret true; }
+    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, sid);
+    if (sel opt_symbol.none) { ret true; }
+    val sym: *rslv.Symbol = opt_symbol.some;
+
+    # what the callee is, decided before where it lives: a buffer analyzed
+    # outside a project resolves an imported name to a symbol whose declaring
+    # module was never loaded, and reporting that as a target that is not
+    # statically known would be a false claim about an ordinary call
+    out.indirect = features.definition_kind_of(sym) != rslv.SYM_FUN;
+    out.kind     = LSP_VARIABLE;
+    if (!out.indirect) { out.kind = LSP_FUNCTION; }
+
+    val opt_site: opt[project.Site] = project.site_of(ws, an.root, an.own, an.a, an.text, uri, sym);
+    if (sel opt_site.none) { ret true; }
+    var site: project.Site = opt_site.some;
+
+    val opt_definition_name_span: opt[src.Span] = features.definition_name_span(site.a, site.sym);
+    if (sel opt_definition_name_span.none) {
+        project.free_site(ws, ?site);
+        ret true;
+    }
+
+    out.uri       = site.uri;
+    out.owned     = site.owned;
+    out.text      = site.text;
+    out.name_span = opt_definition_name_span.some;
+    out.decl_span = opt_definition_name_span.some;
+
+    # a parameter or generic binding has no declaration node of its own, so its
+    # binding name is the whole item; everything else has a declaration to span
+    if (site.sym.kind != rslv.SYM_PARAM && site.sym.kind != rslv.SYM_GENERIC) {
+        val opt_decl_span_of: opt[src.Span] = features.decl_span_of(site.a, site.sym);
+        if (sel opt_decl_span_of.some) { out.decl_span = opt_decl_span_of.some; }
+    }
+
+    # the site's uri is now owned by the Callee; do not release it here
+    site.owned = false;
+    project.free_site(ws, ?site);
+    ret true;
+}
+
+# the symbol expr `eid` resolves to, or SYMBOL_NIL
+fun resolved_symbol(rr: *rslv.ResolveResult, eid: id.ExprId) rslv.SymbolId {
+    if (rr.expr_resolved == nil || id.expr_index(eid) >= rr.expr_count) { ret rslv.SYMBOL_NIL; }
+    ret rr.expr_resolved[id.expr_index(eid)];
+}
+
+# send the CallHierarchyOutgoingCall[], one entry per distinct callee
+#
+# Distinctness is the pair (uri, name span offset), which is the item's own
+# identity under this module's addressing scheme: two calls to the same function
+# are one entry with two fromRanges.
+fun emit_outgoing(alloc: *Allocator, id_raw: str, callees: *Callee, n: usize) {
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    json.buf_push_byte(?b, '[');
+
+    var groups: usize = 0;
+    var i:      usize = 0;
+    for (i < n) {
+        if (first_of_group(callees, i) && callee_shown(callees, i, n)) {
+            if (groups > 0) { json.buf_push_byte(?b, ','); }
+            json.buf_push(?b, "{\"to\":");
+            var detail: str = nil;
+            if (callees[i].indirect) { detail = INDIRECT_DETAIL; }
+            push_item(?b, alloc, callees[i].uri, callees[i].text, callees[i].name_span,
+                callees[i].decl_span, callees[i].kind, detail);
+            json.buf_push(?b, ",\"fromRanges\":[");
+
+            var emitted: usize = 0;
+            var j:       usize = i;
+            for (j < n) {
+                if (same_callee(callees, i, j) && positions.maps(callees[j].from_text, callees[j].from)) {
+                    if (emitted > 0) { json.buf_push_byte(?b, ','); }
+                    render.span_range(?b, callees[j].from_text, callees[j].from);
+                    emitted = emitted + 1;
+                }
+                j = j + 1;
+            }
+
+            json.buf_push(?b, "]}");
+            groups = groups + 1;
+        }
+        i = i + 1;
+    }
+
+    json.buf_push_byte(?b, ']');
+    render.send(?b, alloc, id_raw);
+}
+
+# whether the callee `i` names can be reported: its own item maps, and at least
+# one call to it does
+fun callee_shown(callees: *Callee, i: usize, n: usize) bool {
+    if (!item_maps(callees[i].text, callees[i].name_span, callees[i].decl_span)) { ret false; }
+    var j: usize = i;
+    for (j < n) {
+        if (same_callee(callees, i, j) && positions.maps(callees[j].from_text, callees[j].from)) { ret true; }
+        j = j + 1;
+    }
+    ret false;
+}
+
+# whether an item's two ranges can both be reported
+fun item_maps(text: positions.Text, name_span: src.Span, decl_span: src.Span) bool {
+    ret positions.maps(text, name_span) && positions.maps_around(text, decl_span);
+}
+
+# whether the item `push_decl_item` would write for `did` can be reported
+fun decl_item_maps(a: *ast.Ast, text: positions.Text, did: id.DeclId) bool {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) { ret true; }
+    val d: *decl.Decl = opt_decl.some;
+    ret item_maps(text, decl_item_name(d), d.span);
+}
+
+# the span `push_decl_item` names a declaration by
+fun decl_item_name(d: *decl.Decl) src.Span {
+    val opt_decl_name_span: opt[src.Span] = features.decl_name_span(d);
+    if (sel opt_decl_name_span.some) { ret opt_decl_name_span.some; }
+    ret d.span;
+}
+
+# whether `i` is the first entry naming its callee
+fun first_of_group(callees: *Callee, i: usize) bool {
+    var j: usize = 0;
+    for (j < i) {
+        if (same_callee(callees, i, j)) { ret false; }
+        j = j + 1;
+    }
+    ret true;
+}
+
+# whether two collected calls name the same item
+fun same_callee(callees: *Callee, i: usize, j: usize) bool {
+    if (callees[i].name_span.offset != callees[j].name_span.offset) { ret false; }
+    if (callees[i].uri == nil || callees[j].uri == nil)             { ret false; }
+    ret str_equals(callees[i].uri, callees[j].uri);
+}
+
+# release the generated module uris the collected callees own
+#
+# The caller's own uri is borrowed from the request and is never owned, so an
+# unresolved callee - which reports the caller's file - frees nothing.
+fun free_callees(ws: *project.Workspace, callees: *Callee, n: usize) {
+    var i: usize = 0;
+    for (i < n) {
+        if (callees[i].owned && callees[i].uri != nil) { strutil.str_free(ws.alloc, callees[i].uri); }
+        callees[i].owned = false;
+        i                = i + 1;
+    }
+}
+
+# append a CallHierarchyItem for the module-scope declaration `did`
+fun push_decl_item(b: *json.Buf, alloc: *Allocator, a: *ast.Ast, uri: str, text: positions.Text, did: id.DeclId) {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none) {
+        push_item(b, alloc, uri, text, empty_span(), empty_span(), LSP_VARIABLE, nil);
+        ret;
+    }
+    val d: *decl.Decl = opt_decl.some;
+    push_item(b, alloc, uri, text, decl_item_name(d), d.span, render.symbol_kind(d.kind), nil);
+}
+
+# append a CallHierarchyItem
+#
+# `name` is read out of the source rather than out of the interner: a caller may
+# be a `test` identifier or an unresolved callee expression, neither of which has
+# an interned name, and the bytes are what the client shows either way. the caller
+# has checked `item_maps`, so both ranges are written.
+fun push_item(b: *json.Buf, alloc: *Allocator, uri: str, text: positions.Text,
+    name_span: src.Span, decl_span: src.Span, kind: i64, detail: str) {
+    json.buf_push(b, "{\"name\":");
+    val name: str = positions.span_text(text, name_span, alloc);
+    if (name != nil) {
+        json.buf_push_quoted(b, name);
+        strutil.str_free(alloc, name);
+    }
+    or { json.buf_push(b, "\"\""); }
+
+    json.buf_push(b, ",\"kind\":");
+    json.buf_push_i64(b, kind);
+    if (detail != nil) {
+        json.buf_push(b, ",\"detail\":");
+        json.buf_push_quoted(b, detail);
+    }
+    json.buf_push(b, ",\"uri\":");
+    json.buf_push_quoted(b, uri);
+    json.buf_push(b, ",\"range\":");
+    render.span_range_around(b, text, decl_span);
+    json.buf_push(b, ",\"selectionRange\":");
+    render.span_range(b, text, name_span);
+    json.buf_push_byte(b, '}');
+}
+
+fun empty_span() src.Span {
+    var s: src.Span;
+    s.offset = 0;
+    s.len    = 0;
+    ret s;
+}

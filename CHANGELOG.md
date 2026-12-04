@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.10.0] - 2026-12-04
+
+### Added
+- `mach lsp` serves the Language Server Protocol on stdin and stdout: the language server, as a command of the compiler. It is mach-lsp's server moved into this repository unchanged in behavior, so an editor's server is the installed compiler and reads source and `mach.toml` as `mach build` does, where a separately released `mls` linked one pinned compiler and refused a project stating a newer range with `mach.version_unaccepted`. An editor starts `mach lsp` where it started `mls`. `initialize` reports `serverInfo` as `mach lsp` at the compiler's version, the environment variables are `MACH_LSP_TRACE`, `MACH_LSP_TRACE_FILE` and `MACH_LSP_REQUEST_DEADLINE_MS` where they were `MLS_*`, and the analysis worker is `mach lsp --worker`, which is private (#5148).
+
+### Changed
+- `mach.editor.ProjectSelection` names a target and a profile and no artifact, since the analysis it selects for is over every artifact. Its `artifact` field is removed, which nothing set (#5144).
+
+### Fixed
+- An editor loads a project of several artifacts with none marked `default = true`, as every `[family.<name>]` declares, where the project was refused with `selection.ambiguous` on every open buffer. The editor's analysis selects no artifact: it reads a target and a profile, and every artifact's entry loads. A module reads `$bin` as the artifact whose entry reaches it. One several artifacts reach reads the artifact marked `default = true` when that reaches it, else the first by name, so the order of the tables in `mach.toml` never decides it, and a module no entry reaches has no `$bin`, where it read the default artifact's (#5144).
+
 ## [7.9.0] - 2026-12-04
 
 ### Added

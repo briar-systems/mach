@@ -42,6 +42,7 @@ Mach is a small, explicit systems language. It compiles ahead of time, has no ga
 | [Manifest](manifest.md) | `mach.toml` |
 | [Dependencies](dependencies.md) | Declaring, pinning and updating dependencies |
 | [Testing](testing.md) | `test` blocks and `mach test` |
+| [Editor support](editor.md) | `mach lsp`, the language server |
 
 ## The full reference
 

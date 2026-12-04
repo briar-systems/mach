@@ -1,0 +1,328 @@
+# the open-document registry bridging LSP URIs to editor buffers
+#
+# the LSP identifies documents by URI while compiler overlays are keyed by
+# canonical filesystem paths. this module owns the live document text, path,
+# and revision; the editor FileId is only the single-file fallback.
+#
+# the editor session is borrowed from the server and reused across documents -
+# it owns the per-buffer analysis and the underlying session owns the source
+# text, so this registry stores only the URI/FileId association.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.allocator.reallocate;
+
+use strutil: std.text.string;
+
+use src: mach.base.source;
+use mach.editor;
+
+use lalloc: mach.base.alloc;
+use mach.base.fail;
+use std.allocator;
+
+# one tracked open document
+# ---
+# uri:      owned document URI
+# path:     owned canonical filesystem path
+# text:     owned current buffer text
+# file_id:  editor FileId used only for the single-file fallback
+# revision: server-assigned monotonic input revision
+# version:  latest client document version, or -1 when omitted
+# in_use:   whether this slot holds a live document
+pub rec Document {
+    uri:      str;
+    path:     str;
+    text:     str;
+    file_id:  src.FileId;
+    revision: u64;
+    version:  i64;
+    in_use:   bool;
+}
+
+# the registry of tracked documents over a borrowed editor session
+# ---
+# es:    borrowed editor session that owns buffer analysis
+# alloc: allocator for the entry array and owned URIs
+# docs:  contiguous array of Document slots
+# len:   number of slots in `docs`
+pub rec Store {
+    es:       *editor.EditorSession;
+    alloc:    *Allocator;
+    docs:     *Document;
+    len:      usize;
+    revision: u64;
+}
+
+# construct an empty document store over an editor session
+# ---
+# es:    editor session the store registers buffers with
+# alloc: allocator for the store's own storage
+# ret:   an empty Store
+pub fun init(es: *editor.EditorSession, alloc: *Allocator) Store {
+    var st: Store;
+    st.es       = es;
+    st.alloc    = alloc;
+    st.docs     = nil;
+    st.len      = 0;
+    st.revision = 0;
+    ret st;
+}
+
+# release every owned URI and the entry array. the borrowed editor
+# session is left untouched
+# ---
+# st: the store to tear down; all owned fields are zeroed
+pub fun dnit(st: *Store) {
+    if (st.docs != nil && st.len > 0) {
+        var i: usize = 0;
+        for (i < st.len) {
+            val d: *Document = ?st.docs[i];
+            free_owned(st, d);
+            i = i + 1;
+        }
+        deallocate[Document](st.alloc, st.docs, st.len);
+    }
+    st.docs     = nil;
+    st.len      = 0;
+    st.revision = 0;
+}
+
+# register a document's text as an editor buffer, returning its entry.
+# a re-open of an already-tracked URI replaces the buffer text in place
+# ---
+# st:   the store
+# uri:  document URI
+# text: full document text
+# ret:  the tracked Document on success, or an error string
+pub fun open(st: *Store, uri: str, path: str, text: str, version: i64) res[*Document, str] {
+    val existing: *Document = find(st, uri);
+    if (existing != nil) {
+        ret replace(st, existing, path, text, version);
+    }
+
+    val res_slot: res[*Document, str] = ensure_slot(st);
+    if (sel res_slot.err) { ret res_slot; }
+    val d: *Document = res_slot.ok;
+
+    val res_dup_uri: res[str, allocator.Error] = strutil.str_dup(st.alloc, uri);
+    if (sel res_dup_uri.err) { ret res[*Document, str].err{"documents: failed to copy uri"}; }
+    val res_dup_path: res[str, allocator.Error] = strutil.str_dup(st.alloc, path);
+    if (sel res_dup_path.err) {
+        strutil.str_free(st.alloc, res_dup_uri.ok);
+        ret res[*Document, str].err{"documents: failed to copy path"};
+    }
+    val res_dup_text: res[str, allocator.Error] = strutil.str_dup(st.alloc, text);
+    if (sel res_dup_text.err) {
+        strutil.str_free(st.alloc, res_dup_uri.ok);
+        strutil.str_free(st.alloc, res_dup_path.ok);
+        ret res[*Document, str].err{"documents: failed to copy text"};
+    }
+    val res_editor_made: res[src.FileId, fail.Fail] = editor.open(st.es, path, text);
+    if (sel res_editor_made.err) {
+        strutil.str_free(st.alloc, res_dup_uri.ok);
+        strutil.str_free(st.alloc, res_dup_path.ok);
+        strutil.str_free(st.alloc, res_dup_text.ok);
+        ret res[*Document, str].err{fail.describe(res_editor_made.err)};
+    }
+    val fid: src.FileId = res_editor_made.ok;
+    d.uri       = res_dup_uri.ok;
+    d.path      = res_dup_path.ok;
+    d.text      = res_dup_text.ok;
+    d.file_id   = fid;
+    st.revision = st.revision + 1;
+    d.revision  = st.revision;
+    d.version   = version;
+    d.in_use    = true;
+    ret res[*Document, str].ok{d};
+}
+
+# replace the text of an already-open document
+# ---
+# st:   the store
+# uri:  document URI; must already be open
+# text: replacement text
+# ret:  the tracked Document on success, or an error string
+pub fun change(st: *Store, uri: str, text: str, version: i64) res[*Document, str] {
+    val d: *Document = find(st, uri);
+    if (d == nil) { ret res[*Document, str].err{"documents: change of unopened document"}; }
+    if (version >= 0 && d.version >= 0 && version <= d.version) {
+        ret res[*Document, str].err{"documents: stale document version"};
+    }
+    val res_dup: res[str, allocator.Error] = strutil.str_dup(st.alloc, text);
+    if (sel res_dup.err) { ret res[*Document, str].err{"documents: failed to copy text"}; }
+    val res_update: res[bool, fail.Fail] = editor.update(st.es, d.file_id, text);
+    if (sel res_update.err) {
+        strutil.str_free(st.alloc, res_dup.ok);
+        ret res[*Document, str].err{fail.describe(res_update.err)};
+    }
+    strutil.str_free(st.alloc, d.text);
+    d.text      = res_dup.ok;
+    st.revision = st.revision + 1;
+    d.revision  = st.revision;
+    d.version   = version;
+    ret res[*Document, str].ok{d};
+}
+
+# replace a reopened document's owned path and text after updating the fallback
+# editor buffer
+fun replace(st: *Store, d: *Document, path: str, text: str, version: i64) res[*Document, str] {
+    val res_str_dup: res[str, allocator.Error] = strutil.str_dup(st.alloc, path);
+    if (sel res_str_dup.err) { ret res[*Document, str].err{"documents: failed to copy path"}; }
+    val res_str_dup_alloc: res[str, allocator.Error] = strutil.str_dup(st.alloc, text);
+    if (sel res_str_dup_alloc.err) {
+        strutil.str_free(st.alloc, res_str_dup.ok);
+        ret res[*Document, str].err{"documents: failed to copy text"};
+    }
+    val res_update: res[bool, fail.Fail] = editor.update(st.es, d.file_id, text);
+    if (sel res_update.err) {
+        strutil.str_free(st.alloc, res_str_dup.ok);
+        strutil.str_free(st.alloc, res_str_dup_alloc.ok);
+        ret res[*Document, str].err{fail.describe(res_update.err)};
+    }
+    strutil.str_free(st.alloc, d.path);
+    strutil.str_free(st.alloc, d.text);
+    d.path      = res_str_dup.ok;
+    d.text      = res_str_dup_alloc.ok;
+    st.revision = st.revision + 1;
+    d.revision  = st.revision;
+    d.version   = version;
+    ret res[*Document, str].ok{d};
+}
+
+# the source file holding `d`'s current text, with its line index
+#
+# The editor buffer is updated with every open and change, so this is exactly
+# the text the client's positions index. nil when the buffer is missing.
+# ---
+# st:  the store
+# d:   a tracked document
+# ret: the buffer's source file, or nil
+pub fun live_file(st: *Store, d: *Document) *src.SourceFile {
+    if (st == nil || d == nil) { ret nil; }
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(st.es.s.sources, d.file_id);
+    if (sel opt_sources_entry.some) { ret opt_sources_entry.some; }
+    ret nil;
+}
+
+# retire a tracked document, freeing its URI. the editor buffer's
+# cached analysis is dropped on the next reuse of its FileId. a no-op for an
+# untracked URI
+# ---
+# st:  the store
+# uri: document URI to close
+pub fun close(st: *Store, uri: str) {
+    val d: *Document = find(st, uri);
+    if (d == nil) { ret; }
+    free_owned(st, d);
+    d.in_use = false;
+}
+
+# stamp a close in the store's monotonic mutation domain while the document's
+# path is still available for compiler-overlay removal
+# ---
+# st:  document store
+# uri: closing document URI
+# ret: live document stamped with the close revision, or nil
+pub fun closing(st: *Store, uri: str) *Document {
+    val d: *Document = find(st, uri);
+    if (d == nil) { ret nil; }
+    st.revision = st.revision + 1;
+    d.revision  = st.revision;
+    ret d;
+}
+
+fun free_owned(st: *Store, d: *Document) {
+    if (d.uri != nil)  { strutil.str_free(st.alloc, d.uri); }
+    if (d.path != nil) { strutil.str_free(st.alloc, d.path); }
+    if (d.text != nil) { strutil.str_free(st.alloc, d.text); }
+    d.uri  = nil;
+    d.path = nil;
+    d.text = nil;
+}
+
+# the number of Document slots in the store. paired with `at` to
+# walk every live document - the re-publish-after-load sweep iterates
+# [0, slot_count) and skips slots whose `in_use` is false
+# ---
+# st:  the store
+# ret: the slot-array length
+pub fun slot_count(st: *Store) usize {
+    ret st.len;
+}
+
+# the Document in slot `idx`, or nil when out of range. the slot may be
+# retired (`in_use` false) - callers check that. for the open-document sweep
+# that re-publishes diagnostics once a project finishes loading
+# ---
+# st:  the store
+# idx: slot index in [0, slot_count)
+# ret: the slot's Document, or nil
+pub fun at(st: *Store, idx: usize) *Document {
+    if (st.docs == nil || idx >= st.len) { ret nil; }
+    ret ?st.docs[idx];
+}
+
+# the tracked Document for `uri`, or nil when not open
+# ---
+# st:  the store
+# uri: document URI to look up
+# ret: the tracked Document, or nil
+pub fun find(st: *Store, uri: str) *Document {
+    if (st.docs == nil) { ret nil; }
+    var i: usize = 0;
+    for (i < st.len) {
+        val d: *Document = ?st.docs[i];
+        if (d.in_use && d.uri != nil && str_equals(d.uri, uri)) { ret d; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# return a free Document slot, growing the array if needed
+fun ensure_slot(st: *Store) res[*Document, str] {
+    var i: usize = 0;
+    for (i < st.len) {
+        if (!st.docs[i].in_use) { ret res[*Document, str].ok{?st.docs[i]}; }
+        i = i + 1;
+    }
+
+    var new_len: usize = st.len * 2;
+    if (new_len == 0) { new_len = 8; }
+    if (st.docs == nil) {
+        val res_allocate: res[*Document, allocator.Error] = allocate[Document](st.alloc, new_len);
+        if (sel res_allocate.err) { ret res[*Document, str].err{lalloc.text(res_allocate.err)}; }
+        st.docs = res_allocate.ok;
+    }
+    or {
+        val res_reallocate: res[*Document, allocator.Error] = reallocate[Document](st.alloc, st.docs, st.len, new_len);
+        if (sel res_reallocate.err) { ret res[*Document, str].err{lalloc.text(res_reallocate.err)}; }
+        st.docs = res_reallocate.ok;
+    }
+
+    var z: usize = st.len;
+    for (z < new_len) {
+        val nb: *Document = ?st.docs[z];
+        nb.uri      = nil;
+        nb.path     = nil;
+        nb.text     = nil;
+        nb.file_id  = src.file_id(0);
+        nb.revision = 0;
+        nb.version  = 0 - 1;
+        nb.in_use   = false;
+        z           = z + 1;
+    }
+    val slot: *Document = ?st.docs[st.len];
+    st.len = new_len;
+    ret res[*Document, str].ok{slot};
+}

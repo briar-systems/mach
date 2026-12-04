@@ -3,6 +3,7 @@
 # mach.compile.union
 
 the union build's targets, under which every gate is decided, and every artifact's entry
+in the order the entries load
 
 a target whose facts cannot be assembled is skipped with a warning. an artifact the
 selected target does not build is foreign: its entry loads so the modules only it
@@ -46,6 +47,8 @@ pub fun populate_union_entries(p: *mach.compile.project.Project, m: *mach.manife
 the artifact entries of this project, split by whether the selected target builds them:
 an artifact this target does not declare is another target's, and the modules only it
 reaches are not this build's to compile. each entry carries its artifact, the one the
-modules its walk first reaches are attributed to; two artifacts sharing an entry keep
-the first in manifest order
+modules its walk first reaches are attributed to. the entries stand in an order the
+manifest's own does not decide (entry_precedes), so a module several artifacts reach is
+the default artifact's when that reaches it, else the first by name's, wherever the
+manifest declares them; two artifacts sharing an entry keep the first in that order
 

@@ -1,0 +1,325 @@
+# resolving a positional request to the document view that answers it
+#
+# Every feature that pivots on a cursor needs the same two things first: the
+# compiler-owned analysis of the document the request names, and the byte offset
+# its (line, character) position denotes. Both are shared here so a new feature
+# binds to one contract rather than reaching into another feature's internals.
+#
+# A document inside a project resolves through its root's retained snapshot; one
+# outside any project falls back to the single-buffer editor API, where cross
+# module references are unresolved by construction. Callers that need project
+# scope test `root` for nil rather than assuming it.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use A: std.allocator;
+
+use sj: json.value;
+use mach.base.fail;
+use mach.base.intern;
+use src: mach.base.source;
+use mach.compile;
+use mach.editor;
+use mach.front.ast;
+use rslv:         mach.front.resolve;
+use sema_product: mach.front.sema.product;
+use sess:         mach.session;
+use lmodule:      mach.session.module;
+
+use mach.lsp.documents;
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.project;
+
+# one document's analysis, as a request sees it
+# ---
+# interner: interner the symbol names resolve against
+# text:     source file backing every span, paired with its length
+# sr:       semantic result, or nil when the document has none
+# a:        parsed Ast
+# rr:       resolve side tables
+# own:      the identity the document's own symbols carry as their origin
+# own_fid:  the document's own source file id
+# root:     the project root that governs it, or nil for a standalone buffer
+# stale:    the snapshot predates this document's text; `text` maps between them
+# current:  the root's snapshot covers every buffer it mirrors, or there is no root
+pub rec Analyzed {
+    interner: *intern.Interner;
+    text:     positions.Text;
+    sr:       *sema_product.SemaResult;
+    a:        *ast.Ast;
+    rr:       *rslv.ResolveResult;
+    own:      lmodule.StableModuleId;
+    own_fid:  src.FileId;
+    root:     *project.Root;
+    stale:    bool;
+    current:  bool;
+}
+
+# resolve `uri` to its current analysis
+#
+# Prefers the project snapshot, which is what makes cross-module references
+# resolvable; falls back to the isolated editor analysis only for a document
+# that belongs to no project, never as a way to paper over a failed load. A
+# snapshot behind the document's text is still the answer, read through the
+# mapping `project.document_view` attaches (#251); a caller that cannot answer
+# from earlier semantics uses `locate_current`.
+# ---
+# ws:   the workspace
+# es:   the standalone editor session
+# docs: the open-document registry
+# uri:  the requested document
+# out:  receives the analysis on success
+# ret:  true when the document could be analyzed
+pub fun analyze(ws: *project.Workspace, es: *editor.EditorSession, docs: *documents.Store, uri: str, out: *Analyzed) bool {
+    if (uri == nil) { ret false; }
+    val doc: *documents.Document = documents.find(docs, uri);
+    if (doc == nil) { ret false; }
+
+    val res_document_view: res[project.DocumentView, str] = project.document_view(ws, doc);
+    if (sel res_document_view.ok) {
+        val v: project.DocumentView = res_document_view.ok;
+        out.rr       = v.rr;
+        out.a        = v.a;
+        out.sr       = v.sr;
+        out.interner = v.interner;
+        out.text     = v.text;
+        out.root     = v.root;
+        out.own      = v.module;
+        out.own_fid  = v.file_id;
+        out.stale    = v.stale;
+        out.current  = project.root_current(v.root);
+        ret true;
+    }
+    if (project.has_project(ws, uri)) { ret false; }
+
+    if (!standalone(es, doc.file_id, compile.FRONTEND_SEMA, out)) { ret false; }
+    if (out.rr == nil)                                            { ret false; }
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(es.s.sources, doc.file_id);
+    if (sel opt_sources_entry.none) { ret false; }
+    out.interner = es.s.interner;
+    out.text     = positions.text_of(opt_sources_entry.some);
+    out.root     = nil;
+    out.own      = buffer_module(es, doc.file_id);
+    out.own_fid  = doc.file_id;
+    out.stale    = false;
+    out.current  = true;
+    ret true;
+}
+
+# the identity a standalone buffer's symbols carry as their origin. the editor
+# names a standalone buffer's module by the buffer's path; nil when the editor
+# has not analyzed the buffer
+fun buffer_module(es: *editor.EditorSession, fid: src.FileId) lmodule.StableModuleId {
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(es.s.sources, fid);
+    if (sel opt_sources_entry.none) { ret lmodule.STABLE_MODULE_NIL; }
+    val res_name: res[intern.StrId, A.Error] = intern.add(es.s.interner, opt_sources_entry.some.path);
+    if (sel res_name.err) { ret lmodule.STABLE_MODULE_NIL; }
+    ret lmodule.stable_module_id_lookup(?es.s.modules, res_name.ok);
+}
+
+# resolve `uri` to its current analysis whether or not the document is open
+#
+# Every positional request names a buffer the editor has open, so `analyze` is
+# written against the document store. A call-hierarchy item is not positional: it
+# names a declaration the server itself reported, and that declaration usually
+# lives in a module the editor has never opened. Resolving such an item through
+# the store would stop the hierarchy at the first unopened file - which is the
+# common case one step out from the cursor.
+#
+# An open document still wins, because its buffer carries unsaved edits that the
+# project's module snapshot does not. A uri outside any loaded root has no
+# analysis here; there is no standalone fallback, because an item is only ever
+# minted from a project in the first place.
+# ---
+# ws:   the workspace
+# es:   the standalone editor session
+# docs: the open-document registry
+# uri:  the document to analyze
+# out:  receives the analysis on success
+# ret:  true when the document could be analyzed
+pub fun analyze_uri(ws: *project.Workspace, es: *editor.EditorSession, docs: *documents.Store, uri: str, out: *Analyzed) bool {
+    if (uri == nil)                       { ret false; }
+    if (documents.find(docs, uri) != nil) { ret analyze(ws, es, docs, uri, out); }
+
+    val root: *project.Root = project.root_for_loaded(ws, uri);
+    if (root == nil) { ret false; }
+    val opt_module_for_uri: opt[lmodule.StableModuleId] = project.module_for_uri(ws, root, uri);
+    if (sel opt_module_for_uri.none) { ret false; }
+    val mid:             lmodule.StableModuleId  = opt_module_for_uri.some;
+    val opt_module_view: opt[project.ModuleView] = project.module_view(ws, root, mid);
+    if (sel opt_module_view.none) { ret false; }
+    val mv: project.ModuleView = opt_module_view.some;
+
+    out.interner = project.interner(ws, root);
+    out.text     = mv.text;
+    out.sr       = mv.sr;
+    out.a        = mv.a;
+    out.rr       = mv.rr;
+    out.own      = mid;
+    out.own_fid  = mv.file_id;
+    out.root     = root;
+    out.stale    = false;
+    out.current  = project.root_current(root);
+    ret true;
+}
+
+# run the standalone frontend on one open buffer up to `phase`
+#
+# The envelope `editor.analyze` returns owns copies of the diagnostics and
+# sources; the raw products it exposes are the buffer's own and stay valid until
+# the next editor operation. A request never interleaves one, so the envelope is
+# released here and the products are borrowed for the rest of the request.
+# ---
+# es:    the standalone editor session
+# fid:   the open buffer
+# phase: compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA
+# out:   receives `a`, `rr` and `sr`; a product the phase did not reach is nil
+# ret:   true when the frontend ran; the products may still be nil on a rejected phase
+pub fun standalone(es: *editor.EditorSession, fid: src.FileId, phase: compile.FrontendPhase, out: *Analyzed) bool {
+    out.a  = nil;
+    out.rr = nil;
+    out.sr = nil;
+    var req:         editor.AnalysisRequest                = editor.analysis_request(fid, phase);
+    val res_analyze: res[editor.AnalysisResult, fail.Fail] = editor.analyze(es, ?req);
+    if (sel res_analyze.err) {
+        var f: fail.Fail = res_analyze.err;
+        editor.fail_dnit(es, ?f);
+        ret false;
+    }
+    var result:     editor.AnalysisResult    = res_analyze.ok;
+    val res_ast_of: res[*ast.Ast, fail.Fail] = editor.ast_of(?result);
+    if (sel res_ast_of.ok) { out.a = res_ast_of.ok; }
+    if (phase >= compile.FRONTEND_RESOLVE) {
+        val res_resolve_of: res[*rslv.ResolveResult, fail.Fail] = editor.resolve_of(?result);
+        if (sel res_resolve_of.ok) { out.rr = res_resolve_of.ok; }
+    }
+    if (phase == compile.FRONTEND_SEMA) {
+        val res_sema_of: res[*sema_product.SemaResult, fail.Fail] = editor.sema_of(?result);
+        if (sel res_sema_of.ok) { out.sr = res_sema_of.ok; }
+    }
+    editor.analysis_dnit(?result);
+    ret true;
+}
+
+# the parsed tree for an open document, or nil when it cannot be parsed
+# ---
+# es:  the standalone editor session
+# doc: the open document
+pub fun syntax_tree(es: *editor.EditorSession, doc: *documents.Document) *ast.Ast {
+    var an: Analyzed;
+    if (!standalone(es, doc.file_id, compile.FRONTEND_PARSE, ?an)) { ret nil; }
+    ret an.a;
+}
+
+# the syntax-only view of an open document: its parse and its text, nothing
+# semantic
+#
+# A feature that needs only the shape of the buffer (documentSymbol, folding)
+# answers from the buffer's own parse and never waits on, or pays for, a
+# project snapshot. That is what makes it answer while a project's manifest
+# cannot load, and in milliseconds while the snapshot is behind. `rr` and `sr`
+# are nil by construction, and `text` is the buffer itself, so nothing maps.
+# ---
+# es:  the standalone editor session
+# doc: the open document
+# out: receives the view on success
+# ret: true when the document parsed
+pub fun syntax_of(es: *editor.EditorSession, doc: *documents.Document, out: *Analyzed) bool {
+    val tree: *ast.Ast = syntax_tree(es, doc);
+    if (tree == nil) { ret false; }
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(es.s.sources, doc.file_id);
+    if (sel opt_sources_entry.none) { ret false; }
+    out.interner = nil;
+    out.text     = positions.text_of(opt_sources_entry.some);
+    out.sr       = nil;
+    out.a        = tree;
+    out.rr       = nil;
+    out.own      = lmodule.STABLE_MODULE_NIL;
+    out.own_fid  = doc.file_id;
+    out.root     = nil;
+    out.stale    = false;
+    out.current  = true;
+    ret true;
+}
+
+# analyze the requested document and convert its cursor position to a byte
+# offset, or none when the document is unknown, unanalyzable, or the position
+# falls outside it
+# ---
+# ws:     the workspace
+# es:     the standalone editor session
+# docs:   the open-document registry
+# params: the request's params object, holding `position`
+# uri:    the requested document
+# out:    receives the analysis on success
+# ret:    the cursor's byte offset, or none
+pub fun locate(ws: *project.Workspace, es: *editor.EditorSession, docs: *documents.Store,
+    params: *sj.Value, uri: str, out: *Analyzed) opt[usize] {
+    if (!analyze(ws, es, docs, uri, out)) { ret opt[usize].none{}; }
+    ret offset_of(params, out.text);
+}
+
+# as `locate`, for a request that must not answer from a root that is behind
+# its buffers: a reference list or a rename is wrong, not merely approximate,
+# when built from earlier text. the server holds such a request while a rebuild
+# is on its way, so reaching here behind means no rebuild will arrive
+pub fun locate_current(ws: *project.Workspace, es: *editor.EditorSession, docs: *documents.Store,
+    params: *sj.Value, uri: str, out: *Analyzed) opt[usize] {
+    val opt_locate: opt[usize] = locate(ws, es, docs, params, uri, out);
+    if (sel opt_locate.none) { ret opt_locate; }
+    if (!out.current)        { ret opt[usize].none{}; }
+    ret opt_locate;
+}
+
+# the byte offset denoted by a request's `position`, or none when it is absent
+# or outside the file
+# ---
+# params: the request's params object
+# t:      the file the position indexes, paired with its length
+# ret:    the byte offset, or none
+pub fun offset_of(params: *sj.Value, t: positions.Text) opt[usize] {
+    val pos:  *sj.Value = json.member(params, "position");
+    val line: i64       = json.number(json.member(pos, "line"), -1);
+    val ch:   i64       = json.number(json.member(pos, "character"), -1);
+    if (line < 0 || ch < 0) { ret opt[usize].none{}; }
+    ret positions.offset_at(t, line::usize, ch::usize);
+}
+
+# the byte offsets denoted by a request's `range`, a filter over the document
+# rather than a cursor: a bound inside an edit window widens to the window's
+# edge (`positions.bound_at`), so a visible range that spans an edit still
+# covers what the analysis can say on either side of it. `lo` and `hi` are
+# left as the caller set them when the range is absent or does not map
+# ---
+# params: the request's params object
+# t:      the file the range indexes, paired with its length
+# lo:     receives the start offset
+# hi:     receives the end offset, never below `lo`
+# ret:    whether a range was read
+pub fun request_range(params: *sj.Value, t: positions.Text, lo: *usize, hi: *usize) bool {
+    val rng: *sj.Value = json.member(params, "range");
+    if (rng == nil) { ret false; }
+    val opt_bound_of:     opt[usize] = bound_of(rng, "start", t, false);
+    val opt_bound_of_rng: opt[usize] = bound_of(rng, "end", t, true);
+    if (sel opt_bound_of.none)     { ret false; }
+    if (sel opt_bound_of_rng.none) { ret false; }
+    @lo = opt_bound_of.some;
+    @hi = opt_bound_of_rng.some;
+    if (@hi < @lo) { @hi = @lo; }
+    ret true;
+}
+
+fun bound_of(rng: *sj.Value, key: str, t: positions.Text, is_end: bool) opt[usize] {
+    val p:    *sj.Value = json.member(rng, key);
+    val line: i64       = json.number(json.member(p, "line"), -1);
+    val ch:   i64       = json.number(json.member(p, "character"), -1);
+    if (line < 0 || ch < 0) { ret positions.bound_at(t, 0, 0, is_end); }
+    ret positions.bound_at(t, line::usize, ch::usize, is_end);
+}

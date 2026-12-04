@@ -1,0 +1,239 @@
+# quick fixes, from the compiler's own fixes rather than its prose
+#
+# A mach diagnostic carries two forms of the same advice. `help` is the sentence
+# a person reads in a terminal; `fixes` is that advice as spans and replacement
+# text. This binds to the second.
+#
+# The distinction is the whole reason this module waited. Building quick fixes
+# from `help` would mean pattern-matching the compiler's English and rebuilding
+# the edit from it, which couples the editor to diagnostic WORDING - every
+# rephrasing upstream silently breaking a fix here, with no compile error and no
+# test to catch it. briar-systems/mach#3023 added the structured form for
+# exactly that reason.
+#
+# A fix's edits apply together or not at all: wrapping an expression in a cast
+# needs `(` before it and `)::T` after, and applying half produces source that
+# does not parse. So one `Fix` becomes one `CodeAction` carrying all of its
+# edits, and alternatives - cast the value versus change the declared type - are
+# separate actions, because those are a choice a person makes.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use std.allocator.Allocator;
+
+use sj:   json.value;
+use diag: mach.base.diagnostic;
+use mach.base.diagnostic.annotation;
+use src: mach.base.source;
+use mach.editor;
+use sess:    mach.session;
+use strutil: std.text.string;
+
+use mach.lsp.analysis;
+use mach.lsp.documents;
+use mach.lsp.json;
+use mach.lsp.notes;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+
+# LSP CodeActionKind.QuickFix, spelled as the protocol spells it
+val KIND_QUICKFIX: str = "quickfix";
+
+# answer textDocument/codeAction for the requested range
+#
+# Reads the retained snapshot's diagnostics; requesting actions analyses nothing
+# and publishes nothing, which is the invariant #142 established for this
+# server - what the editor shows must not depend on what was asked for.
+pub fun code_actions(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, req_id: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(req_id, alloc);
+    if (id_raw == nil) { ret; }
+    if (uri == nil) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    val d: *documents.Document = documents.find(docs, uri);
+    if (d == nil) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    val res_document_view: res[project.DocumentView, str] = project.document_view(ws, d);
+    if (sel res_document_view.err) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+    val v: project.DocumentView = res_document_view.ok;
+    # a fix's edits are computed against the snapshot's text; applied to a buffer
+    # that has moved on they would rewrite the wrong bytes, so a stale view offers
+    # nothing. the server holds this request until the rebuild lands
+    if (v.stale) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+    val s: *sess.Session = project.root_session(v.root);
+    if (s == nil) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    var lo: usize = 0;
+    var hi: usize = 0;
+    if (!analysis.request_range(params, v.text, ?lo, ?hi)) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    # a client may ask for only certain kinds; this server offers quickfix alone,
+    # so a filter that excludes it excludes everything
+    if (!wants_quickfix(params, alloc)) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    json.buf_push_byte(?b, '[');
+
+    var emitted: usize = 0;
+    var i:       usize = 0;
+    for (i < s.diags.items.len) {
+        val dg: *diag.Diagnostic = ?s.diags.items.data[i];
+        if (src.file_same(dg.loc.file, v.file_id) && overlaps(dg.loc.span, lo, hi)) {
+            var f: usize = 0;
+            for (f < dg.fixes.len) {
+                if (push_action(?b, ws, alloc, s.sources, v.text, uri, dg, ?dg.fixes.data[f], emitted > 0)) {
+                    emitted = emitted + 1;
+                }
+                f = f + 1;
+            }
+        }
+        i = i + 1;
+    }
+
+    json.buf_push_byte(?b, ']');
+    render.send(?b, alloc, id_raw);
+}
+
+# append one CodeAction for `fix`
+#
+# The originating diagnostic rides along so a client can associate the action
+# with the squiggle it is offered under, and so applying it can clear that entry.
+# nothing is written, and false returned, when a span cannot be reported
+fun push_action(b: *json.Buf, ws: *project.Workspace, alloc: *Allocator, sources: *src.SourceMap,
+    text: positions.Text, uri: str, dg: *diag.Diagnostic, fix: *annotation.Fix, comma: bool) bool {
+    if (!positions.maps(text, dg.loc.span)) { ret false; }
+    if (!edits_map(sources, text, fix))     { ret false; }
+    if (comma)                              { json.buf_push_byte(b, ','); }
+    json.buf_push(b, "{\"title\":");
+    json.buf_push_quoted(b, fix.label);
+    json.buf_push(b, ",\"kind\":");
+    json.buf_push_quoted(b, KIND_QUICKFIX);
+
+    json.buf_push(b, ",\"diagnostics\":[{\"range\":");
+    render.span_range(b, text, dg.loc.span);
+    json.buf_push(b, ",\"severity\":");
+    json.buf_push_i64(b, notes.lsp_severity(dg));
+    json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+    json.buf_push_quoted(b, dg.message);
+    json.buf_push(b, "}]");
+
+    # every edit of one fix lands in the same WorkspaceEdit, because they apply
+    # together or not at all
+    json.buf_push(b, ",\"edit\":{\"changes\":{");
+    push_edits(b, ws, alloc, sources, text, uri, fix);
+    json.buf_push(b, "}}}");
+    ret true;
+}
+
+# whether every edit of `fix` in the requested document can be reported
+fun edits_map(sources: *src.SourceMap, text: positions.Text, fix: *annotation.Fix) bool {
+    var e: usize = 0;
+    for (e < fix.edits.len) {
+        val ed: *annotation.Edit = ?fix.edits.data[e];
+        if (edit_file(sources, ed) == text.file && !positions.maps(text, ed.loc.span)) { ret false; }
+        e = e + 1;
+    }
+    ret true;
+}
+
+# append the `changes` map for a fix's edits, grouped by document
+#
+# Edits are almost always in the requested document, so that URI is emitted
+# without a lookup; an edit naming another file resolves its own URI through the
+# source map rather than being silently dropped into the wrong document.
+fun push_edits(b: *json.Buf, ws: *project.Workspace, alloc: *Allocator, sources: *src.SourceMap,
+    text: positions.Text, uri: str, fix: *annotation.Fix) {
+    var wrote_group: bool  = false;
+    var e:           usize = 0;
+    for (e < fix.edits.len) {
+        val ed:   *annotation.Edit = ?fix.edits.data[e];
+        val same: bool             = edit_file(sources, ed) == text.file;
+        if (same) {
+            if (!wrote_group) {
+                json.buf_push_quoted(b, uri);
+                json.buf_push_byte(b, ':');
+                json.buf_push_byte(b, '[');
+                wrote_group = true;
+            }
+            or { json.buf_push_byte(b, ','); }
+            render.text_edit(b, text, ed.loc.span, ed.replacement);
+        }
+        e = e + 1;
+    }
+    if (wrote_group) { json.buf_push_byte(b, ']'); }
+}
+
+# the source file an edit addresses, or nil
+fun edit_file(sources: *src.SourceMap, ed: *annotation.Edit) *src.SourceFile {
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(sources, ed.loc.file);
+    if (sel opt_sources_entry.none) { ret nil; }
+    ret opt_sources_entry.some;
+}
+
+# whether a diagnostic's span touches the requested range
+#
+# Touching rather than containing: a client asks for actions at a cursor, which
+# is a zero-length range, and a fix for the error under that cursor must be
+# offered even though nothing is selected.
+fun overlaps(span: src.Span, lo: usize, hi: usize) bool {
+    val start: usize = span.offset;
+    var end:   usize = span.offset + span.len;
+    if (span.len == 0) { end = start; }
+    if (end < lo)      { ret false; }
+    if (start > hi)    { ret false; }
+    ret true;
+}
+
+# whether the request's `only` filter admits quickfix
+#
+# An absent filter admits everything. A present one that does not name quickfix
+# (or a prefix of it) means the client wants refactors or source actions, which
+# this server does not offer.
+fun wants_quickfix(params: *sj.Value, alloc: *Allocator) bool {
+    val ctx:  *sj.Value = json.member(params, "context");
+    val only: *sj.Value = json.member(ctx, "only");
+    if (only == nil) { ret true; }
+    val n: usize = json.count(only);
+    if (n == 0) { ret true; }
+    var i: usize = 0;
+    for (i < n) {
+        val k: str = json.text(json.element(only, i), alloc);
+        if (k != nil) {
+            val ok: bool = str_equals(k, KIND_QUICKFIX);
+            json.free_str(k, alloc);
+            if (ok) { ret true; }
+        }
+        i = i + 1;
+    }
+    ret false;
+}

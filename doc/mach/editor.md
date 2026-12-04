@@ -21,7 +21,7 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`EditorSession`](#editorsession) | `rec` | one serial facade over a borrowed session, with compact open-buffer slots |
 | [`AnalysisRequest`](#analysisrequest) | `rec` | what one analyze call asks for |
 | [`AnalysisResult`](#analysisresult) | `rec` | the owned envelope analyze returns: every diagnostic and source version it refers to, copied, so it outlives buffer edits, later analyses and the Session; the raw products (ast_of, resolve_of, sema_of) are not owned and borrow the serial view the result was taken in |
-| [`ProjectSelection`](#projectselection) | `rec` | the build selection a project snapshot is analyzed under, over mach's own for the root; an empty field takes mach's choice for its axis, as the command line does when it names none reached only by mach-lsp |
+| [`ProjectSelection`](#projectselection) | `rec` | the build selection a project snapshot is analyzed under, over mach's own for the root; an empty field takes mach's choice for its axis, as the command line does when it names none |
 | [`ProjectBuffer`](#projectbuffer) | `rec` | an open buffer's text, which a snapshot reads in place of the file at `path` reached only by mach-lsp |
 | [`ProjectRequest`](#projectrequest) | `rec` | what one project_init call asks for; every string and the buffer array are borrowed only during the call reached only by mach-lsp |
 | [`ProjectSnapshot`](#projectsnapshot) | `rec` | the whole project at a root analyzed for a tool, every artifact's closure with the open buffers' modules beside it |
@@ -51,7 +51,7 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | On `ProjectRequest` | |
 | :--- | :--- |
 | [`project_request`](#project_request) | a request for the project at `root` to `phase`, on mach's own selection and with no buffers reached only by mach-lsp |
-| [`project_init`](#project_init) | analyze the project at a root on the cell mach selects for it, over the union of its artifacts, with each open buffer's text read in place of its file |
+| [`project_init`](#project_init) | analyze the project at a root on the target and profile mach selects for it, over the union of its artifacts, with each open buffer's text read in place of its file |
 
 | On `ProjectSnapshot` | |
 | :--- | :--- |
@@ -372,19 +372,18 @@ reached only by mach-lsp
 
 ```mach
 pub rec ProjectSelection {
-    artifact: str;
-    target:   str;
-    profile:  str;
+    target:  str;
+    profile: str;
 }
 ```
 
 the build selection a project snapshot is analyzed under, over mach's own for the root; an
-empty field takes mach's choice for its axis, as the command line does when it names none
+empty field takes mach's choice for its axis, as the command line does when it names none.
+it names no artifact: the analysis is over every artifact's closure, so none is selected
 reached only by mach-lsp
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `artifact` | `str` | the declared artifact name, or "" |
 | `target` | `str` | the declared target name, or "" |
 | `profile` | `str` | the declared profile name, or "" |
 
@@ -439,7 +438,7 @@ reached only by mach-lsp
 pub fun project_init(s: *mach.session.Session, req: *ProjectRequest) res[ProjectSnapshot, mach.base.fail.Fail]
 ```
 
-analyze the project at a root on the cell mach selects for it, over the union of its artifacts,
+analyze the project at a root on the target and profile mach selects for it, over the union of its artifacts,
 with each open buffer's text read in place of its file. the request is composed from the
 manifest and the selection as `mach check` composes it, so a tool never restates a build. the
 Session is any the caller owns, not one an EditorSession serves, so a snapshot can be opened

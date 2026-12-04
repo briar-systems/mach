@@ -1,6 +1,6 @@
 # mach
 
-Version 7.9.0.
+Version 7.10.0.
 
 | Artifact | Kind | Entry |
 | :--- | :--- | :--- |
@@ -18,6 +18,7 @@ Version 7.9.0.
 | [`host/`](host/README.md) | the host the compiler runs on: every primitive whose spelling differs by the operating system the compiler itself was built for |
 | [`lib/`](lib/README.md) | the entry of the `editor` artifact, which keeps the analysis surface a language server builds on checked, documented and built |
 | [`lower/`](lower/README.md) | lowering of checked modules into one mirl module |
+| [`lsp/`](lsp/README.md) | the language server `mach lsp` runs: a supervisor that owns the client's stdio and an analysis worker it restarts, the transport, and one module per protocol feature |
 | [`manifest/`](manifest/README.md) | `mach.toml`: its schema and model, loading, the selection of targets, profiles and artifacts, templates, steps, and edits |
 | [`package/`](package/README.md) | the dependency manager behind `mach dep` and `mach init` |
 | [`report/`](report/README.md) | how running work reports itself: the status a phase ends with, the progress readout a command renders, and the results of a test run |

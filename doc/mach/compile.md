@@ -102,7 +102,7 @@ loaded beside the root set
 | :--- | :--- | :--- |
 | `root` | `str` | the project's directory, the one holding its mach.toml |
 | `manifest` | `*mach.manifest.model.Manifest` | the project's manifest when the caller already read it, nil to read it from `root` |
-| `selection` | `*mach.manifest.select.Selectors` | the artifact, target and profile selection, one cell of which is analyzed |
+| `selection` | `*mach.manifest.select.Selectors` | the artifact, target and profile selection, one cell of which is analyzed; under `project.ROOT_UNION` it names no artifact |
 | `roots` | `mach.compile.project.RootSet` | the root set the frontend loads: `project.ROOT_ARTIFACT` is the selected artifact's closure, `project.ROOT_UNION` every artifact's with the modules only a foreign target reaches gated out and `{artifact.<id>.out}` resolving over every artifact some artifact needs |
 | `files` | `*str` | source files whose modules load beside the root set, nil with count 0; a file of another project, or outside the root's source directory, is skipped |
 | `file_count` | `u32` | how many files |
