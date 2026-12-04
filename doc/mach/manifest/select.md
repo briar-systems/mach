@@ -27,6 +27,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`ARTIFACT_DEFAULT_SET`](#artifactdefault) | every artifact the default selection holds for the target: build and check |
 | [`ARTIFACT_DEFAULT_ONE`](#artifactdefault) | the one artifact the default selection holds, refused when it holds several: test and doc |
 | [`ARTIFACT_DEFAULT_EXECUTABLE`](#artifactdefault) | the one `bin` the default selection holds, else the sole declared artifact: run |
+| [`ARTIFACT_DEFAULT_ANCHOR`](#artifactdefault) | the one artifact the default selection holds, else the first it holds in declaration order: the editor's union, which loads every artifact and needs one only to anchor its cell |
 
 | On `Selectors` | |
 | :--- | :--- |
@@ -64,6 +65,7 @@ how an artifact axis given no pattern is filled when `--all` does not fill it
 | `ARTIFACT_DEFAULT_SET` | `0` | every artifact the default selection holds for the target: build and check |
 | `ARTIFACT_DEFAULT_ONE` | `1` | the one artifact the default selection holds, refused when it holds several: test and doc |
 | `ARTIFACT_DEFAULT_EXECUTABLE` | `2` | the one `bin` the default selection holds, else the sole declared artifact: run |
+| `ARTIFACT_DEFAULT_ANCHOR` | `3` | the one artifact the default selection holds, else the first it holds in declaration order: the editor's union, which loads every artifact and needs one only to anchor its cell |
 
 ## Selectors
 
