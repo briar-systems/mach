@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.8.1] - 2026-12-03
+
 ### Changed
 - Builds against mink 0.5.0, which lays every table of the C runtime in one read-only `.CRT` in group order (briar-systems/mink#799).
 
