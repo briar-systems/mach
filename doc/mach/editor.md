@@ -64,7 +64,6 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`project_ast_of`](#project_ast_of) | a module's AST, under ast_of's rules over the snapshot's Session; nil when the module has none reached only by mach-lsp |
 | [`project_resolve_of`](#project_resolve_of) | a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution reached only by mach-lsp |
 | [`project_sema_of`](#project_sema_of) | a module's sema product, under sema_of's rules; nil when the module was not type checked reached only by mach-lsp |
-| [`project_module_status`](#project_module_status) | a module's own phase standing, as the snapshot's analysis left it reached only by mach-lsp |
 | [`project_module_is_root`](#project_module_is_root) | whether a module belongs to the project the snapshot was opened for, not to one of its dependencies reached only by mach-lsp |
 
 | Functions | |
@@ -579,15 +578,6 @@ pub fun project_sema_of(snap: *ProjectSnapshot, index: u32) res[*mach.front.sema
 ```
 
 a module's sema product, under sema_of's rules; nil when the module was not type checked
-reached only by mach-lsp
-
-### project_module_status
-
-```mach
-pub fun project_module_status(snap: *ProjectSnapshot, index: u32) res[mach.report.phase.PhaseStatus, mach.base.fail.Fail]
-```
-
-a module's own phase standing, as the snapshot's analysis left it
 reached only by mach-lsp
 
 ### project_module_is_root
