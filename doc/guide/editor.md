@@ -55,5 +55,6 @@ The server reads a project for one target and one profile, the ones `mach build 
 
 ## Limits
 
+- The server needs a host that starts processes and threads. The WASI compiler has neither, so its `mach lsp` is refused with `process.spawn`.
 - A module only another target reaches, through an artifact the selected target does not build or an `$if` arm it does not take, is parsed and not checked further.
 - The first semantic answer after opening a project waits for the whole project to load. Syntax-only features, and every request after the first load, answer from the last snapshot while a rebuild runs.
