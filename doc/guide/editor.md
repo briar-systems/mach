@@ -47,7 +47,13 @@ A message body is your source: every `didOpen` carries a whole file. `messages` 
 
 `MACH_LSP_TRACE` takes `off`, `messages` or `bodies`, and any other non-empty value means `messages`, so `MACH_LSP_TRACE=1` works. The level at startup is the first given of the `trace` option, `MACH_LSP_TRACE`, and `initialize.trace`. After startup, `$/setTrace` moves it for the rest of the session.
 
+## How a project is read
+
+The server reads a project for one target and one profile, the ones `mach build .` selects when it is given no `-t` and no `-p`. It selects no artifact. Every artifact's entry is loaded, so a file is checked wherever an entry reaches it, and a project of several artifacts with no `default = true` among them loads as any other does.
+
+`$bin` in a module is the artifact whose entry reaches it. A module several artifacts reach reads the one marked `default = true` when that one reaches it, else the first by name. The order of the tables in `mach.toml` never decides it. A module no entry reaches has no `$bin`, and reading it there is refused with `comptime.path_unavailable`.
+
 ## Limits
 
-- A project with several artifacts for the host target loads only when one is marked `default = true`.
+- A module only another target reaches, through an artifact the selected target does not build or an `$if` arm it does not take, is parsed and not checked further.
 - The first semantic answer after opening a project waits for the whole project to load. Syntax-only features, and every request after the first load, answer from the last snapshot while a rebuild runs.

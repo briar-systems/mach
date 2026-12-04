@@ -41,7 +41,7 @@ configure a project for one build cell of `m`, or of one of its dependencies
 | `closure` | `m`'s located closure, which the project borrows; nil to locate one the project owns |
 | `c` | the cell; with `owner`, a target and artifact of that dependency and a profile of `m` |
 | `owner` | "" for a cell of `m`, or the id of the closure dependency whose export library requires the cell |
-| `for_union` | configure the editor's union of every artifact: every artifact's entry loads, and `{artifact.<id>.out}` resolves over every artifact some artifact needs |
+| `for_union` | configure the editor's union of every artifact: the cell names no artifact, every artifact's entry loads, and `{artifact.<id>.out}` resolves over every artifact some artifact needs |
 | **returns** | ok; err from selection, template, step, link or dependency resolution |
 
 ### module_obj_tree

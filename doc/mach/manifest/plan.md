@@ -28,6 +28,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`scope_is_dependency`](#scope_is_dependency) | whether the scope's cells belong to a dependency rather than the root |
 | [`resolve_artifact_reqs`](#resolve_artifact_reqs) | list the artifacts a consumer requires, each with its output path when that path is unique, for `{artifact.<id>.out}` expansion |
 | [`resolve_export_reqs`](#resolve_export_reqs) | list the artifacts a dependency's export library requires, the scope `{artifact.<id>.out}` resolves in for that dependency's modules |
+| [`resolve_scoped_whole_unit`](#resolve_scoped_whole_unit) | the unit of a cell of no artifact, a target and a profile alone, for an analysis over every artifact: it has no entry, links nothing and delivers no file |
 | [`resolve_scoped_build_unit`](#resolve_scoped_build_unit) | `resolve_build_unit` for a cell of `s`: target, artifact and links resolve in `s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in the artifact output names the scope's artifact root |
 
 | Functions | |
@@ -66,7 +67,7 @@ expanded. produced by `resolve_build_unit`; `libs` is owned by the unit
 | Field | Type | |
 | :--- | :--- | :--- |
 | `target` | `*TargetDef` | the resolved target; points into the manifest, except for the host target synthesized when the manifest declares no targets |
-| `artifact` | `*ArtifactDef` | the resolved artifact, pointing into the manifest |
+| `artifact` | `*ArtifactDef` | the resolved artifact, pointing into the manifest, nil for a unit of no artifact (`resolve_scoped_whole_unit`) |
 | `target_name` | `mach.base.intern.StrId` | `target.name` |
 | `profile_name` | `mach.base.intern.StrId` | the resolved profile's name |
 | `entry` | `mach.base.intern.StrId` | the artifact's `entry` |
@@ -207,6 +208,23 @@ builds for every target it names in the dependency's manifest
 | `out_items` | receives the array, or nil when nothing is required |
 | `out_count` | receives its length |
 | **returns** | ok; err from the output path expansion, with the array freed |
+
+### resolve_scoped_whole_unit
+
+```mach
+pub fun resolve_scoped_whole_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
+```
+
+the unit of a cell of no artifact, a target and a profile alone, for an analysis over
+every artifact: it has no entry, links nothing and delivers no file
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns temporary strings |
+| `itn` | interns the expanded paths |
+| `s` | the scope |
+| `c` | the cell, naming a target of `s.owner` and a profile of `s.root` |
+| **returns** | the unit, its `artifact` nil; err from target or profile resolution or path expansion |
 
 ### resolve_scoped_build_unit
 

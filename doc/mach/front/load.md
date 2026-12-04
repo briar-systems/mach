@@ -139,7 +139,7 @@ stable id
 | :--- | :--- | :--- |
 | `status` | `mach.report.phase.PhaseStatus` | the standing of the module's load |
 | `home` | `mach.base.source.provider.Home` | the package that owns it and its file there |
-| `artifact` | `mach.base.intern.StrId` | the artifact whose walk first reached it, what `$bin.name` reads |
+| `artifact` | `mach.base.intern.StrId` | the artifact whose walk first reached it, what `$bin.name` reads, STR_NIL for a module no artifact's entry reaches |
 | `gated` | `bool` | it was first reached from an artifact this target does not build, or a union reached it only under another target's arms (see build_reach) |
 | `outcome` | `mach.front.comptime.gate.GateOutcome` | the outcome of its module-scope gates |
 | `ctx` | `mach.front.comptime.scope.ComptimeCtx` | its build target's frame, which every later phase reads |

@@ -32,7 +32,7 @@ The directory's root module is [`mach.compile`](../compile.md).
 | [`readahead`](readahead.md) | files read and parsed ahead of the load walk |
 | [`request`](request.md) | a build request: what one build is asked to do, from its profile and the command line |
 | [`surface`](surface.md) | what of a module's source text a reader of it depends on, as the spans a walk of its syntax omits |
-| [`union`](union.md) | the union build's targets, under which every gate is decided, and every artifact's entry |
+| [`union`](union.md) | the union build's targets, under which every gate is decided, and every artifact's entry in the order the entries load |
 | [`unit`](unit.md) | one unit's object, normal or test, made in two steps: a unit is one module, or every module of an artifact where the target's family compiles it whole |
 | [`view`](view.md) | the texts of a unit a build writes beside its object when `--emit` names them: mirl's text of the module mach lowered, mirl's text of it after mirl's pass schedule, and masc's listing of the object |
 | [`wake`](wake.md) | the wait one thread ends for another, where the host has a second thread |
