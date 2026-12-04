@@ -1,0 +1,363 @@
+# bounded LSP base-protocol framing over stdin/stdout
+#
+# reads one `Content-Length` frame at a time, distinguishes clean EOF from a
+# truncated / malformed frame and an OS error, and caps both headers and bodies
+# before allocating from attacker-controlled lengths. writes are latched: once
+# stdout fails, every later send reports false without attempting more output.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+
+use io_error: std.io.error;
+use mem:      std.memory;
+use std.system.os;
+
+use mach.lsp.trace;
+
+use std.allocator;
+
+# one received message. `body` is owned and nil-terminated
+pub rec Message {
+    body:     str;
+    body_len: usize;
+}
+
+# read_message outcomes
+pub def ReadStatus: u8;
+pub val READ_OK:        ReadStatus = 0;
+pub val READ_EOF:       ReadStatus = 1;
+pub val READ_MALFORMED: ReadStatus = 2;
+pub val READ_ERROR:     ReadStatus = 3;
+
+# protocol resource bounds. 8 KiB is ample for LSP headers; 16 MiB admits large
+# full-text didOpen/didChange messages without allowing an advertised length to
+# drive an unbounded allocation
+val HEADER_MAX: usize = 8 * 1024;
+val BODY_MAX:   usize = 16 * 1024 * 1024;
+
+val HEADER_PREFIX: str = "Content-Length: ";
+val CRLF_CRLF:     str = "\r\n\r\n";
+val CL_KEY:        str = "content-length";
+
+# output has one process-wide destination (stdout). latching its first failure
+# prevents later handlers from silently pretending that a response was sent
+var WRITE_FAILED: bool = false;
+
+# release a message's owned body and zero it
+# ---
+# msg:   message returned by read_message
+# alloc: allocator passed to read_message
+pub fun message_free(msg: *Message, alloc: *Allocator) {
+    if (msg.body != nil) { deallocate[u8](alloc, msg.body::*u8, msg.body_len + 1); }
+    msg.body     = nil;
+    msg.body_len = 0;
+}
+
+# whether any response write has failed during this process
+# ---
+# ret: true after the first failed allocation or stdout write
+pub fun write_failed() bool {
+    ret WRITE_FAILED;
+}
+
+# read one bounded frame from stdin
+# ---
+# msg:   output message, owned on READ_OK and zeroed otherwise
+# alloc: allocator for bounded header and body storage
+# ret:   READ_OK, clean READ_EOF, READ_MALFORMED, or READ_ERROR
+pub fun read_message(msg: *Message, alloc: *Allocator) ReadStatus {
+    ret read_message_from(os.stdin(), msg, alloc);
+}
+
+# read one bounded frame from `handle`
+#
+# The supervisor relays frames between the client and a worker child, so the
+# framing is no longer tied to this process's stdio. Bounds, EINTR handling,
+# and the clean-EOF distinction are the same wherever the bytes come from.
+# ---
+# handle: descriptor to read from
+# msg:    output message, owned on READ_OK and zeroed otherwise
+# alloc:  allocator for bounded header and body storage
+# ret:    READ_OK, clean READ_EOF, READ_MALFORMED, or READ_ERROR
+pub fun read_message_from(handle: usize, msg: *Message, alloc: *Allocator) ReadStatus {
+    msg.body     = nil;
+    msg.body_len = 0;
+
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, HEADER_MAX);
+    if (sel res_allocate.err) { ret READ_ERROR; }
+    val header: *u8 = res_allocate.ok;
+
+    var header_len: usize = 0;
+    for (true) {
+        if (header_len >= HEADER_MAX) {
+            deallocate[u8](alloc, header, HEADER_MAX);
+            ret READ_MALFORMED;
+        }
+        var c: u8;
+        val n: i64 = read_retry_fd(handle, ?c, 1);
+        if (n == 0) {
+            deallocate[u8](alloc, header, HEADER_MAX);
+            if (header_len == 0) { ret READ_EOF; }
+            ret READ_MALFORMED;
+        }
+        if (n < 0) {
+            deallocate[u8](alloc, header, HEADER_MAX);
+            ret READ_ERROR;
+        }
+        header[header_len] = c;
+        header_len         = header_len + 1;
+
+        if (header_len >= 4
+            && header[header_len - 4] == '\r' && header[header_len - 3] == '\n'
+            && header[header_len - 2] == '\r' && header[header_len - 1] == '\n') { brk; }
+    }
+
+    val body_len_r: i64 = parse_content_length(header, header_len);
+    deallocate[u8](alloc, header, HEADER_MAX);
+    if (body_len_r <= 0 || body_len_r::usize > BODY_MAX) {
+        trace.log("transport: missing, invalid, or oversized Content-Length\n");
+        ret READ_MALFORMED;
+    }
+    val body_len: usize = body_len_r::usize;
+
+    # body_len is capped below usize max, so the terminator addition cannot wrap
+    val res_allocate_alloc: res[*u8, allocator.Error] = allocate[u8](alloc, body_len + 1);
+    if (sel res_allocate_alloc.err) { ret READ_ERROR; }
+    val body: *u8 = res_allocate_alloc.ok;
+
+    var got: usize = 0;
+    for (got < body_len) {
+        val n: i64 = read_retry_fd(handle, (body::usize + got)::*u8, body_len - got);
+        if (n == 0) {
+            deallocate[u8](alloc, body, body_len + 1);
+            ret READ_MALFORMED;
+        }
+        if (n < 0) {
+            deallocate[u8](alloc, body, body_len + 1);
+            ret READ_ERROR;
+        }
+        got = got + n::usize;
+    }
+    body[body_len] = 0;
+    msg.body       = body::str;
+    msg.body_len   = body_len;
+    ret READ_OK;
+}
+
+# frame and write `body`
+# ---
+# body:  nil-terminated JSON payload
+# alloc: allocator for the combined header/body frame
+# ret:   true when fully written, false on allocation or stdout failure
+pub fun send_message(body: str, alloc: *Allocator) bool {
+    if (WRITE_FAILED)                      { ret false; }
+    if (body == nil || str_len(body) == 0) { ret true; }
+    val body_len: usize = str_len(body);
+
+    var digits:      [20]u8;
+    val digit_len:   usize = usize_to_buf(?digits[0], 20, body_len);
+    val digit_start: usize = 20 - digit_len;
+    val prefix_len:  usize = str_len(HEADER_PREFIX);
+    val sep_len:     usize = str_len(CRLF_CRLF);
+    # the response body is server-owned and bounded by available address space;
+    # guard the two fixed-size additions before allocating the frame
+    val fixed:     usize = prefix_len + digit_len + sep_len;
+    val usize_max: usize = ~(0::usize);
+    if (body_len > usize_max - fixed) {
+        WRITE_FAILED = true;
+        ret false;
+    }
+    val total: usize = fixed + body_len;
+
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, total);
+    if (sel res_allocate.err) {
+        WRITE_FAILED = true;
+        ret false;
+    }
+    val buf: *u8   = res_allocate.ok;
+    var off: usize = 0;
+    mem.raw_copy((buf::usize + off)::ptr, HEADER_PREFIX::ptr, prefix_len);
+    off = off + prefix_len;
+    mem.raw_copy((buf::usize + off)::ptr, (?digits[digit_start])::ptr, digit_len);
+    off = off + digit_len;
+    mem.raw_copy((buf::usize + off)::ptr, CRLF_CRLF::ptr, sep_len);
+    off = off + sep_len;
+    mem.raw_copy((buf::usize + off)::ptr, body::ptr, body_len);
+
+    trace.frame("send:", body, body_len);
+    val ok: bool = write_all(buf, total);
+    deallocate[u8](alloc, buf, total);
+    if (!ok) { WRITE_FAILED = true; }
+    ret ok;
+}
+
+# write exactly `len`, accepting short writes. os.write retries EINTR on every
+# supported backend; a zero/negative result is a terminal output failure
+fun write_all(buf: *u8, len: usize) bool {
+    var off: usize = 0;
+    for (off < len) {
+        val n: i64 = write_retry((buf::usize + off)::*u8, len - off);
+        if (n <= 0) { ret false; }
+        off = off + n::usize;
+    }
+    ret true;
+}
+
+# std.system.os retries EINTR internally with a bounded guard. If signals exhaust
+# that guard, retry the operation rather than turning an interruption into an LSP
+# transport failure
+fun read_retry(buf: *u8, len: usize) i64 {
+    ret read_retry_fd(os.stdin(), buf, len);
+}
+
+fun read_retry_fd(handle: usize, buf: *u8, len: usize) i64 {
+    var n: i64 = os.read(handle, buf, len);
+    for (interrupted(n)) { n = os.read(handle, buf, len); }
+    ret n;
+}
+
+fun write_retry(buf: *u8, len: usize) i64 {
+    var n: i64 = os.write(os.stdout(), buf, len);
+    for (interrupted(n)) { n = os.write(os.stdout(), buf, len); }
+    ret n;
+}
+
+fun interrupted(n: i64) bool {
+    ret n < 0 && os.error_kind(n) == io_error.INTERRUPTED;
+}
+
+# parse exactly one decimal Content-Length, rejecting duplicate fields, trailing
+# junk, values outside BODY_MAX, and overflow before multiplication
+fun parse_content_length(header: *u8, header_len: usize) i64 {
+    val key_len:    usize = str_len(CL_KEY);
+    var found:      bool  = false;
+    var result:     usize = 0;
+    var line_start: usize = 0;
+    var i:          usize = 0;
+    for (i <= header_len) {
+        val at_end: bool = i == header_len;
+        val at_nl:  bool = !at_end && header[i] == '\n';
+        if (at_end || at_nl) {
+            var line_end: usize = i;
+            if (line_end > line_start && header[line_end - 1] == '\r') { line_end = line_end - 1; }
+            var colon: usize = line_end;
+            var j:     usize = line_start;
+            for (j < line_end) {
+                if (header[j] == ':') {
+                    colon = j;
+                    brk;
+                }
+                j = j + 1;
+            }
+            if (colon < line_end && colon - line_start == key_len && key_equals(header, line_start, key_len)) {
+                if (found) { ret -1; }
+                found = true;
+                var d: usize = colon + 1;
+                for (d < line_end && (header[d] == ' ' || header[d] == '\t')) { d = d + 1; }
+                if (d == line_end) { ret -1; }
+                for (d < line_end) {
+                    val digit: u8 = header[d];
+                    if (digit < '0' || digit > '9') { ret -1; }
+                    val value: usize = (digit - '0')::usize;
+                    # cap while parsing: this bounds arithmetic as well as allocation
+                    if (result > (BODY_MAX - value) / 10) { ret -1; }
+                    result = result * 10 + value;
+                    d      = d + 1;
+                }
+            }
+            line_start = i + 1;
+        }
+        i = i + 1;
+    }
+    if (!found || result == 0 || result > BODY_MAX) { ret -1; }
+    ret result::i64;
+}
+
+fun key_equals(header: *u8, start: usize, len: usize) bool {
+    var i: usize = 0;
+    for (i < len) {
+        var c: u8 = header[start + i];
+        if (c >= 'A' && c <= 'Z') { c = c + 32; }
+        if (c != CL_KEY[i])       { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+fun usize_to_buf(buf: *u8, cap: usize, value: usize) usize {
+    if (value == 0) {
+        buf[cap - 1] = '0';
+        ret 1;
+    }
+    var v:   usize = value;
+    var pos: usize = cap;
+    for (v > 0 && pos > 0) {
+        pos      = pos - 1;
+        buf[pos] = ('0'::usize + (v % 10))::u8;
+        v        = v / 10;
+    }
+    ret cap - pos;
+}
+
+test parse_content_length__bounded_strict_decimal {
+    val valid: str = "content-type: application/vscode-jsonrpc; charset=utf-8\r\nCoNtEnT-LeNgTh:\t 42\r\n\r\n";
+    if (parse_content_length(valid::*u8, str_len(valid)) != 42) { ret 1; }
+
+    val boundary: str = "Content-Length: 16777216\r\n\r\n";
+    if (parse_content_length(boundary::*u8, str_len(boundary)) != BODY_MAX::i64) { ret 1; }
+
+    val duplicate: str = "Content-Length: 4\r\ncontent-length: 4\r\n\r\n";
+    if (parse_content_length(duplicate::*u8, str_len(duplicate)) >= 0) { ret 1; }
+
+    val trailing: str = "Content-Length: 12junk\r\n\r\n";
+    if (parse_content_length(trailing::*u8, str_len(trailing)) >= 0) { ret 1; }
+
+    val oversized: str = "Content-Length: 16777217\r\n\r\n";
+    if (parse_content_length(oversized::*u8, str_len(oversized)) >= 0) { ret 1; }
+
+    val overflow: str = "Content-Length: 999999999999999999999999999999999999\r\n\r\n";
+    if (parse_content_length(overflow::*u8, str_len(overflow)) >= 0) { ret 1; }
+    ret 0;
+}
+
+# write one Content-Length frame to `fd`
+#
+# The supervisor's counterpart to `send_message`: same framing, but to a child's
+# input rather than this process's stdout, and without the process-wide
+# write-failure latch, which belongs to the client stream alone.
+# ---
+# handle: descriptor to write to
+# body:   message body
+# len:    body length in bytes
+# ret:    true when the whole frame was written
+pub fun write_frame_to(handle: usize, body: str, len: usize) bool {
+    if (body == nil) { ret true; }
+    var digits:      [20]u8;
+    val digit_len:   usize = usize_to_buf(?digits[0], 20, len);
+    val digit_start: usize = 20 - digit_len;
+
+    if (!write_all_fd(handle, HEADER_PREFIX::*u8, str_len(HEADER_PREFIX))) { ret false; }
+    if (!write_all_fd(handle, ?digits[digit_start], digit_len))            { ret false; }
+    if (!write_all_fd(handle, CRLF_CRLF::*u8, str_len(CRLF_CRLF)))         { ret false; }
+    ret write_all_fd(handle, body::*u8, len);
+}
+
+fun write_all_fd(handle: usize, buf: *u8, len: usize) bool {
+    var off: usize = 0;
+    for (off < len) {
+        var n: i64 = os.write(handle, (buf::usize + off)::*u8, len - off);
+        for (interrupted(n)) { n = os.write(handle, (buf::usize + off)::*u8, len - off); }
+        if (n <= 0) { ret false; }
+        off = off + n::usize;
+    }
+    ret true;
+}

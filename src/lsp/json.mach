@@ -1,0 +1,694 @@
+# JSON-RPC message reading and LSP payload construction
+#
+# reading goes through the `json` package: a message is parsed once into a real
+# Value tree and every field is reached by navigating it. the server used to
+# scan the raw body for a quoted key, which matched that key ANYWHERE in the
+# document - including inside an opened file's own source text, which for a
+# language server is attacker-shaped input. structure, ordering, nesting, and
+# escapes are now the parser's problem, not a scanner's.
+#
+# a parsed tree borrows its string bytes from the message body and the std
+# parser has no free entry, so a message is parsed into a per-message arena
+# that `Reader` resets once the message is handled. that also retires the
+# per-field owned-string bookkeeping the scanner required.
+#
+# writing stays a `Buf` append sink: LSP payloads are shaped by the data
+# (a diagnostic's related locations, a rename's per-file edits), so the
+# fragment count is only known while emitting. string escaping is the std
+# emitter's, so a control byte or a non-ASCII identifier survives the trip.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.allocator.reallocate;
+
+use json_decode: json.decode;
+use json_error:  json.error;
+use json_ndjson: json.ndjson;
+use json_parse:  json.parse;
+use json_value:  json.value;
+use std.allocator.arena;
+use std.allocator.page;
+use std.io.writer;
+use mem: std.memory;
+
+use std.allocator;
+use std.types.error.err;
+
+# a growable byte buffer for assembling one JSON payload
+#
+# the fixed-shape responses in this server are assembled by summing their
+# fragment lengths and appending into one exact allocation. that pattern does
+# not survive a payload whose SHAPE is data-dependent - a diagnostic's
+# relatedInformation array, a document's semantic tokens - where the fragment
+# count is only known while emitting. `Buf` is the append-only sink for those:
+# grow-by-doubling, nul-terminated on read, and total under allocation failure
+# (a failed grow latches `failed` and every later push is a no-op, so callers
+# check once at the end rather than at every push).
+# ---
+# a:      allocator backing `data`
+# data:   the bytes written so far, or nil before the first push
+# len:    bytes written
+# cap:    allocated bytes in `data`
+# failed: an allocation failed; the contents are incomplete and `buf_str` is nil
+pub rec Buf {
+    a:      *Allocator;
+    data:   *u8;
+    len:    usize;
+    cap:    usize;
+    failed: bool;
+}
+
+# slots reserved on a Buf's first growth
+val BUF_INITIAL_CAP: usize = 256;
+
+# construct an empty buffer over `alloc`; no allocation until the first push
+# ---
+# alloc: allocator backing the buffer
+# ret:   an empty Buf, released with `buf_dnit`
+pub fun buf_init(alloc: *Allocator) Buf {
+    var b: Buf;
+    b.a      = alloc;
+    b.data   = nil;
+    b.len    = 0;
+    b.cap    = 0;
+    b.failed = false;
+    ret b;
+}
+
+# release a buffer's storage; safe on an already-released or failed buffer
+pub fun buf_dnit(b: *Buf) {
+    if (b.data != nil && b.cap > 0) { deallocate[u8](b.a, b.data, b.cap); }
+    b.data = nil;
+    b.len  = 0;
+    b.cap  = 0;
+}
+
+# ensure `want` more bytes fit, doubling until they do. latches `failed`
+# and answers false when the growth cannot be made
+fun buf_reserve(b: *Buf, want: usize) bool {
+    if (b.failed) { ret false; }
+    # one byte of headroom so `buf_str` can terminate without a further grow
+    val need: usize = b.len + want + 1;
+    if (need <= b.cap) { ret true; }
+
+    var next: usize = b.cap;
+    if (next == 0) { next = BUF_INITIAL_CAP; }
+    for (next < need) { next = next * 2; }
+
+    if (b.data == nil) {
+        val res_allocate: res[*u8, allocator.Error] = allocate[u8](b.a, next);
+        if (sel res_allocate.err) {
+            b.failed = true;
+            ret false;
+        }
+        b.data = res_allocate.ok;
+    }
+    or {
+        val res_reallocate: res[*u8, allocator.Error] = reallocate[u8](b.a, b.data, b.cap, next);
+        if (sel res_reallocate.err) {
+            b.failed = true;
+            ret false;
+        }
+        b.data = res_reallocate.ok;
+    }
+    b.cap = next;
+    ret true;
+}
+
+# append `s` verbatim (no escaping). nil is a no-op
+pub fun buf_push(b: *Buf, s: str) {
+    if (s == nil) { ret; }
+    val n: usize = str_len(s);
+    if (n == 0)             { ret; }
+    if (!buf_reserve(b, n)) { ret; }
+    mem.raw_copy((b.data::usize + b.len)::ptr, s::ptr, n);
+    b.len = b.len + n;
+}
+
+# append one byte verbatim
+pub fun buf_push_byte(b: *Buf, ch: u8) {
+    if (!buf_reserve(b, 1)) { ret; }
+    b.data[b.len] = ch;
+    b.len         = b.len + 1;
+}
+
+# writer callback appending into the Buf behind `ctx`
+fun buf_write(ctx: ptr, p: *u8, len: usize) res[usize, writer.WriteError] {
+    val b: *Buf = ctx::*Buf;
+    if (!buf_reserve(b, len)) { ret res[usize, writer.WriteError].ok{len}; }
+    mem.raw_copy((b.data::usize + b.len)::ptr, p::ptr, len);
+    b.len = b.len + len;
+    ret res[usize, writer.WriteError].ok{len};
+}
+
+# a `std.io.writer` view over `b`, so the std JSON escaper can emit into it
+# ---
+# b: the buffer to wrap
+# w: writer initialized in place; borrows `b`, which must outlive it
+pub fun buf_writer(b: *Buf, w: *writer.Writer) {
+    w.ctx      = b::ptr;
+    w.fn_write = buf_write;
+}
+
+# append `s` as a quoted JSON string, escaped by the std emitter
+#
+# escaping is `ESCAPE_ENSURE_ASCII`, so every emitted byte is printable ASCII
+# and a non-ASCII identifier or path survives as a `\uXXXX` escape rather than
+# raw bytes. nil renders as `""`.
+pub fun buf_push_quoted(b: *Buf, s: str) {
+    var w: writer.Writer;
+    buf_writer(b, ?w);
+    json_ndjson.write_json_string(?w, s::*u8);
+}
+
+# append `value` in base 10
+pub fun buf_push_usize(b: *Buf, value: usize) {
+    var tmp: [20]u8;
+    var pos: usize = 20;
+    var v:   usize = value;
+    if (v == 0) {
+        pos      = pos - 1;
+        tmp[pos] = '0';
+    }
+    or {
+        for (v > 0 && pos > 0) {
+            pos      = pos - 1;
+            tmp[pos] = ('0'::usize + (v % 10))::u8;
+            v        = v / 10;
+        }
+    }
+    val n: usize = 20 - pos;
+    if (!buf_reserve(b, n)) { ret; }
+    mem.raw_copy((b.data::usize + b.len)::ptr, (?tmp[pos])::ptr, n);
+    b.len = b.len + n;
+}
+
+# append `value` in base 10 with a leading sign for negatives
+pub fun buf_push_i64(b: *Buf, value: i64) {
+    if (value < 0) {
+        buf_push_byte(b, '-');
+        buf_push_usize(b, (-value)::usize);
+        ret;
+    }
+    buf_push_usize(b, value::usize);
+}
+
+# bytes written so far, as a mark for `buf_rewind`
+# ---
+# b:   the buffer
+# ret: the current length
+pub fun buf_len(b: *Buf) usize {
+    ret b.len;
+}
+
+# discard everything written after `mark`
+#
+# What lets a single-pass emitter speculate. A payload whose entries are only
+# known to be empty once walked - a rename group for a file that turns out to
+# contribute no edit - can open the entry, walk, and roll back, instead of
+# walking once to decide and again to write. A failed buffer stays failed.
+# ---
+# b:    the buffer
+# mark: a length previously returned by `buf_len`
+pub fun buf_rewind(b: *Buf, mark: usize) {
+    if (mark > b.len) { ret; }
+    b.len = mark;
+}
+
+# the buffer's contents as a nul-terminated string BORROWED from the buffer -
+# invalidated by any later push and freed by `buf_dnit`. nil when a push failed
+# to allocate, so one check here covers every push
+# ---
+# b:   the buffer
+# ret: a borrowed nul-terminated view, or nil when the buffer failed
+pub fun buf_str(b: *Buf) str {
+    if (b.failed)      { ret nil; }
+    if (b.data == nil) { ret ""; }
+    b.data[b.len] = 0;
+    ret b.data::str;
+}
+
+# one parsed JSON-RPC message and the arena its tree lives in
+#
+# `root` borrows string bytes from the body the caller still owns, so the body
+# must outlive the Message. `arena_reset` releases the tree.
+# ---
+# root:  parsed root value; an object for any well-formed message
+# valid: whether the body parsed at all
+pub rec Message {
+    root:  json_value.Value;
+    valid: bool;
+}
+
+# a reusable per-message parse arena
+#
+# one server owns one Reader. `read` parses a body into it, `release` rolls the
+# arena back so the next message reuses the same chunks instead of allocating.
+# ---
+# ar:    the arena backing every parsed tree
+# ready: whether `ar` was initialized
+pub rec Reader {
+    ar:    arena.Arena;
+    ready: bool;
+}
+
+# seed capacity for the message arena, sized so an ordinary request parses
+# without growing
+val READER_ARENA_CAP: usize = 64 * 1024;
+
+# construct a message reader over `backing`
+# ---
+# rd:      reader to initialize
+# backing: allocator the arena draws chunks from; must outlive the reader
+# ret:     true when the arena was created
+pub fun reader_init(rd: *Reader, backing: *Allocator) bool {
+    rd.ready = false;
+    val err_arena_made: err[allocator.Error] = arena.init(?rd.ar, backing, READER_ARENA_CAP);
+    if (sel err_arena_made.err) { ret false; }
+    rd.ready = true;
+    ret true;
+}
+
+# release the reader's arena
+pub fun reader_dnit(rd: *Reader) {
+    if (!rd.ready) { ret; }
+    arena.dnit(?rd.ar);
+    rd.ready = false;
+}
+
+# the reader's arena as an Allocator, for values that live as long as the message
+# ---
+# rd:  the reader
+# ret: the arena allocator, or nil when the reader failed to initialize
+pub fun reader_alloc(rd: *Reader) *Allocator {
+    if (!rd.ready) { ret nil; }
+    ret ?rd.ar.backing;
+}
+
+# parse one message body into the reader's arena
+#
+# `body` is borrowed: the returned tree points into it and stays valid until
+# `release`. an unparseable body yields a Message with `valid` false, which the
+# caller answers with a JSON-RPC parse error rather than ignoring.
+# ---
+# rd:   the reader owning the arena
+# body: nul-terminated message body, retained by the caller
+# len:  body length in bytes
+# ret:  the parsed message
+pub fun read(rd: *Reader, body: str, len: usize) Message {
+    var m: Message;
+    m.valid = false;
+    if (!rd.ready || body == nil) { ret m; }
+    var a: Allocator;
+    arena.allocator(?a, ?rd.ar);
+    val res_parse: res[json_value.Value, json_error.JsonError] = json_parse.parse(body::*u8, len, ?a);
+    if (sel res_parse.err) { ret m; }
+    m.root  = res_parse.ok;
+    m.valid = true;
+    ret m;
+}
+
+# roll the arena back, retiring every tree parsed since the last release
+pub fun release(rd: *Reader) {
+    if (!rd.ready) { ret; }
+    arena.reset(?rd.ar);
+}
+
+# the object member `key` of `v`, or nil when absent or `v` is not an object
+# ---
+# v:   value to read
+# key: member name
+# ret: borrowed member value, or nil
+pub fun member(v: *json_value.Value, key: str) *json_value.Value {
+    if (v == nil) { ret nil; }
+    val opt_value_find: opt[*json_value.Value] = json_value.value_find(v, key);
+    if (sel opt_value_find.none) { ret nil; }
+    ret opt_value_find.some;
+}
+
+# the member `key` of the member `outer` of `v`, or nil at any miss
+# ---
+# v:     value to read
+# outer: outer member name
+# key:   inner member name
+# ret:   borrowed member value, or nil
+pub fun member2(v: *json_value.Value, outer: str, key: str) *json_value.Value {
+    ret member(member(v, outer), key);
+}
+
+# the `index`-th element of array `v`, or nil when out of range
+pub fun element(v: *json_value.Value, index: usize) *json_value.Value {
+    if (v == nil || !json_value.value_is_array(v)) { ret nil; }
+    val opt_value_get: opt[*json_value.Value] = json_value.value_get(v, index);
+    if (sel opt_value_get.none) { ret nil; }
+    ret opt_value_get.some;
+}
+
+# the number of elements in array or object `v`, 0 for anything else
+pub fun count(v: *json_value.Value) usize {
+    if (v == nil) { ret 0; }
+    ret json_value.value_count(v);
+}
+
+# whether `v` is present and JSON null
+pub fun is_null(v: *json_value.Value) bool {
+    if (v == nil) { ret false; }
+    ret json_value.value_is_null(v);
+}
+
+# the decoded text of string value `v`, allocated from `alloc`
+#
+# JSON escapes are resolved, so the result is the logical text the client sent.
+# nil when `v` is absent or not a string.
+# ---
+# v:     value to decode
+# alloc: allocator backing the returned string
+# ret:   owned nul-terminated text, or nil
+pub fun text(v: *json_value.Value, alloc: *Allocator) str {
+    if (v == nil || !json_value.value_is_string(v)) { ret nil; }
+    val res_value_string_decode: res[usize, json_error.JsonError] = json_decode.value_string_decode(v, nil, 0);
+    if (sel res_value_string_decode.err) { ret nil; }
+    val n:            usize                     = res_value_string_decode.ok;
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, n + 1);
+    if (sel res_allocate.err) { ret nil; }
+    val buf:                         *u8                              = res_allocate.ok;
+    val res_value_string_decode_buf: res[usize, json_error.JsonError] = json_decode.value_string_decode(v, buf, n);
+    if (sel res_value_string_decode_buf.err) {
+        deallocate[u8](alloc, buf, n + 1);
+        ret nil;
+    }
+    buf[n] = 0;
+    ret buf::str;
+}
+
+# the integer value of number `v`, or `fallback` when absent or not a number
+pub fun number(v: *json_value.Value, fallback: i64) i64 {
+    if (v == nil || !json_value.value_is_number(v)) { ret fallback; }
+    ret json_value.value_number(v);
+}
+
+# the boolean value of `v`, or `fallback` when absent or not a boolean
+pub fun boolean(v: *json_value.Value, fallback: bool) bool {
+    if (v == nil || !json_value.value_is_bool(v)) { ret fallback; }
+    ret json_value.value_bool(v);
+}
+
+# whether string value `v` equals `s` after decoding
+#
+# compares against the DECODED text, so a client that escapes an ASCII byte in
+# a method name still matches.
+# ---
+# v:     value to compare
+# s:     expected text
+# alloc: scratch allocator for the decode
+# ret:   true when `v` is a string equal to `s`
+pub fun text_equals(v: *json_value.Value, s: str, alloc: *Allocator) bool {
+    val got: str = text(v, alloc);
+    if (got == nil) { ret false; }
+    val eq: bool = str_equals(got, s);
+    free_str(got, alloc);
+    ret eq;
+}
+
+# append a JSON-RPC id verbatim, preserving its wire type
+#
+# an id is a string, an integer, or null, and the response MUST echo the type
+# the request used. a parsed string's bytes are already wire-escaped, so they
+# are re-emitted as-is rather than decoded and re-escaped.
+# ---
+# b:  buffer to append to
+# id: the request's id value, or nil for a message that carried none
+pub fun buf_push_id(b: *Buf, id: *json_value.Value) {
+    if (id == nil) {
+        buf_push(b, "null");
+        ret;
+    }
+    if (json_value.value_is_string(id)) {
+        var n:   usize = 0;
+        val raw: *u8   = json_value.value_string(id, ?n);
+        buf_push_byte(b, '"');
+        if (raw != nil && n > 0) {
+            if (buf_reserve(b, n)) {
+                mem.raw_copy((b.data::usize + b.len)::ptr, raw::ptr, n);
+                b.len = b.len + n;
+            }
+        }
+        buf_push_byte(b, '"');
+        ret;
+    }
+    if (json_value.value_is_number(id)) {
+        buf_push_i64(b, json_value.value_number(id));
+        ret;
+    }
+    buf_push(b, "null");
+}
+
+# release a string returned by `text`
+# ---
+# s:     the string to release; nil is a no-op
+# alloc: the allocator it was taken from
+pub fun free_str(s: str, alloc: *Allocator) {
+    if (s == nil) { ret; }
+    deallocate[u8](alloc, s::*u8, str_len(s) + 1);
+}
+
+# `s` as an owned, quoted, escaped JSON string literal
+#
+# the allocating counterpart to `buf_push_quoted`, for the fragment-assembled
+# payloads that still size themselves before filling.
+# ---
+# s:     the text to quote; nil renders as `""`
+# alloc: allocator backing the result
+# ret:   owned nul-terminated literal including its quotes, or nil
+pub fun quote(s: str, alloc: *Allocator) str {
+    var b: Buf = buf_init(alloc);
+    buf_push_quoted(?b, s);
+    val view: str = buf_str(?b);
+    if (view == nil) {
+        buf_dnit(?b);
+        ret nil;
+    }
+    val n:            usize                     = str_len(view);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, n + 1);
+    if (sel res_allocate.err) {
+        buf_dnit(?b);
+        ret nil;
+    }
+    val out: *u8 = res_allocate.ok;
+    if (n > 0) { mem.raw_copy(out::ptr, view::ptr, n); }
+    out[n] = 0;
+    buf_dnit(?b);
+    ret out::str;
+}
+
+# `value` rendered in base 10 as an owned string
+pub fun format_usize(value: usize, alloc: *Allocator) str {
+    var b: Buf = buf_init(alloc);
+    buf_push_usize(?b, value);
+    ret buf_take(?b, alloc);
+}
+
+# `value` rendered in base 10 as an owned string, with a sign for negatives
+pub fun format_i64(value: i64, alloc: *Allocator) str {
+    var b: Buf = buf_init(alloc);
+    buf_push_i64(?b, value);
+    ret buf_take(?b, alloc);
+}
+
+# copy a buffer's contents into a fresh owned string and release the buffer
+fun buf_take(b: *Buf, alloc: *Allocator) str {
+    val view: str = buf_str(b);
+    if (view == nil) {
+        buf_dnit(b);
+        ret nil;
+    }
+    val n:            usize                     = str_len(view);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, n + 1);
+    if (sel res_allocate.err) {
+        buf_dnit(b);
+        ret nil;
+    }
+    val out: *u8 = res_allocate.ok;
+    if (n > 0) { mem.raw_copy(out::ptr, view::ptr, n); }
+    out[n] = 0;
+    buf_dnit(b);
+    ret out::str;
+}
+
+# a request id rendered as its JSON token text, owned by `alloc`
+#
+# the response must echo the id with the wire type the request used, and the
+# fragment-assembled replies splice it in as text. nil when the message carried
+# no id, which marks a notification the server owes no response.
+# ---
+# id:    the request's id value, or nil
+# alloc: allocator backing the result
+# ret:   owned token text (`"abc"`, `7`, `null`), or nil when there is no id
+pub fun id_text(id: *json_value.Value, alloc: *Allocator) str {
+    if (id == nil) { ret nil; }
+    var b: Buf = buf_init(alloc);
+    buf_push_id(?b, id);
+    ret buf_take(?b, alloc);
+}
+
+# --- Buf ---
+
+# the growth path is the whole reason Buf exists, so it is exercised past the
+# doubling boundary rather than only within the first allocation
+test content_survives_growth_past_the_initial_capacity {
+    var pa: Allocator;
+    page.make(?pa);
+    var b:    Buf  = buf_init(?pa);
+    var fail: bool = false;
+    # an untouched buf reads as empty without allocating
+    if (b.data != nil || !str_equals(buf_str(?b), "")) { fail = true; }
+    var i: usize = 0;
+    for (i < 1000) {
+        buf_push(?b, "xy");
+        i = i + 1;
+    }
+
+    if (b.len != 2000) { fail = true; }
+    if (b.cap < 2001)  { fail = true; }
+    val s: str = buf_str(?b);
+    if (s == nil) { fail = true; }
+    or {
+        if (str_len(s) != 2000) { fail = true; }
+        if (s[0] != 'x')        { fail = true; }
+        if (s[1] != 'y')        { fail = true; }
+        if (s[256] != 'x')      { fail = true; }
+        if (s[1999] != 'y')     { fail = true; }
+    }
+    buf_dnit(?b);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# the decimal writers at zero, at both i64 extremes and at a usize of all twenty
+# digits; the i64 minimum has no positive i64 to negate into
+test buf_push_i64__zero_the_extremes_and_a_full_width_usize {
+    var pa: Allocator;
+    page.make(?pa);
+    var b: Buf = buf_init(?pa);
+    buf_push_i64(?b, 0);
+    buf_push_byte(?b, ' ');
+    buf_push_i64(?b, 9223372036854775807);
+    buf_push_byte(?b, ' ');
+    buf_push_i64(?b, 0x8000000000000000u64:~i64);
+    buf_push_byte(?b, ' ');
+    buf_push_usize(?b, 18446744073709551615);
+    val same: bool = str_equals(buf_str(?b), "0 9223372036854775807 -9223372036854775808 18446744073709551615");
+    buf_dnit(?b);
+    if (!same) { ret 1; }
+    ret 0;
+}
+
+# --- reading ---
+
+# a response must echo the request id with the type it arrived as; a string id
+# is re-emitted from its wire bytes rather than decoded and re-escaped
+test an_id_round_trips_with_its_wire_type_preserved {
+    var pa: Allocator;
+    page.make(?pa);
+    var rd: Reader;
+    if (!reader_init(?rd, ?pa)) { ret 1; }
+    var fail: bool = false;
+
+    val numeric: str     = "{\"id\":12}";
+    var mn:      Message = read(?rd, numeric, str_len(numeric));
+    val tn:      str     = id_text(member(?mn.root, "id"), ?pa);
+    if (tn == nil) { fail = true; }
+    or {
+        if (!str_equals(tn, "12")) { fail = true; }
+        free_str(tn, ?pa);
+    }
+
+    val quoted: str     = "{\"id\":\"mach/registerWatchers\"}";
+    var mq:     Message = read(?rd, quoted, str_len(quoted));
+    val tq:     str     = id_text(member(?mq.root, "id"), ?pa);
+    if (tq == nil) { fail = true; }
+    or {
+        if (!str_equals(tq, "\"mach/registerWatchers\"")) { fail = true; }
+        free_str(tq, ?pa);
+    }
+
+    val nulled: str     = "{\"id\":null}";
+    var mz:     Message = read(?rd, nulled, str_len(nulled));
+    val tz:     str     = id_text(member(?mz.root, "id"), ?pa);
+    if (tz == nil) { fail = true; }
+    or {
+        if (!str_equals(tz, "null")) { fail = true; }
+        free_str(tz, ?pa);
+    }
+
+    # a notification carries no id and must not be answered
+    val notif: str     = "{\"method\":\"exit\"}";
+    var mv:    Message = read(?rd, notif, str_len(notif));
+    if (id_text(member(?mv.root, "id"), ?pa) != nil) { fail = true; }
+
+    release(?rd);
+    reader_dnit(?rd);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# the arena is what makes per-message parsing affordable: releasing must return
+# the chunks rather than grow without bound across a session's messages
+test releasing_a_message_reuses_the_arena_instead_of_growing_it {
+    var pa: Allocator;
+    page.make(?pa);
+    var rd: Reader;
+    if (!reader_init(?rd, ?pa)) { ret 1; }
+    val body: str   = "{\"method\":\"textDocument/didChange\",\"params\":{\"a\":[1,2,3,4,5,6,7,8]}}";
+    var i:    usize = 0;
+    for (i < 200) {
+        var m: Message = read(?rd, body, str_len(body));
+        if (!m.valid) {
+            release(?rd);
+            reader_dnit(?rd);
+            ret 1;
+        }
+        release(?rd);
+        i = i + 1;
+    }
+    var fail: bool = false;
+    if (rd.ar.first_chunk != rd.ar.chunk) { fail = true; }
+    reader_dnit(?rd);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# append the bytes of `s` in `[from, to)`
+#
+# Splicing a document for an incremental edit needs a substring append; going
+# through a temporary owned copy would allocate the whole prefix twice.
+pub fun buf_push_range(b: *Buf, s: str, from: usize, to: usize) {
+    if (s == nil || to <= from) { ret; }
+    val n: usize = to - from;
+    if (!buf_reserve(b, n)) { ret; }
+    mem.raw_copy((b.data::usize + b.len)::ptr, (s::usize + from)::ptr, n);
+    b.len = b.len + n;
+}
+
+# an owned copy of `s`
+pub fun dup(s: str, alloc: *Allocator) str {
+    if (s == nil) { ret nil; }
+    val n:            usize                     = str_len(s);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, n + 1);
+    if (sel res_allocate.err) { ret nil; }
+    val out: *u8 = res_allocate.ok;
+    if (n > 0) { mem.raw_copy(out::ptr, s::ptr, n); }
+    out[n] = 0;
+    ret out::str;
+}

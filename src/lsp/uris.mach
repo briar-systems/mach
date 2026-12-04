@@ -1,0 +1,423 @@
+# `file://` URIs and the filesystem paths they name
+#
+# Every URI this server emits is built here and every one it receives is decoded
+# here, so a document reached by two routes is one document.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+use std.types.string.str_starts_with;
+
+use std.allocator;
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+
+use strutil: std.text.string;
+use pathlib: std.types.path;
+
+use mach.lsp.json;
+
+# the percent-decoded filesystem path of a `file://` URI, as an
+# owned string, or nil for a non-file URI / malformed escape
+pub fun to_path(alloc: *Allocator, uri: str) str {
+    if (uri == nil)                       { ret nil; }
+    if (!str_starts_with(uri, "file://")) { ret nil; }
+    val n: usize = str_len(uri);
+    var i: usize = 7;
+
+    # the authority. A local file URI spells it empty (`file:///path`) or
+    # `localhost`; anything else names a host, which on Windows is a UNC share
+    # (`file://server/share` -> `\\server\share`). Decoding a host as though it
+    # were the leading path segment would silently turn a remote path into a
+    # local one, so the two are separated here rather than conflated.
+    var auth_start: usize = i;
+    for (i < n && uri[i] != '/') { i = i + 1; }
+    val auth_len: usize = i - auth_start;
+    var unc:      bool  = false;
+    if (auth_len > 0) {
+        if (!region_equals(uri, auth_start, auth_len, "localhost")) { unc = true; }
+    }
+
+    # worst case: every byte kept, plus a UNC prefix and the terminator
+    val cap:          usize                     = n + 3;
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, cap);
+    if (sel res_allocate.err) { ret nil; }
+    val buf: *u8   = res_allocate.ok;
+    var out: usize = 0;
+
+    if (unc) {
+        buf[0] = '/';
+        buf[1] = '/';
+        out    = 2;
+        var a: usize = auth_start;
+        for (a < auth_start + auth_len) {
+            buf[out] = uri[a];
+            out      = out + 1;
+            a        = a + 1;
+        }
+    }
+
+    var j: usize = i;
+    for (j < n) {
+        val c: u8 = uri[j];
+        if (c == '%') {
+            if (j + 2 >= n) {
+                deallocate[u8](alloc, buf, cap);
+                ret nil;
+            }
+            val hi: i64 = hex_val(uri[j + 1]);
+            val lo: i64 = hex_val(uri[j + 2]);
+            if (hi < 0 || lo < 0) {
+                deallocate[u8](alloc, buf, cap);
+                ret nil;
+            }
+            val b: i64 = hi * 16 + lo;
+            # an encoded NUL would truncate every path comparison downstream at
+            # the point it appears, so a URI carrying one is refused outright
+            if (b == 0) {
+                deallocate[u8](alloc, buf, cap);
+                ret nil;
+            }
+            buf[out] = b::u8;
+            j        = j + 3;
+        }
+        or {
+            if (c == 0) {
+                deallocate[u8](alloc, buf, cap);
+                ret nil;
+            }
+            buf[out] = c;
+            j        = j + 1;
+        }
+        out = out + 1;
+    }
+    buf[out] = 0;
+
+    # `file:///C:/x` decodes to `/C:/x`, whose leading slash is an artefact of
+    # the URI form rather than part of the path. Only a drive letter earns the
+    # strip; a POSIX path beginning `/c` must keep its root.
+    if (!unc && out >= 3 && buf[0] == '/' && is_drive_letter(buf[1]) && buf[2] == ':') {
+        var k: usize = 0;
+        for (k + 1 <= out) {
+            buf[k] = buf[k + 1];
+            k      = k + 1;
+        }
+        out      = out - 1;
+        buf[out] = 0;
+    }
+
+    if (out == 0) {
+        deallocate[u8](alloc, buf, cap);
+        ret nil;
+    }
+    ret buf::str;
+}
+
+# whether `len` bytes of `s` at `start` equal `want`, case-insensitively
+fun region_equals(s: str, start: usize, len: usize, want: str) bool {
+    if (len != str_len(want)) { ret false; }
+    var i: usize = 0;
+    for (i < len) {
+        if (lower_ascii(s[start + i]) != lower_ascii(want[i])) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+fun lower_ascii(c: u8) u8 {
+    if (c >= 'A' && c <= 'Z') { ret c + 32; }
+    ret c;
+}
+
+# whether `c` can begin a Windows drive specifier
+fun is_drive_letter(c: u8) bool {
+    if (c >= 'a' && c <= 'z') { ret true; }
+    ret c >= 'A' && c <= 'Z';
+}
+
+# the value of a hex digit, or -1
+fun hex_val(c: u8) i64 {
+    if (c >= '0' && c <= '9') { ret (c - '0')::i64; }
+    if (c >= 'a' && c <= 'f') { ret (c - 'a')::i64 + 10; }
+    if (c >= 'A' && c <= 'F') { ret (c - 'A')::i64 + 10; }
+    ret 0 - 1;
+}
+
+# the decoded, lexically normalized filesystem path of a `file://` URI
+# ---
+# ret: an owned path, or nil for a non-file URI, a malformed escape or an allocation failure
+pub fun path_of(alloc: *Allocator, uri: str) str {
+    val path: str = to_path(alloc, uri);
+    if (path == nil) { ret nil; }
+    val norm: str = normalize(alloc, path);
+    strutil.str_free(alloc, path);
+    ret norm;
+}
+
+# a lexically normalized owned copy of an absolute `path`,
+# collapsing `.` segments and `seg/..` pairs (clamped at the root). dependency
+# file paths carry literal `..` from the manifest's dir_dep joins; clients
+# cannot correlate such locations with open buffers, so every emitted URI is
+# normalized here on the LSP side (the vendored driver is not ours to change)
+pub fun normalize(alloc: *Allocator, path: str) str {
+    if (path == nil) { ret nil; }
+    val res_clean: res[pathlib.Path, allocator.Error] = pathlib.clean(alloc, path);
+    if (sel res_clean.err) { ret nil; }
+    ret res_clean.ok;
+}
+
+# a `file://` URI for a SourceFile's `path`, owned by the caller, or
+# nil on allocation failure.
+# ---
+# alloc: allocator backing the returned URI
+# path:  a SourceFile path
+# ret:   an owned URI, or nil
+pub fun of_path(alloc: *Allocator, path: str) str {
+    if (path == nil) { ret nil; }
+    if (str_starts_with(path, "file://")) {
+        val res_str_dup: res[str, allocator.Error] = strutil.str_dup(alloc, path);
+        if (sel res_str_dup.err) { ret nil; }
+        ret res_str_dup.ok;
+    }
+    val norm: str = normalize(alloc, path);
+    if (norm == nil) { ret nil; }
+    val u: str = of_norm(alloc, norm);
+    strutil.str_free(alloc, norm);
+    ret u;
+}
+
+pub fun of_norm(alloc: *Allocator, norm: str) str {
+    if (norm == nil) { ret nil; }
+    val n: usize = str_len(norm);
+
+    var b: json.Buf = json.buf_init(alloc);
+    json.buf_push(?b, "file://");
+
+    # A URI path uses `/` whatever the platform writes, and the authority slot
+    # must not be filled by accident. On POSIX the path already begins `/`, so
+    # concatenation produced `file:///a/b` and looked correct; on Windows
+    # `C:\dir` produced `file://C:\dir`, whose `C:` a client reads as the HOST.
+    # UNC is the one form that genuinely has an authority: `//server/share`
+    # keeps it.
+    var i:   usize = 0;
+    val unc: bool  = n >= 2 && is_sep(norm[0]) && is_sep(norm[1]);
+    if (unc) { i = 2; }
+    or {
+        json.buf_push_byte(?b, '/');
+        if (n > 0 && is_sep(norm[0])) { i = 1; }
+    }
+
+    for (i < n) {
+        val c: u8 = norm[i];
+        if (is_sep(c))         { json.buf_push_byte(?b, '/'); }
+        or (uri_unreserved(c)) { json.buf_push_byte(?b, c); }
+        or                     { push_percent(?b, c); }
+        i = i + 1;
+    }
+
+    val view: str = json.buf_str(?b);
+    if (view == nil) {
+        json.buf_dnit(?b);
+        ret nil;
+    }
+    val out: str = json.dup(view, alloc);
+    json.buf_dnit(?b);
+    ret out;
+}
+
+# whether `c` separates path segments on either platform
+#
+# A path normalized on Windows carries `\`; one that came from a manifest or a
+# URI may still carry `/`. Both end up as `/` in a URI.
+fun is_sep(c: u8) bool {
+    ret c == '/' || c == '\\';
+}
+
+# whether `c` may appear literally in a URI path
+#
+# The unreserved set, plus `:` so a drive specifier survives as `C:` rather than
+# `C%3A`, which is legal but which clients render badly.
+fun uri_unreserved(c: u8) bool {
+    if (c >= 'a' && c <= 'z')                         { ret true; }
+    if (c >= 'A' && c <= 'Z')                         { ret true; }
+    if (c >= '0' && c <= '9')                         { ret true; }
+    if (c == '-' || c == '.' || c == '_' || c == '~') { ret true; }
+    ret c == ':';
+}
+
+# append `c` as a percent escape
+fun push_percent(b: *json.Buf, c: u8) {
+    json.buf_push_byte(b, '%');
+    json.buf_push_byte(b, hex_digit((c::i64 / 16) & 15));
+    json.buf_push_byte(b, hex_digit(c::i64 & 15));
+}
+
+fun hex_digit(v: i64) u8 {
+    if (v < 10) { ret ('0'::i64 + v)::u8; }
+    ret ('A'::i64 + (v - 10))::u8;
+}
+
+use std.allocator.page;
+
+# whether `file` equals `dir` or is a path beneath it
+#
+# Both are normalized, so `dir` ends in a separator only when it is a root.
+pub fun is_under(file: str, dir: str) bool {
+    var dl: usize = str_len(dir);
+    val fl: usize = str_len(file);
+    if (fl < dl || !str_starts_with(file, dir))      { ret false; }
+    if (fl == dl)                                    { ret true; }
+    if (dl > 0 && pathlib.is_separator(dir[dl - 1])) { dl = dl - 1; }
+    ret pathlib.is_separator(file[dl]);
+}
+
+# a POSIX-spelled path rewritten with the platform's separator
+#
+# `normalize` follows the native separator now, so a test that hard-codes
+# `/` asserts one platform's spelling rather than the behaviour. The segments
+# and their order are what matters.
+#[testing]
+fun native(a: *Allocator, posix: str) str {
+    val n:            usize                     = str_len(posix);
+    val res_allocate: res[*u8, allocator.Error] = allocate[u8](a, n + 1);
+    if (sel res_allocate.err) { ret nil; }
+    val out: *u8   = res_allocate.ok;
+    var i:   usize = 0;
+    for (i < n) {
+        if (posix[i] == '/') { out[i] = pathlib.separator(); }
+        or                   { out[i] = posix[i]; }
+        i = i + 1;
+    }
+    out[n] = 0;
+    ret out::str;
+}
+
+test a_local_file_uri_decodes_to_its_path {
+    var pa: Allocator;
+    page.make(?pa);
+    var fail: bool = false;
+    val a:    str  = to_path(?pa, "file:///home/u/a%20b.mach");
+    if (a == nil) { fail = true; }
+    or {
+        if (!str_equals(a, "/home/u/a b.mach")) { fail = true; }
+    }
+    # localhost is the other spelling of "this machine"
+    val b: str = to_path(?pa, "file://localhost/home/u/x.mach");
+    if (b == nil) { fail = true; }
+    or {
+        if (!str_equals(b, "/home/u/x.mach")) { fail = true; }
+    }
+    if (to_path(?pa, "http://example/x") != nil) { fail = true; }
+    if (fail)                                    { ret 1; }
+    ret 0;
+}
+
+# the leading slash of `/C:/x` belongs to the URI form, not the path; a POSIX
+# path starting `/c` must keep its root, so only a real drive spec is stripped
+test a_windows_drive_uri_loses_the_uri_s_leading_slash {
+    var pa: Allocator;
+    page.make(?pa);
+    var fail: bool = false;
+    val a:    str  = to_path(?pa, "file:///C:/src/main.mach");
+    if (a == nil) { fail = true; }
+    or {
+        if (!str_equals(a, "C:/src/main.mach")) { fail = true; }
+    }
+    val b: str = to_path(?pa, "file:///c:/x");
+    if (b == nil) { fail = true; }
+    or {
+        if (!str_equals(b, "c:/x")) { fail = true; }
+    }
+    val c: str = to_path(?pa, "file:///cat/x");
+    if (c == nil) { fail = true; }
+    or {
+        if (!str_equals(c, "/cat/x")) { fail = true; }
+    }
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# a non-empty authority names a host, which is a UNC share - decoding it as the
+# first path segment would silently turn a remote path into a local one
+test a_unc_authority_is_kept_as_a_unc_root {
+    var pa: Allocator;
+    page.make(?pa);
+    var fail: bool = false;
+    val a:    str  = to_path(?pa, "file://server/share/x.mach");
+    if (a == nil) { fail = true; }
+    or {
+        if (!str_equals(a, "//server/share/x.mach")) { fail = true; }
+    }
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+test a_malformed_escape_or_an_encoded_nul_is_refused {
+    var pa: Allocator;
+    page.make(?pa);
+    var fail: bool = false;
+    if (to_path(?pa, "file:///a%zz") != nil) { fail = true; }
+    if (to_path(?pa, "file:///a%2") != nil)  { fail = true; }
+    # an embedded NUL would truncate every later path comparison
+    if (to_path(?pa, "file:///a%00b") != nil) { fail = true; }
+    if (to_path(?pa, "file://") != nil)       { fail = true; }
+    if (fail)                                 { ret 1; }
+    ret 0;
+}
+
+test a_path_becomes_a_file_uri_a_client_can_parse {
+    var pa: Allocator;
+    page.make(?pa);
+    var fail: bool = false;
+
+    # a posix path: three slashes, and a space is escaped
+    val a: str = of_norm(?pa, "/home/u/a b.mach");
+    if (a == nil) { fail = true; }
+    or {
+        if (!str_equals(a, "file:///home/u/a%20b.mach")) { fail = true; }
+    }
+
+    # a windows drive path must not put `C:` in the authority slot
+    val b: str = of_norm(?pa, "C:\\src\\main.mach");
+    if (b == nil) { fail = true; }
+    or {
+        if (!str_equals(b, "file:///C:/src/main.mach")) { fail = true; }
+    }
+
+    # UNC is the one form that genuinely has an authority
+    val c: str = of_norm(?pa, "\\\\server\\share\\x.mach");
+    if (c == nil) { fail = true; }
+    or {
+        if (!str_equals(c, "file://server/share/x.mach")) { fail = true; }
+    }
+
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# an open document is found under its source directory whichever separator the
+# platform spells paths with (#273): windows paths come back from `clean` with
+# backslashes
+test a_document_is_under_its_source_directory_with_native_separators {
+    var fail: bool = false;
+    if (!is_under("/p/src/m.mach", "/p/src")) { fail = true; }
+    if (is_under("/p/srcx/m.mach", "/p/src")) { fail = true; }
+    if (!is_under("/p", "/p"))                { fail = true; }
+    if (!is_under("/x", "/"))                 { fail = true; }
+    if (is_under("/p/x", "/p/x/y"))           { fail = true; }
+    $if ($mach.build.sys == $mach.sys.windows) {
+        if (!is_under("C:\\p\\src\\m.mach", "C:\\p\\src")) { fail = true; }
+        if (is_under("C:\\p\\srcx\\m.mach", "C:\\p\\src")) { fail = true; }
+    }
+    $or {
+        if (is_under("/p/src\\m.mach", "/p/src")) { fail = true; }
+    }
+    if (fail) { ret 1; }
+    ret 0;
+}

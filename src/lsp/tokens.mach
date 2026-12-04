@@ -1,0 +1,682 @@
+# semantic tokens: classifying from meaning rather than spelling
+#
+# Mach is a language whose meaning is not visible in its syntax. An identifier
+# may be a type, a function, a module alias, a parameter, a field, or a comptime
+# value, and nothing about how it is written says which. A regex highlighter
+# cannot tell them apart; the resolved side tables can, and that is the whole
+# reason this feature is worth more here than in a language where `Foo` is
+# obviously a type because it is capitalised.
+#
+# The wire format is a flat array of five-integer groups, each relative to the
+# previous token, which makes two properties load-bearing: the tokens must be
+# sorted by position, and they must not overlap. Both are enforced here after
+# collection rather than assumed of the walks, because the walks visit decls,
+# expressions, types, and import paths independently and in no particular order.
+#
+# A `full` answer is kept per open document so the next request can be a
+# `full/delta`: the same array is computed again and only the span that changed
+# is sent (#359). The retained state is released when the document closes, when
+# a fresh `full` replaces it, or when an answer carries no result id.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.view.View;
+
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.allocator.reallocate;
+use std.collections.sort;
+use std.types.string.str_equals;
+
+use sj:  json.value;
+use src: mach.base.source;
+use mach.editor;
+use mach.front.ast;
+use mach.front.ast.decl;
+use mach.front.ast.id;
+use mach.front.literal;
+use rslv:    mach.front.resolve;
+use strutil: std.text.string;
+
+use mach.lsp.analysis;
+use mach.lsp.documents;
+use mach.lsp.features;
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+
+use std.allocator;
+# the legend, in the order the client is told about it at initialize. an index
+# into this list is what a token's `tokenType` field carries
+pub val TOKEN_TYPES:     str = "\"namespace\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"typeParameter\",\"string\"";
+pub val TOKEN_MODIFIERS: str = "\"declaration\",\"readonly\"";
+
+val T_NAMESPACE:      i64 = 0;
+val T_TYPE:           i64 = 1;
+val T_FUNCTION:       i64 = 2;
+val T_VARIABLE:       i64 = 3;
+val T_PARAMETER:      i64 = 4;
+val T_PROPERTY:       i64 = 5;
+val T_TYPE_PARAMETER: i64 = 6;
+val T_STRING:         i64 = 7;
+
+val M_NONE:        i64 = 0;
+val M_DECLARATION: i64 = 1;
+val M_READONLY:    i64 = 2;
+
+# most tokens returned for one document
+val MAX_TOKENS: usize = 65536;
+
+# one classified span, before delta encoding
+rec Tok {
+    offset: usize;
+    len:    usize;
+    kind:   i64;
+    mods:   i64;
+}
+
+# the part of the document a request asks about, in analysis offsets
+#
+# `full` asks about all of it. `range` asks about the client's viewport, which
+# arrives in the client's buffer and is carried to the analysis through
+# `analysis.request_range`, widening across an edit in flight so the viewport
+# still covers what the snapshot can say on either side of it (#225). A token
+# that straddles a bound is kept whole: a classification is a property of the
+# token, and a viewport edge is not a reason to split one.
+# ---
+# lo: first offset of interest
+# hi: one past the last
+rec Window {
+    lo: usize;
+    hi: usize;
+}
+
+# how a request wants its answer shaped
+val MODE_FULL:  u8 = 0;
+val MODE_RANGE: u8 = 1;
+val MODE_DELTA: u8 = 2;
+
+# the previous full answer for one open document, the array a delta is
+# expressed against
+# ---
+# uri:    owned copy of the document URI
+# id:     the result id the client was told for it
+# data:   the flat integer array of that answer, owned
+# len:    integers in `data`
+# cap:    integers allocated for `data`
+# in_use: whether the slot holds an answer
+rec Prior {
+    uri:    str;
+    id:     usize;
+    data:   *i64;
+    len:    usize;
+    cap:    usize;
+    in_use: bool;
+}
+
+# every retained prior answer, at most one per open document
+# ---
+# alloc:   allocator for the slot array, URIs and integer arrays
+# entries: slot array
+# len:     slots in `entries`
+# next_id: the next result id to hand out; ids are never reused in a session,
+#          so a client holding an old one is told so by a full answer
+pub rec Memo {
+    alloc:   *Allocator;
+    entries: *Prior;
+    len:     usize;
+    next_id: usize;
+}
+
+# an empty memo over `alloc`
+pub fun memo_init(alloc: *Allocator) Memo {
+    var m: Memo;
+    m.alloc   = alloc;
+    m.entries = nil;
+    m.len     = 0;
+    m.next_id = 1;
+    ret m;
+}
+
+# release every retained answer and the slot array
+pub fun memo_dnit(m: *Memo) {
+    if (m.entries != nil && m.len > 0) {
+        var i: usize = 0;
+        for (i < m.len) {
+            release(m, ?m.entries[i]);
+            i = i + 1;
+        }
+        deallocate[Prior](m.alloc, m.entries, m.len);
+    }
+    m.entries = nil;
+    m.len     = 0;
+}
+
+# drop the retained answer for `uri`, if any. called when the document closes
+pub fun forget(m: *Memo, uri: str) {
+    val p: *Prior = find_prior(m, uri);
+    if (p != nil) { release(m, p); }
+}
+
+# answer textDocument/semanticTokens/full, and remember the answer under the
+# result id it carries
+pub fun semantic_tokens(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str) {
+    answer(ws, es, alloc, docs, memo, req_id, params, uri, MODE_FULL);
+}
+
+# answer textDocument/semanticTokens/range: the tokens of `full` that touch the
+# requested range, and no others. a range answer is never remembered
+pub fun semantic_tokens_range(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, req_id: *sj.Value, params: *sj.Value, uri: str) {
+    answer(ws, es, alloc, docs, nil, req_id, params, uri, MODE_RANGE);
+}
+
+# answer textDocument/semanticTokens/full/delta: the edits that turn the answer
+# `previousResultId` names into the current one, or a full answer when that id
+# is not the one held for the document
+pub fun semantic_tokens_delta(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str) {
+    answer(ws, es, alloc, docs, memo, req_id, params, uri, MODE_DELTA);
+}
+
+# classify the document, or the requested range of it, and reply
+#
+# A `range` request whose range is absent or does not map answers nothing
+# rather than everything: the client asked for a viewport, and a whole-file
+# answer to that is the payload it was trying to avoid.
+#
+# A `full` or `delta` answer that cannot be computed is sent without a result
+# id, and the document's retained answer goes with it, so what the server holds
+# never says more than what the client was told.
+fun answer(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
+    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str, mode: u8) {
+    val id_raw: str = json.id_text(req_id, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an: analysis.Analyzed;
+    if (!analysis.analyze(ws, es, docs, uri, ?an)) {
+        reply_empty(alloc, id_raw, memo, uri);
+        ret;
+    }
+
+    var w: Window;
+    w.lo = 0;
+    w.hi = an.text.len;
+    if (mode == MODE_RANGE && !analysis.request_range(params, an.text, ?w.lo, ?w.hi)) {
+        reply_empty(alloc, id_raw, memo, uri);
+        ret;
+    }
+
+    val res_allocate: res[*Tok, allocator.Error] = allocate[Tok](alloc, MAX_TOKENS);
+    if (sel res_allocate.err) {
+        reply_empty(alloc, id_raw, memo, uri);
+        ret;
+    }
+    val toks: *Tok = res_allocate.ok;
+
+    var n: usize = collect(an, w, toks, MAX_TOKENS);
+    if (n > 1) {
+        sort.sort_by[Tok](toks, n, by_offset);
+        n = drop_overlaps(toks, n);
+    }
+
+    # the wire array, five integers a token at most
+    var cap: usize = n * 5;
+    if (cap == 0) { cap = 1; }
+    val res_allocate_alloc: res[*i64, allocator.Error] = allocate[i64](alloc, cap);
+    if (sel res_allocate_alloc.err) {
+        deallocate[Tok](alloc, toks, MAX_TOKENS);
+        reply_empty(alloc, id_raw, memo, uri);
+        ret;
+    }
+    val ints: *i64  = res_allocate_alloc.ok;
+    val len:  usize = encode(an.text, toks, n, ints);
+    deallocate[Tok](alloc, toks, MAX_TOKENS);
+
+    var b: json.Buf = json.buf_init(alloc);
+    render.result_begin(?b, id_raw);
+    if (mode == MODE_RANGE) {
+        json.buf_push(?b, "{\"data\":[");
+        push_ints(?b, ints, 0, len);
+        json.buf_push(?b, "]}");
+        render.send(?b, alloc, id_raw);
+        deallocate[i64](alloc, ints, cap);
+        ret;
+    }
+
+    val rid: usize = memo.next_id;
+    memo.next_id = rid + 1;
+    json.buf_push(?b, "{\"resultId\":\"");
+    json.buf_push_usize(?b, rid);
+    val prior: *Prior = find_prior(memo, uri);
+    if (mode == MODE_DELTA && prior != nil && names(json.member(params, "previousResultId"), prior.id, alloc)) {
+        json.buf_push(?b, "\",\"edits\":[");
+        push_edits(?b, prior.data, prior.len, ints, len);
+        json.buf_push(?b, "]}");
+    }
+    or {
+        json.buf_push(?b, "\",\"data\":[");
+        push_ints(?b, ints, 0, len);
+        json.buf_push(?b, "]}");
+    }
+    render.send(?b, alloc, id_raw);
+
+    # the answer just sent is what the next delta is against. `ints` is owned
+    # by the memo from here, or freed with the entry when it cannot be kept
+    remember(memo, prior, uri, rid, ints, len, cap);
+}
+
+# whether a previousResultId value spells `id`
+fun names(v: *sj.Value, id: usize, alloc: *Allocator) bool {
+    val want: str = json.format_usize(id, alloc);
+    if (want == nil) { ret false; }
+    val eq: bool = json.text_equals(v, want, alloc);
+    json.free_str(want, alloc);
+    ret eq;
+}
+
+# the one edit that turns `old` into `new`: the changed span between the
+# longest common prefix and the longest common suffix, or nothing when the two
+# arrays are the same. one edit is what an edit in one place produces, and a
+# client applies a single splice as cheaply as it applies several
+fun push_edits(b: *json.Buf, old: *i64, old_len: usize, new: *i64, new_len: usize) {
+    var p: usize = 0;
+    for (p < old_len && p < new_len && old[p] == new[p]) { p = p + 1; }
+    if (p == old_len && p == new_len) { ret; }
+    var sfx: usize = 0;
+    for (sfx < old_len - p && sfx < new_len - p && old[old_len - 1 - sfx] == new[new_len - 1 - sfx]) { sfx = sfx + 1; }
+
+    json.buf_push(b, "{\"start\":");
+    json.buf_push_usize(b, p);
+    json.buf_push(b, ",\"deleteCount\":");
+    json.buf_push_usize(b, old_len - p - sfx);
+    json.buf_push(b, ",\"data\":[");
+    push_ints(b, new, p, new_len - sfx);
+    json.buf_push(b, "]}");
+}
+
+# append `ints[from, to)` as a comma-separated run
+fun push_ints(b: *json.Buf, ints: *i64, from: usize, to: usize) {
+    var i: usize = from;
+    for (i < to) {
+        if (i > from) { json.buf_push_byte(b, ','); }
+        json.buf_push_i64(b, ints[i]);
+        i = i + 1;
+    }
+}
+
+# the retained answer for `uri`, or nil
+fun find_prior(m: *Memo, uri: str) *Prior {
+    if (m == nil || m.entries == nil) { ret nil; }
+    var i: usize = 0;
+    for (i < m.len) {
+        val p: *Prior = ?m.entries[i];
+        if (p.in_use && p.uri != nil && str_equals(p.uri, uri)) { ret p; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# make `ints` the retained answer for `uri`, replacing `prior` when it is the
+# document's existing entry. when no slot can be had the array is freed and the
+# document keeps no answer, which the next delta request meets as a full reply
+fun remember(m: *Memo, prior: *Prior, uri: str, id: usize, ints: *i64, len: usize, cap: usize) {
+    var p: *Prior = prior;
+    if (p == nil) {
+        p = free_slot(m);
+        if (p == nil) {
+            deallocate[i64](m.alloc, ints, cap);
+            ret;
+        }
+        val res_str_dup: res[str, allocator.Error] = strutil.str_dup(m.alloc, uri);
+        if (sel res_str_dup.err) {
+            deallocate[i64](m.alloc, ints, cap);
+            ret;
+        }
+        p.uri    = res_str_dup.ok;
+        p.in_use = true;
+    }
+    or (p.data != nil) {
+        deallocate[i64](m.alloc, p.data, p.cap);
+    }
+    p.id   = id;
+    p.data = ints;
+    p.len  = len;
+    p.cap  = cap;
+}
+
+# an unused slot, growing the array when every slot is taken
+fun free_slot(m: *Memo) *Prior {
+    var i: usize = 0;
+    for (i < m.len) {
+        if (!m.entries[i].in_use) { ret ?m.entries[i]; }
+        i = i + 1;
+    }
+    var new_len: usize = m.len * 2;
+    if (new_len == 0) { new_len = 8; }
+    if (m.entries == nil) {
+        val res_allocate: res[*Prior, allocator.Error] = allocate[Prior](m.alloc, new_len);
+        if (sel res_allocate.err) { ret nil; }
+        m.entries = res_allocate.ok;
+    }
+    or {
+        val res_reallocate: res[*Prior, allocator.Error] = reallocate[Prior](m.alloc, m.entries, m.len, new_len);
+        if (sel res_reallocate.err) { ret nil; }
+        m.entries = res_reallocate.ok;
+    }
+    var z: usize = m.len;
+    for (z < new_len) {
+        val e: *Prior = ?m.entries[z];
+        e.uri    = nil;
+        e.id     = 0;
+        e.data   = nil;
+        e.len    = 0;
+        e.cap    = 0;
+        e.in_use = false;
+        z        = z + 1;
+    }
+    val slot: *Prior = ?m.entries[m.len];
+    m.len = new_len;
+    ret slot;
+}
+
+# free what a slot owns and retire it
+fun release(m: *Memo, p: *Prior) {
+    if (p.uri != nil)  { strutil.str_free(m.alloc, p.uri); }
+    if (p.data != nil) { deallocate[i64](m.alloc, p.data, p.cap); }
+    p.uri    = nil;
+    p.data   = nil;
+    p.len    = 0;
+    p.cap    = 0;
+    p.id     = 0;
+    p.in_use = false;
+}
+
+# gather every classifiable span in the window
+#
+# The walks are independent: a declaration's own name comes from the decl
+# table, a reference from the expression or type side tables, an import leaf
+# from the declaration's path, and a multiline string from its literal. Nothing
+# orders them, which is why the caller sorts. The window is applied where every walk converges, in `push`, so no walk
+# can forget it.
+fun collect(an: analysis.Analyzed, w: Window, out: *Tok, cap: usize) usize {
+    var n: usize = 0;
+
+    var di: usize = 0;
+    for (di < an.a.decls.len && n < cap) {
+        val opt_decl: opt[*decl.Decl] = ast.get_decl(an.a, id.decl(di::u32));
+        if (sel opt_decl.some) {
+            val d:                  *decl.Decl    = opt_decl.some;
+            val opt_decl_name_span: opt[src.Span] = features.decl_name_span(d);
+            if (sel opt_decl_name_span.some) {
+                n = push(out, n, cap, w, opt_decl_name_span.some,
+                    decl_token_type(d.kind), M_DECLARATION);
+            }
+            n = collect_members(an, d, w, out, n, cap);
+        }
+        di = di + 1;
+    }
+
+    var ei: usize = 0;
+    for (ei < an.a.exprs.len && n < cap) {
+        val opt_expr_symbol: opt[rslv.SymbolId] = expr_symbol(an, id.expr(ei::u32));
+        if (sel opt_expr_symbol.some) {
+            val sid:               rslv.SymbolId = opt_expr_symbol.some;
+            val opt_expr_ref_span: opt[src.Span] = features.expr_ref_span(an.a, an.rr, id.expr(ei::u32), sid);
+            if (sel opt_expr_ref_span.some) {
+                n = push(out, n, cap, w, opt_expr_ref_span.some, symbol_token_type(an, sid), M_NONE);
+            }
+        }
+        ei = ei + 1;
+    }
+
+    var text: str = nil;
+    if (an.text.file != nil) { text = an.text.file.text; }
+    var si: usize = 0;
+    for (si < an.a.exprs.len && n < cap) {
+        val opt_multiline_string: opt[src.Span] = features.multiline_string(an.a, text, id.expr(si::u32));
+        if (sel opt_multiline_string.some) { n = push_multiline(text, opt_multiline_string.some, w, out, n, cap); }
+        si = si + 1;
+    }
+
+    var ti: usize = 0;
+    for (ti < an.a.types.len && n < cap) {
+        val opt_type_symbol: opt[rslv.SymbolId] = type_symbol(an, id.type(ti::u32));
+        if (sel opt_type_symbol.some) {
+            val sid:               rslv.SymbolId = opt_type_symbol.some;
+            val opt_type_ref_span: opt[src.Span] = features.type_ref_span(an.a, an.rr, id.type(ti::u32), sid);
+            if (sel opt_type_ref_span.some) {
+                n = push(out, n, cap, w, opt_type_ref_span.some, symbol_token_type(an, sid), M_NONE);
+            }
+        }
+        ti = ti + 1;
+    }
+
+    ret n;
+}
+
+# a multiline string as one string: a token for each of its lines, from the line's
+# `\\` to its end, since a token cannot cross a line. the lines are mach's own,
+# read through the literal's line walk
+fun push_multiline(text: str, tok: src.Span, w: Window, out: *Tok, count: usize, cap: usize) usize {
+    val v:  View  = src.span_view(text, tok);
+    var n:  usize = count;
+    var at: usize = 0;
+    for (at < v.len && n < cap) {
+        val line: literal.MultilineLine = literal.multiline_line(v, at);
+        var span: src.Span;
+        span.offset = tok.offset + at;
+        span.len    = line.start + line.len - at;
+        n           = push(out, n, cap, w, span, T_STRING, M_NONE);
+        at          = line.next;
+    }
+    ret n;
+}
+
+# a declaration's own members: record fields, union variants, parameters, and
+# generic parameters, which no side table records as references
+fun collect_members(an: analysis.Analyzed, d: *decl.Decl, w: Window, out: *Tok, count: usize, cap: usize) usize {
+    var n:            usize = count;
+    var fields_start: u32   = 0;
+    var fields_len:   u32   = 0;
+    var gen_start:    u32   = 0;
+    var gen_len:      u32   = 0;
+    var member_type:  i64   = T_PROPERTY;
+
+    if (d.kind == decl.DECL_KIND_REC) {
+        fields_start = d.data.rec_.fields_start;
+        fields_len   = d.data.rec_.fields_len;
+        gen_start    = d.data.rec_.generics_start;
+        gen_len      = d.data.rec_.generics_len;
+    }
+    or (d.kind == decl.DECL_KIND_UNI) {
+        fields_start = d.data.uni_.fields_start;
+        fields_len   = d.data.uni_.fields_len;
+        gen_start    = d.data.uni_.generics_start;
+        gen_len      = d.data.uni_.generics_len;
+    }
+    or (d.kind == decl.DECL_KIND_FUN) {
+        fields_start = d.data.fun_.params_start;
+        fields_len   = d.data.fun_.params_len;
+        gen_start    = d.data.fun_.generics_start;
+        gen_len      = d.data.fun_.generics_len;
+        member_type  = T_PARAMETER;
+    }
+    or { ret n; }
+
+    var g: u32 = 0;
+    for (g < gen_len && n < cap) {
+        if (an.a.generic_names.data != nil) {
+            n = push(out, n, cap, w, an.a.generic_names.data[(gen_start + g)::usize],
+                T_TYPE_PARAMETER, M_DECLARATION);
+        }
+        g = g + 1;
+    }
+    var f: u32 = 0;
+    for (f < fields_len && n < cap) {
+        if (an.a.typed_names.data != nil) {
+            val tn: *decl.TypedName = ?an.a.typed_names.data[(fields_start + f)::usize];
+            n = push(out, n, cap, w, tn.name, member_type, M_DECLARATION);
+        }
+        f = f + 1;
+    }
+    ret n;
+}
+
+fun expr_symbol(an: analysis.Analyzed, eid: id.ExprId) opt[rslv.SymbolId] {
+    if (an.rr.expr_resolved == nil || id.expr_index(eid) >= an.rr.expr_count) { ret none_sym(); }
+    val sid: rslv.SymbolId = an.rr.expr_resolved[id.expr_index(eid)];
+    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= an.rr.symbol_count) { ret none_sym(); }
+    ret some_sym(sid);
+}
+
+fun type_symbol(an: analysis.Analyzed, tid: id.TypeId) opt[rslv.SymbolId] {
+    if (an.rr.type_resolved == nil || id.type_index(tid) >= an.rr.type_count) { ret none_sym(); }
+    val sid: rslv.SymbolId = an.rr.type_resolved[id.type_index(tid)];
+    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= an.rr.symbol_count) { ret none_sym(); }
+    ret some_sym(sid);
+}
+
+fun some_sym(s: rslv.SymbolId) opt[rslv.SymbolId] {
+    ret opt[rslv.SymbolId].some{s};
+}
+
+fun none_sym() opt[rslv.SymbolId] {
+    ret opt[rslv.SymbolId].none{};
+}
+
+# the legend index for a resolved symbol
+fun symbol_token_type(an: analysis.Analyzed, sid: rslv.SymbolId) i64 {
+    val sym: *rslv.Symbol = ?an.rr.symbols[rslv.symbol_index(sid)];
+    if (sym.kind == rslv.SYM_FUN)     { ret T_FUNCTION; }
+    if (sym.kind == rslv.SYM_REC)     { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_UNI)     { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_TAG)     { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_DEF)     { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_PRIM)    { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_VECTOR)  { ret T_TYPE; }
+    if (sym.kind == rslv.SYM_PARAM)   { ret T_PARAMETER; }
+    if (sym.kind == rslv.SYM_GENERIC) { ret T_TYPE_PARAMETER; }
+    if (sym.kind == rslv.SYM_USE)     { ret T_NAMESPACE; }
+    ret T_VARIABLE;
+}
+
+# the legend index for a declaration kind
+fun decl_token_type(kind: decl.DeclKind) i64 {
+    if (kind == decl.DECL_KIND_FUN)  { ret T_FUNCTION; }
+    if (kind == decl.DECL_KIND_TEST) { ret T_FUNCTION; }
+    if (kind == decl.DECL_KIND_REC)  { ret T_TYPE; }
+    if (kind == decl.DECL_KIND_UNI)  { ret T_TYPE; }
+    if (kind == decl.DECL_KIND_TAG)  { ret T_TYPE; }
+    if (kind == decl.DECL_KIND_DEF)  { ret T_TYPE; }
+    ret T_VARIABLE;
+}
+
+fun push(out: *Tok, count: usize, cap: usize, w: Window, span: src.Span, kind: i64, mods: i64) usize {
+    if (count >= cap || span.len == 0) { ret count; }
+    if (!touches(w, span))             { ret count; }
+    out[count].offset = span.offset;
+    out[count].len    = span.len;
+    out[count].kind   = kind;
+    out[count].mods   = mods;
+    ret count + 1;
+}
+
+# whether a token has any byte inside the window
+fun touches(w: Window, span: src.Span) bool {
+    if (span.offset >= w.hi)            { ret false; }
+    if (span.offset + span.len <= w.lo) { ret false; }
+    ret true;
+}
+
+# by start, and at one start the longer token first, so the outer one is the
+# one drop_overlaps keeps
+fun by_offset(a: *Tok, b: *Tok) i64 {
+    if (a.offset < b.offset) { ret -1; }
+    if (a.offset > b.offset) { ret 1; }
+    if (a.len > b.len)       { ret -1; }
+    if (a.len < b.len)       { ret 1; }
+    ret 0;
+}
+
+# discard tokens that start inside the previous one
+#
+# The walks can classify the same span twice - a declaration's name is both a
+# decl entry and, for some kinds, a reference - and the wire format has no way
+# to express an overlap. The first classification wins, which after sorting is
+# the earlier-starting and therefore outer one.
+fun drop_overlaps(toks: *Tok, n: usize) usize {
+    var w: usize = 1;
+    var i: usize = 1;
+    for (i < n) {
+        val prev_end: usize = toks[w - 1].offset + toks[w - 1].len;
+        if (toks[i].offset >= prev_end) {
+            toks[w] = toks[i];
+            w       = w + 1;
+        }
+        i = i + 1;
+    }
+    ret w;
+}
+
+# emit the delta-encoded five-integer groups
+#
+# Each token is relative to the previous: line delta, then character delta
+# within a line or absolute character when the line changed. Positions are the
+# client's: a token of a stale analysis is carried into the current buffer, and
+# one whose text the client has since changed is dropped, since its class
+# describes bytes that are gone. Mapping keeps offsets in order, so the deltas
+# stay non-negative.
+fun encode(t: positions.Text, toks: *Tok, n: usize, out: *i64) usize {
+    var prev_line: usize = 0;
+    var prev_char: usize = 0;
+    var written:   usize = 0;
+    var i:         usize = 0;
+    for (i < n) {
+        var span: src.Span;
+        span.offset = toks[i].offset;
+        span.len    = toks[i].len;
+        val opt_live_span: opt[src.Span] = positions.live_span(t, span, false);
+        if (sel opt_live_span.none) {
+            i = i + 1;
+            cnt;
+        }
+        val opt_span_range: opt[positions.LspRange] = positions.span_range(t, span);
+        if (sel opt_span_range.none) {
+            i = i + 1;
+            cnt;
+        }
+        val r: positions.LspRange = opt_span_range.some;
+
+        # a token the conversion split across lines cannot be expressed as a
+        # single length, so it is dropped rather than encoded wrong
+        if (r.end_line == r.start_line) {
+            out[written] = (r.start_line - prev_line)::i64;
+            if (r.start_line == prev_line) { out[written + 1] = (r.start_char - prev_char)::i64; }
+            or                             { out[written + 1] = r.start_char::i64; }
+            out[written + 2] = (r.end_char - r.start_char)::i64;
+            out[written + 3] = toks[i].kind;
+            out[written + 4] = toks[i].mods;
+            prev_line        = r.start_line;
+            prev_char        = r.start_char;
+            written          = written + 5;
+        }
+        i = i + 1;
+    }
+    ret written;
+}
+
+# nothing, without a result id. a memo entry for the document is dropped with
+# it: the client has no id to send back, so there is nothing to diff against
+fun reply_empty(alloc: *Allocator, id_raw: str, memo: *Memo, uri: str) {
+    if (memo != nil) { forget(memo, uri); }
+    render.reply_literal(alloc, id_raw, "{\"data\":[]}");
+}

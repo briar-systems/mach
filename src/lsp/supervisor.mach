@@ -1,0 +1,822 @@
+# crash containment and recovery: the client-facing half of the server
+#
+# The analysis worker runs the compiler front end over buffers the user is
+# actively breaking. A front-end defect there is an in-process fault - a bad
+# dereference, a failed assertion - and `std` exposes no way to trap one, so a
+# single-process server dies with it. What the client sees is a closed pipe: no
+# error, no message, no indication of which file or which request was involved.
+#
+# So the process the editor talks to does not run the compiler. It owns the
+# client's stdin and stdout, spawns a second copy of this executable with
+# `--worker`, and relays frames between them. A fault in the worker is then an
+# ordinary child exit, which the parent survives and can explain.
+#
+# Surviving is not the same as recovering. The state the worker held - open
+# documents, their current text, what the client negotiated at `initialize` -
+# died with it, and the client will not send any of it again. `mirror` keeps the
+# supervisor's own copy of exactly that, built from the frames the client sent,
+# so a replacement worker can be brought to the state the dead one was in.
+#
+# Three threads:
+#
+#   - the client pump reads the client, records each request, folds each frame
+#     into the mirror, and writes it to the current worker;
+#   - the main thread relays worker output, and on the worker's death reaps it,
+#     spawns a replacement, and arms a replay;
+#   - the watchdog ends a worker that is stuck, or slow to exit (`watchdog`).
+#
+# The replay is performed by the client pump rather than by the thread that
+# spawned the worker, and that is not an arbitrary split. Replaying a session
+# means writing every open document's full text into the worker's input, which
+# is far more than a pipe holds; the worker answers with diagnostics for each,
+# which is far more than the other pipe holds. Whoever writes the replay must
+# not also be the one draining the answers, or the two block against each other
+# and the session hangs instead of recovering. The main thread is already
+# draining, so the pump writes.
+#
+# The cost of that split is that a replay waits for the client's next frame. An
+# idle client sees a recovered session on its next keystroke rather than
+# immediately, which is invisible in practice: the request the worker died on is
+# answered with an error straight away, and that is what the client reacts to.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_contains;
+use std.types.string.str_equals;
+
+use std.allocator.Allocator;
+
+use std.process.exec;
+use std.runtime.native;
+use std.runtime.native.Unit;
+use std.sync.atomic;
+use std.sync.mutex;
+use std.sync.thread;
+use std.system.os;
+
+use sj: json.value;
+use mach.lsp.image;
+use mach.lsp.json;
+use mach.lsp.mirror;
+use mach.lsp.pending;
+use mach.lsp.settings;
+use mach.lsp.sideband;
+use mach.lsp.trace;
+use mach.lsp.transport;
+
+# the argument that selects the worker role
+#
+# private: only this process passes it, to a copy of itself. it is not part of
+# the command line users and editors may rely on (README, "Command line"), so it
+# may change in any release
+pub val WORKER_FLAG: str = "--worker";
+# the command of `mach` that serves the protocol, which a worker is started under too
+pub val COMMAND_WORD: str = "lsp";
+
+# exit code when the worker died on a signal and could not be recovered,
+# distinct from a clean protocol exit (0) and a transport failure (1) so a
+# wrapper can tell them apart
+pub val EXIT_WORKER_CRASHED: i64 = 3;
+
+# how many times a session will replace a crashed worker
+#
+# A cap rather than a timed backoff, because there is no sleep to back off with
+# and because the thing worth bounding is not the rate but the pointlessness: a
+# session that has crashed this many times is not going to stop.
+val MAX_RESTARTS: i64 = 5;
+
+# how many replacements may die without ever answering anything
+#
+# A worker that dies having emitted no frame at all died on the session itself -
+# on replay, or on the first thing it was asked - so replacing it again reruns
+# exactly what killed it. Two of those in a row is a crash loop, and the useful
+# response is to stop and say so rather than to keep spawning.
+val MAX_BARREN: i64 = 2;
+
+# how long the worker gets to exit on its own after the client says `exit`
+#
+# Shutdown must terminate even when analysis is wedged, because a language
+# server that will not exit is a process the user has to hunt down.
+val SHUTDOWN_GRACE_NS: i64 = 2000000000;
+
+# how often the watchdog looks at the clock
+val WATCH_TICK_NS: i64 = 200000000;
+
+# the relay's shared state
+#
+# `to_worker` and `mir` are written by whichever thread holds `mu`, which may
+# block on a full pipe while it holds it. `reqs`, `loading` and `progress_at`
+# belong to `reqs_mu`, which is never held across I/O. `pid_mu` keeps the
+# watchdog from signalling a pid the main thread has reaped. The atomics are
+# read across threads without a lock.
+# ---
+# reqs:        the client requests the worker owes an answer
+# loading:     the worker is loading a project
+# progress_at: when the deadline clock last started
+rec Relay {
+    alloc:       *Allocator;
+    mu:          mutex.Mutex;
+    to_worker:   usize;
+    mir:         mirror.Mirror;
+    stop:        i64;
+    need_replay: i64;
+    swallow:     i64;
+    pid_mu:      mutex.Mutex;
+    pid:         i64;
+    exit_at:     i64;
+    down_seen:   i64;
+    deadline:    i64;
+    timed_out:   i64;
+    open_token:  str;
+    reqs_mu:     mutex.Mutex;
+    reqs:        pending.Ledger;
+    loading:     bool;
+    progress_at: i64;
+}
+
+# one relay per process; the pump thread is handed its address
+var RELAY: Relay;
+
+# how a worker is started: this executable's image, named as this process was,
+# running the same command with WORKER_FLAG
+# ---
+# image: the file this process runs from
+# word:  COMMAND_WORD in native units
+# flag:  WORKER_FLAG in native units
+# argv:  the worker's arguments, nil-terminated
+rec Launch {
+    image: image.Image;
+    word:  os.NativePath;
+    flag:  os.NativePath;
+    argv:  [4]*Unit;
+}
+
+# fill a launch in its final storage, since its argv points into it
+fun launch_init(alloc: *Allocator, l: *Launch) bool {
+    if (!image.resolve(alloc, ?l.image)) { ret false; }
+    if (os.native_path(COMMAND_WORD, ?l.word) < 0) {
+        image.dnit(alloc, ?l.image);
+        ret false;
+    }
+    if (os.native_path(WORKER_FLAG, ?l.flag) < 0) {
+        os.native_path_dnit(?l.word);
+        image.dnit(alloc, ?l.image);
+        ret false;
+    }
+    # the worker answers to the name this process was started under, or to its
+    # image when it was given none
+    val args: native.Args = native.args();
+    l.argv[0] = l.image.path;
+    if (args.count > 0) { l.argv[0] = args.argv[0]; }
+    l.argv[1] = l.word.units;
+    l.argv[2] = l.flag.units;
+    l.argv[3] = nil;
+    ret true;
+}
+
+fun launch_dnit(alloc: *Allocator, l: *Launch) {
+    os.native_path_dnit(?l.flag);
+    os.native_path_dnit(?l.word);
+    image.dnit(alloc, ?l.image);
+}
+
+# run as the client-facing supervisor, returning the process exit code
+pub fun run(alloc: *Allocator) i64 {
+    # the worker records the protocol; this process would only record it a
+    # second time, and two processes appending to one log overwrite each other
+    trace.mute_frames();
+
+    var launch: Launch;
+    if (!launch_init(alloc, ?launch)) {
+        trace.log("supervisor: could not find this executable's image\n");
+        ret 1;
+    }
+    fin { launch_dnit(alloc, ?launch); }
+
+    var to_worker:   usize = os.INVALID_HANDLE;
+    var from_worker: usize = os.INVALID_HANDLE;
+
+    RELAY.alloc       = alloc;
+    RELAY.mu          = mutex.make();
+    RELAY.stop        = 0;
+    RELAY.need_replay = 0;
+    RELAY.swallow     = 0;
+    RELAY.pid_mu      = mutex.make();
+    RELAY.pid         = -1;
+    RELAY.exit_at     = 0;
+    RELAY.down_seen   = 0;
+    RELAY.timed_out   = 0;
+    RELAY.open_token  = nil;
+    RELAY.reqs_mu     = mutex.make();
+    RELAY.reqs        = pending.init(alloc);
+    RELAY.loading     = false;
+    RELAY.progress_at = 0;
+    RELAY.deadline    = env_deadline(alloc);
+    mirror.init(?RELAY.mir, alloc);
+
+    var pid: i64 = start_worker(?launch, ?to_worker, ?from_worker);
+    if (pid < 0) {
+        trace.log("supervisor: could not start the analysis worker\n");
+        mirror.dnit(?RELAY.mir);
+        pending.dnit(?RELAY.reqs);
+        ret 1;
+    }
+    RELAY.to_worker = to_worker;
+    atomic.store(?RELAY.pid, pid);
+
+    var pump: thread.Thread;
+    thread.spawn_with(pump_client, (?RELAY)::*u8, ?pump);
+    if (pump.tid < 0) {
+        os.close(to_worker);
+        os.close(from_worker);
+        trace.log("supervisor: could not start the client pump\n");
+        mirror.dnit(?RELAY.mir);
+        pending.dnit(?RELAY.reqs);
+        ret 1;
+    }
+
+    # the watchdog is the only thing holding a clock. Both pumps are parked in
+    # read(2) for as long as the worker is silent, which is exactly the state a
+    # hang produces, so neither of them can notice one.
+    var watch: thread.Thread;
+    thread.spawn_with(watchdog, (?RELAY)::*u8, ?watch);
+
+    var code:     i64   = 0;
+    var restarts: i64   = 0;
+    var barren:   i64   = 0;
+    var reading:  usize = from_worker;
+
+    for (true) {
+        var frames: i64  = 0;
+        val clean:  bool = pump_worker(alloc, reading, ?frames);
+
+        # the watchdog must not be able to signal this pid once it is being
+        # reaped: the kernel is free to reuse the number the moment wait
+        # returns, and terminating a reused pid kills an unrelated process. the
+        # lock makes the watchdog's check and its signal one step against this
+        mutex.lock(?RELAY.pid_mu);
+        atomic.store(?RELAY.pid, -1);
+        mutex.unlock(?RELAY.pid_mu);
+
+        var child: exec.Child;
+        child.pid = pid;
+        val res_wait: res[exec.ExitStatus, exec.Error] = exec.wait(child);
+        if (sel res_wait.err) {
+            code = 1;
+            brk;
+        }
+        var status: exec.ExitStatus = res_wait.ok;
+
+        if (!exec.signaled(status)) {
+            # a clean or self-reported exit is the worker's own decision - a
+            # shutdown, or a transport failure it already described. Replacing
+            # it would restart a session the client is finished with.
+            if (!clean) { trace.log("supervisor: worker output ended mid-frame\n"); }
+            code = exec.code(status)::i64;
+            brk;
+        }
+
+        val sig: i64 = exec.signal(status)::i64;
+
+        # a worker ended during shutdown is not a crash to recover from - the
+        # client is leaving, and the kill was ours. The protocol's own rule
+        # decides the code, because the worker no longer can.
+        if (atomic.load(?RELAY.exit_at) != 0) {
+            trace.logf("supervisor: worker ended during shutdown by signal {}", sig);
+            code = 1;
+            if (atomic.load(?RELAY.down_seen) != 0) { code = 0; }
+            brk;
+        }
+
+        if (frames == 0) { barren = barren + 1; }
+        or               { barren = 0; }
+
+        val may_retry: bool = restarts < MAX_RESTARTS
+            && barren < MAX_BARREN
+            && mirror.has_session(?RELAY.mir)
+            && atomic.load(?RELAY.stop) == 0;
+        if (!may_retry) {
+            var lost: pending.Ledger = take_owed();
+            report_crash(alloc, sig, false, ?lost);
+            code = EXIT_WORKER_CRASHED;
+            brk;
+        }
+
+        # The replacement is in place and armed BEFORE the client is told
+        # anything. Telling it first would invite it to send into the gap where
+        # there is no worker to send to: a client that has just been handed an
+        # error for its pending request reissues immediately, and that reissue
+        # would be dropped with nothing left to answer it. Ordering it this way
+        # means every frame the client sends in reaction to the crash arrives at
+        # a worker that exists, behind a replay that is already pending.
+        os.close(reading);
+        mutex.lock(?RELAY.mu);
+        os.close(RELAY.to_worker);
+        RELAY.to_worker = os.INVALID_HANDLE;
+        # what the dead worker owed is settled under the same lock the pump
+        # records requests under, so a request is either owed by it or sent to
+        # the replacement, never both
+        var owed: pending.Ledger = take_owed();
+        atomic.store(?RELAY.need_replay, 1);
+        pid = start_worker(?launch, ?to_worker, ?from_worker);
+        if (pid >= 0) {
+            RELAY.to_worker = to_worker;
+            reading         = from_worker;
+            atomic.store(?RELAY.swallow, 1);
+            atomic.store(?RELAY.pid, pid);
+        }
+        mutex.unlock(?RELAY.mu);
+
+        if (pid < 0) {
+            trace.log("supervisor: could not restart the analysis worker\n");
+            report_crash(alloc, sig, false, ?owed);
+            code = EXIT_WORKER_CRASHED;
+            brk;
+        }
+        restarts = restarts + 1;
+
+        # now the request the worker died holding is answered: the replacement
+        # will never have heard of it, so nothing else is going to unblock the
+        # client
+        report_crash(alloc, sig, true, ?owed);
+        trace.logf("supervisor: analysis worker replaced after signal {}", sig);
+    }
+
+    atomic.store(?RELAY.stop, 1);
+    os.close(reading);
+    mutex.lock(?RELAY.mu);
+    os.close(RELAY.to_worker);
+    RELAY.to_worker = os.INVALID_HANDLE;
+    mutex.unlock(?RELAY.mu);
+    mirror.dnit(?RELAY.mir);
+    mutex.lock(?RELAY.reqs_mu);
+    pending.dnit(?RELAY.reqs);
+    mutex.unlock(?RELAY.reqs_mu);
+    settings.settle_trace(alloc);
+    ret code;
+}
+
+# spawn a worker over fresh pipes, returning its pid or a negative value
+#
+# `to` and `from` receive the ends this process keeps: the worker's input and
+# its output. The child's ends are closed here, because holding them past the
+# child's exit would keep the pipes open and turn a crash into a hang.
+fun start_worker(launch: *Launch, to: *usize, from: *usize) i64 {
+    var child_in:  usize = os.INVALID_HANDLE;
+    var to_w:      usize = os.INVALID_HANDLE;
+    var from_r:    usize = os.INVALID_HANDLE;
+    var child_out: usize = os.INVALID_HANDLE;
+    if (os.pipe(?child_in, ?to_w) < 0) { ret -1; }
+    if (os.pipe(?from_r, ?child_out) < 0) {
+        os.close(child_in);
+        os.close(to_w);
+        ret -1;
+    }
+
+    # the worker inherits this process's environment. Handing it an empty list gives the
+    # child an EMPTY environment, which silently drops everything a tool reads
+    # from it - PATH, locale, MACH_LSP_TRACE - and leaves the difference invisible
+    # until something that depends on one of them stops working.
+    #
+    # the worker's stderr is inherited, which std spells INVALID_HANDLE. passing
+    # stderr asks for dup3(2, 2), which aarch64 and riscv64 reject, and the child
+    # then dies before exec
+    val pid: i64 = os.spawn_redirected_native(launch.image.path, ?launch.argv[0],
+        os.NativeEnvironment.inherit{}, child_in, child_out, os.INVALID_HANDLE);
+    os.close(child_in);
+    os.close(child_out);
+    if (pid < 0) {
+        os.close(to_w);
+        os.close(from_r);
+        ret -1;
+    }
+    to[0]   = to_w;
+    from[0] = from_r;
+    ret pid;
+}
+
+# end a worker that has stopped answering, and bound shutdown
+#
+# The request deadline bounds how long the worker may spend on one message while
+# a request waits for it. The clock restarts whenever the worker takes up its
+# next message or answers one, and stops while it loads a project or when every
+# waiting request is held for a build (`sideband`).
+#
+# A compiler stuck in non-cooperative code cannot read a cancellation frame, so
+# there is nothing to ask: the only way to get the session back is to end the
+# process. Killing it turns the hang into the crash the rest of this file
+# already knows how to handle - the request is answered, a replacement is
+# spawned, and the session is replayed into it.
+#
+# This has to be its own thread because both pumps are parked in read(2) for as
+# long as the worker is silent, and silence is precisely what a hang looks like.
+fun watchdog(arg: *u8) {
+    val r: *Relay = arg::*Relay;
+    for (atomic.load(?r.stop) == 0) {
+        os.sleep(WATCH_TICK_NS);
+        val now: i64 = now_ns();
+
+        var doomed: i64 = 0;
+
+        # a request the worker has been handling for longer than the deadline
+        mutex.lock(?r.reqs_mu);
+        val handling: bool = !r.loading && pending.active(?r.reqs);
+        val since:    i64  = r.progress_at;
+        mutex.unlock(?r.reqs_mu);
+        if (handling && now - since > atomic.load(?r.deadline)) {
+            atomic.store(?r.timed_out, 1);
+            doomed = atomic.load(?r.pid);
+            if (doomed > 0) { trace.logf("supervisor: worker exceeded the request deadline, ending pid {}", doomed); }
+        }
+
+        # or a worker that has not exited after the client said so
+        val leaving: i64 = atomic.load(?r.exit_at);
+        if (doomed == 0 && leaving != 0 && now - leaving > SHUTDOWN_GRACE_NS) {
+            doomed = atomic.load(?r.pid);
+            if (doomed > 0) { trace.logf("supervisor: worker did not exit, ending pid {}", doomed); }
+        }
+
+        if (doomed > 0) {
+            # under the lock so the reaping thread cannot swap the pid out from
+            # under the signal
+            mutex.lock(?r.pid_mu);
+            val target: i64 = atomic.load(?r.pid);
+            if (target == doomed) {
+                var c: exec.Child;
+                c.pid = target;
+                exec.terminate_child(c);
+            }
+            mutex.unlock(?r.pid_mu);
+        }
+    }
+}
+
+# the monotonic clock in nanoseconds, or 0 when it cannot be read
+fun now_ns() i64 {
+    var ts: os.Timespec;
+    if (os.monotonic(?ts) < 0) { ret 0; }
+    ret ts.sec * 1000000000 + ts.nsec;
+}
+
+# apply what the client configured to this process: the request deadline, which
+# the watchdog here enforces, and the trace, which this process writes status
+# lines to. the worker applies the same frame to itself, and a replacement
+# worker is replayed it
+#
+# Runs on the client pump. The deadline is read by the watchdog on the main
+# thread, so it is stored atomically.
+fun apply_settings(r: *Relay, body: str, len: usize) {
+    if (body == nil) { ret; }
+    val init:  bool = str_contains(body, "\"initialize\"");
+    val level: bool = str_contains(body, "\"$/setTrace\"");
+    if (!init && !level) { ret; }
+
+    var rd: json.Reader;
+    if (!json.reader_init(?rd, r.alloc)) { ret; }
+    var parsed: json.Message = json.read(?rd, body, len);
+    if (parsed.valid) {
+        val method: *sj.Value = json.member(?parsed.root, "method");
+        val params: *sj.Value = json.member(?parsed.root, "params");
+        if (json.text_equals(method, "initialize", r.alloc)) {
+            # the notes are the worker's to write; both halves share the file
+            var st:  settings.Settings  = settings.parse(params, r.alloc, false);
+            var eff: settings.Effective = settings.effective(?st, r.alloc, false);
+            trace.start(eff.level, eff.file);
+            atomic.store(?r.deadline, eff.deadline_ms * 1000000);
+            settings.effective_dnit(?eff, r.alloc);
+            settings.dnit(?st, r.alloc);
+        }
+        or (json.text_equals(method, "$/setTrace", r.alloc)) {
+            val opt_lsp_level: opt[u8] = settings.lsp_level(json.member(params, "value"), r.alloc);
+            if (sel opt_lsp_level.some) { trace.set_level(opt_lsp_level.some); }
+        }
+    }
+    json.release(?rd);
+    json.reader_dnit(?rd);
+}
+
+# the request deadline before `initialize` says otherwise
+fun env_deadline(alloc: *Allocator) i64 {
+    var eff: settings.Effective = settings.effective(nil, alloc, false);
+    val ns:  i64                = eff.deadline_ms * 1000000;
+    settings.effective_dnit(?eff, alloc);
+    ret ns;
+}
+
+# forward client frames to the worker, recording what a replay would need
+#
+# The mirror is folded under the same lock as the write, so a replacement worker
+# is never told about a document by a replay and by a live frame in the wrong
+# order: whatever the mirror has been told, the worker has been told.
+fun pump_client(arg: *u8) {
+    val r: *Relay = arg::*Relay;
+    for (atomic.load(?r.stop) == 0) {
+        var msg: transport.Message;
+        val st:  transport.ReadStatus = transport.read_message(?msg, r.alloc);
+        if (st != transport.READ_OK) { brk; }
+
+        mutex.lock(?r.mu);
+        note_request(r, msg.body, msg.body_len);
+        # a replay is only spent once it lands. Clearing the flag on a failed
+        # write would leave the next worker holding a session it was never told
+        # about, which is worse than not restarting at all: it would answer
+        # confidently about documents it has never seen.
+        if (r.to_worker != os.INVALID_HANDLE && atomic.load(?r.need_replay) != 0) {
+            if (mirror.replay(?r.mir, r.to_worker)) { atomic.store(?r.need_replay, 0); }
+        }
+
+        # the mirror is folded whether or not the frame reaches a worker. A
+        # frame lost to a dying worker's pipe is not lost to the session: it is
+        # already in the state the replacement will be given.
+        mirror.record(?r.mir, msg.body, msg.body_len);
+        apply_settings(r, msg.body, msg.body_len);
+
+        if (r.to_worker != os.INVALID_HANDLE && atomic.load(?r.need_replay) == 0) {
+            # a write that fails is a worker that has died, which the main
+            # thread is already reaping. It is NOT the end of the client
+            # connection, and treating it as one would end the session on
+            # exactly the timing this whole mechanism exists to survive: a
+            # request forwarded in the instant between the crash and the
+            # supervisor noticing it.
+            transport.write_frame_to(r.to_worker, msg.body, msg.body_len);
+        }
+        mutex.unlock(?r.mu);
+
+        transport.message_free(?msg, r.alloc);
+    }
+
+    # closing the worker's input is how it learns the client is gone
+    mutex.lock(?r.mu);
+    if (r.to_worker != os.INVALID_HANDLE) { os.close(r.to_worker); }
+    r.to_worker = os.INVALID_HANDLE;
+    mutex.unlock(?r.mu);
+    atomic.store(?r.stop, 1);
+}
+
+# forget a request the worker has answered
+#
+# Without this the parent reports a crash against whichever id it saw last,
+# even when the worker had already answered it - two responses for one id,
+# which is exactly the rule the worker's own dispatcher backstop exists to
+# keep. The parent must know what is actually outstanding, not what was recent.
+fun note_response(r: *Relay, body: str, len: usize) bool {
+    var relay: bool = true;
+    var rd:    json.Reader;
+    if (!json.reader_init(?rd, r.alloc)) { ret relay; }
+    var parsed: json.Message = json.read(?rd, body, len);
+    if (parsed.valid) {
+        if (note_sideband(r, ?parsed.root)) { relay = false; }
+        note_progress(r, ?parsed.root);
+        val idv:      *sj.Value = json.member(?parsed.root, "id");
+        val answered: bool      = json.member(?parsed.root, "result") != nil
+            || json.member(?parsed.root, "error") != nil;
+        if (idv != nil && answered) {
+            val id: str = json.id_text(idv, r.alloc);
+            if (id != nil) {
+                # a replayed `initialize` is answered with the id the client
+                # already holds a response for; forwarding the second one would
+                # be two responses for one request
+                if (atomic.load(?r.swallow) != 0) {
+                    val want: str = mirror.replay_id(?r.mir);
+                    if (want != nil && str_equals(id, want)) {
+                        atomic.store(?r.swallow, 0);
+                        relay = false;
+                    }
+                }
+                if (relay) {
+                    mutex.lock(?r.reqs_mu);
+                    if (pending.close(?r.reqs, id)) { r.progress_at = now_ns(); }
+                    mutex.unlock(?r.reqs_mu);
+                }
+                json.free_str(id, r.alloc);
+            }
+        }
+    }
+    json.release(?rd);
+    json.reader_dnit(?rd);
+    ret relay;
+}
+
+# consume what the worker says about its own work, reporting whether the frame
+# was one of those
+fun note_sideband(r: *Relay, root: *sj.Value) bool {
+    val method: str = json.text(json.member(root, "method"), r.alloc);
+    if (method == nil) { ret false; }
+    val ours:   bool      = sideband.owns(method);
+    val params: *sj.Value = json.member(root, "params");
+    if (str_equals(method, sideband.NEXT)) {
+        mutex.lock(?r.reqs_mu);
+        r.progress_at = now_ns();
+        mutex.unlock(?r.reqs_mu);
+    }
+    or (str_equals(method, sideband.LOADING)) {
+        val on: bool = json.boolean(json.member(params, "loading"), false);
+        mutex.lock(?r.reqs_mu);
+        r.loading = on;
+        # a request waiting behind the load starts its clock when the load ends
+        if (!on) { r.progress_at = now_ns(); }
+        mutex.unlock(?r.reqs_mu);
+    }
+    or (str_equals(method, sideband.HELD)) {
+        val id: str = json.id_text(json.member(params, "id"), r.alloc);
+        if (id != nil) {
+            val on: bool = json.boolean(json.member(params, "held"), false);
+            mutex.lock(?r.reqs_mu);
+            pending.hold(?r.reqs, id, on);
+            if (!on) { r.progress_at = now_ns(); }
+            mutex.unlock(?r.reqs_mu);
+            json.free_str(id, r.alloc);
+        }
+    }
+    json.free_str(method, r.alloc);
+    ret ours;
+}
+
+# follow the worker's progress reports so an abandoned one can be closed
+#
+# A progress token is opened by the worker and closed by the worker, which works
+# until the worker stops existing between the two. What the person is left with
+# is a spinner that never goes away - the visible form of exactly the failure
+# the supervisor exists to clean up after, so it cleans up after this one too.
+#
+# One slot is enough because analysis is one worker running `try_load` to
+# completion before the next: begin and end are strictly nested and never
+# overlap. If that ever stops being true this needs to grow a list, which is why
+# it is written as a replacement rather than an assignment - losing track is
+# reported by the previous token being closed, not by silence.
+fun note_progress(r: *Relay, root: *sj.Value) {
+    if (!json.text_equals(json.member(root, "method"), "$/progress", r.alloc)) { ret; }
+    val params: *sj.Value = json.member(root, "params");
+    val kind:   *sj.Value = json.member2(params, "value", "kind");
+
+    if (json.text_equals(kind, "begin", r.alloc)) {
+        val token: str = json.text(json.member(params, "token"), r.alloc);
+        if (token == nil)        { ret; }
+        if (r.open_token != nil) { close_progress(r); }
+        r.open_token = token;
+        ret;
+    }
+    if (json.text_equals(kind, "end", r.alloc)) {
+        if (r.open_token == nil) { ret; }
+        val token: str = json.text(json.member(params, "token"), r.alloc);
+        if (token != nil) {
+            if (str_equals(token, r.open_token)) {
+                json.free_str(r.open_token, r.alloc);
+                r.open_token = nil;
+            }
+            json.free_str(token, r.alloc);
+        }
+    }
+}
+
+# end a progress report the worker will never end itself
+fun close_progress(r: *Relay) {
+    if (r.open_token == nil) { ret; }
+    var b: json.Buf = json.buf_init(r.alloc);
+    json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":{\"token\":");
+    json.buf_push_quoted(?b, r.open_token);
+    json.buf_push(?b, ",\"value\":{\"kind\":\"end\",\"message\":");
+    json.buf_push_quoted(?b, "analysis ended unexpectedly");
+    json.buf_push(?b, "}}}");
+    val msg: str = json.buf_str(?b);
+    if (msg != nil) { transport.send_message(msg, r.alloc); }
+    json.buf_dnit(?b);
+    json.free_str(r.open_token, r.alloc);
+    r.open_token = nil;
+}
+
+# record a request the client sent, and the lifecycle messages that bound shutdown
+fun note_request(r: *Relay, body: str, len: usize) {
+    var rd: json.Reader;
+    if (!json.reader_init(?rd, r.alloc)) { ret; }
+    var parsed: json.Message = json.read(?rd, body, len);
+    if (parsed.valid) {
+        val m: *sj.Value = json.member(?parsed.root, "method");
+        # a frame with an id and no method is the client answering the server,
+        # which owes nothing back
+        if (m != nil) {
+            val id: str = json.id_text(json.member(?parsed.root, "id"), r.alloc);
+            if (id != nil) {
+                mutex.lock(?r.reqs_mu);
+                # an idle worker starts on this request now; a busy one starts
+                # it when it finishes what it is doing
+                if (!pending.active(?r.reqs))   { r.progress_at = now_ns(); }
+                if (!pending.open(?r.reqs, id)) { trace.log("supervisor: could not record a request\n"); }
+                mutex.unlock(?r.reqs_mu);
+                json.free_str(id, r.alloc);
+            }
+        }
+        if (json.text_equals(m, "shutdown", r.alloc)) { atomic.store(?r.down_seen, 1); }
+        # `exit` starts the clock on shutdown: from here the worker has a
+        # bounded time to go on its own before it is ended
+        if (json.text_equals(m, "exit", r.alloc)) { atomic.store(?r.exit_at, now_ns()); }
+    }
+    json.release(?rd);
+    json.reader_dnit(?rd);
+}
+
+# copy the worker's frames to the client until its end closes
+#
+# `frames` counts what this worker generation actually produced, which is how a
+# worker that died on the session itself is told apart from one that died on a
+# particular request.
+# ---
+# alloc:  the relay allocator
+# from:   the worker's output
+# frames: receives the number of frames relayed
+# ret:    whether the stream ended on a frame boundary
+fun pump_worker(alloc: *Allocator, from: usize, frames: *i64) bool {
+    for (true) {
+        var msg: transport.Message;
+        val st:  transport.ReadStatus = transport.read_message_from(from, ?msg, alloc);
+        if (st == transport.READ_EOF) { ret true; }
+        if (st != transport.READ_OK)  { ret false; }
+        @frames = @frames + 1;
+        if (note_response(?RELAY, msg.body, msg.body_len)) {
+            transport.send_message(msg.body, alloc);
+        }
+        transport.message_free(?msg, alloc);
+    }
+    ret true;
+}
+
+# take every request the dead worker owed, held ones included: the replacement
+# never heard of any of them, so each is answered by `report_crash` or never
+fun take_owed() pending.Ledger {
+    mutex.lock(?RELAY.reqs_mu);
+    val owed: pending.Ledger = pending.take(?RELAY.reqs);
+    RELAY.loading     = false;
+    RELAY.progress_at = now_ns();
+    mutex.unlock(?RELAY.reqs_mu);
+    ret owed;
+}
+
+# tell the client the analysis worker died, and answer the requests it owed
+#
+# Two messages, because they serve different readers: the error response
+# unblocks the client's pending request, and the showMessage is what the person
+# sees. Without the first, an editor waits on that id until it gives up.
+#
+# `recovering` changes only what the person is told. A session that is coming
+# back should not be described in the same words as one that is not, and the
+# severity follows: a recovered crash is a warning about work that was lost, a
+# final one is an error about a server that has stopped.
+fun report_crash(alloc: *Allocator, sig: i64, recovering: bool, owed: *pending.Ledger) {
+    trace.logf("supervisor: analysis worker terminated by signal {}", sig);
+
+    val hung: bool = atomic.load(?RELAY.timed_out) != 0;
+    atomic.store(?RELAY.timed_out, 0);
+
+    # whatever the worker was reporting, it is not reporting it any more
+    close_progress(?RELAY);
+
+    var i: usize = 0;
+    for (i < owed.len) {
+        var b: json.Buf = json.buf_init(alloc);
+        json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
+        json.buf_push(?b, owed.items[i].id);
+        # a request the server gave up on is ServerCancelled, not an internal
+        # error: nothing went wrong inside the request, it was abandoned, and a
+        # client is entitled to treat the two differently
+        if (hung) { json.buf_push(?b, ",\"error\":{\"code\":-32802,\"message\":"); }
+        or        { json.buf_push(?b, ",\"error\":{\"code\":-32603,\"message\":"); }
+        if (hung) { json.buf_push_quoted(?b, "the mach analysis worker stopped responding and was restarted"); }
+        or        { json.buf_push_quoted(?b, "the mach analysis worker crashed while handling this request"); }
+        json.buf_push(?b, "}}");
+        val msg: str = json.buf_str(?b);
+        if (msg != nil) { transport.send_message(msg, alloc); }
+        json.buf_dnit(?b);
+        i = i + 1;
+    }
+    pending.dnit(owed);
+
+    var n: json.Buf = json.buf_init(alloc);
+    json.buf_push(?n, "{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":");
+    if (recovering) { json.buf_push(?n, "2"); }
+    or              { json.buf_push(?n, "1"); }
+    json.buf_push(?n, ",\"message\":");
+    var text: json.Buf = json.buf_init(alloc);
+    if (hung) { json.buf_push(?text, "mach lsp: the analysis worker stopped responding and was ended (signal "); }
+    or        { json.buf_push(?text, "mach lsp: the analysis worker crashed (signal "); }
+    json.buf_push_i64(?text, sig);
+    json.buf_push(?text, "). ");
+    if (hung) { json.buf_push(?text, "Analysis was stuck and could not be interrupted"); }
+    or        { json.buf_push(?text, "This is a compiler front-end fault"); }
+    if (recovering) {
+        json.buf_push(?text, "; the server has restarted and restored your open documents.");
+    }
+    or {
+        json.buf_push(?text, "; the language server has stopped.");
+    }
+    json.buf_push_quoted(?n, json.buf_str(?text));
+    json.buf_push(?n, "}}");
+    val nmsg: str = json.buf_str(?n);
+    if (nmsg != nil) { transport.send_message(nmsg, alloc); }
+    json.buf_dnit(?text);
+    json.buf_dnit(?n);
+}

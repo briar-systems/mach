@@ -1,0 +1,507 @@
+# run the editor diagnostics slice and publish LSP diagnostics
+#
+# the diagnostics vertical slice end-to-end: feed a document's buffer to the
+# editor surface (`editor.analyze`), translate every reported
+# `diagnostic.Diagnostic` into an LSP `Diagnostic` - mapping its byte `span`
+# through `positions.range_of` to a 0-based UTF-16 range and its severity
+# to the LSP scale - and emit a `textDocument/publishDiagnostics` notification.
+# clearing is the same notification with an empty array.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use std.allocator.Allocator;
+use std.collections.vector;
+use std.collections.vector.Vector;
+
+use std.allocator.page;
+
+use diag: mach.base.diagnostic;
+use mach.base.diagnostic.annotation;
+use ferr: mach.base.fail;
+use src:  mach.base.source;
+use mach.compile;
+use mach.editor;
+
+use mach.lsp.documents;
+use mach.lsp.json;
+use mach.lsp.notes;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+use mach.lsp.trace;
+use mach.lsp.transport;
+use mach.lsp.uris;
+
+# cap on diagnostics published per document, to bound message size
+val MAX_DIAGNOSTICS: usize = 200;
+
+# publish compiler-owned diagnostics for a document's exact snapshot, falling
+# back to isolated editor diagnostics outside a project; a document under a
+# manifest that failed to load shows the refusal and its own parse, never a
+# fallback analysis that knows nothing of the project
+#
+# The analysis is DRIVEN here rather than merely read. Publishing used to take
+# whatever snapshot a previous request happened to leave behind, so a file with
+# a type error opened clean and only started reporting once some unrelated
+# hover or definition request built the project - and stopped again when that
+# snapshot was invalidated. Diagnostics are the one output that must not depend
+# on what the user asked for, so they own the pipeline: `document_view` loads
+# or refreshes the root, and the result is parse, resolve, and sema at the same
+# fidelity `mach build` reports.
+#
+# While the root rebuilds, the snapshot describes earlier text (#251). What the
+# buffer can say about itself - its parse - is current and always wins: a buffer
+# with syntax errors shows exactly those. A buffer that parses cleanly keeps the
+# snapshot's semantic diagnostics, carried into its current text, when the
+# snapshot parsed this module cleanly too, so everything it reports for the file
+# came from resolve and sema; one that touches the edited window is dropped,
+# since the edit may be what fixed it. When the snapshot could not parse the
+# module, its diagnostics describe text that is gone, and nothing is shown until
+# the rebuild lands.
+#
+# `project.refresh_inputs` makes this a revision check once the snapshot is
+# current, so republishing every open document after a change costs one
+# comparison per document rather than one analysis.
+# ---
+# w:     project workspace
+# es:    standalone editor fallback
+# alloc: message allocator
+# d:     live document and version
+pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, d: *documents.Document) {
+    var list:   *diag.DiagnosticStore = nil;
+    var result: editor.AnalysisResult = editor.AnalysisResult{};
+    result.alloc = nil;
+    var refused: editor.AnalysisResult = editor.AnalysisResult{};
+    refused.alloc = nil;
+    var at:                Locator                        = Locator{w: w, root: nil, sources: nil};
+    var own:               src.FileId                     = d.file_id;
+    val res_document_view: res[project.DocumentView, str] = project.document_view(w, d);
+    if (sel res_document_view.ok) {
+        val v: project.DocumentView = res_document_view.ok;
+        if (v.stale) {
+            if (!standalone(es, d, compile.FRONTEND_PARSE, alloc, ?result)) { ret; }
+            list       = result.diagnostics;
+            at.sources = es.s.sources;
+            if (count_for(list, own) == 0) {
+                list = nil;
+                if (v.parse_ok) {
+                    list       = project.diagnostics_of(v.root);
+                    at.sources = v.root.s.sources;
+                    at.root    = v.root;
+                    own        = v.file_id;
+                }
+            }
+        }
+        or {
+            list       = project.diagnostics_of(v.root);
+            at.sources = v.root.s.sources;
+            at.root    = v.root;
+            own        = v.file_id;
+        }
+    }
+    or {
+        # Fidelity is chosen by who the AUTHORITY is, not by what is available.
+        # With no project, this analysis IS the answer, so it runs to sema. With
+        # a loaded project it is an interim answer that a rebuild is already on
+        # its way to replace, and running to sema would drag the whole import
+        # closure through the analysis thread - the very cost moving the rebuild
+        # off it was meant to remove. Parse is what the buffer can say about
+        # itself instantly; the post-swap republish carries the rest. Under a
+        # manifest that failed to load the authority is the project too, and
+        # what it says is the refusal, so a fallback's semantics would only
+        # contradict it: an `embed` it cannot see the artifact of reads as the
+        # error when the real one is that no target could be selected (#375).
+        val governed: bool                  = project.has_project(w, d.uri);
+        var phase:    compile.FrontendPhase = compile.FRONTEND_SEMA;
+        if (governed)                                  { phase = compile.FRONTEND_PARSE; }
+        if (!standalone(es, d, phase, alloc, ?result)) { ret; }
+        list       = result.diagnostics;
+        at.sources = es.s.sources;
+        # a parse never consults the project, so the refusal comes from a resolve,
+        # the first phase that does; what it says about the buffer goes unread
+        if (governed && project.root_for_loaded(w, d.uri) == nil) {
+            if (!standalone(es, d, compile.FRONTEND_RESOLVE, alloc, ?refused)) {
+                editor.analysis_dnit(?result);
+                ret;
+            }
+        }
+    }
+
+    var b: json.Buf = json.buf_init(alloc);
+    json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    json.buf_push_quoted(?b, d.uri);
+    if (d.version >= 0) {
+        json.buf_push(?b, ",\"version\":");
+        json.buf_push_i64(?b, d.version);
+    }
+    json.buf_push(?b, ",\"diagnostics\":[");
+    var i:       usize = 0;
+    var written: usize = 0;
+    for (list != nil && i < list.items.len && written < MAX_DIAGNOSTICS) {
+        if (src.file_same(list.items.data[i].loc.file, own)) {
+            if (push_entry(?b, ?at, ?list.items.data[i], alloc, written > 0)) { written = written + 1; }
+        }
+        i = i + 1;
+    }
+    if (at.root == nil) {
+        if (refused.alloc != nil) { push_refusal(?b, ?at, ?refused, own, alloc, written); }
+        or                        { push_refusal(?b, ?at, ?result, own, alloc, written); }
+    }
+    json.buf_push(?b, "]}}");
+
+    val msg: str = json.buf_str(?b);
+    if (msg != nil) { transport.send_message(msg, alloc); }
+    json.buf_dnit(?b);
+    editor.analysis_dnit(?refused);
+    editor.analysis_dnit(?result);
+}
+
+# the reason the buffer's project could not be loaded, shown on the buffer
+#
+# A buffer under a manifest that `mach check` refuses is resolved standalone, and
+# the refusal rides the envelope's failure rather than the buffer's own
+# diagnostics: a reported one through diagnostics on other files, such as the
+# manifest, any other through its text. Each is put at the start of the buffer,
+# with the place it points at as related information, so a refused project never
+# reads as a clean file.
+# ---
+# b:       the diagnostics array being written
+# at:      where the result's file ids resolve
+# result:  the standalone envelope that consulted the project, zero when none ran
+# own:     the buffer's file id, whose diagnostics are already written
+# alloc:   message allocator
+# written: entries already in the array
+fun push_refusal(b: *json.Buf, at: *Locator, result: *editor.AnalysisResult, own: src.FileId, alloc: *Allocator, written: usize) {
+    if (result.alloc == nil)     { ret; }
+    if (sel result.failure.none) { ret; }
+    val f: ferr.Fail = result.failure.some;
+    var n: usize     = written;
+    if (!ferr.is_reported(f)) {
+        if (n >= MAX_DIAGNOSTICS) { ret; }
+        if (n > 0)                { json.buf_push_byte(b, ','); }
+        json.buf_push(b, "{\"range\":");
+        render.range(b, notes.file_start());
+        json.buf_push(b, ",\"severity\":");
+        json.buf_push_i64(b, notes.LSP_ERROR);
+        notes.push_kind(b, ferr.kind_of(f));
+        json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+        var m: json.Buf = json.buf_init(alloc);
+        json.buf_push(?m, result.message);
+        notes.push_children(?m, ferr.notes_of(f));
+        val said: str = json.buf_str(?m);
+        if (said != nil) { json.buf_push_quoted(b, said); }
+        or               { json.buf_push_quoted(b, result.message); }
+        json.buf_dnit(?m);
+        val opt_place_of: opt[src.Location] = ferr.place_of(f);
+        if (sel opt_place_of.some) {
+            if (push_related_entry(b, at, opt_place_of.some, result.message, alloc, 0) > 0) { json.buf_push_byte(b, ']'); }
+        }
+        json.buf_push_byte(b, '}');
+        ret;
+    }
+    val list: *diag.DiagnosticStore = result.diagnostics;
+    if (list == nil) { ret; }
+    var i: usize = 0;
+    for (i < list.items.len && n < MAX_DIAGNOSTICS) {
+        val d: *diag.Diagnostic = ?list.items.data[i];
+        if (!src.file_same(d.loc.file, own)) {
+            if (n > 0) { json.buf_push_byte(b, ','); }
+            json.buf_push(b, "{\"range\":");
+            render.range(b, notes.file_start());
+            json.buf_push(b, ",\"severity\":");
+            json.buf_push_i64(b, notes.lsp_severity(d));
+            notes.push_kind(b, d.kind);
+            json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+            push_message(b, at, d);
+            push_related(b, at, d, alloc, true);
+            json.buf_push_byte(b, '}');
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+}
+
+# where a diagnostic's file ids resolve, and how their spans reach the client
+# ---
+# w:       the workspace
+# root:    the root whose session the ids belong to, or nil for the editor's
+# sources: the source map the ids index
+rec Locator {
+    w:       *project.Workspace;
+    root:    *project.Root;
+    sources: *src.SourceMap;
+}
+
+# the text a file id's spans are reported through
+fun text_for(at: *Locator, fid: src.FileId) positions.Text {
+    if (at.root != nil) { ret project.file_text(at.w, at.root, fid); }
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(at.sources, fid);
+    if (sel opt_sources_entry.some) { ret positions.text_of(opt_sources_entry.some); }
+    ret positions.text_of(nil);
+}
+
+# run the editor frontend on the open buffer; on failure the client's list is
+# cleared and false returned
+fun standalone(es: *editor.EditorSession, d: *documents.Document, phase: compile.FrontendPhase,
+    alloc: *Allocator, out: *editor.AnalysisResult) bool {
+    var req:         editor.AnalysisRequest                = editor.analysis_request(d.file_id, phase);
+    val res_analyze: res[editor.AnalysisResult, ferr.Fail] = editor.analyze(es, ?req);
+    if (sel res_analyze.err) {
+        var f: ferr.Fail = res_analyze.err;
+        trace.log("diagnostics: standalone analysis failed: ");
+        trace.log(ferr.describe(f));
+        trace.log("\n");
+        editor.fail_dnit(es, ?f);
+        clear(alloc, d.uri);
+        ret false;
+    }
+    @out = res_analyze.ok;
+    ret true;
+}
+
+# how many diagnostics `list` holds for `fid`
+fun count_for(list: *diag.DiagnosticStore, fid: src.FileId) usize {
+    if (list == nil) { ret 0; }
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < list.items.len) {
+        if (src.file_same(list.items.data[i].loc.file, fid)) { n = n + 1; }
+        i = i + 1;
+    }
+    ret n;
+}
+
+# publish an unversioned empty diagnostics array for `uri` on close; omitting a
+# version prevents the client from rejecting the final clear as an older snapshot
+# ---
+# alloc: allocator for the message buffer
+# uri:   document URI to clear
+pub fun clear(alloc: *Allocator, uri: str) {
+    var b: json.Buf = json.buf_init(alloc);
+    json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    json.buf_push_quoted(?b, uri);
+    json.buf_push(?b, ",\"diagnostics\":[]}}");
+
+    val msg: str = json.buf_str(?b);
+    if (msg != nil) { transport.send_message(msg, alloc); }
+    json.buf_dnit(?b);
+}
+
+# append one diagnostic as an LSP Diagnostic object, or nothing when its
+# primary span cannot be reported in the client's buffer
+#
+# a mach diagnostic is more than its primary message: the resolve and type stages
+# attach notes, help, secondary `related` locations (the earlier binding behind a
+# duplicate definition, and its kin) and fixes. each fact reaches the editor once,
+# where `mach build` would show it: notes and help ride the message as trailing
+# `note text` and `help text` lines, the terminal's form; a secondary location
+# becomes `relatedInformation`, so the client can jump to it, and one with no place
+# in the client is a `note` line of its label, as the terminal prints it; a fix is
+# a code action (actions.mach) and never text
+fun push_entry(b: *json.Buf, at: *Locator, d: *diag.Diagnostic, alloc: *Allocator, comma: bool) bool {
+    var r: positions.LspRange;
+    if (!range_for(text_for(at, d.loc.file), d.loc.span, ?r)) { ret false; }
+    if (comma)                                                { json.buf_push_byte(b, ','); }
+    json.buf_push(b, "{\"range\":");
+    render.range(b, r);
+    json.buf_push(b, ",\"severity\":");
+    json.buf_push_i64(b, notes.lsp_severity(d));
+    notes.push_kind(b, d.kind);
+    json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+    push_message(b, at, d);
+    push_related(b, at, d, alloc, false);
+    json.buf_push_byte(b, '}');
+    ret true;
+}
+
+# the client's range for a diagnostic span
+#
+# A diagnostic's claim is about the bytes it covers, so a span touching the
+# edited window is not carried, even one that encloses it. An unresolvable file
+# degrades to the start of the document rather than dropping the diagnostic.
+fun range_for(t: positions.Text, span: src.Span, out: *positions.LspRange) bool {
+    out.start_line = 0;
+    out.start_char = 0;
+    out.end_line   = 0;
+    out.end_char   = 0;
+    if (t.file == nil) { ret true; }
+    val opt_span_range: opt[positions.LspRange] = positions.span_range(t, span);
+    if (sel opt_span_range.none) { ret false; }
+    @out = opt_span_range.some;
+    ret true;
+}
+
+# append the quoted message, then a `note` line for each secondary location the
+# client cannot be shown and a `note` or `help` line for each child, in the
+# terminal's order. built through a scratch Buf so the parts are escaped as one
+# JSON string
+fun push_message(b: *json.Buf, at: *Locator, d: *diag.Diagnostic) {
+    var m: json.Buf = json.buf_init(b.a);
+    json.buf_push(?m, d.message);
+    var r: usize = 0;
+    for (r < d.related.len) {
+        val rel: *annotation.Related = ?d.related.data[r];
+        var rng: positions.LspRange;
+        if (rel.label != nil && !located(text_for(at, rel.loc.file), rel.loc.span, ?rng)) { notes.push_tagged(?m, "note", rel.label); }
+        r = r + 1;
+    }
+    notes.push_children(?m, d.children);
+    val text: str = json.buf_str(?m);
+    if (text != nil) { json.buf_push_quoted(b, text); }
+    or               { json.buf_push_quoted(b, d.message); }
+    json.buf_dnit(?m);
+}
+
+# a secondary location's range in the client, false when it has no place there
+fun located(t: positions.Text, span: src.Span, out: *positions.LspRange) bool {
+    ret t.file != nil && range_for(t, span, out);
+}
+
+# append `,"relatedInformation":[...]` when the diagnostic carries secondary
+# locations. a secondary location may live in a different file than the primary
+# one, so each entry resolves its own URI from its SourceFile's path. an entry
+# whose file id or URI cannot be resolved is skipped rather than emitted with a
+# wrong location; a nil label renders as an empty caption, which the protocol
+# requires as a string
+# ---
+# lead: the diagnostic's own location goes first, captioned with its message, for
+#       a diagnostic shown somewhere other than where it points
+fun push_related(b: *json.Buf, at: *Locator, d: *diag.Diagnostic, alloc: *Allocator, lead: bool) {
+    var written: usize = 0;
+    if (lead) { written = push_related_entry(b, at, d.loc, d.message, alloc, written); }
+    var r: usize = 0;
+    for (r < d.related.len) {
+        val rel: *annotation.Related = ?d.related.data[r];
+        written = push_related_entry(b, at, rel.loc, rel.label, alloc, written);
+        r       = r + 1;
+    }
+    if (written > 0) { json.buf_push_byte(b, ']'); }
+}
+
+# append one relatedInformation entry, opening the array before the first; the
+# count of entries written so far, one more when this one was
+fun push_related_entry(b: *json.Buf, at: *Locator, loc: src.Location, label: str, alloc: *Allocator, written: usize) usize {
+    val t:   positions.Text = text_for(at, loc.file);
+    var rng: positions.LspRange;
+    if (!located(t, loc.span, ?rng)) { ret written; }
+    val u: str = uris.of_path(alloc, t.file.path);
+    if (u == nil)     { ret written; }
+    if (written == 0) { json.buf_push(b, ",\"relatedInformation\":["); }
+    or                { json.buf_push_byte(b, ','); }
+    json.buf_push(b, "{\"location\":{\"uri\":");
+    json.buf_push_quoted(b, u);
+    json.buf_push(b, ",\"range\":");
+    render.range(b, rng);
+    json.buf_push(b, "},\"message\":");
+    json.buf_push_quoted(b, label);
+    json.buf_push_byte(b, '}');
+    json.free_str(u, alloc);
+    ret written + 1;
+}
+
+# --- shaping ---
+
+# an otherwise-empty diagnostic over no file at [0,1)
+#[testing]
+fun stub_diag(message: str) diag.Diagnostic {
+    var d: diag.Diagnostic;
+    d.loc.file        = src.FILE_NIL;
+    d.loc.span.offset = 0;
+    d.loc.span.len    = 1;
+    d.message         = message;
+    d.children        = vector.init[annotation.Child](nil);
+    d.related         = vector.init[annotation.Related](nil);
+    d.fixes           = vector.init[annotation.Fix](nil);
+    ret d;
+}
+
+# borrow `items` as a diagnostic's related list without owning them
+#[testing]
+fun stub_related(items: *annotation.Related, n: usize) Vector[annotation.Related] {
+    var v: Vector[annotation.Related] = vector.init[annotation.Related](nil);
+    v.data = items;
+    v.len  = n;
+    v.cap  = n;
+    ret v;
+}
+
+# a secondary location carries the file it points INTO, which need not be the
+# primary's - so the entry resolves its own uri rather than reusing the request's
+test a_secondary_location_renders_as_a_located_relatedinformation_entry {
+    var pa: Allocator;
+    page.make(?pa);
+
+    # add builds the line index and issues the first FileId as 1, since slot 0 is
+    # the FILE_NIL sentinel
+    var m:         src.SourceMap              = src.init(?pa);
+    val res_added: res[src.FileId, src.Error] = src.add(?m, "file:///w/a.mach", "ab\ncd");
+    if (sel res_added.err) { ret 1; }
+
+    var rels: [1]annotation.Related;
+    rels[0].loc.file        = res_added.ok;
+    rels[0].loc.span.offset = 0;
+    rels[0].loc.span.len    = 2;
+    rels[0].label           = "previous definition here";
+
+    var d: diag.Diagnostic = stub_diag("duplicate definition");
+    d.related = stub_related(?rels[0], 1);
+
+    var b:  json.Buf = json.buf_init(?pa);
+    var at: Locator  = Locator{w: nil, root: nil, sources: ?m};
+    push_related(?b, ?at, ?d, ?pa, false);
+
+    var fail: bool = false;
+    if (!str_equals(json.buf_str(?b),
+        ",\"relatedInformation\":[{\"location\":{\"uri\":\"file:///w/a.mach\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":2}}},\"message\":\"previous definition here\"}]")) { fail = true; }
+    json.buf_dnit(?b);
+    if (fail) { ret 1; }
+
+    # shown as related information, its label is not repeated in the message
+    var message: json.Buf = json.buf_init(?pa);
+    push_message(?message, ?at, ?d);
+    if (!str_equals(json.buf_str(?message), "\"duplicate definition\"")) { fail = true; }
+    json.buf_dnit(?message);
+    if (fail) { ret 2; }
+    ret 0;
+}
+
+# an unresolvable file id would otherwise render a well-formed entry pointing at
+# the wrong place, which is worse than no entry at all
+test a_secondary_location_with_an_unresolvable_file_is_skipped {
+    var pa: Allocator;
+    page.make(?pa);
+    var m: src.SourceMap = src.init(?pa);
+
+    var rels: [1]annotation.Related;
+    rels[0].loc.file        = src.file_id(9);
+    rels[0].loc.span.offset = 0;
+    rels[0].loc.span.len    = 1;
+    rels[0].label           = "elsewhere";
+
+    var d: diag.Diagnostic = stub_diag("duplicate definition");
+    d.related = stub_related(?rels[0], 1);
+
+    var b:  json.Buf = json.buf_init(?pa);
+    var at: Locator  = Locator{w: nil, root: nil, sources: ?m};
+    push_related(?b, ?at, ?d, ?pa, false);
+
+    var fail: bool = false;
+    if (!str_equals(json.buf_str(?b), "")) { fail = true; }
+    json.buf_dnit(?b);
+    if (fail) { ret 1; }
+
+    # its label is not lost: it is a note line of the message, as the terminal prints it
+    var message: json.Buf = json.buf_init(?pa);
+    push_message(?message, ?at, ?d);
+    if (!str_equals(json.buf_str(?message), "\"duplicate definition\\nnote elsewhere\"")) { fail = true; }
+    json.buf_dnit(?message);
+    if (fail) { ret 2; }
+    ret 0;
+}

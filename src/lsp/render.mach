@@ -1,0 +1,342 @@
+# the LSP value emit layer: one spelling per protocol value
+#
+# Every feature answers with the same handful of LSP shapes - a Range, a
+# Location, a TextEdit, a response envelope - and each one used to be spelled
+# wherever it was needed. That produced two problems worth naming.
+#
+# The first is duplication: a Location was rendered by `location_json` for
+# definition, again inside `loc_len` to measure a references entry, and a third
+# time inside `put_loc` to write it. The second is the pattern that duplication
+# forced. A payload whose shape is data-dependent cannot be sized by summing
+# constants, so the emitters ran the whole traversal twice - once with the
+# output pointer nil to total lengths, once pointed at an exact allocation to
+# fill it - and the two passes had to agree exactly. When they did not, the
+# buffer was under-filled, `str_len` truncated the frame at the resulting NUL,
+# and the client saw a valid Content-Length over a body that stopped mid-token.
+# Silent, and shaped like a transport fault rather than a rendering one.
+#
+# `json.Buf` removes the sizing pass, so these are all single-traversal
+# appenders. A failed allocation latches on the buffer and `json.buf_str`
+# answers nil, so a response is either complete or absent - never truncated.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.size.usize;
+use std.types.string.str;
+
+use std.allocator.Allocator;
+
+use src: mach.base.source;
+use mach.front.ast.decl;
+
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.textdiff;
+use mach.lsp.transport;
+
+# the LSP SymbolKind a declaration kind is reported as
+#
+# documentSymbol, workspace/symbol and the call hierarchy all name the same
+# declarations, and each had - or was about to have - its own copy of this table.
+# One spelling, so two features cannot disagree about what a `tag` is.
+#
+# A `test` block is SymbolKind.Function: it is a callable body, and the call
+# hierarchy reports calls made from one.
+# ---
+# kind: the declaration kind
+# ret:  the LSP SymbolKind
+pub fun symbol_kind(kind: decl.DeclKind) i64 {
+    if (kind == decl.DECL_KIND_FUN)  { ret 12; }
+    if (kind == decl.DECL_KIND_TEST) { ret 12; }
+    if (kind == decl.DECL_KIND_REC)  { ret 23; }
+    if (kind == decl.DECL_KIND_UNI)  { ret 10; }
+    if (kind == decl.DECL_KIND_TAG)  { ret 10; }
+    if (kind == decl.DECL_KIND_DEF)  { ret 26; }
+    if (kind == decl.DECL_KIND_VAL)  { ret 14; }
+    ret 13;
+}
+
+# append an LSP Range
+# ---
+# b: output buffer
+# r: the range to emit
+pub fun range(b: *json.Buf, r: positions.LspRange) {
+    json.buf_push(b, "{\"start\":{\"line\":");
+    json.buf_push_usize(b, r.start_line);
+    json.buf_push(b, ",\"character\":");
+    json.buf_push_usize(b, r.start_char);
+    json.buf_push(b, "},\"end\":{\"line\":");
+    json.buf_push_usize(b, r.end_line);
+    json.buf_push(b, ",\"character\":");
+    json.buf_push_usize(b, r.end_char);
+    json.buf_push(b, "}}");
+}
+
+# append an LSP Range for a span of `t`
+#
+# Nothing is written when the span cannot be carried into the client's buffer
+# (#251), and the caller learns so. A caller that frames the range - a comma, an
+# enclosing object - asks `positions.maps` before writing the frame, so an
+# unmapped span never leaves half an element behind.
+# ---
+# b:    output buffer
+# t:    the text the span indexes
+# span: byte span to convert
+# ret:  whether a range was written
+pub fun span_range(b: *json.Buf, t: positions.Text, span: src.Span) bool {
+    val opt_span_range: opt[positions.LspRange] = positions.span_range(t, span);
+    if (sel opt_span_range.none) { ret false; }
+    range(b, opt_span_range.some);
+    ret true;
+}
+
+# as `span_range`, for a range that surrounds what it describes; see
+# `positions.maps_around`
+pub fun span_range_around(b: *json.Buf, t: positions.Text, span: src.Span) bool {
+    val opt_span_range_around: opt[positions.LspRange] = positions.span_range_around(t, span);
+    if (sel opt_span_range_around.none) { ret false; }
+    range(b, opt_span_range_around.some);
+    ret true;
+}
+
+# append an LSP Location: a document URI and a range within it
+# ---
+# b:    output buffer
+# t:    the text backing the span
+# uri:  document URI of `t`
+# span: byte span to report
+# ret:  whether a location was written; nothing is when the span does not map
+pub fun location(b: *json.Buf, t: positions.Text, uri: str, span: src.Span) bool {
+    val opt_span_range: opt[positions.LspRange] = positions.span_range(t, span);
+    if (sel opt_span_range.none) { ret false; }
+    json.buf_push(b, "{\"uri\":");
+    json.buf_push_quoted(b, uri);
+    json.buf_push(b, ",\"range\":");
+    range(b, opt_span_range.some);
+    json.buf_push_byte(b, '}');
+    ret true;
+}
+
+# append an LSP TextEdit replacing `span` with `new_text`
+# ---
+# b:        output buffer
+# t:        the text backing the span
+# span:     byte span to replace
+# new_text: replacement text, quoted and escaped here
+# ret:      whether an edit was written; nothing is when the span does not map
+pub fun text_edit(b: *json.Buf, t: positions.Text, span: src.Span, new_text: str) bool {
+    val opt_span_range: opt[positions.LspRange] = positions.span_range(t, span);
+    if (sel opt_span_range.none) { ret false; }
+    json.buf_push(b, "{\"range\":");
+    range(b, opt_span_range.some);
+    json.buf_push(b, ",\"newText\":");
+    json.buf_push_quoted(b, new_text);
+    json.buf_push_byte(b, '}');
+    ret true;
+}
+
+# begin a successful JSON-RPC response, leaving `result` open for the caller
+#
+# `id_raw` is the request's id token, already spelled with its wire type.
+# ---
+# b:      output buffer
+# id_raw: the request id token
+pub fun result_begin(b: *json.Buf, id_raw: str) {
+    json.buf_push(b, "{\"jsonrpc\":\"2.0\",\"id\":");
+    json.buf_push(b, id_raw);
+    json.buf_push(b, ",\"result\":");
+}
+
+# responses emitted so far this process
+#
+# The dispatcher compares this across a request to tell whether a handler
+# actually answered. A buffer that latched an allocation failure sends nothing
+# rather than a partial frame, and every feature has paths that give up without
+# replying, so "the caller must remember to answer" is not a property anything
+# enforces. This is what lets the dispatcher enforce it instead.
+var RESPONSES: u64 = 0;
+
+# how many responses have been emitted
+pub fun responses() u64 {
+    ret RESPONSES;
+}
+
+# record that a response was emitted by a path that does not go through `send`
+pub fun note_response() {
+    RESPONSES = RESPONSES + 1;
+}
+
+# close a response, frame and send it, then release the buffer and the id
+#
+# A buffer that latched an allocation failure sends nothing rather than a
+# partial frame. The request is then unanswered, which the dispatcher detects
+# and backstops rather than leaving the client waiting.
+# ---
+# b:      the buffer holding a complete response
+# alloc:  allocator backing the buffer and the id
+# id_raw: the request id token, released here
+pub fun send(b: *json.Buf, alloc: *Allocator, id_raw: str) {
+    json.buf_push_byte(b, '}');
+    val msg: str = json.buf_str(b);
+    if (msg != nil) {
+        transport.send_message(msg, alloc);
+        RESPONSES = RESPONSES + 1;
+    }
+    json.buf_dnit(b);
+    json.free_str(id_raw, alloc);
+}
+
+# reply with a bare `result` value already spelled as JSON text
+# ---
+# alloc:  request allocator
+# id_raw: the request id token, consumed
+# value:  the literal result text, e.g. `null` or `[]`
+pub fun reply_literal(alloc: *Allocator, id_raw: str, value: str) {
+    var b: json.Buf = json.buf_init(alloc);
+    result_begin(?b, id_raw);
+    json.buf_push(?b, value);
+    send(?b, alloc, id_raw);
+}
+
+# reply `null`, the LSP "nothing here" answer for a positional request
+pub fun reply_null(alloc: *Allocator, id_raw: str) {
+    reply_literal(alloc, id_raw, "null");
+}
+
+# reply with an empty array
+pub fun reply_empty_array(alloc: *Allocator, id_raw: str) {
+    reply_literal(alloc, id_raw, "[]");
+}
+
+# LSP ContentModified: the document changed in a way that invalidates the
+# result, and the client should ask again
+pub val CONTENT_MODIFIED: i64 = -32801;
+
+# LSP RequestFailed: the request was valid, but what it asks cannot be done
+pub val REQUEST_FAILED: i64 = -32803;
+
+# reply with a JSON-RPC error
+# ---
+# alloc:   request allocator
+# id_raw:  the request id token, consumed
+# code:    the error code
+# message: human-readable text, quoted here
+pub fun reply_error(alloc: *Allocator, id_raw: str, code: i64, message: str) {
+    var b: json.Buf = json.buf_init(alloc);
+    json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
+    json.buf_push(?b, id_raw);
+    json.buf_push(?b, ",\"error\":{\"code\":");
+    json.buf_push_i64(?b, code);
+    json.buf_push(?b, ",\"message\":");
+    json.buf_push_quoted(?b, message);
+    json.buf_push_byte(?b, '}');
+    send(?b, alloc, id_raw);
+}
+
+# reply with a WorkspaceEdit that changes nothing
+#
+# An empty `changes` map rather than null: a rename that finds nothing to
+# rewrite has succeeded at renaming nothing, and null would read as an error.
+pub fun reply_empty_edit(alloc: *Allocator, id_raw: str) {
+    reply_literal(alloc, id_raw, "{\"changes\":{}}");
+}
+
+use std.allocator.page;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+# a SourceFile over `text` with a real line index
+#
+# `src.position` binary-searches `lines.starts` and reads `lines.starts[lo - 1]`,
+# so a stub without one is a nil dereference rather than a degenerate result.
+# `starts` must hold the byte offset of every line, `0` first.
+#[testing]
+fun stub_file(text: str, starts: *usize, nlines: usize) src.SourceFile {
+    var f: src.SourceFile;
+    f.path  = "stub.mach";
+    f.text  = text;
+    f.lines = src.Lines{starts: starts, len: nlines, n: str_len(text)};
+    ret f;
+}
+
+#[testing]
+fun span_at(offset: usize, len: usize) src.Span {
+    var s: src.Span;
+    s.offset = offset;
+    s.len    = len;
+    ret s;
+}
+
+test a_location_carries_an_escaped_uri {
+    var pa: Allocator;
+    page.make(?pa);
+    var starts: [3]usize;
+    starts[0] = 0;
+    starts[1] = 3;
+    starts[2] = 6;
+    var f: src.SourceFile = stub_file("ab\ncd\n", ?starts[0], 3);
+    var b: json.Buf       = json.buf_init(?pa);
+    location(?b, positions.text_of(?f), "file:///a b.mach", span_at(3, 2));
+    var fail: bool = false;
+    val got:  str  = json.buf_str(?b);
+    if (got == nil) { fail = true; }
+    or {
+        if (!str_equals(got,
+            "{\"uri\":\"file:///a b.mach\",\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":2}}}")) { fail = true; }
+    }
+    json.buf_dnit(?b);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# newText is user-supplied and must survive the trip; the old hand-rolled
+# escaper replaced control bytes with `?`
+test a_text_edit_escapes_its_replacement {
+    var pa: Allocator;
+    page.make(?pa);
+    var starts: [1]usize;
+    starts[0] = 0;
+    var f: src.SourceFile = stub_file("abcd", ?starts[0], 1);
+    var b: json.Buf       = json.buf_init(?pa);
+    text_edit(?b, positions.text_of(?f), span_at(0, 2), "x\"y\nz");
+    var fail: bool = false;
+    val got:  str  = json.buf_str(?b);
+    if (got == nil) { fail = true; }
+    or {
+        if (!str_equals(got,
+            "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":2}},\"newText\":\"x\\\"y\\nz\"}")) { fail = true; }
+    }
+    json.buf_dnit(?b);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+# an element whose span has no counterpart in the client's buffer writes
+# nothing at all, so the caller's framing never holds half of one
+test an_unmapped_span_writes_nothing {
+    var pa: Allocator;
+    page.make(?pa);
+    var starts: [1]usize;
+    starts[0] = 0;
+    var old:  src.SourceFile   = stub_file("abXYcd", ?starts[0], 1);
+    var new:  src.SourceFile   = stub_file("abQcd", ?starts[0], 1);
+    var wins: textdiff.Windows = textdiff.empty();
+    textdiff.compute(?pa, ?old, 6, ?new, 5, ?wins);
+    val t:    positions.Text = positions.text_against(?old, ?new, ?wins);
+    var b:    json.Buf       = json.buf_init(?pa);
+    var fail: bool           = false;
+    if (location(?b, t, "file:///x.mach", span_at(2, 1))) { fail = true; }
+    if (text_edit(?b, t, span_at(3, 1), "z"))             { fail = true; }
+    if (span_range(?b, t, span_at(1, 2)))                 { fail = true; }
+    if (json.buf_len(?b) != 0)                            { fail = true; }
+    # "cd" moved one byte left
+    if (!span_range(?b, t, span_at(4, 2))) { fail = true; }
+    val got: str = json.buf_str(?b);
+    if (got == nil || !str_equals(got, "{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":5}}")) { fail = true; }
+    json.buf_dnit(?b);
+    textdiff.dnit(?pa, ?wins);
+    if (fail) { ret 1; }
+    ret 0;
+}

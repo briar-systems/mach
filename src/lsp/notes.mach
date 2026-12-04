@@ -1,0 +1,349 @@
+# what a project says about itself rather than about one of its files (#266)
+#
+# A load records some diagnostics against no source file, such as a warning
+# the manifest raises. A load can also be refused outright, as when the root
+# states no compiler range or the compiler is outside a range the closure
+# states. Neither belongs to a document the client has open, so the
+# per-document publish never carries them. The server shows them on the root's
+# `mach.toml` instead, at the start of the file unless mach placed them. A
+# refusal mach placed is shown where it points, with its code, which can be a
+# dependency's manifest rather than the root's. Each file's list is published
+# again whenever it changes, including to empty, so a fixed manifest never keeps
+# an old complaint.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use std.allocator;
+use std.allocator.Allocator;
+use std.allocator.allocate;
+use std.allocator.deallocate;
+use std.collections.vector.Vector;
+
+use strutil: std.text.string;
+
+use diag: mach.base.diagnostic;
+use mach.base.diagnostic.annotation;
+use dkind: mach.base.diagnostic.kind;
+use ferr:  mach.base.fail;
+use src:   mach.base.source;
+use mach.editor;
+
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.render;
+use mach.lsp.transport;
+use mach.lsp.uris;
+
+# the LSP severities a compiler diagnostic maps to; its kind is an error or a warning
+pub val LSP_ERROR:   i64 = 1;
+pub val LSP_WARNING: i64 = 2;
+
+# the most notes one root carries; a load records a handful at most
+val MAX_NOTES: usize = 16;
+
+# the LSP diagnostic tags
+pub val LSP_TAG_UNNECESSARY: i64 = 1;
+pub val LSP_TAG_DEPRECATED:  i64 = 2;
+
+# one note: an LSP severity, the compiler's diagnostic kind, owned text, and the
+# owned uri of the file it is shown on with its range there
+pub rec Note {
+    severity: i64;
+    kind:     dkind.Kind;
+    text:     str;
+    uri:      str;
+    range:    positions.LspRange;
+}
+
+# a root's notes, owned
+# ---
+# items: MAX_NOTES slots, or nil when empty
+# len:   live entries in items
+pub rec Notes {
+    items: *Note;
+    len:   usize;
+}
+
+# the diagnostic's level, its kind's, on the LSP scale
+pub fun lsp_severity(d: *diag.Diagnostic) i64 {
+    if (diag.is_error(d)) { ret LSP_ERROR; }
+    ret LSP_WARNING;
+}
+
+# the LSP tag a diagnostic kind carries, or 0 for none. an unused import
+# (`import.unused`) is code the editor may fade, a deprecated use
+# (`decl.deprecated`) is code it may strike through
+pub fun lsp_tag(k: dkind.Kind) i64 {
+    if (k == dkind.IMPORT_UNUSED)   { ret LSP_TAG_UNNECESSARY; }
+    if (k == dkind.DECL_DEPRECATED) { ret LSP_TAG_DEPRECATED; }
+    ret 0;
+}
+
+# append `,"code":"<key>"` and the kind's tags for a diagnostic of kind `k`,
+# nothing for a diagnostic that names no kind. the code is the dotted key a
+# profile's `allow` and a declaration's `#[expect]` select the kind by
+pub fun push_kind(b: *json.Buf, k: dkind.Kind) {
+    val row: *dkind.Spec = dkind.spec(k);
+    if (row == nil) { ret; }
+    json.buf_push(b, ",\"code\":");
+    json.buf_push_quoted(b, row.key);
+    val tag: i64 = lsp_tag(k);
+    if (tag == 0) { ret; }
+    json.buf_push(b, ",\"tags\":[");
+    json.buf_push_i64(b, tag);
+    json.buf_push_byte(b, ']');
+}
+
+pub fun empty() Notes {
+    ret Notes{items: nil, len: 0};
+}
+
+# the empty range at the start of a file
+pub fun file_start() positions.LspRange {
+    ret positions.LspRange{start_line: 0, start_char: 0, end_line: 0, end_char: 0};
+}
+
+# what a snapshot says about the project rather than one of its modules: each
+# diagnostic held against no file, on the root's manifest, and in a loaded
+# project each one placed in a file no loaded module reads, such as a manifest,
+# where it points. a module's own go out with its document
+# ---
+# snap:     the snapshot whose diagnostics are read
+# sources:  the source map its diagnostics' places index
+# manifest: the uri of the root's manifest
+pub fun capture(alloc: *Allocator, snap: *editor.ProjectSnapshot, sources: *src.SourceMap, manifest: str) Notes {
+    var n:     Notes                 = empty();
+    val store: *diag.DiagnosticStore = snap.diagnostics;
+    var i:     usize                 = 0;
+    for (store != nil && i < store.items.len) {
+        val d: *diag.Diagnostic = ?store.items.data[i];
+        i = i + 1;
+        if (src.file_is_nil(d.loc.file)) {
+            add(alloc, ?n, lsp_severity(d), d.kind, d.message, manifest, file_start());
+            cnt;
+        }
+        if (!snap.loaded) { cnt; }
+        val opt_file: opt[*src.SourceFile] = src.get(sources, d.loc.file);
+        if (sel opt_file.none) { cnt; }
+        val file: *src.SourceFile = opt_file.some;
+        if (!file.present) { cnt; }
+        val opt_module: opt[u32] = editor.project_module_by_path(snap, file.path);
+        if (sel opt_module.some) { cnt; }
+        val at: str = uris.of_path(alloc, file.path);
+        add(alloc, ?n, lsp_severity(d), d.kind, d.message, at, positions.range_of(file, d.loc.span));
+        if (at != nil) { strutil.str_free(alloc, at); }
+    }
+    ret n;
+}
+
+# one error: the reason a load was refused, with the failure's code and notes, at
+# the place the failure points when it points at one and on the root's manifest
+# otherwise
+# ---
+# f:        the failure, read only for its kind, place and notes
+# sources:  the source map the failure's place indexes
+# text:     the reason
+# manifest: the uri of the root's manifest
+pub fun refusal(alloc: *Allocator, f: ferr.Fail, sources: *src.SourceMap, text: str, manifest: str) Notes {
+    var n: Notes    = empty();
+    var m: json.Buf = json.buf_init(alloc);
+    fin { json.buf_dnit(?m); }
+    json.buf_push(?m, text);
+    push_children(?m, ferr.notes_of(f));
+    var said: str = json.buf_str(?m);
+    if (said == nil) { said = text; }
+    val k:            dkind.Kind         = ferr.kind_of(f);
+    val opt_place_of: opt[src.Location]  = ferr.place_of(f);
+    var range:        positions.LspRange = file_start();
+    var at:           str                = nil;
+    if (sel opt_place_of.some) {
+        val opt_sources_entry: opt[*src.SourceFile] = src.get(sources, opt_place_of.some.file);
+        if (sel opt_sources_entry.some) {
+            if (opt_sources_entry.some.present) {
+                at    = uris.of_path(alloc, opt_sources_entry.some.path);
+                range = positions.range_of(opt_sources_entry.some, opt_place_of.some.span);
+            }
+        }
+    }
+    if (at == nil) {
+        add(alloc, ?n, LSP_ERROR, k, said, manifest, file_start());
+        ret n;
+    }
+    add(alloc, ?n, LSP_ERROR, k, said, at, range);
+    strutil.str_free(alloc, at);
+    ret n;
+}
+
+# append a `note` or `help` line for each child of a diagnostic or failure, in
+# its order, as the terminal shows them under the message
+pub fun push_children(m: *json.Buf, children: Vector[annotation.Child]) {
+    var c: usize = 0;
+    for (c < children.len) {
+        val child: *annotation.Child = ?children.data[c];
+        if (child.text != nil) {
+            if (child.kind == annotation.CHILD_HELP) { push_tagged(m, "help", child.text); }
+            or                                       { push_tagged(m, "note", child.text); }
+        }
+        c = c + 1;
+    }
+}
+
+# one trailing line: the tag, a space, the text
+pub fun push_tagged(m: *json.Buf, tag: str, text: str) {
+    json.buf_push_byte(m, '\n');
+    json.buf_push(m, tag);
+    json.buf_push_byte(m, ' ');
+    json.buf_push(m, text);
+}
+
+fun add(alloc: *Allocator, n: *Notes, severity: i64, kind: dkind.Kind, text: str, uri: str, range: positions.LspRange) {
+    if (text == nil || uri == nil || n.len >= MAX_NOTES) { ret; }
+    if (n.items == nil) {
+        val res_allocate: res[*Note, allocator.Error] = allocate[Note](alloc, MAX_NOTES);
+        if (sel res_allocate.err) { ret; }
+        n.items = res_allocate.ok;
+    }
+    val res_str_dup: res[str, allocator.Error] = strutil.str_dup(alloc, text);
+    if (sel res_str_dup.err) { ret; }
+    val res_str_dup_alloc: res[str, allocator.Error] = strutil.str_dup(alloc, uri);
+    if (sel res_str_dup_alloc.err) {
+        strutil.str_free(alloc, res_str_dup.ok);
+        ret;
+    }
+    n.items[n.len] = Note{severity: severity, kind: kind, text: res_str_dup.ok, uri: res_str_dup_alloc.ok, range: range};
+    n.len          = n.len + 1;
+}
+
+fun same_range(a: *positions.LspRange, b: *positions.LspRange) bool {
+    ret a.start_line == b.start_line && a.start_char == b.start_char
+        && a.end_line == b.end_line && a.end_char == b.end_char;
+}
+
+pub fun equal(a: *Notes, b: *Notes) bool {
+    if (a.len != b.len) { ret false; }
+    var i: usize = 0;
+    for (i < a.len) {
+        if (a.items[i].severity != b.items[i].severity)        { ret false; }
+        if (a.items[i].kind != b.items[i].kind)                { ret false; }
+        if (!str_equals(a.items[i].text, b.items[i].text))     { ret false; }
+        if (!str_equals(a.items[i].uri, b.items[i].uri))       { ret false; }
+        if (!same_range(?a.items[i].range, ?b.items[i].range)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+pub fun dnit(alloc: *Allocator, n: *Notes) {
+    var i: usize = 0;
+    for (i < n.len) {
+        strutil.str_free(alloc, n.items[i].text);
+        strutil.str_free(alloc, n.items[i].uri);
+        i = i + 1;
+    }
+    if (n.items != nil) { deallocate[Note](alloc, n.items, MAX_NOTES); }
+    @n = empty();
+}
+
+# whether a note among the first `upto` of `n` is on `uri`
+fun names(n: *Notes, uri: str, upto: usize) bool {
+    var i: usize = 0;
+    for (i < upto) {
+        if (str_equals(n.items[i].uri, uri)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# publish `now` over `was`: every file `now` names gets its list, and a file only
+# `was` named gets an empty one, which is what takes its complaint away
+pub fun publish(alloc: *Allocator, was: *Notes, now: *Notes) {
+    var i: usize = 0;
+    for (i < now.len) {
+        if (!names(now, now.items[i].uri, i)) { publish_file(alloc, now.items[i].uri, now); }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < was.len) {
+        val uri: str = was.items[i].uri;
+        if (!names(was, uri, i) && !names(now, uri, now.len)) { publish_file(alloc, uri, now); }
+        i = i + 1;
+    }
+}
+
+# publish the notes of `n` on `uri` as that file's diagnostics, replacing whatever
+# was published there before
+fun publish_file(alloc: *Allocator, uri: str, n: *Notes) {
+    var b: json.Buf = json.buf_init(alloc);
+    json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    json.buf_push_quoted(?b, uri);
+    json.buf_push(?b, ",\"diagnostics\":[");
+    var written: usize = 0;
+    var i:       usize = 0;
+    for (i < n.len) {
+        if (str_equals(n.items[i].uri, uri)) {
+            if (written > 0) { json.buf_push_byte(?b, ','); }
+            json.buf_push(?b, "{\"range\":");
+            render.range(?b, n.items[i].range);
+            json.buf_push(?b, ",\"severity\":");
+            json.buf_push_i64(?b, n.items[i].severity);
+            push_kind(?b, n.items[i].kind);
+            json.buf_push(?b, ",\"source\":\"mach\",\"message\":");
+            json.buf_push_quoted(?b, n.items[i].text);
+            json.buf_push_byte(?b, '}');
+            written = written + 1;
+        }
+        i = i + 1;
+    }
+    json.buf_push(?b, "]}}");
+    val msg: str = json.buf_str(?b);
+    if (msg != nil) { transport.send_message(msg, alloc); }
+    json.buf_dnit(?b);
+}
+
+test capture_keeps_only_the_diagnostics_with_no_file_when_nothing_loaded {
+    var pa: Allocator;
+    page.make(?pa);
+    var store: diag.DiagnosticStore = diag.store_init(?pa);
+    var span:  src.Span;
+    span.offset = 0;
+    span.len    = 0;
+    diag.record(?store, dkind.DECL_DEPRECATED, src.FILE_NIL, span, "no range");
+    diag.record(?store, dkind.IMPORT_UNUSED, src.file_id(3), span, "in a file");
+    diag.record(?store, dkind.MANIFEST_INVALID_VALUE, src.FILE_NIL, span, "refused");
+    # a snapshot that loaded no project places nothing in a file
+    var snap: editor.ProjectSnapshot = editor.ProjectSnapshot{diagnostics: ?store};
+    var n:    Notes                  = capture(?pa, ?snap, nil, "file:///w/mach.toml");
+    var same: Notes                  = capture(?pa, ?snap, nil, "file:///w/mach.toml");
+    var none: Notes                  = empty();
+    var fail: bool                   = false;
+    if (n.len != 2)                                      { fail = true; }
+    or (n.items[0].severity != LSP_WARNING)              { fail = true; }
+    or (!str_equals(n.items[0].text, "no range"))        { fail = true; }
+    or (n.items[1].severity != LSP_ERROR)                { fail = true; }
+    or (!str_equals(n.items[1].text, "refused"))         { fail = true; }
+    or (n.items[1].kind != dkind.MANIFEST_INVALID_VALUE) { fail = true; }
+    if (!equal(?n, ?same))                               { fail = true; }
+    if (equal(?n, ?none))                                { fail = true; }
+    # a kind rides as its key and tag, and a diagnostic with none adds nothing
+    var b: json.Buf = json.buf_init(?pa);
+    if (n.len == 2) {
+        push_kind(?b, n.items[0].kind);
+        push_kind(?b, dkind.NONE);
+    }
+    if (!str_equals(json.buf_str(?b), ",\"code\":\"decl.deprecated\",\"tags\":[2]")) { fail = true; }
+    json.buf_dnit(?b);
+    dnit(?pa, ?n);
+    dnit(?pa, ?same);
+    diag.store_dnit(?store);
+    if (fail) { ret 1; }
+    ret 0;
+}
+
+use std.allocator.page;
