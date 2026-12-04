@@ -1242,6 +1242,10 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
   which the consumer's build produces for it. No other template variable may
   appear in an `embed` path. See
   [manifest.md](manifest.md#artifact-requirements).
+- An embed of a required artifact's output is aligned to that output's format
+  word, so its bytes can be read in place: 4 for a SPIR-V module, the target's
+  address size for an ELF, COFF or Mach-O image, and 1 for a format read as a
+  byte stream. It needs no `#[align]`, and a larger `#[align]` still raises it.
 - The annotation must be `[_]u8` or `[N]u8`; the element type must be `u8`.
   `[_]` is an inferred array length, which an `#[embed]` declaration takes from
   the file and an array literal gives its own annotation (see

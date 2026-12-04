@@ -221,6 +221,7 @@ leaves; the entry's bytes belong to the cache from here and dnit frees them
 pub rec Resolution {
     path:     str;
     artifact: mach.base.intern.StrId;
+    align:    u32;
 }
 ```
 
@@ -230,6 +231,7 @@ what an `embed` argument resolves to
 | :--- | :--- | :--- |
 | `path` | `str` | the file it names, owned by the allocator resolve_arg was given |
 | `artifact` | `mach.base.intern.StrId` | the artifact whose output a template names, nil for a literal path or a template that names none |
+| `align` | `u32` | the alignment the named output's bytes need, its format's word, and 1 for a literal path |
 
 ## Constants
 

@@ -2722,7 +2722,9 @@ val BLUR: [_]u8;
 An `#[embed]` argument holding a template resolves against the **project root**, as
 the template's own value does; a literal `#[embed]` path keeps resolving against the
 declaring file's directory. Only `{artifact.<id>.out}` may appear in an `#[embed]`
-path.
+path. The embedded bytes are aligned to the required artifact's format word, 4 for
+a SPIR-V module, so a host reads its words in place with no `#[align]` (see
+[decorators.md](decorators.md#embedstr--compile-time-file-embedding)).
 
 Requirements are written within one manifest: a `need` entry never names another
 project's artifact or step, and a consumer cannot add to a dependency's `need`.
