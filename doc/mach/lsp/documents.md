@@ -12,14 +12,25 @@ the editor session is borrowed from the server and reused across documents -
 it owns the per-buffer analysis and the underlying session owns the source
 text, so this registry stores only the URI/FileId association.
 
+what a document is to the server is decided here too, by `kind_of`. the
+registry holds mach source only: a manifest is read by a project load and is
+never a buffer of this store.
+
 Source: [`src/lsp/documents.mach`](../../../src/lsp/documents.mach)
 
 Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../editor.md).
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`Kind`](#kind) | `def` | what a document is to the server |
 | [`Document`](#document) | `rec` | one tracked open document |
 | [`Store`](#store) | `rec` | the registry of tracked documents over a borrowed editor session |
+
+| On `Kind` | |
+| :--- | :--- |
+| [`KIND_SOURCE`](#kind) | mach source: parsed, analyzed and published on as its buffer changes |
+| [`KIND_MANIFEST`](#kind) | a project's manifest: read by a load of its project, never as source |
+| [`kind_of`](#kind_of) | what the document at `uri` is, decided by its file name alone |
 
 | On `Store` | |
 | :--- | :--- |
@@ -35,6 +46,39 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../edit
 | [`find`](#find) | the tracked Document for `uri`, or nil when not open |
 
 ---
+
+## Kind
+
+```mach
+pub def Kind: u8
+```
+
+what a document is to the server
+
+| Name | Value | |
+| :--- | :--- | :--- |
+| `KIND_SOURCE` | `0` | mach source: parsed, analyzed and published on as its buffer changes |
+| `KIND_MANIFEST` | `1` | a project's manifest: read by a load of its project, never as source |
+
+### kind_of
+
+```mach
+pub fun kind_of(alloc: *Allocator, uri: str) Kind
+```
+
+what the document at `uri` is, decided by its file name alone
+
+Clients disagree on the `languageId` they send for a manifest, and a
+supervisor's replay must class a document as its first open did, so the name
+is the one thing asked. A document named for the manifest is one wherever it
+lies, a dependency's included. Every other document is source, whatever it is
+named, because the client chose to send it to a mach server.
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | allocator for the decoded path, released before returning |
+| `uri` | the document's URI, or nil |
+| **returns** | the document's kind |
 
 ## Document
 

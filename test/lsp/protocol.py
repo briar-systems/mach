@@ -1888,6 +1888,267 @@ def run_manifest_notes(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def manifest_requests(uri: str) -> list[tuple[str, dict[str, Any]]]:
+    """Every request that names a document, asked of the one at `uri`."""
+    doc = {"textDocument": {"uri": uri}}
+    where = {"line": 0, "character": 3}
+    span = {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}
+    return [
+        ("textDocument/hover", {**doc, "position": where}),
+        ("textDocument/definition", {**doc, "position": where}),
+        ("textDocument/typeDefinition", {**doc, "position": where}),
+        ("textDocument/references", {**doc, "position": where, "context": {"includeDeclaration": True}}),
+        ("textDocument/documentHighlight", {**doc, "position": where}),
+        ("textDocument/documentSymbol", doc),
+        ("textDocument/completion", {**doc, "position": where}),
+        ("textDocument/signatureHelp", {**doc, "position": where}),
+        ("textDocument/inlayHint", {**doc, "range": span}),
+        ("textDocument/semanticTokens/full", doc),
+        ("textDocument/semanticTokens/range", {**doc, "range": span}),
+        ("textDocument/semanticTokens/full/delta", {**doc, "previousResultId": "1"}),
+        ("textDocument/codeAction", {**doc, "range": span, "context": {"diagnostics": []}}),
+        ("textDocument/foldingRange", doc),
+        ("textDocument/selectionRange", {**doc, "positions": [where]}),
+        ("textDocument/formatting", {**doc, "options": {"tabSize": 4, "insertSpaces": True}}),
+        ("textDocument/prepareRename", {**doc, "position": where}),
+        ("textDocument/rename", {**doc, "position": where, "newName": "renamed"}),
+        ("textDocument/prepareCallHierarchy", {**doc, "position": where}),
+    ]
+
+
+def manifest_answers_null(session: LspSession, uri: str, when: str) -> None:
+    """Every document request on the mach.toml at `uri` answers null, and none is an error."""
+    for method, params in manifest_requests(uri):
+        answer = session.call(method, params)
+        require("error" not in answer and "result" in answer and answer["result"] is None,
+                f"{method} on a mach.toml {when} did not answer null: {answer!r}")
+
+
+def published_on(uri: str) -> Callable[[dict[str, Any]], bool]:
+    """Whether a message publishes diagnostics on the file `uri` names."""
+    return lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                         and uri_file(item.get("params", {}).get("uri", "")) == uri_file(uri))
+
+
+def source_handled(session: LspSession, main: Path, version: int, text: str) -> None:
+    """Return once the server has handled everything sent before this call.
+
+    Silence is only evidence once the server has provably got that far. A new
+    version of a source document is published, exactly that version is awaited,
+    and a request is then answered from it, so whatever an earlier notification
+    was going to publish has arrived.
+    """
+    session.notify("textDocument/didChange", {
+        "textDocument": {"uri": main.as_uri(), "version": version},
+        "contentChanges": [{"text": f"{text}# revision {version}\n"}]})
+    session.diagnostics(main.as_uri(), version)
+    symbols = session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
+    require(symbols.get("result"), f"the source document stopped answering: {symbols!r}")
+
+
+def open_manifest(session: LspSession, uri: str, text: str) -> None:
+    session.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri, "languageId": "toml", "version": 1, "text": text}})
+
+
+def edit_manifest(session: LspSession, uri: str, version: int) -> None:
+    """Change an open mach.toml by a range, which only a server holding its text could apply."""
+    session.notify("textDocument/didChange", {
+        "textDocument": {"uri": uri, "version": version},
+        "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
+                                      "end": {"line": 0, "character": 0}},
+                            "text": "# edited\n"}]})
+
+
+def run_manifest_document(server: Path, timeout: float) -> None:
+    """A document named mach.toml is the manifest, never Mach source (#5162).
+
+    A client may send the server its `mach.toml` buffers. The server reads a
+    manifest from disk when it loads the project, so the buffer is nothing to
+    it. A project that loads says nothing about itself, so nothing at all may
+    be published on its manifest: not when the buffer is opened, changed or
+    closed, and not when a replaced worker is replayed the open document.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-mandoc-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "mandoc", 3)
+        root = Path(directory).resolve() / "mandoc"
+        uri = (root / "mach.toml").as_uri()
+        silent = published_on(uri)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            # the manifest first, as when it is the file the person opened
+            open_manifest(session, uri, (root / "mach.toml").read_text(encoding="utf-8"))
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            assert_diagnostics(session.diagnostics(main.as_uri(), 1), False, 1)
+            source_handled(session, main, 2, text)
+            session.assert_no_message(silent, "diagnostics on an opened mach.toml")
+
+            edit_manifest(session, uri, 2)
+            source_handled(session, main, 3, text)
+            session.assert_no_message(silent, "diagnostics on a changed mach.toml")
+
+            # a replaced worker is replayed the open manifest, and reads it the same
+            if os.name == "posix":
+                os.kill(worker_pid(session), signal.SIGKILL)
+                session.wait_for(lambda item: (item.get("method") == "window/showMessage"
+                                               and "crash" in item["params"].get("message", "").lower()),
+                                 "a message explaining the crash")
+                source_handled(session, main, 4, text)
+                session.assert_no_message(silent, "diagnostics on a replayed mach.toml")
+                manifest_answers_null(session, uri, "replayed into a replaced worker")
+                edit_manifest(session, uri, 3)
+                source_handled(session, main, 5, text)
+                session.assert_no_message(silent, "diagnostics on a mach.toml changed after a replay")
+
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 6, text)
+            session.assert_no_message(silent, "diagnostics on a closed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
+    """What a load published on mach.toml outlives the client's buffer of it (#5162).
+
+    A refused manifest shows its refusal on the file. The refusal is the load's:
+    opening, changing and closing the `mach.toml` buffer neither replaces nor
+    clears it, and it goes when a load reads a manifest that is accepted.
+    """
+    def is_refusal(found: list[dict[str, Any]]) -> bool:
+        return (len(found) == 1 and found[0].get("severity") == 1
+                and "does not accept it" in found[0].get("message", ""))
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-mankeep-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "mankeep", 3)
+        root = Path(directory).resolve() / "mankeep"
+        manifest = root / "mach.toml"
+        uri = manifest.as_uri()
+        over = published_on(uri)
+        valid = manifest.read_text(encoding="utf-8")
+        refused = valid.replace(COMPILER_RANGE, 'mach = "^99"', 1)
+        require(refused != valid, "write_project's manifest changed shape")
+        manifest.write_text(refused, encoding="utf-8")
+
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            session.wait_for(lambda item: over(item) and is_refusal(item["params"]["diagnostics"]),
+                             "the refusal on mach.toml")
+            session.diagnostics(main.as_uri(), 1)
+
+            open_manifest(session, uri, refused)
+            source_handled(session, main, 2, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was opened")
+
+            edit_manifest(session, uri, 2)
+            source_handled(session, main, 3, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was changed")
+
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 4, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was closed")
+
+            # the file is still the load's to publish on: a manifest saved with
+            # its buffer open is read again, and the refusal goes
+            open_manifest(session, uri, refused)
+            manifest.write_text(valid, encoding="utf-8")
+            session.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
+            cleared = session.wait_for(over, "the refusal cleared once the manifest was saved")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"a fixed manifest still carries diagnostics: {cleared!r}")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 5, text)
+            session.assert_no_message(over, "diagnostics on a closed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_manifest_document_requests(server: Path, timeout: float) -> None:
+    """A request on a mach.toml answers null: nothing Mach, and never an error (#5162).
+
+    Every request that names a document is asked of the manifest, open and
+    closed. Formatting is asked again of a manifest that reads as Mach, comments
+    in a layout the formatter rewrites, which must come back untouched while the
+    same text under a source name is formatted.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manreq-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "manreq", 3)
+        root = Path(directory).resolve() / "manreq"
+        uri = (root / "mach.toml").as_uri()
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            assert_diagnostics(session.diagnostics(main.as_uri(), 1), False, 1)
+            open_manifest(session, uri, (root / "mach.toml").read_text(encoding="utf-8"))
+            manifest_answers_null(session, uri, "that is open")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            manifest_answers_null(session, uri, "that is closed")
+            # the server still answers about source, so null is not all it says
+            source_handled(session, main, 2, text)
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manfmt-") as directory:
+        root = Path(directory).resolve()
+        manifest = root / "project" / "mach.toml"
+        source = root / "plain" / "loose.mach"
+        loose = "#   a manifest of comments   \n\n\n\n#and nothing else\n\n\n"
+        for path in (manifest, source):
+            path.parent.mkdir()
+            path.write_text(loose, encoding="utf-8")
+        options = {"tabSize": 4, "insertSpaces": True}
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            open_manifest(session, manifest.as_uri(), loose)
+            kept = session.call("textDocument/formatting",
+                                {"textDocument": {"uri": manifest.as_uri()}, "options": options})
+            require("error" not in kept and kept.get("result", object()) is None,
+                    f"formatting a mach.toml did not answer null: {kept!r}")
+
+            # the same text under a source name is formatted, so the null above
+            # is the document's kind and not a formatter with nothing to do
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": source.as_uri(), "languageId": "mach", "version": 1, "text": loose}})
+            session.diagnostics(source.as_uri(), 1)
+            edits = session.request("textDocument/formatting",
+                                    {"textDocument": {"uri": source.as_uri()}, "options": options})
+            require(edits.get("result"), f"the same text as source was not formatted: {edits!r}")
+            session.assert_no_message(published_on(manifest.as_uri()),
+                                      "diagnostics on a mach.toml opened with no project loading")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_unreadable_entry(server: Path, timeout: float) -> None:
     """An artifact whose entry cannot be read leaves the rest of the project served (#419).
 
@@ -5491,7 +5752,10 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             legend = provider.get("legend", {})
             types = legend.get("tokenTypes")
             require(isinstance(types, list) and types, f"no token legend: {legend!r}")
-            require(isinstance(legend.get("tokenModifiers"), list), "no modifier legend")
+            modifiers = legend.get("tokenModifiers")
+            require(isinstance(modifiers, list), "no modifier legend")
+            for wanted in ("declaration", "readonly", "defaultLibrary"):
+                require(wanted in modifiers, f"the modifier legend has no {wanted}: {modifiers!r}")
 
             session.notify("initialized", {})
             session.notify(
@@ -5519,8 +5783,9 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             previous = (-1, -1)
             seen_types = set()
             for index in range(0, len(data), 5):
-                d_line, d_char, length, kind, _mods = data[index:index + 5]
+                d_line, d_char, length, kind, mods = data[index:index + 5]
                 require(d_line >= 0 and d_char >= 0, f"negative delta at {index}")
+                require(0 <= mods < 1 << len(modifiers), f"token modifiers {mods} outside the legend")
                 if d_line == 0:
                     char += d_char
                 else:
@@ -5539,6 +5804,31 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             # the point of the feature: kinds a syntax highlighter cannot infer
             require("type" in seen_types, f"no type tokens: {sorted(seen_types)}")
             require("function" in seen_types, f"no function tokens: {sorted(seen_types)}")
+
+            def classes(source: str, tokens: list[int]) -> dict[str, list[tuple[str, frozenset[str]]]]:
+                """Each token's legend type and modifier names, in order, under the text it covers."""
+                rows = source.splitlines()
+                found: dict[str, list[tuple[str, frozenset[str]]]] = {}
+                for row, col, length, kind, mods in decode_semantic_tokens(tokens):
+                    named = frozenset(m for bit, m in enumerate(modifiers) if mods & (1 << bit))
+                    found.setdefault(rows[row][col:col + length], []).append((types[kind], named))
+                return found
+
+            def classed(found: dict[str, list[tuple[str, frozenset[str]]]], name: str,
+                        *want: tuple[str, set[str]]) -> None:
+                require(found.get(name) == [(kind, frozenset(mods)) for kind, mods in want],
+                        f"{name} is classed {found.get(name)!r}, expected {want!r}")
+
+            # an imported name is what it was declared as, and a primitive is
+            # the language's own, which is what tells it from a declared type
+            imported = classes(text, data)
+            classed(imported, "Box", ("type", set()))
+            classed(imported, "take", ("function", set()))
+            classed(imported, "direct", ("variable", {"readonly"}))
+            classed(imported, "watched", ("variable", {"readonly"}))
+            require(imported.get("i32") and all(c == ("type", frozenset({"defaultLibrary"}))
+                                                for c in imported["i32"]),
+                    f"a primitive is not a defaultLibrary type: {imported.get('i32')!r}")
 
             # range answers exactly the tokens of full that touch the range (#225):
             # same classifications, a straddling token kept whole, nothing else
@@ -5650,6 +5940,44 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             reopened = delta(stale["resultId"])
             require(reopened.get("data") == fresh["data"] and "edits" not in reopened,
                     f"a resultId from before a close was still honoured: {sorted(reopened)!r}")
+
+            # the modifiers say what the spelling cannot: a primitive, a vector
+            # and `ptr` are the language's own, and a `val` is never written to
+            kinds = defs.with_name("kinds.mach")
+            kinds_text = ("val LIMIT: i64 = 4;\n"
+                          "var count: i64 = 0;\n"
+                          "rec Pair { a: u8; b: f32x4; }\n"
+                          "fun pick(p: ptr, n: i64) Pair {\n"
+                          "    val twice: i64 = n + LIMIT;\n"
+                          "    var acc: i64 = twice;\n"
+                          "    acc = acc + count;\n"
+                          "    var made: Pair;\n"
+                          "    ret made;\n"
+                          "}\n")
+            kinds.write_text(kinds_text, encoding="utf-8")
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": kinds.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": kinds_text}},
+            )
+            session.diagnostics(kinds.as_uri(), 1)
+            declared = settled_result(
+                session, "textDocument/semanticTokens/full", {"textDocument": {"uri": kinds.as_uri()}},
+                lambda result: isinstance(result, dict) and bool(result.get("data")),
+                "tokens for a document opened beside the entry")
+            found = classes(kinds_text, declared["data"])
+            builtin = ("type", {"defaultLibrary"})
+            classed(found, "i64", builtin, builtin, builtin, builtin, builtin)
+            classed(found, "u8", builtin)
+            classed(found, "f32x4", builtin)
+            classed(found, "ptr", builtin)
+            classed(found, "Pair", ("type", {"declaration"}), ("type", set()), ("type", set()))
+            classed(found, "LIMIT", ("variable", {"declaration", "readonly"}), ("variable", {"readonly"}))
+            classed(found, "twice", ("variable", {"declaration", "readonly"}), ("variable", {"readonly"}))
+            classed(found, "count", ("variable", {"declaration"}), ("variable", set()))
+            classed(found, "acc", ("variable", {"declaration"}), ("variable", set()), ("variable", set()))
+            classed(found, "n", ("parameter", {"declaration"}), ("parameter", set()))
+            classed(found, "pick", ("function", {"declaration"}))
 
             session.finish()
             finished = True
@@ -6137,9 +6465,33 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
         main, _, _ = write_project(root, "hov", 1)
         text = ("pub fun twice(n: i32) i32 { ret n + n; }\n"
                 "pub rec Pair { a: i32; b: i32; }\n"
-                "pub fun main() i32 { ret twice(2) + 1; }\n")
+                "pub fun main() i32 { ret twice(2) + 1; }\n"
+                "fun quiet(n: i32)   { }\n"
+                "fun wrapped(n: i32) i32\n{\n    ret n;\n}\n"
+                "fun generic[T](v: T) T { ret v; }\n"
+                "ext fun strlen(s: *u8) i64;\n"
+                "val LIMIT: i32 = 5;\n"
+                "var count: i32 = 0;\n"
+                "uni Num { i: i64; f: f64; }\n"
+                "tag Shape: u8 { dot; line: i64; }\n"
+                "def Age: u32;\n"
+                "# a documented one\n"
+                "fun noted() i32 { ret 1; }\n")
         main.write_text(text, encoding="utf-8")
         lines = text.splitlines()
+        # the header each declaration renders, which ends at its own last byte
+        headers = (("pub fun twice", "twice", "pub fun twice(n: i32) i32"),
+                   ("pub fun main", "main", "pub fun main() i32"),
+                   ("fun quiet", "quiet", "fun quiet(n: i32)"),
+                   ("fun wrapped", "wrapped", "fun wrapped(n: i32) i32"),
+                   ("fun generic", "generic", "fun generic[T](v: T) T"),
+                   ("ext fun strlen", "strlen", "ext fun strlen(s: *u8) i64;"),
+                   ("val LIMIT", "LIMIT", "val LIMIT: i32 = 5;"),
+                   ("var count", "count", "var count: i32 = 0;"),
+                   ("pub rec Pair", "Pair", "pub rec Pair"),
+                   ("uni Num", "Num", "uni Num"),
+                   ("tag Shape", "Shape", "tag Shape: u8 { dot; line: i64; }"),
+                   ("def Age", "Age", "def Age: u32;"))
 
         def session_with(fmt: list[str] | None) -> LspSession:
             caps: dict[str, Any] = {}
@@ -6173,6 +6525,17 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
             require("rec Pair" in value, f"the header is missing: {value!r}")
             require("a: i32" not in value, f"the whole body was rendered: {value!r}")
 
+            # a header is cut at its own end, not where what follows it begins:
+            # no space before a body, on one line or the next
+            for within, name, header in headers:
+                shown = hover(s, within, name)
+                require(shown, f"hovering {name} gave nothing")
+                require(shown["contents"]["value"] == f"```mach\n{header}\n```",
+                        f"{name} does not render as its header {header!r}: {shown['contents']['value']!r}")
+            noted = hover(s, "fun noted", "noted")
+            require(noted and noted["contents"]["value"] == "```mach\nfun noted() i32\n```\n\na documented one",
+                    f"a documented header does not carry its doc after a blank line: {noted!r}")
+
             # an expression the source never gives a type: a call result
             expr = hover(s, "ret twice(2)", "twice(2)", 0)
             require(expr, "hovering an expression gave nothing")
@@ -6196,6 +6559,14 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                     f"markdown fences were sent to a plaintext client: {contents!r}")
             require("rec Pair" in contents["value"],
                     f"unfencing lost the content: {contents!r}")
+            for within, name, header in headers:
+                shown = hover(s, within, name)
+                require(shown and shown["contents"]["value"] == header,
+                        f"{name} does not render as its header {header!r} in plaintext: {shown!r}")
+            # unfenced, the header keeps the blank line before its doc and no other
+            noted = hover(s, "fun noted", "noted")
+            require(noted and noted["contents"]["value"] == "fun noted() i32\n\na documented one",
+                    f"a documented header does not unfence to its text and doc: {noted!r}")
             s.finish()
             finished = True
         finally:
@@ -7065,6 +7436,9 @@ def main() -> int:
         run_path_launch(server, args.timeout)
         run_settings(server, args.timeout)
         run_manifest_notes(server, args.timeout)
+        run_manifest_document(server, args.timeout)
+        run_manifest_document_keeps_refusal(server, args.timeout)
+        run_manifest_document_requests(server, args.timeout)
         run_unreadable_entry(server, args.timeout)
         run_no_default_artifact(server, args.timeout)
         run_embed_required_artifact(server, args.timeout)
@@ -7132,6 +7506,9 @@ def main() -> int:
     print("  a request is answered while a project rebuild is still running")
     print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
     print("  an embed of an artifact output resolves in the project's requirement scope")
+    print("  an opened mach.toml is the manifest: opening, changing, replaying and closing it publish nothing")
+    print("  a refusal a load published on mach.toml outlives the client's buffer of it")
+    print("  every request on a mach.toml answers null, and formatting leaves it alone")
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")
     print("  a failed rebuild leaves the previous snapshot answering")
@@ -7151,10 +7528,12 @@ def main() -> int:
     print("  signatureHelp tracks the active argument through incomplete calls")
     print("  inlayHint names literal arguments at multi-parameter calls")
     print("  semanticTokens decode in order, within the legend and the file, and range answers only its viewport")
+    print("  semanticTokens mark a primitive defaultLibrary, a val readonly, and an import as what it declares")
     print("  a withdrawn request is answered RequestCancelled")
     print("  incremental sync patches ranges, ordered, in UTF-16 columns")
     print("  codeAction offers the compiler's own fixes as applicable edits")
     print("  hover renders headers, expression types, and the client's format")
+    print("  a hover header ends at its declaration's last byte, in markdown and unfenced")
     print("  a doc comment's lists and paragraphs survive into the hover")
     print("  doc components are named by kind, and each part carries its own line")
     print("  clean EOF after shutdown: exit 0")

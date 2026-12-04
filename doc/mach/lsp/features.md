@@ -476,9 +476,9 @@ pub fun signature_span(a: *mach.front.ast.Ast, file: *mach.base.source.SourceFil
 
 the byte span of a local symbol's declaration header - the
 text to render on hover. for a function with a body it runs from the decl
-start up to (not into) the body block, so the parameter list and return type
-show without the body; for every other decl it is the whole decl span. none
-when the decl id is absent / out of range
+start to the end of its signature, so the parameter list and return type
+show without the body or the space before it. for every other decl it is the
+whole decl span. none when the decl id is absent / out of range
 
 | Parameter | |
 | :--- | :--- |
