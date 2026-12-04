@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.9.0] - 2026-12-04
+
 ### Added
 - A `[family.<name>]` table declares one artifact for each source its `entry` glob matches under `[project].src`, as `entry = "shader/**/*.mach"`. Each member is an artifact of the family's table, named `<family>.<path below the glob's root>`, as `shader.clouds/compose`, and written where the family's `out` names it through the new `{member}` variable. A member is selected, required and embedded by that name (`-a 'shader.clouds/*'`, `need = ["artifact.shader.*"]`, `{artifact.shader.clouds/compose.out}`), and a new source joins its family with no edit to the manifest. A `need` pattern's `*` matches across `.` and `/`. A family whose `out` names no `{member}` is refused with `manifest.invalid_value`, one that shares an artifact's name with `manifest.duplicate_entry`, an `entry` that is no source glob with `glob.shape` or matches nothing with `glob.no_match`, and a member path that is no name with `manifest.invalid_name` (#5138).
 
