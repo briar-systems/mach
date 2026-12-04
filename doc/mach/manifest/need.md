@@ -31,6 +31,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- |
 | [`is_glob`](#is_glob) | whether a pattern holds a wildcard: `*` matches any run of bytes, `?` any one byte |
 | [`glob_matches`](#glob_matches) | whether `pat` matches all of `name`, `*` matching any run of bytes and `?` any one |
+| [`member_pattern`](#member_pattern) | whether `pattern`, an artifact name pattern, could select a member of some family of `m`: it names `<family>.` and more, or a glob of it could match such a name |
 | [`selects`](#selects) | whether the `need` entry `entry` selects the declaration of category `c` named `name` |
 | [`validate`](#validate) | the rules every `need` entry holds to: it selects a category its declaration may need, by name or pattern; it selects at least one other declaration; it does not name its own declaration exactly; and no chain of entries cycles |
 
@@ -135,6 +136,21 @@ pub fun glob_matches(pat: str, name: str) bool
 
 whether `pat` matches all of `name`, `*` matching any run of bytes and `?` any one
 
+### member_pattern
+
+```mach
+pub fun member_pattern(itn: *mach.base.intern.Interner, m: *Manifest, pattern: str) bool
+```
+
+whether `pattern`, an artifact name pattern, could select a member of some family of `m`:
+it names `<family>.` and more, or a glob of it could match such a name
+
+| Parameter | |
+| :--- | :--- |
+| `itn` | resolves the family names |
+| `m` | the manifest |
+| `pattern` | the name pattern, the part of a `need` entry after `artifact.` |
+
 ### selects
 
 ```mach
@@ -152,7 +168,9 @@ pub fun validate(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interne
 the rules every `need` entry holds to: it selects a category its declaration
 may need, by name or pattern; it selects at least one other declaration; it
 does not name its own declaration exactly; and no chain of entries cycles.
-artifacts are checked before steps, and each refusal points at its entry
+artifacts are checked before steps, and each refusal points at its entry. a
+manifest whose families are not yet realized has their entries checked for
+their form, and an entry that could select only members waits for the members
 
 ## Constants
 

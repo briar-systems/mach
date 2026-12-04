@@ -10,6 +10,7 @@ artifacts, templates, steps, and edits
 | [`artifact`](artifact.md) | the `[artifact.<name>]` tables: their decoding, `--set` over them, and lookups |
 | [`dep`](dep.md) | the decoding of the `[dep.<name>]` tables |
 | [`edit`](edit.md) | editing a manifest's text in place: adding and removing a `[dep.<name>]` table, leaving every other byte as it was written |
+| [`family`](family.md) | the `[family.<name>]` tables: a set of artifacts that differ only in their entry |
 | [`link`](link.md) | the `[link.<name>]` tables: their decoding, and their resolution for one target |
 | [`load`](load.md) | reading a manifest: its TOML held to the schema, decoded into the model and checked |
 | [`model`](model.md) | the manifest's model: a parsed `mach.toml` as records of interned strings and arrays |

@@ -18,6 +18,5 @@ steps a manifest declares, and tests
 
 | Directory | |
 | :--- | :--- |
-| [`step/`](step/README.md) | the build steps a manifest declares: each step's inputs are collected, its invocation expanded, its outputs staged and published, and its stamp kept, so a step runs again only when what it reads changed |
 | [`testing/`](testing/README.md) | a test build's tests: the run's selection and its dispatcher |
 
