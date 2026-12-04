@@ -23,6 +23,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`find_artifact_by_name`](#find_artifact_by_name) | the artifact `m` declares under the interned `name`, nil when none is |
 | [`artifact_needs_artifact`](#artifact_needs_artifact) | whether a `need` entry of `a` selects `other`, a different artifact |
 | [`expand_artifact_output`](#expand_artifact_output) | expand an artifact's `out` for the target `vars` names, a family member's with its own path as `{member}` |
+| [`artifact_word`](#artifact_word) | the alignment an artifact's output needs for its bytes to be read in place on the target `t`, its format's word, as an embed of the output is aligned to it |
 | [`artifact_supports_target`](#artifact_supports_target) | whether an artifact's `targets` lists a target name or "*" |
 
 ---
@@ -134,6 +135,15 @@ pub fun expand_artifact_output(alloc: *std.allocator.Allocator, itn: *mach.base.
 expand an artifact's `out` for the target `vars` names, a family member's with its own
 path as `{member}`. a refusal of the target points at the
 target, one of the artifact's kind at its `kind`, and one of the template at its `out`
+
+### artifact_word
+
+```mach
+pub fun artifact_word(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, a: *ArtifactDef, t: *TargetDef) res[u32, mach.base.fail.Fail]
+```
+
+the alignment an artifact's output needs for its bytes to be read in place on the target
+`t`, its format's word, as an embed of the output is aligned to it
 
 ### artifact_supports_target
 

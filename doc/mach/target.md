@@ -36,6 +36,7 @@ Uses types from [`mach.base.diagnostic.kind`](base/diagnostic/kind.md), [`mach.b
 | [`output_of`](#output_of) | the output kind mink makes of `k`: an executable's from its linkage, every other its own row |
 | [`executable_output`](#executable_output) | the output kind of the executable a build for `t` links, refused where the host runs no executable |
 | [`finished_modules`](#finished_modules) | whether the target's object format holds each module as its own artifact, as a SPIR-V module: mink builds a module of the format and no executable of it |
+| [`word`](#word) | the alignment an artifact the target builds needs for its bytes to be read in place, its format's word: a spir-v module's 4-byte word, the target's address in an object or image format whose headers hold addresses, and a byte for a format read as a byte stream |
 | [`flat_image`](#flat_image) | whether the target's object format is a flat image, mink's flat format |
 | [`states_subsystem`](#states_subsystem) | whether the target's images state a subsystem, as mink's host of it names a default one, so an artifact's `subsystem`, icon and manifest mean something |
 | [`admits_subsystem`](#admits_subsystem) | whether the target's images may state the subsystem `s`, as mink's host of it admits |
@@ -183,6 +184,16 @@ pub fun finished_modules(t: *mach.target.resolved.Target) bool
 
 whether the target's object format holds each module as its own artifact, as a
 SPIR-V module: mink builds a module of the format and no executable of it
+
+### word
+
+```mach
+pub fun word(t: *mach.target.resolved.Target) u32
+```
+
+the alignment an artifact the target builds needs for its bytes to be read in place, its
+format's word: a spir-v module's 4-byte word, the target's address in an object or image
+format whose headers hold addresses, and a byte for a format read as a byte stream
 
 ### flat_image
 

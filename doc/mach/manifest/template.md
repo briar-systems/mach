@@ -141,6 +141,7 @@ pub rec Requirement {
     name:    str;
     out:     str;
     objects: bool;
+    align:   u32;
 }
 ```
 
@@ -151,6 +152,7 @@ one artifact a template may name as `{artifact.<id>.out}`
 | `name` | `str` | the required artifact's name |
 | `out` | `str` | its final output path when it builds for exactly one target here, or "" when it builds for several, which makes `{artifact.<id>.out}` ambiguous, or when it is an object artifact |
 | `objects` | `bool` | an object artifact, whose objects stay under obj/, so it has no out to name |
+| `align` | `u32` | the alignment its output's bytes need to be read in place, its format's word on the one target it builds for, 1 when it has no single out |
 
 ### values_with
 
