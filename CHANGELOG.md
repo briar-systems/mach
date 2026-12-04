@@ -9,6 +9,9 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+- `mach lsp` serves the Language Server Protocol on stdin and stdout: the language server, as a command of the compiler. It is mach-lsp's server moved into this repository unchanged in behavior, so an editor's server is the installed compiler and reads source and `mach.toml` as `mach build` does, where a separately released `mls` linked one pinned compiler and refused a project stating a newer range with `mach.version_unaccepted`. An editor starts `mach lsp` where it started `mls`. `initialize` reports `serverInfo` as `mach lsp` at the compiler's version, the environment variables are `MACH_LSP_TRACE`, `MACH_LSP_TRACE_FILE` and `MACH_LSP_REQUEST_DEADLINE_MS` where they were `MLS_*`, and the analysis worker is `mach lsp --worker`, which is private (#5148).
+
 ## [7.9.0] - 2026-12-04
 
 ### Added
