@@ -1888,6 +1888,267 @@ def run_manifest_notes(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def manifest_requests(uri: str) -> list[tuple[str, dict[str, Any]]]:
+    """Every request that names a document, asked of the one at `uri`."""
+    doc = {"textDocument": {"uri": uri}}
+    where = {"line": 0, "character": 3}
+    span = {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 0}}
+    return [
+        ("textDocument/hover", {**doc, "position": where}),
+        ("textDocument/definition", {**doc, "position": where}),
+        ("textDocument/typeDefinition", {**doc, "position": where}),
+        ("textDocument/references", {**doc, "position": where, "context": {"includeDeclaration": True}}),
+        ("textDocument/documentHighlight", {**doc, "position": where}),
+        ("textDocument/documentSymbol", doc),
+        ("textDocument/completion", {**doc, "position": where}),
+        ("textDocument/signatureHelp", {**doc, "position": where}),
+        ("textDocument/inlayHint", {**doc, "range": span}),
+        ("textDocument/semanticTokens/full", doc),
+        ("textDocument/semanticTokens/range", {**doc, "range": span}),
+        ("textDocument/semanticTokens/full/delta", {**doc, "previousResultId": "1"}),
+        ("textDocument/codeAction", {**doc, "range": span, "context": {"diagnostics": []}}),
+        ("textDocument/foldingRange", doc),
+        ("textDocument/selectionRange", {**doc, "positions": [where]}),
+        ("textDocument/formatting", {**doc, "options": {"tabSize": 4, "insertSpaces": True}}),
+        ("textDocument/prepareRename", {**doc, "position": where}),
+        ("textDocument/rename", {**doc, "position": where, "newName": "renamed"}),
+        ("textDocument/prepareCallHierarchy", {**doc, "position": where}),
+    ]
+
+
+def manifest_answers_null(session: LspSession, uri: str, when: str) -> None:
+    """Every document request on the mach.toml at `uri` answers null, and none is an error."""
+    for method, params in manifest_requests(uri):
+        answer = session.call(method, params)
+        require("error" not in answer and "result" in answer and answer["result"] is None,
+                f"{method} on a mach.toml {when} did not answer null: {answer!r}")
+
+
+def published_on(uri: str) -> Callable[[dict[str, Any]], bool]:
+    """Whether a message publishes diagnostics on the file `uri` names."""
+    return lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                         and uri_file(item.get("params", {}).get("uri", "")) == uri_file(uri))
+
+
+def source_handled(session: LspSession, main: Path, version: int, text: str) -> None:
+    """Return once the server has handled everything sent before this call.
+
+    Silence is only evidence once the server has provably got that far. A new
+    version of a source document is published, exactly that version is awaited,
+    and a request is then answered from it, so whatever an earlier notification
+    was going to publish has arrived.
+    """
+    session.notify("textDocument/didChange", {
+        "textDocument": {"uri": main.as_uri(), "version": version},
+        "contentChanges": [{"text": f"{text}# revision {version}\n"}]})
+    session.diagnostics(main.as_uri(), version)
+    symbols = session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
+    require(symbols.get("result"), f"the source document stopped answering: {symbols!r}")
+
+
+def open_manifest(session: LspSession, uri: str, text: str) -> None:
+    session.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri, "languageId": "toml", "version": 1, "text": text}})
+
+
+def edit_manifest(session: LspSession, uri: str, version: int) -> None:
+    """Change an open mach.toml by a range, which only a server holding its text could apply."""
+    session.notify("textDocument/didChange", {
+        "textDocument": {"uri": uri, "version": version},
+        "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
+                                      "end": {"line": 0, "character": 0}},
+                            "text": "# edited\n"}]})
+
+
+def run_manifest_document(server: Path, timeout: float) -> None:
+    """A document named mach.toml is the manifest, never Mach source (#5162).
+
+    A client may send the server its `mach.toml` buffers. The server reads a
+    manifest from disk when it loads the project, so the buffer is nothing to
+    it. A project that loads says nothing about itself, so nothing at all may
+    be published on its manifest: not when the buffer is opened, changed or
+    closed, and not when a replaced worker is replayed the open document.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-mandoc-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "mandoc", 3)
+        root = Path(directory).resolve() / "mandoc"
+        uri = (root / "mach.toml").as_uri()
+        silent = published_on(uri)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            # the manifest first, as when it is the file the person opened
+            open_manifest(session, uri, (root / "mach.toml").read_text(encoding="utf-8"))
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            assert_diagnostics(session.diagnostics(main.as_uri(), 1), False, 1)
+            source_handled(session, main, 2, text)
+            session.assert_no_message(silent, "diagnostics on an opened mach.toml")
+
+            edit_manifest(session, uri, 2)
+            source_handled(session, main, 3, text)
+            session.assert_no_message(silent, "diagnostics on a changed mach.toml")
+
+            # a replaced worker is replayed the open manifest, and reads it the same
+            if os.name == "posix":
+                os.kill(worker_pid(session), signal.SIGKILL)
+                session.wait_for(lambda item: (item.get("method") == "window/showMessage"
+                                               and "crash" in item["params"].get("message", "").lower()),
+                                 "a message explaining the crash")
+                source_handled(session, main, 4, text)
+                session.assert_no_message(silent, "diagnostics on a replayed mach.toml")
+                manifest_answers_null(session, uri, "replayed into a replaced worker")
+                edit_manifest(session, uri, 3)
+                source_handled(session, main, 5, text)
+                session.assert_no_message(silent, "diagnostics on a mach.toml changed after a replay")
+
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 6, text)
+            session.assert_no_message(silent, "diagnostics on a closed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
+    """What a load published on mach.toml outlives the client's buffer of it (#5162).
+
+    A refused manifest shows its refusal on the file. The refusal is the load's:
+    opening, changing and closing the `mach.toml` buffer neither replaces nor
+    clears it, and it goes when a load reads a manifest that is accepted.
+    """
+    def is_refusal(found: list[dict[str, Any]]) -> bool:
+        return (len(found) == 1 and found[0].get("severity") == 1
+                and "does not accept it" in found[0].get("message", ""))
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-mankeep-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "mankeep", 3)
+        root = Path(directory).resolve() / "mankeep"
+        manifest = root / "mach.toml"
+        uri = manifest.as_uri()
+        over = published_on(uri)
+        valid = manifest.read_text(encoding="utf-8")
+        refused = valid.replace(COMPILER_RANGE, 'mach = "^99"', 1)
+        require(refused != valid, "write_project's manifest changed shape")
+        manifest.write_text(refused, encoding="utf-8")
+
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            session.wait_for(lambda item: over(item) and is_refusal(item["params"]["diagnostics"]),
+                             "the refusal on mach.toml")
+            session.diagnostics(main.as_uri(), 1)
+
+            open_manifest(session, uri, refused)
+            source_handled(session, main, 2, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was opened")
+
+            edit_manifest(session, uri, 2)
+            source_handled(session, main, 3, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was changed")
+
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 4, text)
+            session.assert_no_message(over, "a publish over the refusal when its mach.toml was closed")
+
+            # the file is still the load's to publish on: a manifest saved with
+            # its buffer open is read again, and the refusal goes
+            open_manifest(session, uri, refused)
+            manifest.write_text(valid, encoding="utf-8")
+            session.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
+            cleared = session.wait_for(over, "the refusal cleared once the manifest was saved")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"a fixed manifest still carries diagnostics: {cleared!r}")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            source_handled(session, main, 5, text)
+            session.assert_no_message(over, "diagnostics on a closed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_manifest_document_requests(server: Path, timeout: float) -> None:
+    """A request on a mach.toml answers null: nothing Mach, and never an error (#5162).
+
+    Every request that names a document is asked of the manifest, open and
+    closed. Formatting is asked again of a manifest that reads as Mach, comments
+    in a layout the formatter rewrites, which must come back untouched while the
+    same text under a source name is formatted.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manreq-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "manreq", 3)
+        root = Path(directory).resolve() / "manreq"
+        uri = (root / "mach.toml").as_uri()
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            assert_diagnostics(session.diagnostics(main.as_uri(), 1), False, 1)
+            open_manifest(session, uri, (root / "mach.toml").read_text(encoding="utf-8"))
+            manifest_answers_null(session, uri, "that is open")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            manifest_answers_null(session, uri, "that is closed")
+            # the server still answers about source, so null is not all it says
+            source_handled(session, main, 2, text)
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manfmt-") as directory:
+        root = Path(directory).resolve()
+        manifest = root / "project" / "mach.toml"
+        source = root / "plain" / "loose.mach"
+        loose = "#   a manifest of comments   \n\n\n\n#and nothing else\n\n\n"
+        for path in (manifest, source):
+            path.parent.mkdir()
+            path.write_text(loose, encoding="utf-8")
+        options = {"tabSize": 4, "insertSpaces": True}
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            open_manifest(session, manifest.as_uri(), loose)
+            kept = session.call("textDocument/formatting",
+                                {"textDocument": {"uri": manifest.as_uri()}, "options": options})
+            require("error" not in kept and kept.get("result", object()) is None,
+                    f"formatting a mach.toml did not answer null: {kept!r}")
+
+            # the same text under a source name is formatted, so the null above
+            # is the document's kind and not a formatter with nothing to do
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": source.as_uri(), "languageId": "mach", "version": 1, "text": loose}})
+            session.diagnostics(source.as_uri(), 1)
+            edits = session.request("textDocument/formatting",
+                                    {"textDocument": {"uri": source.as_uri()}, "options": options})
+            require(edits.get("result"), f"the same text as source was not formatted: {edits!r}")
+            session.assert_no_message(published_on(manifest.as_uri()),
+                                      "diagnostics on a mach.toml opened with no project loading")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_unreadable_entry(server: Path, timeout: float) -> None:
     """An artifact whose entry cannot be read leaves the rest of the project served (#419).
 
@@ -7065,6 +7326,9 @@ def main() -> int:
         run_path_launch(server, args.timeout)
         run_settings(server, args.timeout)
         run_manifest_notes(server, args.timeout)
+        run_manifest_document(server, args.timeout)
+        run_manifest_document_keeps_refusal(server, args.timeout)
+        run_manifest_document_requests(server, args.timeout)
         run_unreadable_entry(server, args.timeout)
         run_no_default_artifact(server, args.timeout)
         run_embed_required_artifact(server, args.timeout)
@@ -7132,6 +7396,9 @@ def main() -> int:
     print("  a request is answered while a project rebuild is still running")
     print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
     print("  an embed of an artifact output resolves in the project's requirement scope")
+    print("  an opened mach.toml is the manifest: opening, changing, replaying and closing it publish nothing")
+    print("  a refusal a load published on mach.toml outlives the client's buffer of it")
+    print("  every request on a mach.toml answers null, and formatting leaves it alone")
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")
     print("  a failed rebuild leaves the previous snapshot answering")
