@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.9.1] - 2026-12-04
+
 ### Fixed
 - A language server loads a project with several artifacts for the selected target and none marked `default = true`, as every project made of a `[family.<name>]` table is. The editor's project analysis loads every artifact but resolved its cell as a command that builds one, and refused the project with `selection.ambiguous`, where `mach check --all` accepted it. It now anchors on the first artifact the default selection holds in declaration order, and still refuses two defaults with `selection.duplicate_default` (#5144).
 
