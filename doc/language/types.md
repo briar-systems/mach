@@ -660,7 +660,11 @@ a byte offset read the address as the `u64` it is, so they need `Int64` as any `
 does. The rest need nothing past `PhysicalStorageBufferAddresses`. Its pointee is
 laid out by the std430 rules a `#[gpu.storage]` block follows (see [decorators.md](decorators.md)), relaxed
 for vectors where the environment states relaxed block layout, and refused with
-`spirv.interface` at the first access that reaches it where mach's layout disagrees with them. A record that reaches itself through
+`spirv.interface` at the first access that reaches it where mach's layout disagrees with them. The stride
+it is indexed and stepped by is the pointee's size rounded up to its alignment, held to the same rules
+as an array's in a storage block is, and refused at the first index or step where they disagree. A
+`*Rec` of `rec Rec { a: f32x4; b: f32; }` is 20 bytes at a stride of 20 where std430 strides it by 32, so
+`p[i]` is refused and `p.b` is not: pad the record to 32 bytes, or raise it with `#[align(16)]`. A record that reaches itself through
 pointers, like `Node` above, is a recursive type, and so is a set of records that
 reach each other. A tag behind one is held as it is in a storage buffer, its
 discriminant first and its payload as its largest case. An 8- or 16-bit scalar or an `f16`
