@@ -48,6 +48,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | On `ArtifactDef` | |
 | :--- | :--- |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
+| [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns; a family's member owns none |
 
 | On `PassChoices` | |
 | :--- | :--- |
@@ -271,6 +272,8 @@ pub rec ArtifactDef {
     targets_at:     mach.base.source.Location;
     link_at:        *mach.base.source.Location;
     need_at:        *mach.base.source.Location;
+    family:         mach.base.intern.StrId;
+    member:         mach.base.intern.StrId;
 }
 ```
 
@@ -314,6 +317,8 @@ manifest and freed by `dnit`
 | `targets_at` | `mach.base.source.Location` | where its `targets` value is written |
 | `link_at` | `*mach.base.source.Location` | where each `link` entry is written, parallel to `link` |
 | `need_at` | `*mach.base.source.Location` | where each `need` entry is written, parallel to `need` |
+| `family` | `mach.base.intern.StrId` | the `[family.<name>]` a member was realized from, nil for an `[artifact.<name>]`. a member borrows every array of its family's definition, which the family frees |
+| `member` | `mach.base.intern.StrId` | a member's path under its family's glob root, `.mach` dropped, which `{member}` names; nil for an `[artifact.<name>]` |
 
 ### artifact_def
 
@@ -324,6 +329,14 @@ pub fun artifact_def() ArtifactDef
 an artifact with every key a table may leave out at its default: no list, linkage, icon,
 manifest, size or region, the console subsystem, neither default nor exported. the caller
 sets the name, kind, entry, out and targets
+
+### artifacts_free
+
+```mach
+pub fun artifacts_free(alloc: *std.allocator.Allocator, items: *ArtifactDef, count: u32)
+```
+
+free `count` artifacts at `items` and every array each owns; a family's member owns none
 
 ## RegionDef
 
@@ -688,16 +701,23 @@ pub rec Manifest {
     native_target:  *TargetDef;
     artifacts:      *ArtifactDef;
     artifact_count: u32;
-    profiles:       *ProfileDef;
-    profile_count:  u32;
-    deps:           *DepDef;
-    dep_count:      u32;
-    links:          *LinkDef;
-    link_count:     u32;
-    steps:          *StepDef;
-    step_count:     u32;
-    sources:        *SourceRoot;
-    source_count:   u32;
+    # the `[family.<name>]` tables, each decoded as the artifact its members copy, its
+    # `entry` the glob that finds them
+    families:     *ArtifactDef;
+    family_count: u32;
+    # every family's members are among `artifacts`, as a load over the project's checkout
+    # makes them. a manifest with no family is realized as parsed
+    realized:      bool;
+    profiles:      *ProfileDef;
+    profile_count: u32;
+    deps:          *DepDef;
+    dep_count:     u32;
+    links:         *LinkDef;
+    link_count:    u32;
+    steps:         *StepDef;
+    step_count:    u32;
+    sources:       *SourceRoot;
+    source_count:  u32;
     # the session input the manifest was read from and the revision it had,
     # FILE_NIL when no session input states it, as for an entry build or text no session holds
     source:          mach.base.source.FileId;

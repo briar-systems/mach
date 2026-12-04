@@ -1,14 +1,14 @@
-[mach](../../README.md) / [build](../README.md) / [step](README.md) / **walk**
+[mach](../README.md) / [host](README.md) / **walk**
 
-# mach.build.step.walk
+# mach.host.walk
 
 a contained path walk: each component of a path beneath a root is read
 without following a symlink, refused when it is not what the caller expects,
 and made when the caller's policy creates it
 
-Source: [`src/build/step/walk.mach`](../../../../src/build/step/walk.mach)
+Source: [`src/host/walk.mach`](../../../src/host/walk.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md).
+Uses types from [`mach.base.fail`](../base/fail.md).
 
 | Functions | |
 | :--- | :--- |

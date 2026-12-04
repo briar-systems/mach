@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.9.0] - 2026-12-04
+
+### Added
+- A `[family.<name>]` table declares one artifact for each source its `entry` glob matches under `[project].src`, as `entry = "shader/**/*.mach"`. Each member is an artifact of the family's table, named `<family>.<path below the glob's root>`, as `shader.clouds/compose`, and written where the family's `out` names it through the new `{member}` variable. A member is selected, required and embedded by that name (`-a 'shader.clouds/*'`, `need = ["artifact.shader.*"]`, `{artifact.shader.clouds/compose.out}`), and a new source joins its family with no edit to the manifest. A `need` pattern's `*` matches across `.` and `/`. A family whose `out` names no `{member}` is refused with `manifest.invalid_value`, one that shares an artifact's name with `manifest.duplicate_entry`, an `entry` that is no source glob with `glob.shape` or matches nothing with `glob.no_match`, and a member path that is no name with `manifest.invalid_name` (#5138).
+
+### Changed
+- Builds against mink 0.5.0, which lays every table of the C runtime in one read-only `.CRT` in group order (briar-systems/mink#799).
+
+### Fixed
+- An `#[embed]` of a required artifact's output is aligned to that output's format word, 4 for a SPIR-V module and the target's address size for an ELF, COFF or Mach-O image, so a host reads its words in place, where it took the alignment of a byte array and needed an `#[align(4)]` on a target whose ABI states no floor for one, as aarch64 and riscv64 (#5139).
+- A windows link against a C runtime built with `-fdata-sections`, such as MinGW's `tlssup.obj`, links, where it failed with `link.input_invalid` on `_tls_used`. Its TLS callbacks and the C runtime's other tables of functions survive collection when a COMDAT holds them, and each thread starts with the program's thread-local initial values, where the program's `.tls$` data could land ahead of the runtime's `_tls_start` (briar-systems/mink#795, briar-systems/mink#796, briar-systems/mink#799, #5134).
+- A C++ initializer that states a priority, as clang writes `.CRT$XCA00150` or `.CRT$XCT00500` for an MSVC target, runs between the C runtime's bounds in priority order in a PE image, where it lay ahead of the first bound and never ran (briar-systems/mink#805).
+
 ## [7.8.0] - 2026-12-03
 
 ### Added

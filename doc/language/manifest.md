@@ -8,9 +8,9 @@ dependencies. Every `mach` subcommand takes the project explicitly — a directo
 uses is never guessed from the working directory. `mach help <command>`
 describes the path argument.
 
-The manifest is built from `[category.name]` tables in seven sections —
-`[project]`, `[target.X]`, `[profile.X]`, `[artifact.X]`, `[link.X]`, `[step.X]`,
-and `[dep.X]`. TOML itself enforces name uniqueness within a section.
+The manifest is built from `[category.name]` tables in eight sections —
+`[project]`, `[target.X]`, `[profile.X]`, `[artifact.X]`, `[family.X]`, `[link.X]`,
+`[step.X]`, and `[dep.X]`. TOML itself enforces name uniqueness within a section.
 
 ## Totality
 
@@ -762,7 +762,7 @@ vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader   
 value a line, the keys in a column of their own:
 
 ```
-mach        7.8.0
+mach        7.9.0
 host        linux-x86_64
 isa         cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2
 sys         linux
@@ -2069,6 +2069,61 @@ Windows: mach does not resolve or read either path and ELF, Mach-O, and raw outp
 remain unchanged. `static` and `shared` artifacts reject these executable-only
 keys.
 
+## `[family.<name>]`
+
+A family declares one artifact for each source its `entry` glob matches, as a
+project of many shaders needs one module of each. It takes every key an
+[`[artifact.<name>]`](#artifactname) takes but `export`, with these differences:
+
+| Key     | Required | Meaning |
+|---------|----------|---------|
+| `entry` | yes | A glob of entry sources, relative to the project `src` dir, ending in `.mach`. A wildcard may appear only in its last segment, after an optional `**` segment that descends into every directory below it, as in `shader/*.mach` or `shader/**/*.mach`. Anything else is refused as `glob.shape`. |
+| `out`   | every kind but `object` | Each member's output path. It must name `{member}`, so that no two members write one file, as in `{project.work}/shader/{member}.spv`. |
+
+```toml
+[family.shader]
+kind    = "module"
+entry   = "shader/**/*.mach"
+out     = "{project.work}/shader/{member}.spv"
+targets = ["gpu"]
+```
+
+Each source the glob matches is a **member**: an artifact defined by the family's
+table, with that source as its `entry`. A member's path is the source's path below
+the glob's root, the directories before its first wildcard, without `.mach`, and its
+name is the family's, a `.`, and that path. Under the family above,
+`src/shader/clouds/compose.mach` is the member `shader.clouds/compose`, built to
+`{project.work}/shader/clouds/compose.spv`, and `src/shader/flat.mach` is
+`shader.flat`. A member is selected, required and embedded by that name, as any
+artifact is:
+
+```toml
+[artifact.app]
+kind    = "bin"
+entry   = "main.mach"
+out     = "{project.work}/app"
+targets = ["host"]
+need    = ["artifact.shader.*"]
+```
+
+```mach fragment
+#[embed("{artifact.shader.clouds/compose.out}")]
+val COMPOSE: [_]u8;
+```
+
+`mach build . -a 'shader.clouds/*'` builds the members under `clouds`.
+
+The members are read from the project's checkout each time the manifest is loaded,
+the root's and each dependency's, so a new source joins its family with no edit to
+the manifest. They take manifest order after every `[artifact.<name>]`, a family's
+members ordered by path. These are errors:
+
+- a family and an artifact of one name, since `artifact.<name>` would select both;
+- an `out` that names no `{member}`;
+- an `entry` that matches no source;
+- a source whose member path has a segment of anything but ASCII letters, digits,
+  `_` and `-`, so that its name can be written in a template and a selection.
+
 ## `[link.<name>]` — link requirements
 
 A `[link.X]` is a named external link requirement. Artifacts reference entries by
@@ -2571,7 +2626,7 @@ How a `version` is resolved to a release, how pins are recorded, and what
 ## Path templates
 
 Paths, step `argv` entries and target `runner` entries expand over a closed, final
-set of nine variables:
+set of ten variables:
 
 - `{project.work}` — the **root** project's expanded `[project].work`, in every
   manifest of the closure. In a dependency's artifact `out` it is that
@@ -2583,8 +2638,10 @@ set of nine variables:
 - `{profile.name}` — the selected profile name.
 - `{artifact.suffix}` — the conventional filename suffix of the artifact being
   named, for its kind on the selected target (`.exe`, `.a`, `.so`, ...).
-  Available only in an artifact's own `out`. See
+  Available only in an artifact's own `out` and a family's `out`. See
   [Artifact filenames and identity](#artifact-filenames-and-identity).
+- `{member}` — the path of the family member being named, as `clouds/compose`.
+  Available only in a family's `out`. See [`[family.<name>]`](#familyname).
 - `{artifact.<id>.out}` — the output path of a required artifact, relative to the
   root project's directory exactly as `{project.work}` is. In a dependency's module
   it names a requirement of that dependency's export library artifact, homed under
@@ -2610,7 +2667,7 @@ refused there, pointing at the template.
 `{project.work}` is not available inside `[project].work` itself (it would be
 self-referential), and `{artifact.<id>.out}` is not available inside an artifact's
 own `out` for the same reason. `{artifact.suffix}` is available nowhere but an
-artifact's own `out`. A target's `runner` admits `{project.work}`, joined to the project root there,
+artifact's or a family's own `out`, and `{member}` nowhere but a family's. A target's `runner` admits `{project.work}`, joined to the project root there,
 the `{target.*}` and `{profile.name}` variables, and `{artifact.out}`, and nothing
 else. In a step's `argv` and `env` values, and in a `runner`, a brace group outside
 the `project`, `target`, `profile` and `artifact` namespaces is text, so
@@ -2623,6 +2680,11 @@ An artifact's `need` names what must exist before it is built. Every entry
 identifies its category: `step.generate` selects `[step.generate]`, while
 `artifact.support` selects `[artifact.support]`. A `*` glob applies only within
 that category, so `artifact.shader-*` never selects a similarly named step.
+A `*` matches any run of characters, a `.` and a `/` among them, so
+`artifact.shader.*` selects every member of the family `shader` and
+`artifact.shader.clouds/*` those under `clouds` (see
+[`[family.<name>]`](#familyname)). A family's own `need`
+is every member's.
 A step and an artifact may share a name. List both qualified names to require both.
 
 A required artifact is built before its consumer, for the consumer's profile and
@@ -2660,7 +2722,9 @@ val BLUR: [_]u8;
 An `#[embed]` argument holding a template resolves against the **project root**, as
 the template's own value does; a literal `#[embed]` path keeps resolving against the
 declaring file's directory. Only `{artifact.<id>.out}` may appear in an `#[embed]`
-path.
+path. The embedded bytes are aligned to the required artifact's format word, 4 for
+a SPIR-V module, so a host reads its words in place with no `#[align]` (see
+[decorators.md](decorators.md#embedstr--compile-time-file-embedding)).
 
 Requirements are written within one manifest: a `need` entry never names another
 project's artifact or step, and a consumer cannot add to a dependency's `need`.

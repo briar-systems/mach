@@ -25,7 +25,9 @@
 # a directory under project/ is a project and its `steps` file, one command a line, run in order
 # in one fresh work directory under test/out: `<exit> <subcommand> [args...]`, with `| <text>`
 # after it when a line of the command's output must hold that text, `|! <text>` when no line may,
-# and `#` for a comment. its
+# and `#` for a comment. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
+# rule of that kind of the `mink dump` of a file the steps before it built, as
+# `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency.
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
@@ -418,7 +420,8 @@ def projects():
 
 def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
-    # whether the text is one no line may hold)
+    # whether the text is one no line may hold), and for a rule step (line number, its verb,
+    # the file it dumps, its parts, None)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -426,6 +429,11 @@ def steps(path):
             continue
         command, bar, text = line.partition('|')
         words = command.split()
+        if words and words[0] in ('has', 'lacks', 'each'):
+            if len(words) != 2 or not bar or not text.strip():
+                sys.exit(f'{path}/steps:{n}: a rule step is `{words[0]} <file> | <parts>`')
+            out.append((n, words[0], words[1], parts(text), None))
+            continue
         if len(words) < 2 or not words[0].isdigit():
             sys.exit(f'{path}/steps:{n}: a step is `<exit> <subcommand> [args...]`')
         absent = text.startswith('!')
@@ -441,6 +449,14 @@ def one_project(cfg, path):
     shutil.copytree(path, work, ignore=shutil.ignore_patterns('steps', 'out', 'dep'))
     shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
     for n, code, argv, text, absent in steps(path):
+        if isinstance(code, str):
+            d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
+            if d.returncode != 0:
+                return f'{rel} step {n} (mink dump {argv}) exited {d.returncode}: ' + ' '.join((d.stderr or d.stdout).split()[-40:])
+            broken = judge([(code, text, n)], d.stdout)
+            if broken:
+                return f'{rel} step {n} ({argv}) breaks its rule, ' + broken[0]
+            continue
         said = ' '.join(argv)
         try:
             p = subprocess.run([cfg.mach, *argv], capture_output=True, text=True, errors='replace', cwd=work, timeout=600)

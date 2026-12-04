@@ -32,6 +32,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`source_load`](#source_load) | the `n` bytes at `data`, the file at `path`, loaded into `sources` so a refusal can point into them; a NUL ends the text the map holds, and a refusal at it points at its end |
 | [`parse_text`](#parse_text) | the manifest `text`, read from `path`, parsed and checked |
 | [`read_at`](#read_at) | the manifest of the project rooted at `dir`, read off disk and parsed |
+| [`realize`](#realize) | realize the families of a parsed manifest over its project's checkout, then hold the `need` entries that waited for the members to the rules every entry holds to |
 | [`check`](#check) | the checks every manifest model passes, whether decoded from mach.toml or made by an entry build: the rules that span its entries and values, then the host target it builds for where it declares none |
 
 | Constants | |
@@ -203,6 +204,24 @@ the manifest of the project rooted at `dir`, read off disk and parsed
 | `sources` | receives the text, which a refusal points into |
 | `dir` | the project root, which holds MANIFEST_FILE |
 | **returns** | the manifest; err from the environment when it cannot be read, else as it does not parse or fails a check |
+
+### realize
+
+```mach
+pub fun realize(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, root: str) err[mach.base.fail.Fail]
+```
+
+realize the families of a parsed manifest over its project's checkout, then hold the
+`need` entries that waited for the members to the rules every entry holds to. a
+manifest read from a git object has no checkout and is never realized
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the grown artifacts and a refusal's text |
+| `itn` | interns the members' names |
+| `m` | the manifest, parsed |
+| `root` | the project root, which holds `[project].src` |
+| **returns** | ok; err as a family's glob cannot be walked, matches nothing or makes no member name, or as a `need` entry selects no member |
 
 ### check
 
