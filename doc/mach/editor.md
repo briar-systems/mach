@@ -9,8 +9,7 @@ buffer is opened and updated, then analyzed to parse, resolve or sema, inside it
 standalone. `project_init` analyzes a whole project with the open buffers read in place of
 their files, and `parse_text` parses a text with no session at all. a result is an owned
 envelope that outlives later edits, while the trees and tables it lends borrow the session.
-nothing in the compiler reaches this module: mach-lsp does, and the `editor` artifact keeps
-it built.
+`mach.lsp`, the language server `mach lsp` runs, is what reaches this module.
 
 Source: [`src/editor.mach`](../../src/editor.mach)
 
