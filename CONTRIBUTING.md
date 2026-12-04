@@ -114,8 +114,8 @@ The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
 
 The API reference is held the same way: `doc/mach` is what `mach doc .` writes, in one run
-over every module either artifact reaches, the editor library's included. A change to a
-doc-comment or to the module tree regenerates it in the same pull request.
+over every module the `mach` artifact reaches. A change to a doc-comment or to the module
+tree regenerates it in the same pull request.
 
 ### Local checks
 
@@ -127,7 +127,6 @@ failure.
 |---|---|
 | formatter | `"$MACH" fmt --check .` |
 | committed reference | `"$MACH" doc . -o doc -q`, then `git status --short doc/mach` prints nothing: the run rewrites every page and removes any other |
-| editor library | `"$MACH" check . -a editor` |
 | documented flags are accepted | `python3 .github/scripts/doc-flags.py "$MACH" doc` |
 | doc and source markers cite open issues | `GH_TOKEN=$(gh auth token) GH_REPO=briar-systems/mach python3 .github/scripts/doc-markers.py` |
 | cross-build the compiler | `"$MACH" build . --target darwin-x86_64 --profile release -o out/cross-darwin-x86_64` (also `darwin-aarch64`, `linux-riscv64`) |
