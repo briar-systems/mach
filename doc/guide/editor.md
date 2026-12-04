@@ -8,7 +8,9 @@
 mach lsp
 ```
 
-An editor starts it with no arguments and no path: the client names its workspace in `initialize`. Point the editor's LSP client at `mach` with the argument `lsp`, for files ending in `.mach` and for `mach.toml`.
+An editor starts it with no arguments and no path: the client names its workspace in `initialize`. Point the editor's LSP client at `mach` with the argument `lsp`, for files ending in `.mach`.
+
+What a load says about the project itself, such as a manifest it refuses, is published on the project's `mach.toml`. The server does that on its own, when the project loads and when the manifest changes on disk, so a client does not register `mach.toml` to see it. Registering `mach.toml` too is harmless. A document named `mach.toml` is the manifest and never Mach source: the server publishes nothing for its buffer and answers every request on it with `null`. The manifest is read from disk, so an edit to it counts once it is saved.
 
 The server answers diagnostics, hover, definition, type definition, references, rename, document highlight, document and workspace symbols, folding and selection ranges, call hierarchy, semantic tokens, inlay hints, signature help, quick fixes, formatting and completion.
 
