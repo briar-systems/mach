@@ -6465,9 +6465,33 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
         main, _, _ = write_project(root, "hov", 1)
         text = ("pub fun twice(n: i32) i32 { ret n + n; }\n"
                 "pub rec Pair { a: i32; b: i32; }\n"
-                "pub fun main() i32 { ret twice(2) + 1; }\n")
+                "pub fun main() i32 { ret twice(2) + 1; }\n"
+                "fun quiet(n: i32)   { }\n"
+                "fun wrapped(n: i32) i32\n{\n    ret n;\n}\n"
+                "fun generic[T](v: T) T { ret v; }\n"
+                "ext fun strlen(s: *u8) i64;\n"
+                "val LIMIT: i32 = 5;\n"
+                "var count: i32 = 0;\n"
+                "uni Num { i: i64; f: f64; }\n"
+                "tag Shape: u8 { dot; line: i64; }\n"
+                "def Age: u32;\n"
+                "# a documented one\n"
+                "fun noted() i32 { ret 1; }\n")
         main.write_text(text, encoding="utf-8")
         lines = text.splitlines()
+        # the header each declaration renders, which ends at its own last byte
+        headers = (("pub fun twice", "twice", "pub fun twice(n: i32) i32"),
+                   ("pub fun main", "main", "pub fun main() i32"),
+                   ("fun quiet", "quiet", "fun quiet(n: i32)"),
+                   ("fun wrapped", "wrapped", "fun wrapped(n: i32) i32"),
+                   ("fun generic", "generic", "fun generic[T](v: T) T"),
+                   ("ext fun strlen", "strlen", "ext fun strlen(s: *u8) i64;"),
+                   ("val LIMIT", "LIMIT", "val LIMIT: i32 = 5;"),
+                   ("var count", "count", "var count: i32 = 0;"),
+                   ("pub rec Pair", "Pair", "pub rec Pair"),
+                   ("uni Num", "Num", "uni Num"),
+                   ("tag Shape", "Shape", "tag Shape: u8 { dot; line: i64; }"),
+                   ("def Age", "Age", "def Age: u32;"))
 
         def session_with(fmt: list[str] | None) -> LspSession:
             caps: dict[str, Any] = {}
@@ -6501,6 +6525,17 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
             require("rec Pair" in value, f"the header is missing: {value!r}")
             require("a: i32" not in value, f"the whole body was rendered: {value!r}")
 
+            # a header is cut at its own end, not where what follows it begins:
+            # no space before a body, on one line or the next
+            for within, name, header in headers:
+                shown = hover(s, within, name)
+                require(shown, f"hovering {name} gave nothing")
+                require(shown["contents"]["value"] == f"```mach\n{header}\n```",
+                        f"{name} does not render as its header {header!r}: {shown['contents']['value']!r}")
+            noted = hover(s, "fun noted", "noted")
+            require(noted and noted["contents"]["value"] == "```mach\nfun noted() i32\n```\n\na documented one",
+                    f"a documented header does not carry its doc after a blank line: {noted!r}")
+
             # an expression the source never gives a type: a call result
             expr = hover(s, "ret twice(2)", "twice(2)", 0)
             require(expr, "hovering an expression gave nothing")
@@ -6524,6 +6559,14 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                     f"markdown fences were sent to a plaintext client: {contents!r}")
             require("rec Pair" in contents["value"],
                     f"unfencing lost the content: {contents!r}")
+            for within, name, header in headers:
+                shown = hover(s, within, name)
+                require(shown and shown["contents"]["value"] == header,
+                        f"{name} does not render as its header {header!r} in plaintext: {shown!r}")
+            # unfenced, the header keeps the blank line before its doc and no other
+            noted = hover(s, "fun noted", "noted")
+            require(noted and noted["contents"]["value"] == "fun noted() i32\n\na documented one",
+                    f"a documented header does not unfence to its text and doc: {noted!r}")
             s.finish()
             finished = True
         finally:
@@ -7490,6 +7533,7 @@ def main() -> int:
     print("  incremental sync patches ranges, ordered, in UTF-16 columns")
     print("  codeAction offers the compiler's own fixes as applicable edits")
     print("  hover renders headers, expression types, and the client's format")
+    print("  a hover header ends at its declaration's last byte, in markdown and unfenced")
     print("  a doc comment's lists and paragraphs survive into the hover")
     print("  doc components are named by kind, and each part carries its own line")
     print("  clean EOF after shutdown: exit 0")
