@@ -102,6 +102,15 @@ language's `test` blocks are features for the projects Mach builds. CI is the
 build: it builds the compiler from the seed release and then with itself, and
 nothing else.
 
+The language server under `src/lsp/` is the exception. It keeps its `test`
+blocks, and a suite drives `mach lsp` over stdio as an editor does. Neither is
+a CI job. Run both after a change to `src/lsp/` or to `src/editor.mach`:
+
+```bash
+./a test . --timeout 20m
+python3 test/lsp/protocol.py a
+```
+
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
 

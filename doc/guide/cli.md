@@ -31,6 +31,7 @@ mach build . -t linux-aarch64 -p release
 | `init` | Create a project |
 | `doc` | Write reference documentation from the doc comments |
 | `info` | Show the host target, or every target with `mach info targets` |
+| `lsp` | Serve the Language Server Protocol to an editor |
 | `help` | Show a command's help |
 
 ## Selection
@@ -114,6 +115,14 @@ mach fmt --check .
 ```
 
 There is one layout and no configuration. A project path formats that project's own source in place, a file path formats one file, and `-` formats stdin to stdout. `--check` writes nothing and exits 1 when a file would change.
+
+## `lsp`
+
+```sh
+mach lsp
+```
+
+The language server, on stdin and stdout. It takes no path: an editor starts it and names the workspace itself. [Editor support](editor.md) covers its configuration and tracing.
 
 ## `dep`
 

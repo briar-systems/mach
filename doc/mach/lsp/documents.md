@@ -1,0 +1,235 @@
+[mach](../README.md) / [lsp](README.md) / **documents**
+
+# mach.lsp.documents
+
+the open-document registry bridging LSP URIs to editor buffers
+
+the LSP identifies documents by URI while compiler overlays are keyed by
+canonical filesystem paths. this module owns the live document text, path,
+and revision; the editor FileId is only the single-file fallback.
+
+the editor session is borrowed from the server and reused across documents -
+it owns the per-buffer analysis and the underlying session owns the source
+text, so this registry stores only the URI/FileId association.
+
+Source: [`src/lsp/documents.mach`](../../../src/lsp/documents.mach)
+
+Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../editor.md).
+
+| Type | | |
+| :--- | :--- | :--- |
+| [`Document`](#document) | `rec` | one tracked open document |
+| [`Store`](#store) | `rec` | the registry of tracked documents over a borrowed editor session |
+
+| On `Store` | |
+| :--- | :--- |
+| [`init`](#init) | construct an empty document store over an editor session |
+| [`dnit`](#dnit) | release every owned URI and the entry array |
+| [`open`](#open) | register a document's text as an editor buffer, returning its entry |
+| [`change`](#change) | replace the text of an already-open document |
+| [`live_file`](#live_file) | the source file holding `d`'s current text, with its line index |
+| [`close`](#close) | retire a tracked document, freeing its URI |
+| [`closing`](#closing) | stamp a close in the store's monotonic mutation domain while the document's path is still available for compiler-overlay removal |
+| [`slot_count`](#slot_count) | the number of Document slots in the store |
+| [`at`](#at) | the Document in slot `idx`, or nil when out of range |
+| [`find`](#find) | the tracked Document for `uri`, or nil when not open |
+
+---
+
+## Document
+
+```mach
+pub rec Document {
+    uri:      str;
+    path:     str;
+    text:     str;
+    file_id:  mach.base.source.FileId;
+    revision: u64;
+    version:  i64;
+    in_use:   bool;
+}
+```
+
+one tracked open document
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `uri` | `str` | owned document URI |
+| `path` | `str` | owned canonical filesystem path |
+| `text` | `str` | owned current buffer text |
+| `file_id` | `mach.base.source.FileId` | editor FileId used only for the single-file fallback |
+| `revision` | `u64` | server-assigned monotonic input revision |
+| `version` | `i64` | latest client document version, or -1 when omitted |
+| `in_use` | `bool` | whether this slot holds a live document |
+
+## Store
+
+```mach
+pub rec Store {
+    es:       *mach.editor.EditorSession;
+    alloc:    *Allocator;
+    docs:     *Document;
+    len:      usize;
+    revision: u64;
+}
+```
+
+the registry of tracked documents over a borrowed editor session
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `es` | `*mach.editor.EditorSession` | borrowed editor session that owns buffer analysis |
+| `alloc` | `*Allocator` | allocator for the entry array and owned URIs |
+| `docs` | `*Document` | contiguous array of Document slots |
+| `len` | `usize` | number of slots in `docs` |
+
+### init
+
+```mach
+pub fun init(es: *mach.editor.EditorSession, alloc: *Allocator) Store
+```
+
+construct an empty document store over an editor session
+
+| Parameter | |
+| :--- | :--- |
+| `es` | editor session the store registers buffers with |
+| `alloc` | allocator for the store's own storage |
+| **returns** | an empty Store |
+
+### dnit
+
+```mach
+pub fun dnit(st: *Store)
+```
+
+release every owned URI and the entry array. the borrowed editor
+session is left untouched
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store to tear down; all owned fields are zeroed |
+
+### open
+
+```mach
+pub fun open(st: *Store, uri: str, path: str, text: str, version: i64) res[*Document, str]
+```
+
+register a document's text as an editor buffer, returning its entry.
+a re-open of an already-tracked URI replaces the buffer text in place
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `uri` | document URI |
+| `text` | full document text |
+| **returns** | the tracked Document on success, or an error string |
+
+### change
+
+```mach
+pub fun change(st: *Store, uri: str, text: str, version: i64) res[*Document, str]
+```
+
+replace the text of an already-open document
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `uri` | document URI; must already be open |
+| `text` | replacement text |
+| **returns** | the tracked Document on success, or an error string |
+
+### live_file
+
+```mach
+pub fun live_file(st: *Store, d: *Document) *mach.base.source.SourceFile
+```
+
+the source file holding `d`'s current text, with its line index
+
+The editor buffer is updated with every open and change, so this is exactly
+the text the client's positions index. nil when the buffer is missing.
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `d` | a tracked document |
+| **returns** | the buffer's source file, or nil |
+
+### close
+
+```mach
+pub fun close(st: *Store, uri: str)
+```
+
+retire a tracked document, freeing its URI. the editor buffer's
+cached analysis is dropped on the next reuse of its FileId. a no-op for an
+untracked URI
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `uri` | document URI to close |
+
+### closing
+
+```mach
+pub fun closing(st: *Store, uri: str) *Document
+```
+
+stamp a close in the store's monotonic mutation domain while the document's
+path is still available for compiler-overlay removal
+
+| Parameter | |
+| :--- | :--- |
+| `st` | document store |
+| `uri` | closing document URI |
+| **returns** | live document stamped with the close revision, or nil |
+
+### slot_count
+
+```mach
+pub fun slot_count(st: *Store) usize
+```
+
+the number of Document slots in the store. paired with `at` to
+walk every live document - the re-publish-after-load sweep iterates
+[0, slot_count) and skips slots whose `in_use` is false
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| **returns** | the slot-array length |
+
+### at
+
+```mach
+pub fun at(st: *Store, idx: usize) *Document
+```
+
+the Document in slot `idx`, or nil when out of range. the slot may be
+retired (`in_use` false) - callers check that. for the open-document sweep
+that re-publishes diagnostics once a project finishes loading
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `idx` | slot index in [0, slot_count) |
+| **returns** | the slot's Document, or nil |
+
+### find
+
+```mach
+pub fun find(st: *Store, uri: str) *Document
+```
+
+the tracked Document for `uri`, or nil when not open
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `uri` | document URI to look up |
+| **returns** | the tracked Document, or nil |
+
