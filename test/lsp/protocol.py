@@ -5752,7 +5752,10 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             legend = provider.get("legend", {})
             types = legend.get("tokenTypes")
             require(isinstance(types, list) and types, f"no token legend: {legend!r}")
-            require(isinstance(legend.get("tokenModifiers"), list), "no modifier legend")
+            modifiers = legend.get("tokenModifiers")
+            require(isinstance(modifiers, list), "no modifier legend")
+            for wanted in ("declaration", "readonly", "defaultLibrary"):
+                require(wanted in modifiers, f"the modifier legend has no {wanted}: {modifiers!r}")
 
             session.notify("initialized", {})
             session.notify(
@@ -5780,8 +5783,9 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             previous = (-1, -1)
             seen_types = set()
             for index in range(0, len(data), 5):
-                d_line, d_char, length, kind, _mods = data[index:index + 5]
+                d_line, d_char, length, kind, mods = data[index:index + 5]
                 require(d_line >= 0 and d_char >= 0, f"negative delta at {index}")
+                require(0 <= mods < 1 << len(modifiers), f"token modifiers {mods} outside the legend")
                 if d_line == 0:
                     char += d_char
                 else:
@@ -5800,6 +5804,31 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             # the point of the feature: kinds a syntax highlighter cannot infer
             require("type" in seen_types, f"no type tokens: {sorted(seen_types)}")
             require("function" in seen_types, f"no function tokens: {sorted(seen_types)}")
+
+            def classes(source: str, tokens: list[int]) -> dict[str, list[tuple[str, frozenset[str]]]]:
+                """Each token's legend type and modifier names, in order, under the text it covers."""
+                rows = source.splitlines()
+                found: dict[str, list[tuple[str, frozenset[str]]]] = {}
+                for row, col, length, kind, mods in decode_semantic_tokens(tokens):
+                    named = frozenset(m for bit, m in enumerate(modifiers) if mods & (1 << bit))
+                    found.setdefault(rows[row][col:col + length], []).append((types[kind], named))
+                return found
+
+            def classed(found: dict[str, list[tuple[str, frozenset[str]]]], name: str,
+                        *want: tuple[str, set[str]]) -> None:
+                require(found.get(name) == [(kind, frozenset(mods)) for kind, mods in want],
+                        f"{name} is classed {found.get(name)!r}, expected {want!r}")
+
+            # an imported name is what it was declared as, and a primitive is
+            # the language's own, which is what tells it from a declared type
+            imported = classes(text, data)
+            classed(imported, "Box", ("type", set()))
+            classed(imported, "take", ("function", set()))
+            classed(imported, "direct", ("variable", {"readonly"}))
+            classed(imported, "watched", ("variable", {"readonly"}))
+            require(imported.get("i32") and all(c == ("type", frozenset({"defaultLibrary"}))
+                                                for c in imported["i32"]),
+                    f"a primitive is not a defaultLibrary type: {imported.get('i32')!r}")
 
             # range answers exactly the tokens of full that touch the range (#225):
             # same classifications, a straddling token kept whole, nothing else
@@ -5911,6 +5940,44 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             reopened = delta(stale["resultId"])
             require(reopened.get("data") == fresh["data"] and "edits" not in reopened,
                     f"a resultId from before a close was still honoured: {sorted(reopened)!r}")
+
+            # the modifiers say what the spelling cannot: a primitive, a vector
+            # and `ptr` are the language's own, and a `val` is never written to
+            kinds = defs.with_name("kinds.mach")
+            kinds_text = ("val LIMIT: i64 = 4;\n"
+                          "var count: i64 = 0;\n"
+                          "rec Pair { a: u8; b: f32x4; }\n"
+                          "fun pick(p: ptr, n: i64) Pair {\n"
+                          "    val twice: i64 = n + LIMIT;\n"
+                          "    var acc: i64 = twice;\n"
+                          "    acc = acc + count;\n"
+                          "    var made: Pair;\n"
+                          "    ret made;\n"
+                          "}\n")
+            kinds.write_text(kinds_text, encoding="utf-8")
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": kinds.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": kinds_text}},
+            )
+            session.diagnostics(kinds.as_uri(), 1)
+            declared = settled_result(
+                session, "textDocument/semanticTokens/full", {"textDocument": {"uri": kinds.as_uri()}},
+                lambda result: isinstance(result, dict) and bool(result.get("data")),
+                "tokens for a document opened beside the entry")
+            found = classes(kinds_text, declared["data"])
+            builtin = ("type", {"defaultLibrary"})
+            classed(found, "i64", builtin, builtin, builtin, builtin, builtin)
+            classed(found, "u8", builtin)
+            classed(found, "f32x4", builtin)
+            classed(found, "ptr", builtin)
+            classed(found, "Pair", ("type", {"declaration"}), ("type", set()), ("type", set()))
+            classed(found, "LIMIT", ("variable", {"declaration", "readonly"}), ("variable", {"readonly"}))
+            classed(found, "twice", ("variable", {"declaration", "readonly"}), ("variable", {"readonly"}))
+            classed(found, "count", ("variable", {"declaration"}), ("variable", set()))
+            classed(found, "acc", ("variable", {"declaration"}), ("variable", set()), ("variable", set()))
+            classed(found, "n", ("parameter", {"declaration"}), ("parameter", set()))
+            classed(found, "pick", ("function", {"declaration"}))
 
             session.finish()
             finished = True
@@ -7418,6 +7485,7 @@ def main() -> int:
     print("  signatureHelp tracks the active argument through incomplete calls")
     print("  inlayHint names literal arguments at multi-parameter calls")
     print("  semanticTokens decode in order, within the legend and the file, and range answers only its viewport")
+    print("  semanticTokens mark a primitive defaultLibrary, a val readonly, and an import as what it declares")
     print("  a withdrawn request is answered RequestCancelled")
     print("  incremental sync patches ranges, ordered, in UTF-16 columns")
     print("  codeAction offers the compiler's own fixes as applicable edits")
