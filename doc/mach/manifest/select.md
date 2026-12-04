@@ -27,6 +27,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`ARTIFACT_DEFAULT_SET`](#artifactdefault) | every artifact the default selection holds for the target: build and check |
 | [`ARTIFACT_DEFAULT_ONE`](#artifactdefault) | the one artifact the default selection holds, refused when it holds several: test and doc |
 | [`ARTIFACT_DEFAULT_EXECUTABLE`](#artifactdefault) | the one `bin` the default selection holds, else the sole declared artifact: run |
+| [`ARTIFACT_DEFAULT_NONE`](#artifactdefault) | no artifact: the cell is its target and profile alone, for an analysis over every artifact |
 
 | On `Selectors` | |
 | :--- | :--- |
@@ -64,6 +65,7 @@ how an artifact axis given no pattern is filled when `--all` does not fill it
 | `ARTIFACT_DEFAULT_SET` | `0` | every artifact the default selection holds for the target: build and check |
 | `ARTIFACT_DEFAULT_ONE` | `1` | the one artifact the default selection holds, refused when it holds several: test and doc |
 | `ARTIFACT_DEFAULT_EXECUTABLE` | `2` | the one `bin` the default selection holds, else the sole declared artifact: run |
+| `ARTIFACT_DEFAULT_NONE` | `3` | no artifact: the cell is its target and profile alone, for an analysis over every artifact |
 
 ## Selectors
 
@@ -175,7 +177,7 @@ one resolved cell of a selection
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `artifact` | `str` | the declared artifact name |
+| `artifact` | `str` | the declared artifact name, or "" for a cell of no artifact (`ARTIFACT_DEFAULT_NONE`) |
 | `target` | `str` | the target the cell is planned with: the declared name, or "" when the target axis took the manifest's default, so planning resolves it (and warns about a fallback) exactly as an unselected build does |
 | `target_name` | `str` | the declared target the cell resolves to |
 | `profile` | `str` | the declared profile name |

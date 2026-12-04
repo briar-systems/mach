@@ -1953,14 +1953,121 @@ def run_unreadable_entry(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_no_default_artifact(server: Path, timeout: float) -> None:
+    """A project of several artifacts and no default loads, by no order in mach.toml (#5144).
+
+    The analysis is over every artifact's closure, so it selects none: a target
+    and a profile are all it reads. A project of several artifacts with no
+    `default = true` among them, as every `[family.<name>]` declares, was refused
+    with `selection.ambiguous` on every open buffer. Each module reads `$bin` as
+    the artifact whose entry reaches it. One several reach reads the artifact
+    marked default, else the first by name, wherever the manifest declares them,
+    and one no entry reaches has no `$bin` at all.
+    """
+    def project(directory: str, order: tuple[str, ...], default: str) -> Path:
+        root = Path(directory).resolve() / "bins"
+        (root / "src" / "tool" / "sub").mkdir(parents=True)
+        text = f"""[project]
+{COMPILER_RANGE}
+id = "bins"
+version = "0.1.0"
+src = "src"
+work = "out/{{target.name}}/{{profile.name}}"
+
+[target.linux-x86_64]
+arch = "x86_64"
+sys = "linux"
+abi = "sysv64"
+
+[profile.debug]
+optimize = false
+debug = false
+simd = "scalarize"
+
+[family.tool]
+kind = "static"
+entry = "tool/**/*.mach"
+out = "{{project.work}}/tool/{{member}}.a"
+targets = ["*"]
+"""
+        for name in order:
+            marked = "default = true\n" if name == default else ""
+            text += (f'\n[artifact.{name}]\n{marked}kind = "static"\nentry = "{name}.mach"\n'
+                     f'out = "{{project.work}}/{name}.a"\ntargets = ["*"]\n')
+        (root / "mach.toml").write_text(text, encoding="utf-8")
+        src = root / "src"
+        (src / "tool" / "a.mach").write_text("pub fun one() i32 { ret 1; }\n", encoding="utf-8")
+        (src / "tool" / "sub" / "b.mach").write_text("pub fun two() i32 { ret undefined_in_member; }\n", encoding="utf-8")
+        for name in ("zeta", "alpha"):
+            (src / f"{name}.mach").write_text(f"use bins.shared;\n\npub fun {name}() i32 {{ ret shared.one(); }}\n",
+                                              encoding="utf-8")
+        (src / "own.mach").write_text('$if ($bin.name == "own") { $error("own is own"); }\n', encoding="utf-8")
+        (src / "shared.mach").write_text(
+            '$if ($bin.name == "alpha") { $error("shared is alpha"); }\n'
+            '$or ($bin.name == "zeta")  { $error("shared is zeta"); }\n'
+            '$or                        { $error("shared is neither"); }\n\n'
+            "pub fun one() i32 { ret 1; }\n", encoding="utf-8")
+        (src / "loose.mach").write_text('$if ($bin.name == "alpha") { $error("loose is alpha"); }\n', encoding="utf-8")
+        return root
+
+    cases = (
+        (("zeta", "alpha", "own"), "", "shared is alpha"),
+        (("own", "alpha", "zeta"), "", "shared is alpha"),
+        (("alpha", "zeta", "own"), "zeta", "shared is zeta"),
+    )
+    for order, default, shared_reads in cases:
+        with tempfile.TemporaryDirectory(prefix="mach-lsp-no-default-") as directory:
+            root = project(directory, order, default)
+            src = root / "src"
+            manifest = root / "mach.toml"
+            where = f"with [artifact.*] in the order {order!r} and default {default!r}"
+
+            # a buffer opened beside a loaded project is published empty until the project is
+            # loaded again with it, so each wait is for the diagnostics it names
+            def published(path: Path, key: str, want: list[str], what: str) -> None:
+                session.notify("textDocument/didOpen", {"textDocument": {
+                    "uri": path.as_uri(), "languageId": "mach", "version": 1,
+                    "text": path.read_text(encoding="utf-8")}})
+                session.wait_for(
+                    lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                                  and uri_file(item.get("params", {}).get("uri", "")) == uri_file(path.as_uri())
+                                  and [d.get(key) for d in item["params"].get("diagnostics", [])] == want),
+                    f"{what} {where}")
+
+            session = LspSession(server, root, timeout)
+            finished = False
+            try:
+                session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+                session.notify("initialized", {})
+                published(src / "tool" / "sub" / "b.mach", "code", ["name.unresolved"],
+                          "a family member analyzed as its own artifact")
+                published(src / "tool" / "a.mach", "code", [], "a clean family member")
+                published(src / "own.mach", "message", ["own is own"], "an entry reading its own artifact as `$bin`")
+                published(src / "shared.mach", "message", [shared_reads],
+                          f"a module two artifacts reach reading `{shared_reads}`")
+                published(src / "loose.mach", "code", ["comptime.path_unavailable"],
+                          "a module no entry reaches having no `$bin`")
+                require(not any(item.get("method") == "window/showMessage" for item in session.pending),
+                        f"the project was refused {where}")
+                refusals = [item for item in session.pending
+                            if item.get("method") == "textDocument/publishDiagnostics"
+                            and uri_file(item["params"].get("uri", "")) == uri_file(manifest.as_uri())
+                            and item["params"].get("diagnostics")]
+                require(not refusals, f"mach.toml carries a complaint {where}: {refusals!r}")
+                session.finish()
+                finished = True
+            finally:
+                if not finished:
+                    session.abort()
+
+
 def run_embed_required_artifact(server: Path, timeout: float) -> None:
     """A non-default artifact's file embeds an output its own `need` requires (#371).
 
-    A root's analysis compiles every open file under one selected primary
-    artifact, but the files belong to whichever artifact their entry reaches.
-    `{artifact.<id>.out}` in an `embed` must therefore resolve against what the
-    project's artifacts require, as `mach build` resolves it, not against the
-    primary artifact's `need` alone. The stale complaint this guards is the
+    A root's analysis selects no artifact, and each file belongs to whichever
+    artifact's entry reaches it. `{artifact.<id>.out}` in an `embed` must
+    therefore resolve against what the project's artifacts require, as
+    `mach build` resolves it, not against one artifact's `need` alone. The stale complaint this guards is the
     one the compiler never makes: "names an artifact this artifact does not
     require" on a file whose artifact does require it, through a `need` glob.
     An output no artifact requires is still refused.
@@ -6959,6 +7066,7 @@ def main() -> int:
         run_settings(server, args.timeout)
         run_manifest_notes(server, args.timeout)
         run_unreadable_entry(server, args.timeout)
+        run_no_default_artifact(server, args.timeout)
         run_embed_required_artifact(server, args.timeout)
         run_position_encoding(server, args.timeout)
         run_option_deadline(server, args.timeout)
@@ -7022,6 +7130,7 @@ def main() -> int:
         return 1
     print(f"protocol smoke: PASS ({message_count} messages, exit {exit_code})")
     print("  a request is answered while a project rebuild is still running")
+    print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
     print("  an embed of an artifact output resolves in the project's requirement scope")
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")

@@ -104,7 +104,10 @@ pub rec TargetEntry {
     of_name:       mach.base.intern.StrId;
     platform_name: mach.base.intern.StrId;
     # the declared target the entry selects, with every key the manifest states
-    declared:   mach.manifest.model.TargetDef;
+    declared: mach.manifest.model.TargetDef;
+    # the entry is of no artifact, a target and a profile alone, as the union's is: it has no
+    # entrypoint, kind or linkage, and links nothing
+    whole:      bool;
     entrypoint: mach.base.intern.StrId;
     # where the artifact's `entry` is written in the manifest
     entry_at: mach.base.source.Location;
