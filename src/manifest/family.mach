@@ -1,0 +1,290 @@
+# the `[family.<name>]` tables: a set of artifacts that differ only in their entry
+#
+# a family decodes as the artifact its members copy, with an `entry` glob relative to
+# `[project].src`. parsing reads no file, so a manifest read from a git object decodes its
+# families as written, and a load over the project's checkout realizes each family into one
+# member artifact per source the glob matches, named `<family>.<path>`, the path the
+# source's under the glob's root with `.mach` dropped
+
+use mach.base.fail;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use types_path: std.types.path;
+use std.types.result.res;
+use std.types.size.usize;
+use types_string: std.types.string;
+use std.types.string.str;
+use std.types.string.str_contains;
+use std.types.string.str_copy_slice;
+use std.types.string.str_ends_with;
+use std.types.string.str_len;
+use toml_lookup: toml.lookup;
+use toml_value:  toml.value;
+
+use A: std.allocator;
+use std.collections.sort;
+use collections_vector: std.collections.vector;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.intern;
+use host_glob:   mach.host.glob;
+use mach_target: mach.target;
+
+use mach.manifest.artifact.artifact_decode;
+use mach.manifest.model.ArtifactDef;
+use mach.manifest.model.Manifest;
+use mach.manifest.model.artifact_def;
+use mach.manifest.model.id_of;
+use mach.manifest.refusal.fail_at;
+use mach.manifest.refusal.refuse;
+use mach.manifest.refusal.sfmt;
+use mach.manifest.schema.value_span;
+
+# the source extension every family's glob ends in
+val SOURCE_SUFFIX: str = ".mach";
+
+# the template a family's `out` names its member by
+val MEMBER_VARIABLE: str = "{member}";
+
+# a family's entry glob, as its refusals name it
+val ENTRY_GLOB: host_glob.Role = host_glob.Role{name: "family entry glob", entry: "the family entry glob entry", directory: "the family entry glob directory", walked: "family entry glob directory"};
+
+# decode every `[family.<name>]` table of `t` into `m.families`, nothing when there is none.
+# each decodes as an artifact does, and its `entry` must be a source glob of an allowed shape
+# and its `out`, where its kind delivers one, must name `{member}`
+# ---
+# alloc: owns the family array, its entries and a refusal's text
+# itn:   interns the names and paths
+# t:     the manifest's root table
+# m:     the manifest the families are set on, its artifacts already decoded
+# ret:   ok, or the refusal of the first family that does not decode
+pub fun parse_families(alloc: *A.Allocator, itn: *intern.Interner, t: *toml_value.Table, m: *Manifest) err[fail.Fail] {
+    val opt_fams: opt[*toml_value.Table] = toml_lookup.get_table(t, "family");
+    if (sel opt_fams.none) { ret err[fail.Fail].ok{}; }
+    val fams: *toml_value.Table = opt_fams.some;
+    val n:    usize             = toml_lookup.table_len(fams);
+    if (n == 0) { ret err[fail.Fail].ok{}; }
+
+    val res_families: res[*ArtifactDef, A.Error] = A.allocate[ArtifactDef](alloc, n);
+    if (sel res_families.err) { ret err[fail.Fail].err{fail.refused(res_families.err)}; }
+    m.families     = res_families.ok;
+    m.family_count = n::u32;
+    var initialized: usize = 0;
+    for (initialized < n) {
+        m.families[initialized] = artifact_def();
+        initialized             = initialized + 1;
+    }
+
+    var i: usize = 0;
+    for (i < n) {
+        val err_family: err[fail.Fail] = parse_one_family(alloc, itn, m, fams, i, ?m.families[i]);
+        if (sel err_family.err) { ret err_family; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+fun parse_one_family(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, tab: *toml_value.Table, k: usize, d: *ArtifactDef) err[fail.Fail] {
+    val opt_name:        opt[str]               = toml_lookup.table_key(tab, k);
+    val opt_table_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, k);
+    if (sel opt_name.none)        { ret err[fail.Fail].err{fail.message("a [family] entry index is outside its table")}; }
+    if (sel opt_table_value.none) { ret err[fail.Fail].err{fail.message("a [family] entry index is outside its table")}; }
+    val name:      str                 = opt_name.some;
+    val v:         *toml_value.Value   = opt_table_value.some;
+    val sub:       *toml_value.Table   = ?v.data.table;
+    val res_label: res[str, fail.Fail] = sfmt(alloc, "[family.{}]", name);
+    if (sel res_label.err) { ret err[fail.Fail].err{res_label.err}; }
+    val label: str = res_label.ok;
+    fin { str_free(alloc, label); }
+
+    var j: u32 = 0;
+    for (j < m.artifact_count) {
+        if (types_string.str_equals(intern.text(itn, m.artifacts[j].name), name)) {
+            ret fail_at(refuse(alloc, diagnostic_kind.MANIFEST_DUPLICATE_ENTRY,
+                "mach.toml: {} shares its name with [artifact.{}], and `artifact.{}` would select both. rename one", label, name, name), v.key);
+        }
+        j = j + 1;
+    }
+
+    val err_decoded: err[fail.Fail] = artifact_decode(alloc, itn, name, label, v, sub, d);
+    if (sel err_decoded.err) { ret err_decoded; }
+
+    val entry: str = intern.text(itn, d.entry);
+    if (!str_ends_with(entry, SOURCE_SUFFIX) || !host_glob.shape_ok(entry)) {
+        ret fail_at(refuse(alloc, diagnostic_kind.GLOB_SHAPE,
+            "mach.toml: {}.entry '{}' is not a source glob. it ends in '.mach', and a wildcard may appear only in its last segment, with an optional '**' directory segment, as in 'shader/*.mach' or 'shader/**/*.mach'",
+            label, entry), value_span(sub, "entry"));
+    }
+    if (mach_target.per_module(d.kind)) { ret err[fail.Fail].ok{}; }
+    if (!str_contains(intern.text(itn, d.out), MEMBER_VARIABLE)) {
+        ret fail_at(refuse(alloc, diagnostic_kind.MANIFEST_INVALID_VALUE,
+            "mach.toml: {}.out names no '{{member}}', so every member would write the same file. name the member, as in '{{project.work}}/{}/{{member}}.spv'",
+            label, name), value_span(sub, "out"));
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the directory a family's glob is rooted at, the segments before the first that holds a
+# wildcard, "" for a glob in `src` itself. a glob of no wildcard is rooted at its directory
+fun glob_root(pattern: str) usize {
+    val n:    usize = str_len(pattern);
+    var root: usize = 0;
+    var i:    usize = 0;
+    for (i < n) {
+        if (pattern[i] == '*') { ret root; }
+        if (pattern[i] == '/') { root = i; }
+        i = i + 1;
+    }
+    ret root;
+}
+
+# whether a member path's every segment is a portable identifier
+fun member_path_valid(path: str) bool {
+    val n:     usize = str_len(path);
+    var start: usize = 0;
+    var i:     usize = 0;
+    for (i <= n) {
+        if (i == n || path[i] == '/') {
+            if (i == start) { ret false; }
+            var k: usize = start;
+            for (k < i) {
+                val c: u8 = path[k];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) { ret false; }
+                k = k + 1;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# realize every family of `m` into its members, appended to `m.artifacts` in family order,
+# each family's members ordered by path. a member copies its family's definition and
+# borrows its arrays, and takes its own name, entry and member path. nothing changes for a
+# manifest already realized
+# ---
+# alloc: owns the grown artifact array and a refusal's text
+# itn:   interns the names and paths
+# m:     the manifest, parsed
+# root:  the project's checkout, which holds `[project].src`
+# ret:   ok; err when a glob cannot be walked, matches no source, or matches a source whose
+#        path makes no member name
+pub fun realize(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, root: str) err[fail.Fail] {
+    if (m.realized) { ret err[fail.Fail].ok{}; }
+    if (m.family_count == 0) {
+        m.realized = true;
+        ret err[fail.Fail].ok{};
+    }
+    val res_src: res[types_path.Path, A.Error] = types_path.join(alloc, root, intern.text(itn, m.src));
+    if (sel res_src.err) { ret err[fail.Fail].err{fail.refused(res_src.err)}; }
+    val src_root: str = res_src.ok;
+    fin { str_free(alloc, src_root); }
+
+    var found: collections_vector.Vector[str] = collections_vector.init[str](alloc);
+    var marks: collections_vector.Vector[u32] = collections_vector.init[u32](alloc);
+    fin {
+        var fi: usize = 0;
+        for (fi < found.len) {
+            str_free(alloc, found.data[fi]);
+            fi = fi + 1;
+        }
+        collections_vector.dnit[str](?found);
+        collections_vector.dnit[u32](?marks);
+    }
+    var f: u32 = 0;
+    for (f < m.family_count) {
+        val fam:        *ArtifactDef   = ?m.families[f];
+        val pattern:    str            = intern.text(itn, fam.entry);
+        val before:     usize          = found.len;
+        val err_walked: err[fail.Fail] = host_glob.expand(alloc, ?ENTRY_GLOB, src_root, pattern, ?found);
+        if (sel err_walked.err) { ret err[fail.Fail].err{fail.at(err_walked.err, fam.entry_at)}; }
+        if (found.len == before) {
+            ret err[fail.Fail].err{fail.at(refuse(alloc, diagnostic_kind.GLOB_NO_MATCH,
+                "mach.toml: [family.{}].entry '{}' matches no source under '{}'", intern.text(itn, fam.name), pattern, intern.text(itn, m.src)), fam.entry_at)};
+        }
+        sort.sort[str](?found.data[before], found.len - before);
+        val res_marked: res[usize, A.Error] = collections_vector.push[u32](?marks, found.len::u32);
+        if (sel res_marked.err) { ret err[fail.Fail].err{fail.refused(res_marked.err)}; }
+        f = f + 1;
+    }
+
+    val total: usize = m.artifact_count::usize + found.len;
+    if (total > 0xffffffff::usize) { ret err[fail.Fail].err{fail.refused(A.Error.overflow{})}; }
+    val res_grown: res[*ArtifactDef, A.Error] = A.allocate[ArtifactDef](alloc, total);
+    if (sel res_grown.err) { ret err[fail.Fail].err{fail.refused(res_grown.err)}; }
+    val grown: *ArtifactDef = res_grown.ok;
+    var kept:  bool         = false;
+    fin {
+        if (!kept) { A.deallocate[ArtifactDef](alloc, grown, total); }
+    }
+    var w: usize = 0;
+    for (w < m.artifact_count::usize) {
+        grown[w] = m.artifacts[w];
+        w        = w + 1;
+    }
+
+    var start: usize = 0;
+    f = 0;
+    for (f < m.family_count) {
+        val fam:      *ArtifactDef = ?m.families[f];
+        val end:      usize        = marks.data[f::usize]::usize;
+        val root_len: usize        = glob_root(intern.text(itn, fam.entry));
+        var mi:       usize        = start;
+        for (mi < end) {
+            val res_member: res[ArtifactDef, fail.Fail] = member_of(alloc, itn, fam, found.data[mi], root_len);
+            if (sel res_member.err) { ret err[fail.Fail].err{res_member.err}; }
+            grown[w] = res_member.ok;
+            w        = w + 1;
+            mi       = mi + 1;
+        }
+        start = end;
+        f     = f + 1;
+    }
+
+    if (m.artifacts != nil && m.artifact_count > 0) { A.deallocate[ArtifactDef](alloc, m.artifacts, m.artifact_count::usize); }
+    m.artifacts      = grown;
+    m.artifact_count = total::u32;
+    m.realized       = true;
+    kept             = true;
+    ret err[fail.Fail].ok{};
+}
+
+# the member of `fam` whose entry is `source`, relative to `[project].src`, under the glob
+# root that is the first `root_len` bytes of its entry
+fun member_of(alloc: *A.Allocator, itn: *intern.Interner, fam: *ArtifactDef, source: str, root_len: usize) res[ArtifactDef, fail.Fail] {
+    val n:     usize = str_len(source);
+    var first: usize = root_len;
+    if (first > 0) { first = first + 1; }
+    val last:     usize                           = n - str_len(SOURCE_SUFFIX);
+    val res_path: res[str, types_string.StrError] = str_copy_slice(alloc, source, first, last - first);
+    if (sel res_path.err) { ret res[ArtifactDef, fail.Fail].err{fail.message(fail.str_text(res_path.err))}; }
+    val path: str = res_path.ok;
+    fin { str_free(alloc, path); }
+    val family: str = intern.text(itn, fam.name);
+    if (!member_path_valid(path)) {
+        ret res[ArtifactDef, fail.Fail].err{fail.at(refuse(alloc, diagnostic_kind.MANIFEST_INVALID_NAME,
+            "mach.toml: [family.{}].entry matches '{}', whose member path '{}' is no name. each of its segments is ASCII letters, digits, '_' and '-'",
+            family, source, path), fam.entry_at)};
+    }
+    val res_name: res[str, fail.Fail] = sfmt(alloc, "{}.{}", family, path);
+    if (sel res_name.err) { ret res[ArtifactDef, fail.Fail].err{res_name.err}; }
+    fin { str_free(alloc, res_name.ok); }
+
+    var d:           ArtifactDef                  = @fam;
+    val res_name_id: res[intern.StrId, fail.Fail] = id_of(itn, res_name.ok);
+    if (sel res_name_id.err) { ret res[ArtifactDef, fail.Fail].err{res_name_id.err}; }
+    val res_entry_id: res[intern.StrId, fail.Fail] = id_of(itn, source);
+    if (sel res_entry_id.err) { ret res[ArtifactDef, fail.Fail].err{res_entry_id.err}; }
+    val res_member_id: res[intern.StrId, fail.Fail] = id_of(itn, path);
+    if (sel res_member_id.err) { ret res[ArtifactDef, fail.Fail].err{res_member_id.err}; }
+    d.name   = res_name_id.ok;
+    d.entry  = res_entry_id.ok;
+    d.family = fam.name;
+    d.member = res_member_id.ok;
+    ret res[ArtifactDef, fail.Fail].ok{d};
+}

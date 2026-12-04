@@ -30,6 +30,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`CONTEXT_STEP_VALUE`](#context) | a step's `argv` and `env` values |
 | [`CONTEXT_EMBED`](#context) | an `#[embed]` path |
 | [`CONTEXT_RUNNER`](#context) | a target's `runner` entries |
+| [`CONTEXT_FAMILY_OUT`](#context) | a family's `out`, each member's own out |
 | [`expand`](#expand) | expand `tmpl`, written in `ctx` |
 | [`path_expand`](#path_expand) | `expand`, then require the result to be a canonical strict descendant of the project root |
 | [`check`](#check) | refuse what `expand` would refuse in `ctx` before any value is known: an unterminated group, and a variable that does not exist or that the context does not admit |
@@ -71,6 +72,7 @@ where a template is written, which decides the variables it may name
 | `CONTEXT_STEP_VALUE` | `3` | a step's `argv` and `env` values |
 | `CONTEXT_EMBED` | `4` | an `#[embed]` path |
 | `CONTEXT_RUNNER` | `5` | a target's `runner` entries |
+| `CONTEXT_FAMILY_OUT` | `6` | a family's `out`, each member's own out |
 
 ### expand
 
@@ -205,6 +207,7 @@ pub rec Values {
     format:          str;
     artifact_suffix: str;
     run_out:         str;
+    member:          str;
     reqs:            *Requirement;
     req_count:       u32;
     dependency:      str;
@@ -224,6 +227,7 @@ the values a template expands with
 | `format` | `str` | the target's explicit `of` override, "" when the format is derived |
 | `artifact_suffix` | `str` | `{artifact.suffix}`, set for the artifact whose output is named |
 | `run_out` | `str` | `{artifact.out}`, set for the program a runner launches |
+| `member` | `str` | `{member}`, set for the family member whose output is named |
 | `reqs` | `*Requirement` | the artifacts `{artifact.<id>.out}` may name; nil when none |
 | `req_count` | `u32` | length of `reqs` |
 | `dependency` | `str` | the id of the dependency whose export library (`export = true`) requirements `reqs` are, "" for the artifact being built |
