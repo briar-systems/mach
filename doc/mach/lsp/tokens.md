@@ -131,5 +131,5 @@ requested range, and no others. a range answer is never remembered
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `TOKEN_TYPES` | `str` | `"\"namespace\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"typeParameter\",\"string\""` | the legend, in the order the client is told about it at initialize |
-| `TOKEN_MODIFIERS` | `str` | `"\"declaration\",\"readonly\""` |  |
+| `TOKEN_MODIFIERS` | `str` | `"\"declaration\",\"readonly\",\"defaultLibrary\""` |  |
 

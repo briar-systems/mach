@@ -34,7 +34,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`add_type`](#add_type) | append a type-syntax node |
 | [`get_type`](#get_type) | the type-syntax node an id names |
 | [`add_typed_name`](#add_typed_name) | append a typed name to the side list of parameters and fields |
-| [`add_field_init`](#add_field_init) | reached only by mach-lsp |
+| [`add_field_init`](#add_field_init) | append a field init to the side list of literals |
 | [`add_generic_name`](#add_generic_name) | append a generic parameter name to its side list |
 | [`names_remap`](#names_remap) | every name the tree holds an id of, renamed through `remap`: the ids a parse made in a name table of its own, as the table it was merged into names them |
 | [`add_path_name`](#add_path_name) | the id of one segment of a named type's path, after the segments before it |
@@ -53,7 +53,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- |
 | [`table_push`](#table_push) | appends `value` to an AST table and answers the index it takes |
 | [`expr_place_kind`](#expr_place_kind) | the kind of an expression when it can stand as a place an identifier, member, projection, index, call or dereference is a place |
-| [`span_contains`](#span_contains) | reached only by mach-lsp |
+| [`span_contains`](#span_contains) | whether a span holds a byte offset, which an empty span never does |
 
 ---
 
@@ -292,7 +292,13 @@ append a typed name to the side list of parameters and fields
 pub fun add_field_init(a: *Ast, fi: mach.front.ast.expr.FieldInit) res[u32, mach.base.fail.Fail]
 ```
 
-reached only by mach-lsp
+append a field init to the side list of literals
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `fi` | the field init |
+| **returns** | its index in the field init table, or the failure when the table cannot grow or its id domain is spent |
 
 ### add_generic_name
 
@@ -507,5 +513,11 @@ an identifier, member, projection, index, call or dereference is a place
 pub fun span_contains(span: mach.base.source.Span, offset: usize) bool
 ```
 
-reached only by mach-lsp
+whether a span holds a byte offset, which an empty span never does
+
+| Parameter | |
+| :--- | :--- |
+| `span` | the span |
+| `offset` | byte offset into the span's source text |
+| **returns** | true when offset lies in `[span.offset, span.offset + span.len)` |
 
