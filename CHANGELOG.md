@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.10.2] - 2026-12-04
+
+### Changed
+- `mach.editor` is internal. The supported surface of the compiler is the command line, the manifest schema and the protocol `mach lsp` serves, and the language server in this repository is the editor API's one caller (#5158).
+- `mach lsp` marks a primitive or vector type with the `defaultLibrary` semantic token modifier and a `val` with `readonly`, at its declaration and its uses, so a client can tell the language's own types from declared ones. An imported record or function is the token type of what it declares, where it was a `variable` (#5162).
+
+### Removed
+- The `editor` artifact of the compiler's own `mach.toml`, which kept `mach.editor` built while only mach-lsp reached it. `mach lsp` reaches it now, so `-a editor` names nothing. `mach.editor.project_module_status` and `mach.front.resolve.SYM_TEST` are removed, which nothing used (#5158).
+
+### Fixed
+- `mach lsp` reads a document named `mach.toml` as the project's manifest and never as Mach source. A client that opened one was sent `syntax.expected_decl` on it, published over what the project's load said there, and closing it cleared that. Opening, changing and closing a manifest publishes nothing, and a request on one is answered `null`, where formatting rewrote it. The editor guide told a client to register `mach.toml`: a client registers `.mach` files, and the server publishes on `mach.toml` itself when the project loads and when the manifest changes on disk (#5162).
+- Hover on a function ends at the declaration's last byte, where it kept the space or line break before the body's `{`, and hover text sent to a plain-text client no longer ends in a line break (#5162).
+
 ## [7.10.1] - 2026-12-04
 
 ### Changed
