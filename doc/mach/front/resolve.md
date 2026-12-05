@@ -45,9 +45,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 | On `SymKind` | |
 | :--- | :--- |
-| [`SYM_FUN`](#symkind), [`SYM_REC`](#symkind), [`SYM_DEF`](#symkind), [`SYM_VAL`](#symkind), [`SYM_VAR`](#symkind), [`SYM_PARAM`](#symkind), [`SYM_GENERIC`](#symkind), [`SYM_USE`](#symkind), [`SYM_IMPORTED`](#symkind) | |
-| [`SYM_TEST`](#symkind) | reached only by mach-lsp |
-| [`SYM_UNI`](#symkind), [`SYM_PRIM`](#symkind), [`SYM_VECTOR`](#symkind), [`SYM_TAG`](#symkind) | |
+| [`SYM_FUN`](#symkind), [`SYM_REC`](#symkind), [`SYM_DEF`](#symkind), [`SYM_VAL`](#symkind), [`SYM_VAR`](#symkind), [`SYM_PARAM`](#symkind), [`SYM_GENERIC`](#symkind), [`SYM_USE`](#symkind), [`SYM_IMPORTED`](#symkind), [`SYM_UNI`](#symkind), [`SYM_PRIM`](#symkind), [`SYM_VECTOR`](#symkind), [`SYM_TAG`](#symkind) | |
 
 | On `TypeFrame` | |
 | :--- | :--- |
@@ -198,7 +196,6 @@ pub def SymKind: u8
 | `SYM_GENERIC` | `6` |  |
 | `SYM_USE` | `7` |  |
 | `SYM_IMPORTED` | `8` |  |
-| `SYM_TEST` | `9` | reached only by mach-lsp |
 | `SYM_UNI` | `10` |  |
 | `SYM_PRIM` | `11` |  |
 | `SYM_VECTOR` | `12` |  |

@@ -1714,21 +1714,6 @@ need = []
     require(len(set(columns.values())) == 3,
             f"the non-BMP buffer did not separate the encodings: {columns!r}")
 
-    def negotiated(offered: object) -> tuple[LspSession, Path, str]:
-        directory = tempfile.mkdtemp(prefix="mach-lsp-penc-")
-        root = Path(directory).resolve()
-        src = root / "src"
-        src.mkdir(parents=True)
-        (root / "mach.toml").write_text(manifest, encoding="utf-8")
-        main = src / "main.mach"
-        main.write_text(source, encoding="utf-8")
-        session = LspSession(server, root, timeout)
-        general = {} if offered is None else {"positionEncodings": offered}
-        answer = session.request(
-            "initialize", {"rootUri": root.as_uri(), "capabilities": {"general": general}})
-        echoed = answer["result"].get("capabilities", {}).get("positionEncoding")
-        return session, main, echoed
-
     def resolves(session: LspSession, main: Path, character: int) -> None:
         session.notify("initialized", {})
         session.notify("textDocument/didOpen", {"textDocument": {
@@ -1746,18 +1731,33 @@ need = []
         require(start.get("line") == 0,
                 f"definition resolved to the wrong line: {result!r}")
 
+    def negotiated(offered: object, want: str) -> None:
+        # each session has a project of its own, removed once its server has stopped
+        with tempfile.TemporaryDirectory(prefix="mach-lsp-penc-") as directory:
+            root = Path(directory).resolve()
+            src = root / "src"
+            src.mkdir(parents=True)
+            (root / "mach.toml").write_text(manifest, encoding="utf-8")
+            main = src / "main.mach"
+            main.write_text(source, encoding="utf-8")
+            session = LspSession(server, root, timeout)
+            finished = False
+            try:
+                general = {} if offered is None else {"positionEncodings": offered}
+                answer = session.request(
+                    "initialize", {"rootUri": root.as_uri(), "capabilities": {"general": general}})
+                echoed = answer["result"].get("capabilities", {}).get("positionEncoding")
+                require(echoed == want,
+                        f"offered {offered!r}, server chose {echoed!r}, expected {want!r}")
+                resolves(session, main, columns[want] + 1)
+                session.finish()
+                finished = True
+            finally:
+                if not finished:
+                    session.abort()
+
     # a client that advertises nothing still gets exactly what 1.0 promised
-    session, main, echoed = negotiated(None)
-    finished = False
-    try:
-        require(echoed == "utf-16",
-                f"no advertisement should default to utf-16, got {echoed!r}")
-        resolves(session, main, columns["utf-16"] + 1)
-        session.finish()
-        finished = True
-    finally:
-        if not finished:
-            session.abort()
+    negotiated(None, "utf-16")
 
     # what the client offers is honoured, and the column is read in those units
     for offered, want in (
@@ -1765,17 +1765,7 @@ need = []
         (["utf-32"], "utf-32"),               # utf-32 alone
         (["utf-16"], "utf-16"),               # utf-16 alone
     ):
-        session, main, echoed = negotiated(offered)
-        finished = False
-        try:
-            require(echoed == want,
-                    f"offered {offered!r}, server chose {echoed!r}, expected {want!r}")
-            resolves(session, main, columns[want] + 1)
-            session.finish()
-            finished = True
-        finally:
-            if not finished:
-                session.abort()
+        negotiated(offered, want)
 
 
 def run_manifest_notes(server: Path, timeout: float) -> None:

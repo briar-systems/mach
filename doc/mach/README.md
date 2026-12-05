@@ -5,7 +5,6 @@ Version 7.10.1.
 | Artifact | Kind | Entry |
 | :--- | :--- | :--- |
 | `mach` | `bin` | [`mach.bin.main`](bin/main.md) |
-| `editor` | `static` | `mach.lib.editor` |
 
 | Directory | |
 | :--- | :--- |
@@ -16,7 +15,6 @@ Version 7.10.1.
 | [`compile/`](compile/README.md) | compiling one project for one build cell: the build, its phases, and analysis for tools |
 | [`front/`](front/README.md) | the front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, decorators, type checking, and doc comments |
 | [`host/`](host/README.md) | the host the compiler runs on: every primitive whose spelling differs by the operating system the compiler itself was built for |
-| [`lib/`](lib/README.md) | the entry of the `editor` artifact, which keeps the analysis surface a language server builds on checked, documented and built |
 | [`lower/`](lower/README.md) | lowering of checked modules into one mirl module |
 | [`lsp/`](lsp/README.md) | the language server `mach lsp` runs: a supervisor that owns the client's stdio and an analysis worker it restarts, the transport, and one module per protocol feature |
 | [`manifest/`](manifest/README.md) | `mach.toml`: its schema and model, loading, the selection of targets, profiles and artifacts, templates, steps, and edits |

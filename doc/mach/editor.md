@@ -9,8 +9,7 @@ buffer is opened and updated, then analyzed to parse, resolve or sema, inside it
 standalone. `project_init` analyzes a whole project with the open buffers read in place of
 their files, and `parse_text` parses a text with no session at all. a result is an owned
 envelope that outlives later edits, while the trees and tables it lends borrow the session.
-nothing in the compiler reaches this module: mach-lsp does, and the `editor` artifact keeps
-it built.
+`mach.lsp`, the language server `mach lsp` runs, is what reaches this module.
 
 Source: [`src/editor.mach`](../../src/editor.mach)
 
@@ -22,8 +21,8 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`AnalysisRequest`](#analysisrequest) | `rec` | what one analyze call asks for |
 | [`AnalysisResult`](#analysisresult) | `rec` | the owned envelope analyze returns: every diagnostic and source version it refers to, copied, so it outlives buffer edits, later analyses and the Session; the raw products (ast_of, resolve_of, sema_of) are not owned and borrow the serial view the result was taken in |
 | [`ProjectSelection`](#projectselection) | `rec` | the build selection a project snapshot is analyzed under, over mach's own for the root; an empty field takes mach's choice for its axis, as the command line does when it names none |
-| [`ProjectBuffer`](#projectbuffer) | `rec` | an open buffer's text, which a snapshot reads in place of the file at `path` reached only by mach-lsp |
-| [`ProjectRequest`](#projectrequest) | `rec` | what one project_init call asks for; every string and the buffer array are borrowed only during the call reached only by mach-lsp |
+| [`ProjectBuffer`](#projectbuffer) | `rec` | an open buffer's text, which a snapshot reads in place of the file at `path` |
+| [`ProjectRequest`](#projectrequest) | `rec` | what one project_init call asks for; every string and the buffer array are borrowed only during the call |
 | [`ProjectSnapshot`](#projectsnapshot) | `rec` | the whole project at a root analyzed for a tool, every artifact's closure with the open buffers' modules beside it |
 
 | On `EditorSession` | |
@@ -44,32 +43,31 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`analysis_dnit`](#analysis_dnit) | release an analysis result and everything it owns; a zero result is a no-op |
 | [`ast_of`](#ast_of) | the AST of the analyzed buffer |
 | [`resolve_of`](#resolve_of) | the resolve product, under ast_of's view rules; the phase must be at least compile.FRONTEND_RESOLVE |
-| [`sema_of`](#sema_of) | the sema product, under ast_of's view rules; the phase must be compile.FRONTEND_SEMA reached only by mach-lsp |
+| [`sema_of`](#sema_of) | the sema product, under ast_of's view rules; the phase must be compile.FRONTEND_SEMA |
 | [`parse_text`](#parse_text) | parse a text on its own, with no buffer, project or session: the text is copied into the result as its source under FILE_NIL, and lexical and syntax errors become the result's diagnostics |
-| [`same_shape`](#same_shape) | whether two results' trees have the same shape, as ast.same_shape compares them reached only by mach-lsp |
+| [`same_shape`](#same_shape) | whether two results' trees have the same shape, as ast.same_shape compares them |
 
 | On `ProjectRequest` | |
 | :--- | :--- |
-| [`project_request`](#project_request) | a request for the project at `root` to `phase`, on mach's own selection and with no buffers reached only by mach-lsp |
+| [`project_request`](#project_request) | a request for the project at `root` to `phase`, on mach's own selection and with no buffers |
 | [`project_init`](#project_init) | analyze the project at a root on the target and profile mach selects for it, over the union of its artifacts, with each open buffer's text read in place of its file |
 
 | On `ProjectSnapshot` | |
 | :--- | :--- |
 | [`project_dnit`](#project_dnit) | release a snapshot: its project, the overlays it set on its Session and everything it owns |
-| [`project_module_count`](#project_module_count) | how many modules the snapshot loaded; module indices run from 0 below it reached only by mach-lsp |
-| [`project_module_by_path`](#project_module_by_path) | the module the snapshot loaded from the file at `path`, none when it loaded none reached only by mach-lsp |
-| [`project_module_by_fqn`](#project_module_by_fqn) | the module the snapshot loaded under the fully qualified name `fqn`, none when it loaded none reached only by mach-lsp |
-| [`project_module_fqn`](#project_module_fqn) | a module's fully qualified name, borrowed from the snapshot's Session reached only by mach-lsp |
-| [`project_module_file`](#project_module_file) | the source file a module was read from, whose version the snapshot analyzed reached only by mach-lsp |
-| [`project_ast_of`](#project_ast_of) | a module's AST, under ast_of's rules over the snapshot's Session; nil when the module has none reached only by mach-lsp |
-| [`project_resolve_of`](#project_resolve_of) | a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution reached only by mach-lsp |
-| [`project_sema_of`](#project_sema_of) | a module's sema product, under sema_of's rules; nil when the module was not type checked reached only by mach-lsp |
-| [`project_module_status`](#project_module_status) | a module's own phase standing, as the snapshot's analysis left it reached only by mach-lsp |
-| [`project_module_is_root`](#project_module_is_root) | whether a module belongs to the project the snapshot was opened for, not to one of its dependencies reached only by mach-lsp |
+| [`project_module_count`](#project_module_count) | how many modules the snapshot loaded; module indices run from 0 below it |
+| [`project_module_by_path`](#project_module_by_path) | the module the snapshot loaded from the file at `path`, none when it loaded none |
+| [`project_module_by_fqn`](#project_module_by_fqn) | the module the snapshot loaded under the fully qualified name `fqn`, none when it loaded none |
+| [`project_module_fqn`](#project_module_fqn) | a module's fully qualified name, borrowed from the snapshot's Session |
+| [`project_module_file`](#project_module_file) | the source file a module was read from, whose version the snapshot analyzed |
+| [`project_ast_of`](#project_ast_of) | a module's AST, under ast_of's rules over the snapshot's Session; nil when the module has none |
+| [`project_resolve_of`](#project_resolve_of) | a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution |
+| [`project_sema_of`](#project_sema_of) | a module's sema product, under sema_of's rules; nil when the module was not type checked |
+| [`project_module_is_root`](#project_module_is_root) | whether a module belongs to the project the snapshot was opened for, not to one of its dependencies |
 
 | Functions | |
 | :--- | :--- |
-| [`is_identifier`](#is_identifier) | whether a text is exactly one identifier token, as the lexer reads it standalone reached only by mach-lsp |
+| [`is_identifier`](#is_identifier) | whether a text is exactly one identifier token, as the lexer reads it standalone |
 
 ---
 
@@ -300,7 +298,6 @@ open, update, dnit, analyze or query operation expires the view, after
 which every checked accessor answers a Fail and a pointer already obtained must not be
 dereferenced. a rejected parse can still expose a partial AST; a fatal acquisition
 exposes nil. a parse_text result owns its tree, which stays valid until analysis_dnit
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -316,7 +313,6 @@ pub fun resolve_of(result: *AnalysisResult) res[*mach.front.resolve.ResolveResul
 the resolve product, under ast_of's view rules; the phase must be at least
 compile.FRONTEND_RESOLVE. symbols may be SYMBOL_NIL or SYMBOL_REJECTED and must be checked before
 indexing the symbol array
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -329,7 +325,6 @@ pub fun sema_of(result: *AnalysisResult) res[*mach.front.sema.product.SemaResult
 ```
 
 the sema product, under ast_of's view rules; the phase must be compile.FRONTEND_SEMA
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -347,7 +342,6 @@ diagnostics. ok means the owned envelope was produced; read result.status for th
 standing and result.failure for a fatal parse, whose tree is left empty. the tree is
 read with ast_of and lives until analysis_dnit, which releases the result exactly once.
 resolve_of and sema_of answer a phase failure
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -362,7 +356,6 @@ pub fun same_shape(x: *AnalysisResult, y: *AnalysisResult) res[bool, mach.base.f
 ```
 
 whether two results' trees have the same shape, as ast.same_shape compares them
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -380,7 +373,6 @@ pub rec ProjectSelection {
 the build selection a project snapshot is analyzed under, over mach's own for the root; an
 empty field takes mach's choice for its axis, as the command line does when it names none.
 it names no artifact: the analysis is over every artifact's closure, so none is selected
-reached only by mach-lsp
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -397,7 +389,6 @@ pub rec ProjectBuffer {
 ```
 
 an open buffer's text, which a snapshot reads in place of the file at `path`
-reached only by mach-lsp
 
 ## ProjectRequest
 
@@ -413,7 +404,6 @@ pub rec ProjectRequest {
 
 what one project_init call asks for; every string and the buffer array are borrowed only
 during the call
-reached only by mach-lsp
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -430,7 +420,6 @@ pub fun project_request(root: str, phase: mach.compile.FrontendPhase) ProjectReq
 ```
 
 a request for the project at `root` to `phase`, on mach's own selection and with no buffers
-reached only by mach-lsp
 
 ### project_init
 
@@ -445,7 +434,6 @@ Session is any the caller owns, not one an EditorSession serves, so a snapshot c
 off the thread that serves open buffers; it holds one snapshot at a time. ok means the owned
 envelope was produced: read status for the standing and failure for a project that could not
 load. the buffers' overlays stay set on the Session until project_dnit
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -479,7 +467,6 @@ the whole project at a root analyzed for a tool, every artifact's closure with t
 buffers' modules beside it. the envelope fields are owned as AnalysisResult's are; the module
 products borrow the Session the snapshot was opened in and expire with its next query
 operation. release exactly once with project_dnit, never copy it as a second owner
-reached only by mach-lsp
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -503,7 +490,6 @@ pub fun project_dnit(snap: *ProjectSnapshot) err[mach.base.fail.Fail]
 
 release a snapshot: its project, the overlays it set on its Session and everything it owns. a
 zero snapshot is a no-op. check the result: a failure leaves the snapshot intact for a retry
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
@@ -516,7 +502,6 @@ pub fun project_module_count(snap: *ProjectSnapshot) u32
 ```
 
 how many modules the snapshot loaded; module indices run from 0 below it
-reached only by mach-lsp
 
 ### project_module_by_path
 
@@ -525,7 +510,6 @@ pub fun project_module_by_path(snap: *ProjectSnapshot, path: str) opt[u32]
 ```
 
 the module the snapshot loaded from the file at `path`, none when it loaded none
-reached only by mach-lsp
 
 ### project_module_by_fqn
 
@@ -534,7 +518,6 @@ pub fun project_module_by_fqn(snap: *ProjectSnapshot, fqn: str) opt[u32]
 ```
 
 the module the snapshot loaded under the fully qualified name `fqn`, none when it loaded none
-reached only by mach-lsp
 
 ### project_module_fqn
 
@@ -543,7 +526,6 @@ pub fun project_module_fqn(snap: *ProjectSnapshot, index: u32) res[str, mach.bas
 ```
 
 a module's fully qualified name, borrowed from the snapshot's Session
-reached only by mach-lsp
 
 ### project_module_file
 
@@ -552,7 +534,6 @@ pub fun project_module_file(snap: *ProjectSnapshot, index: u32) res[mach.base.so
 ```
 
 the source file a module was read from, whose version the snapshot analyzed
-reached only by mach-lsp
 
 ### project_ast_of
 
@@ -561,7 +542,6 @@ pub fun project_ast_of(snap: *ProjectSnapshot, index: u32) res[*mach.front.ast.A
 ```
 
 a module's AST, under ast_of's rules over the snapshot's Session; nil when the module has none
-reached only by mach-lsp
 
 ### project_resolve_of
 
@@ -570,7 +550,6 @@ pub fun project_resolve_of(snap: *ProjectSnapshot, index: u32) res[*mach.front.r
 ```
 
 a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution
-reached only by mach-lsp
 
 ### project_sema_of
 
@@ -579,16 +558,6 @@ pub fun project_sema_of(snap: *ProjectSnapshot, index: u32) res[*mach.front.sema
 ```
 
 a module's sema product, under sema_of's rules; nil when the module was not type checked
-reached only by mach-lsp
-
-### project_module_status
-
-```mach
-pub fun project_module_status(snap: *ProjectSnapshot, index: u32) res[mach.report.phase.PhaseStatus, mach.base.fail.Fail]
-```
-
-a module's own phase standing, as the snapshot's analysis left it
-reached only by mach-lsp
 
 ### project_module_is_root
 
@@ -597,7 +566,6 @@ pub fun project_module_is_root(snap: *ProjectSnapshot, index: u32) res[bool, mac
 ```
 
 whether a module belongs to the project the snapshot was opened for, not to one of its dependencies
-reached only by mach-lsp
 
 ## Functions
 
@@ -608,7 +576,6 @@ pub fun is_identifier(alloc: *std.allocator.Allocator, text: str) res[bool, mach
 ```
 
 whether a text is exactly one identifier token, as the lexer reads it standalone
-reached only by mach-lsp
 
 | Parameter | |
 | :--- | :--- |
