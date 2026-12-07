@@ -9,6 +9,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.11.1] - 2026-12-07
+
+### Fixed
+- On SPIR-V a conversion of a float to an integer is clamped in the shape 7.10.2 used, one condition choosing both the converted value and the saturated one. 7.11.0 gave the same values in a shape an NVIDIA driver runs slower: 7% in a loop of conversions, 2% in a hash that converts twice a round. Builds against mirl 0.10.1 (briar-systems/mirl#933).
+
 ## [7.11.0] - 2026-12-07
 
 ### Added
