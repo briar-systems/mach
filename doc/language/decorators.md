@@ -72,6 +72,7 @@ uses generic words such as `input` and `shared`.
 #[gpu.push]              # push-constant block, read-only (global only)
 #[gpu.spec(id)]          # specialization constant the host supplies (module var only)
 #[gpu.shared]            # compute workgroup memory, zero when a stage starts (global only)
+#[gpu.coherent]          # every access to a rec's storage is coherent across invocations (no arguments)
 ```
 
 Decorators appear **before** the declaration they target, one per line or
@@ -1382,6 +1383,18 @@ without it with `handle.unbound`, and refused with `decorator.misplaced` on anyt
 else. The SPIR-V target emits it as `InputAttachmentIndex`. See
 [gpu.md](gpu.md#gpuattachmentindex-and-subpass-inputs).
 
+### `gpu.coherent`: every access to the record is coherent
+
+`#[gpu.coherent]` on a `rec` makes every load and store of that type's storage
+coherent: a write is made available to the other invocations that share the memory,
+and a read sees what they made available. It is how memory a physical pointer
+reaches is made coherent, since a `gpu.storage` qualifier reaches only its own
+binding. It takes no arguments and stands on a `rec` alone. A `uni` or a `tag` is
+made coherent as a member of a decorated record. It follows `volatile` in deciding
+which accesses it marks: the path of the access, which an indirection ends, so a
+pointer to an undecorated member record leaves coherence behind. It orders nothing.
+See [gpu.md](gpu.md#gpuinputn--gpuoutputn--gpubuiltinstr--gpuuniformset-binding--gpustorageset-binding--gpusamplerset-binding--gpupush--gpuspecid--gpushared--shader-interface).
+
 ### `abi_type(name)` — a C type whose layout the target declares
 
 A bodyless `def` carrying this decorator declares a C type whose size and alignment
@@ -1448,6 +1461,7 @@ a further rule the decorator's own section states.
 | `gpu.push` | `val`, `var` |  |
 | `gpu.spec` | `val`, `var` | a `var` |
 | `gpu.shared` | `val`, `var` | a `var` |
+| `gpu.coherent` | `rec` |  |
 
 The set is closed. New decorators require a compiler change. A name outside it
 is refused with `decorator.unknown`, and the refusal lists every decorator.
