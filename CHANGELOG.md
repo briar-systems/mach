@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.11.0] - 2026-12-07
+
 ### Added
 - `#[gpu.coherent]` on a `rec` makes every load and store of that type's storage coherent, so memory a physical pointer reaches, which no `"coherent"` qualifier of a `#[gpu.storage]` binding reaches, can be shared between invocations with plain writes. It follows `#[volatile]` in every respect: it is a property of the declared type, the access decides by its path, an indirection ends the walk, and lowering marks each access in the IR. On SPIR-V a coherent access carries `NonPrivatePointer` with `MakePointerAvailable` or `MakePointerVisible` under the Vulkan memory model, and under GLSL450 goes through a `Coherent` member when it is made through a physical pointer, or decorates the storage buffer it reaches. It orders nothing. A `uni` or `tag` is made coherent as a member of a decorated record, and the decorator anywhere but on a `rec` is refused with `decorator.misplaced`. (#5172).
 
