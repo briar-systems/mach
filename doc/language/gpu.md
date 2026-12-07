@@ -2,8 +2,8 @@
 
 The decorators a GPU target reads: the pipeline stage a function enters, its
 compute workgroup, a fragment stage's depth mode, the module bindings of the shader
-interface, specialization constants, the handle types a target mints, and functions
-that are target instructions. Every decorator, and where each one applies, is listed in
+interface, specialization constants, coherent records, the handle types a target mints,
+and functions that are target instructions. Every decorator, and where each one applies, is listed in
 [decorators.md](decorators.md#applicability). The `spirv` target and its
 environments are described in [manifest.md](manifest.md#finished-module-targets).
 
@@ -366,6 +366,64 @@ rec Counters { done: u32; }
 #[gpu.storage(0, 5, "coherent")]
 var counters: Counters;
 ```
+
+The qualifier reaches only the memory its binding holds. Memory a physical pointer
+reaches (see [types.md](types.md#pointers-on-spir-v)) has no binding to qualify, so
+coherence there is stated on the record instead. `#[gpu.coherent]` on a `rec` makes
+every load and store of that type's storage a coherent access, whatever binding,
+pointer or variable reaches it:
+
+```mach
+rec Inner { flag: u32; }
+
+#[gpu.coherent]
+rec Table { slots: [1024]u32; inner: Inner; }
+
+rec Jobs { table: *Table; }
+#[gpu.storage(0, 0, "readonly")]
+var jobs: Jobs;
+
+fun publish(i: u32, x: u32) {
+    val t: *Table = jobs.table;
+    t.slots[i] = x; # a coherent store through a physical pointer
+}
+```
+
+It follows [`#[volatile]`](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access)
+in every respect. It is a property of the declared type, so every coherent access in a
+program traces back to a declaration, and there is no pointer qualifier and no
+module-wide switch. The access decides by the storage it reaches: a member, an index,
+a dereference, a lane of a vector written alone and a whole-record copy are coherent
+alike when their path goes through the decorated record, and so is a field of an
+undecorated record held inside it. An indirection ends the walk, as it does for
+`#[volatile]`. A pointer field of a coherent record is read coherently, but what it
+points at is ordinary memory unless its own type says otherwise. In the same way, a
+pointer taken to a member no longer goes through `Table`: through `?t.inner`, a `*Inner`
+to a member record, an access is coherent only if `Inner` is decorated too, and through
+`?t.slots`, a `*[1024]u32`, it never is, since an array traces to no declaration. The compiler marks each such
+access in its IR, and the SPIR-V target makes it as it makes an access of a
+`"coherent"` buffer:
+
+- Under the Vulkan model a store carries `MakePointerAvailable` and a load
+  `MakePointerVisible`, each with `NonPrivatePointer`, at the `QueueFamily` scope, beside
+  `Aligned` through a physical pointer. An access into workgroup memory takes the
+  `Workgroup` scope. An access into memory no other invocation shares, as a local
+  copy of the record, needs nothing and carries nothing.
+- Under GLSL450 an access through a physical pointer is made through a pointer to a
+  structure of one member of the type it moves, that member decorated `Coherent`, since
+  the module bitcasts the address to the type each access moves and no other
+  decoration reaches it. An access of a storage buffer of the type decorates that
+  buffer `Coherent`, and one through a pointer parameter into storage-buffer memory
+  decorates every storage buffer of the module, since the parameter may point into any
+  of them. `spirv-val` accepts the GLSL450 form, but no driver has been checked to
+  honour a `Coherent` member reached through a physical pointer.
+
+The decorator says nothing about **ordering**. Two invocations that write one member
+still race, and a claim between them still needs an atomic. It takes no arguments.
+A `uni` or a `tag` is made coherent as a member of a decorated record, and the
+decorator on anything but a `rec` is refused with `decorator.misplaced`. Like every
+`gpu.` decorator, it is accepted on any target, and a target whose memory is coherent
+for every access, as a CPU's is, does nothing with it.
 
 `gpu.sampler` binds a **handle** by descriptor set and binding, at the same descriptor
 addressing `gpu.uniform` and `gpu.storage` use, so a host binds one the way it binds the

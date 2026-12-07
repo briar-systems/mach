@@ -683,9 +683,15 @@ address, two 32-bit words with the low one first, in memory, in a variable, as a
 parameter and as a result, and makes a `PhysicalStorageBuffer` pointer of it with
 `OpBitcast` at each access, since a `PhysicalStorageBuffer` pointer has no null
 constant for `nil`. So no variable or parameter holds a SPIR-V pointer to decorate,
-and mach makes no promise that two pointers do not overlap. Accesses through one
-are private under the Vulkan memory model: no `"coherent"` qualifier reaches device
-memory.
+and mach makes no promise that two pointers do not overlap. An access through one is
+private under the Vulkan memory model, and no `"coherent"` qualifier of a binding
+reaches the memory it points at. A record declared `#[gpu.coherent]` makes every access
+of its storage coherent, through a physical pointer as through a binding, under either
+memory model (see [gpu.md](gpu.md)). The access decides by its path: one through a
+`*Table` to a decorated `Table` is coherent, a member record inside it included
+(`p.inner.flag`), but a pointer taken to that member, a `*Inner` to an undecorated
+`Inner`, no longer goes through `Table`, so an access through it is private unless
+`Inner` is decorated as well.
 
 A register that one path makes logical and another physical is refused, as is
 every operation a logical pointer has no form for, each naming why. Physical
