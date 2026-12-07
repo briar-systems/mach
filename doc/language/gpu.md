@@ -942,10 +942,29 @@ pub fun atomic_add(p: *u32, scope: u32, semantics: u32, v: u32) u32;
 ```
 
 On the target that owns the instruction, a decorated function **is the
-instruction and never its body**, so a call to it is never inlined away or
-deleted, and the optimizer treats it as reading and writing all memory. No
-load or store is moved across a barrier or an atomic, at any optimization
-level. `OpControlBarrier` takes an execution scope, a memory scope and memory
+instruction and never its body**, so a call to it is never inlined away. What
+the optimizer may do with a call is read from the instruction's row, as its
+instruction set states it, and is one of three:
+
+- A row the set states is a **value**, its result a function of its arguments'
+  values alone and nothing else done, as GLSL.std.450's `Sqrt`, `FMix` or
+  `Floor`, or `OpDot`, is a pure operation. Two calls of it with the same
+  arguments are merged, a call is moved out of a loop or run where the source
+  did not, and one whose result is unread is deleted.
+- A row that is no value, reads or writes memory, orders no access and
+  transfers no control, as an image read or sample, is never deleted, merged
+  or moved, and touches the memory its row states: a load may be moved across
+  one that only reads, and no access is moved across one that writes.
+- **Every other row** is never deleted, merged or moved, and the optimizer
+  treats it as reading and writing all memory: a barrier or an atomic, which
+  orders accesses, a group operation, a derivative or a clock read, which
+  depend on more than their arguments, an instruction that ends the invocation,
+  and every row its set states nothing of.
+
+No load or store is moved across a barrier or an atomic, at any optimization
+level. An instruction whose behaviour is undefined for some argument values, as
+an integer division by zero or `OpConvertFToU` of a value out of range, is no
+value, so a call of it runs only where the source runs it. `OpControlBarrier` takes an execution scope, a memory scope and memory
 semantics, and `OpMemoryBarrier` a memory scope and semantics, each an integer
 constant. A memory scope and memory semantics are held to the module's memory model:
 under the Vulkan model the `Device` scope needs the `VulkanMemoryModelDeviceScope`
