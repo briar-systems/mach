@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+- `#[gpu.coherent]` on a `rec` makes every load and store of that type's storage coherent, so memory a physical pointer reaches, which no `"coherent"` qualifier of a `#[gpu.storage]` binding reaches, can be shared between invocations with plain writes. It follows `#[volatile]` in every respect: it is a property of the declared type, the access decides by its path, an indirection ends the walk, and lowering marks each access in the IR. On SPIR-V a coherent access carries `NonPrivatePointer` with `MakePointerAvailable` or `MakePointerVisible` under the Vulkan memory model, and under GLSL450 goes through a `Coherent` member when it is made through a physical pointer, or decorates the storage buffer it reaches. It orders nothing. A `uni` or `tag` is made coherent as a member of a decorated record, and the decorator anywhere but on a `rec` is refused with `decorator.misplaced`. It needs the mirl release that carries the access flag (#5172).
+
+### Fixed
+- A vector lane written alone into a `#[volatile]` record (`blk.v[1] = x`), and a tag's discriminator read by a `sel` or by the check of a guarded payload in a `#[volatile]` place, are volatile accesses. Each was a plain load and store, though every access of a volatile type's storage is volatile (#5172).
+
 ## [7.10.2] - 2026-12-04
 
 ### Changed
