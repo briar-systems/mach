@@ -9,6 +9,9 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+- An `#[intrinsic]` call's effects are read from its instruction's row through mirl's `row_declaration`, where every call was lowered as reading and writing all memory. A row its instruction set states is a value, as GLSL.std.450's `Sqrt`, `FMix` or `Floor` and `OpDot`, is a pure operation the optimizer merges, moves out of loops and deletes when its result is unread. A row that is no value, accesses memory, orders nothing and transfers no control declares the reads and writes its row states. Every other row, a barrier, an atomic, a group operation, a derivative, a clock read and every row its set states nothing of, reads and writes all memory as before. Across the 11 release shaders of a compute ray marcher, 7 modules shrink by up to 180 bytes, with fewer `OpExtInst`, `OpDot` and `OpLoad`, and every module passes `spirv-val`. No register target's output changes (#5171).
+
 ## [7.10.2] - 2026-12-04
 
 ### Changed
