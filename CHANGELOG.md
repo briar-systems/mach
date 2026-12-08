@@ -9,6 +9,8 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.12.0] - 2026-12-08
+
 ### Added
 - A `val`, `var`, `def` or `fwd` written on one line takes the comment trailing that line as its docstring when no comment sits directly above it, so `pub val LIMIT: u32 = 64; # the most a batch holds` is documented. `mach doc`, hover and every other reader of docstrings see it.
 
