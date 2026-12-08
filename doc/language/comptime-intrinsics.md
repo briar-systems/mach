@@ -162,10 +162,10 @@ to where it is measured makes no difference:
 ```mach
 rec Pair { a: u64; b: u64; }
 
-#[align($align_of(Pair))] # a type's alignment
+#[align($align_of(Pair))]  # a type's alignment
 rec Over { x: u8; }
 
-rec Holder { buf: [$size_of(Pair)]u8; } # an array length, inside a field type
+rec Holder { buf: [$size_of(Pair)]u8; }  # an array length, inside a field type
 ```
 
 A module `val` initialized from a measurement is a compile-time constant like any
@@ -602,7 +602,7 @@ rec Pair { x: i64; y: i64; }
 fun sum(p: Pair) i64 {
     var total: i64 = 0;
     $each f in $fields(Pair) {
-        total = total + p.[f]; # p.x on iteration 1, p.y on iteration 2
+        total = total + p.[f];  # p.x on iteration 1, p.y on iteration 2
     }
     ret total;
 }
@@ -630,7 +630,7 @@ rec Mixed { a: i64; b: u8; }
 fun total(m: Mixed) i64 {
     var t: i64 = 0;
     $each f in $fields(Mixed) {
-        t = t + m.[f]::i64; # m.a (i64) on iter 1, m.b (u8) cast to i64 on iter 2
+        t = t + m.[f]::i64;  # m.a (i64) on iter 1, m.b (u8) cast to i64 on iter 2
     }
     ret t;
 }
@@ -655,7 +655,7 @@ rec Mixed { a: i64; b: u8; }
 fun offsum(m: Mixed) i64 {
     var s: i64 = 0;
     $each f in $fields(Mixed) {
-        s = s + f.offset::i64; # 0 + 8 = 8 for Mixed { a: i64; b: u8; }
+        s = s + f.offset::i64;  # 0 + 8 = 8 for Mixed { a: i64; b: u8; }
     }
     ret s;
 }
@@ -811,9 +811,9 @@ val PRIMES: [4]i64 = [4]i64{2, 3, 5, 7};
 fun sum() i64 {
     var total: i64 = 0;
     $each x in PRIMES {
-        total = total + x; # x is 2, then 3, then 5, then 7
+        total = total + x;  # x is 2, then 3, then 5, then 7
     }
-    ret total; # 17
+    ret total;  # 17
 }
 
 #[symbol("main")]

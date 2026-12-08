@@ -19,10 +19,10 @@ val pi: f64 = 3.14159;
 val n:  i64 = 42;
 
 var counter: i64 = 0;
-var buf:     [256]u8; # default-initialized to zero
+var buf:     [256]u8;  # default-initialized to zero
 
 fun bump() {
-    counter = counter + 1; # var is reassignable
+    counter = counter + 1;  # var is reassignable
 }
 ```
 
@@ -135,11 +135,11 @@ of addresses, which the link fixes:
 var start: [64]u8;
 var end:   u8;
 
-val BASE: u64 = (?start)::u64;              # the address as an integer
-val PAST: u64 = (?start[8])::u64 + 16;      # an address with a constant added
-val BACK: u64 = (?start)::u64 - 4;          # or taken away
-val SPAN: u32 = ((?end)::u64 - (?start)::u64)::u32; # the distance, in 4 bytes
-val TAIL: u64 = (?end)::u64 - (?start)::u64 + 8; # with a constant added or taken away
+val BASE: u64 = (?start)::u64;                       # the address as an integer
+val PAST: u64 = (?start[8])::u64 + 16;               # an address with a constant added
+val BACK: u64 = (?start)::u64 - 4;                   # or taken away
+val SPAN: u32 = ((?end)::u64 - (?start)::u64)::u32;  # the distance, in 4 bytes
+val TAIL: u64 = (?end)::u64 - (?start)::u64 + 8;     # with a constant added or taken away
 ```
 
 Each address is `(?place)::T` or `(f)::T` for a function `f`, cast to an
@@ -169,11 +169,11 @@ forward reference the linker resolves, so it is **storage-less** and carries no
 initializer:
 
 ```mach
-ext var errno:     i32; # imported mutable datum
+ext var errno:     i32;  # imported mutable datum
 #[symbol("environ")]
-ext var env:       **u8; # renamed import
+ext var env:       **u8;  # renamed import
 #[library("foo")]
-ext val foo_flags: u32; # library-pinned import
+ext val foo_flags: u32;  # library-pinned import
 ```
 
 - No initializer. `ext val x: T = ...;` is refused with `ext.data_initializer`,

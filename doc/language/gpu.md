@@ -311,9 +311,9 @@ rec Table { shards: [4]*Shard; }
 var table: Table;
 
 fun fill(i: u32, x: u32) {
-    table.shards[0].v[i] = x; # writes the shard, not `table`
+    table.shards[0].v[i] = x;  # writes the shard, not `table`
     val p: *Shard = table.shards[1];
-    p.v[i] = x; # the same store through a local
+    p.v[i] = x;  # the same store through a local
 }
 ```
 
@@ -385,7 +385,7 @@ var jobs: Jobs;
 
 fun publish(i: u32, x: u32) {
     val t: *Table = jobs.table;
-    t.slots[i] = x; # a coherent store through a physical pointer
+    t.slots[i] = x;  # a coherent store through a physical pointer
 }
 ```
 
@@ -712,9 +712,14 @@ pub def SubpassInput;
 #[intrinsic("spirv", "core", "OpImageRead")]
 fun subpass_load(img: SubpassInput, at: i32x2) f32x4;
 
-#[gpu.storage(0, 0)] #[gpu.attachment(0)] var albedo: SubpassInput;
-#[gpu.storage(0, 1)] #[gpu.attachment(1)] var normal: SubpassInput;
-#[gpu.output(0)] var colour: f32x4;
+#[gpu.storage(0, 0)]
+#[gpu.attachment(0)]
+var albedo: SubpassInput;
+#[gpu.storage(0, 1)]
+#[gpu.attachment(1)]
+var normal: SubpassInput;
+#[gpu.output(0)]
+var colour: f32x4;
 
 #[gpu.stage("fragment")]
 fun main() {

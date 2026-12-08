@@ -51,9 +51,9 @@ fun sum(va: ...) i64 {
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     print.printlnf("{} {} {}",
-        sum(1, 2, 3), # 6
-        sum(10, 20), # 30
-        sum()); # 0, an empty pack, so the body never runs
+        sum(1, 2, 3),  # 6
+        sum(10, 20),   # 30
+        sum());        # 0, an empty pack, so the body never runs
     ret 0;
 }
 ```
@@ -72,14 +72,14 @@ use std.runtime;
 fun sumc(va: ...) i64 {
     var t: i64 = 0;
     $each a in va {
-        t = t + a::i64; # cast each element's concrete type to i64
+        t = t + a::i64;  # cast each element's concrete type to i64
     }
     ret t;
 }
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    print.printlnf("{}", sumc(1000, 50::i32, 7::u8, 200::i16)); # 1257
+    print.printlnf("{}", sumc(1000, 50::i32, 7::u8, 200::i16));  # 1257
     ret 0;
 }
 ```
@@ -105,7 +105,7 @@ fun count(va: ...) i64 {
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    print.printlnf("{} {}", count(1, 2, 3), count()); # 3 0
+    print.printlnf("{} {}", count(1, 2, 3), count());  # 3 0
     ret 0;
 }
 ```
@@ -136,8 +136,8 @@ fun fwdpre(base: i64, va: ...) i64 {
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     print.printlnf("{} {}",
-        outer(1, 2, 3), # forwards (1, 2, 3) to sum, 6
-        fwdpre(100, 1, 2, 3)); # 106
+        outer(1, 2, 3),         # forwards (1, 2, 3) to sum, 6
+        fwdpre(100, 1, 2, 3));  # 106
     ret 0;
 }
 ```
@@ -191,7 +191,7 @@ written out:
 
 ```mach
 fun mk[T](seed: T, va: ...) T {
-    var out: T = seed; # `Box` at mk[Box], not the bare `T`
+    var out: T = seed;  # `Box` at mk[Box], not the bare `T`
     $each a in va { ret out; }
     ret out;
 }

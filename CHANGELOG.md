@@ -9,6 +9,9 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+- `mach fmt` puts two spaces between code and a trailing comment, and aligns the comments of consecutive lines that each end in one, whatever those lines hold, to one column. A blank line, a change of indentation or a line without a trailing comment ends the run. Source formatted by an earlier `mach fmt` with trailing comments now fails `mach fmt --check` until it is formatted again.
+
 ## [7.12.0] - 2026-12-08
 
 ### Added

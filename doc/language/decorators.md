@@ -186,7 +186,7 @@ pub fun replacement() i32 {
 use example.legacy;
 
 fun caller() i32 {
-    ret legacy.old(); # warning: `old` is deprecated. use replacement
+    ret legacy.old();  # warning: `old` is deprecated. use replacement
 }
 ```
 
@@ -209,16 +209,16 @@ pub tag Reply: u8 {
 use example.reply;
 
 fun read(r: reply.Reply) i64 {
-    if (sel r.value) { ret r.value; } # both sites warn: tag case `value` is deprecated. use fresh
+    if (sel r.value) { ret r.value; }  # both sites warn: tag case `value` is deprecated. use fresh
     ret 0;
 }
 
 fun make() reply.Reply {
-    ret reply.Reply.value{1}; # construction warns too
+    ret reply.Reply.value{1};  # construction warns too
 }
 
 fun stale() reply.Old {
-    ret reply.Old.empty{}; # warning: `Old` is deprecated. the whole tag
+    ret reply.Old.empty{};  # warning: `Old` is deprecated. the whole tag
 }
 ```
 
@@ -642,11 +642,11 @@ use std.runtime;
 
 #[packed]
 rec Header {
-    magic:    u8; # offset 0
-    version:  u16; # offset 1
-    length:   u32; # offset 3
-    checksum: u64; # offset 7
-} # $size_of == 15, $align_of == 1
+    magic:    u8;   # offset 0
+    version:  u16;  # offset 1
+    length:   u32;  # offset 3
+    checksum: u64;  # offset 7
+}  # $size_of == 15, $align_of == 1
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
@@ -673,7 +673,7 @@ use std.runtime;
 
 #[packed]
 #[align(8)]
-rec Frame { a: u8; b: u32; } # fields at 0 and 1; $align_of == 8, $size_of == 8
+rec Frame { a: u8; b: u32; }  # fields at 0 and 1; $align_of == 8, $size_of == 8
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
@@ -692,10 +692,10 @@ composes: an inner type's layout does not change depending on who holds it.
 use std.print;
 use std.runtime;
 
-rec Point { x: u8; y: u32; } # natural: y at 4, size 8
+rec Point { x: u8; y: u32; }  # natural: y at 4, size 8
 
 #[packed]
-rec Msg { tag: u8; p: Point; } # p at offset 1, still 8 bytes; $size_of(Msg) == 9
+rec Msg { tag: u8; p: Point; }  # p at offset 1, still 8 bytes; $size_of(Msg) == 9
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
@@ -797,10 +797,10 @@ val fb: *Fb = 0xB8000::*Fb;
 fun fill(c: u32) {
     var i: u64 = 0;
     for (i < 1024) {
-        fb.px[i] = c; # one volatile store per iteration
+        fb.px[i] = c;  # one volatile store per iteration
         i        = i + 1;
     }
-    fb.status = 1; # a volatile store, ordered after the loop
+    fb.status = 1;  # a volatile store, ordered after the loop
 }
 ```
 
