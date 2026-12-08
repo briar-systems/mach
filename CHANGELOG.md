@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+- A `val`, `var`, `def` or `fwd` written on one line takes the comment trailing that line as its docstring when no comment sits directly above it, so `pub val LIMIT: u32 = 64; # the most a batch holds` is documented. `mach doc`, hover and every other reader of docstrings see it.
+
+### Changed
+- `mach doc` lays a module page out in sections, in source order within each: Constants, Variables, Types, Functions and Forwards. A function is no longer listed "On" a type its parameters or return type name, and a constant no longer under the type it is declared with.
+- `mach doc` lists every `fwd` of a module as one row of its Forwards table: the name, the kind of what it forwards, the declaration or module it comes from, linked, and its summary, borrowed from the forwarded declaration or module when the forward has none. Each was an entry under its own heading with a paragraph of providers. Arms of a declaration that declare alike are shown once, where each was shown with its condition.
+
+### Fixed
+- `mach doc` documented a forward of a whole module, such as `fwd std.types.bool;`, as forwarding the first of several providers that differ, followed by a lone "Otherwise". It is a row of the Forwards table linking the module.
+
 ## [7.11.1] - 2026-12-07
 
 ### Fixed
