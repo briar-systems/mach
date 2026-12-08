@@ -136,10 +136,9 @@ failure.
 
 ## Branching
 
-- `main` holds tagged releases only. It takes integration merges from `dev`.
-- `dev` is the integration branch and the target of every pull request.
-- `feat/<issue>` and `fix/<issue>` branch off `dev` and return to it.
-- `hotfix/<issue>` branches off `main` and merges into both `main` and `dev`.
+- `main` is the only long-lived branch and the target of every pull request.
+- `feat/<issue>` and `fix/<issue>` branch off `main` and return to it.
+- Releases are `v*` tags on `main`.
 
 
 ## Commits
@@ -163,19 +162,18 @@ For example, `chore: update dependencies`.
 
 ## Pull requests
 
-- Open as a draft targeting `dev`; mark it ready when it is done.
+- Open as a draft targeting `main`; mark it ready when it is done.
 - Link the issue with `Closes #N`.
 - Leave `CHANGELOG.md` alone. The changelog is written from the merged
-  commits when `dev` is released to `main`.
+  commits when a release is cut.
 - Say briefly what changed. Every pull request builds the compiler from the
   seed release on the linux runners. The windows, darwin and release lanes
   run when the CI workflow is dispatched with a `lane`, which is worth doing
-  before a windows or darwin change reaches `dev`, and `lane=all` runs green on
-  `dev` before every release. Every other check is local, see
+  before a windows or darwin change reaches `main`, and `lane=all` runs green on
+  `main` before every release. Every other check is local, see
   [Local checks](#local-checks).
-- Merge with a merge commit. Never rebase or fast-forward.
-- When the target is not the default branch, close the linked issue by hand
-  after the merge.
+- Squash merge, so the pull request title is the conventional commit and its
+  body the explanation.
 
 
 ## Issues
@@ -198,7 +196,7 @@ Mach adheres strictly to [semantic versioning](https://semver.org/) (`vMAJOR.MIN
 - `MINOR`: backward-compatible new language features, compiler flags, target additions, and optimizations.
 - `PATCH`: backward-compatible bug fixes, documentation, and internal refactors.
 
-The standard library is versioned separately in its own repository. SemVer impact is tracked directly on issues and pull requests via conventional commit types and issue tags. A release bump updates both `[project].version` in `mach.toml` and `MACH_VERSION` in `src/base/version.mach`. Tags are created on `main` after the integration merge from `dev`.
+The standard library is versioned separately in its own repository. SemVer impact is tracked directly on issues and pull requests via conventional commit types and issue tags. A release bump updates both `[project].version` in `mach.toml` and `MACH_VERSION` in `src/base/version.mach`. The bump lands on `main` as a `chore(release): X.Y.Z` pull request, and the tag `vX.Y.Z` is created on its merge commit. CD refuses a tag that is not on `main`.
 
 
 ## License

@@ -6,8 +6,8 @@ name written as directories (`out/linux-x86_64/debug/ir/demo/main.ir` for `demo.
 beside its object `out/linux-x86_64/debug/obj/demo/main.o`). The text is the module mach hands mirl,
 written before mirl compiles it, in mirl's text form: its grammar, its version
 statement and what each instruction means are mirl's to state, in
-[the mirl IR specification](https://github.com/briar-systems/mirl/blob/dev/doc/ir.md)
-and [its text form](https://github.com/briar-systems/mirl/blob/dev/doc/ir/text.md).
+[the mirl IR specification](https://github.com/briar-systems/mirl/blob/main/doc/ir.md)
+and [its text form](https://github.com/briar-systems/mirl/blob/main/doc/ir/text.md).
 
 `--emit ir`, `--emit ir-opt` or `--emit asm` without `--emit exe` writes the text
 and the objects and links nothing. `--emit ir --emit exe` also links, and `-o` is refused with
@@ -53,6 +53,6 @@ before any back end runs.
 
 ## See also
 
-- [mirl's IR specification](https://github.com/briar-systems/mirl/blob/dev/doc/ir.md): what the text means
+- [mirl's IR specification](https://github.com/briar-systems/mirl/blob/main/doc/ir.md): what the text means
 - [manifest.md](manifest.md): the `mach.toml` manifest reference
 - `mach help build`: the full command-line reference

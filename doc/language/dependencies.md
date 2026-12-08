@@ -428,11 +428,12 @@ so a pull with nothing to do still names every dependency it checked:
 
 ```
 realized std
-  ref     branch/dev
-  commit  1c484f5f57d9
+  version  ^10.5.0
+  commit   1c484f5f57d9
 updated std
-  ref     branch/dev
-  commit  1c484f5f57d9 -> 5a0e3d21b7c4
+  ref      tag/v10.5.0
+  release  10.5.0
+  commit   1c484f5f57d9 -> 3a113d95e02e
 unchanged crypto
   ref     tag/v1.4.0
   commit  2c564d948fbc
