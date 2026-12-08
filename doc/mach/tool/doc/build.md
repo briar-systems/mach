@@ -18,13 +18,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- | :--- |
 | [`Source`](#source) | `rec` | one parsed source file of the project: its module's dotted path, its syntax tree and its source text |
 
-| On `Source` | |
+| Functions | |
 | :--- | :--- |
 | [`build`](#build) | the model of the project whose parsed files `sources` holds |
 
 ---
 
-## Source
+## Types
+
+### Source
 
 ```mach
 pub rec Source {
@@ -36,6 +38,8 @@ pub rec Source {
 
 one parsed source file of the project: its module's dotted path, its syntax tree and
 its source text
+
+## Functions
 
 ### build
 

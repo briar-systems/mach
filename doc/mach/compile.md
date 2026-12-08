@@ -18,15 +18,6 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 | [`FrontendPhase`](#frontendphase) | `def` |  |
 | [`Analysis`](#analysis) | `rec` | one frontend analysis for a tool: the project at a root, its request composed from the manifest and the selection as `mach check` composes it, with the modules of `files` loaded beside the root set |
 
-| On `FrontendPhase` | |
-| :--- | :--- |
-| [`FRONTEND_PARSE`](#frontendphase), [`FRONTEND_RESOLVE`](#frontendphase), [`FRONTEND_SEMA`](#frontendphase) | |
-| [`refresh_frontend`](#refresh_frontend) | re-derive a loaded project's frontend after one module's text changed, without reloading its closure |
-
-| On `Analysis` | |
-| :--- | :--- |
-| [`analyze`](#analyze) | the frontend analysis tools share: the project comes back whenever the frontend ran, whatever its phases decided, so a consumer can read the trees, resolve results and sema results beside the diagnostics |
-
 | Functions | |
 | :--- | :--- |
 | [`append_frontend_roots`](#append_frontend_roots) | the front end's roots in topological order: each module's parse, its resolve and sema unless the build skipped its front end, and the instances of each module the build types them for |
@@ -40,7 +31,9 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 | [`closure_locate`](#closure_locate) | locate a root manifest's dependency closure with no build cell configured, as a build locates it: every dependency under dep/, its manifest and its direct edges, and nothing is checked against git or the pins |
 | [`closure_checked`](#closure_checked) | locate a root manifest's dependency closure as `closure_locate` does, holding every edge to `check` as it is located, as `mach dep verify` does |
 | [`begin_build`](#begin_build) | begin the build the request names: every goal, a test goal included, loads the selected artifact's closure |
+| [`analyze`](#analyze) | the frontend analysis tools share: the project comes back whenever the frontend ran, whatever its phases decided, so a consumer can read the trees, resolve results and sema results beside the diagnostics |
 | [`run_load_phase`](#run_load_phase) | the load stage: the selected artifact's closure loaded from its entry, every artifact's under the union root set, then registered, frozen and resolved |
+| [`refresh_frontend`](#refresh_frontend) | re-derive a loaded project's frontend after one module's text changed, without reloading its closure |
 | [`load_manifest`](#load_manifest) | the root manifest of the project at `project_root`, read once: its text, an open buffer's when the session holds one, becomes the session's input for the file, so a warm session sees an edit to it as an input change, and the manifest records the input and the revision it was read at |
 | [`project_root_of`](#project_root_of) | the root of the project a file belongs to: the nearest directory above it holding a mach.toml, none when no directory does |
 | [`module_under`](#module_under) | the module the file at `path` is under the project at `root`: none when it lies outside the source directory |
@@ -48,39 +41,23 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 
 ---
 
-## FrontendPhase
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FRONTEND_PARSE` | `FrontendPhase` | `0` |  |
+| `FRONTEND_RESOLVE` | `FrontendPhase` | `1` |  |
+| `FRONTEND_SEMA` | `FrontendPhase` | `2` |  |
+
+## Types
+
+### FrontendPhase
 
 ```mach
 pub def FrontendPhase: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `FRONTEND_PARSE` | `0` |  |
-| `FRONTEND_RESOLVE` | `1` |  |
-| `FRONTEND_SEMA` | `2` |  |
-
-### refresh_frontend
-
-```mach
-pub fun refresh_frontend(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId, phase: FrontendPhase) res[bool, mach.base.fail.Fail]
-```
-
-re-derive a loaded project's frontend after one module's text changed, without
-reloading its closure. the module is reparsed and re-walked in place; when its load
-surface survived (compile_load.module_reload), the module set and topo are as loaded and
-the query phases rerun over them, so every unchanged module's resolve and sema are
-hits and only the edited module and its dependents recompute. a surface that did
-not survive is reported as ok(false): the caller reloads
-
-| Parameter | |
-| :--- | :--- |
-| `p` | the loaded project, at least at FRONTEND_RESOLVE |
-| `mid` | the module whose text changed |
-| `phase` | the frontend phase to re-derive to, at most the one the project was loaded to |
-| **returns** | ok(true) when refreshed, a rejection included since the project's standing carries it; ok(false) when the caller must reload; or the internal failure |
-
-## Analysis
+### Analysis
 
 ```mach
 pub rec Analysis {
@@ -107,27 +84,6 @@ loaded beside the root set
 | `files` | `*str` | source files whose modules load beside the root set, nil with count 0; a file of another project, or outside the root's source directory, is skipped |
 | `file_count` | `u32` | how many files |
 | `phase` | `FrontendPhase` | the last frontend phase to run |
-
-### analyze
-
-```mach
-pub fun analyze(s: *mach.session.Session, an: *Analysis) res[mach.compile.project.Project, mach.base.fail.Fail]
-```
-
-the frontend analysis tools share: the project comes back whenever the frontend ran,
-whatever its phases decided, so a consumer can read the trees, resolve results and sema
-results beside the diagnostics. every module that reached a phase carries that phase's
-product on its ModuleEntry even when the module's own query was rejected; the standing is
-frontend.frontend_status(p). a rejected phase ends the analysis at that phase; err is an
-operational failure only (an unreadable manifest, a selection naming no cell, allocation,
-I/O). every string `an` holds is borrowed for the call, and the project borrows `root` and
-nothing of the manifest
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session |
-| `an` | what to analyze |
-| **returns** | the project, released by the caller with project.dnit_project |
 
 ## Functions
 
@@ -264,6 +220,27 @@ selected artifact's closure
 | `m` | the root manifest the cell was planned from |
 | `closure` | `m`'s closure as the plan located it, which the project borrows |
 
+### analyze
+
+```mach
+pub fun analyze(s: *mach.session.Session, an: *Analysis) res[mach.compile.project.Project, mach.base.fail.Fail]
+```
+
+the frontend analysis tools share: the project comes back whenever the frontend ran,
+whatever its phases decided, so a consumer can read the trees, resolve results and sema
+results beside the diagnostics. every module that reached a phase carries that phase's
+product on its ModuleEntry even when the module's own query was rejected; the standing is
+frontend.frontend_status(p). a rejected phase ends the analysis at that phase; err is an
+operational failure only (an unreadable manifest, a selection naming no cell, allocation,
+I/O). every string `an` holds is borrowed for the call, and the project borrows `root` and
+nothing of the manifest
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `an` | what to analyze |
+| **returns** | the project, released by the caller with project.dnit_project |
+
 ### run_load_phase
 
 ```mach
@@ -277,6 +254,26 @@ the union root set, then registered, frozen and resolved
 | :--- | :--- |
 | `p` | the project begin_build made |
 | **returns** | ok, or the failure of any step from target selection to the resolve |
+
+### refresh_frontend
+
+```mach
+pub fun refresh_frontend(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId, phase: FrontendPhase) res[bool, mach.base.fail.Fail]
+```
+
+re-derive a loaded project's frontend after one module's text changed, without
+reloading its closure. the module is reparsed and re-walked in place; when its load
+surface survived (compile_load.module_reload), the module set and topo are as loaded and
+the query phases rerun over them, so every unchanged module's resolve and sema are
+hits and only the edited module and its dependents recompute. a surface that did
+not survive is reported as ok(false): the caller reloads
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the loaded project, at least at FRONTEND_RESOLVE |
+| `mid` | the module whose text changed |
+| `phase` | the frontend phase to re-derive to, at most the one the project was loaded to |
+| **returns** | ok(true) when refreshed, a rejection included since the project's standing carries it; ok(false) when the caller must reload; or the internal failure |
 
 ### load_manifest
 

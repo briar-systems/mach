@@ -14,21 +14,20 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | :--- | :--- | :--- |
 | [`Removal`](#removal) | `rec` | a failed removal names its kind; code is the native code behind it, 0 when the removal refused on its own, and cleanup_code the first close that failed on the way out, 0 when none did |
 
-| On `Removal` | |
+| Functions | |
 | :--- | :--- |
 | [`message`](#message) | the text that says why removal `r` failed |
 | [`with_cleanup`](#with_cleanup) | the failure `f` reported for removal `r` of `tree`, also naming the close that failed on the way out when there was one |
 | [`refusal`](#refusal) | the failure of removing `op`'s path, which `r` refused outside containment, also naming the close that failed on the way out |
-| [`relative`](#relative) | remove the tree at `rel` beneath `root_fd`, walking to the parent of the last component with a descriptor held at each step |
-
-| Functions | |
-| :--- | :--- |
 | [`open_dir`](#open_dir) | open a directory entry beneath `dir` without following a symlink, writing its handle to out |
 | [`open_path`](#open_path) | open the directory at `root`, read relative to the working directory, writing its handle to out |
+| [`relative`](#relative) | remove the tree at `rel` beneath `root_fd`, walking to the parent of the last component with a descriptor held at each step |
 
 ---
 
-## Removal
+## Types
+
+### Removal
 
 ```mach
 pub rec Removal {
@@ -44,6 +43,8 @@ pub rec Removal {
 a failed removal names its kind; code is the native code behind it, 0 when
 the removal refused on its own, and cleanup_code the first close that failed
 on the way out, 0 when none did
+
+## Functions
 
 ### message
 
@@ -76,17 +77,6 @@ pub fun refusal(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, 
 the failure of removing `op`'s path, which `r` refused outside containment, also
 naming the close that failed on the way out
 
-### relative
-
-```mach
-pub fun relative(root_fd: usize, rel: str) Removal
-```
-
-remove the tree at `rel` beneath `root_fd`, walking to the parent of the
-last component with a descriptor held at each step
-
-## Functions
-
 ### open_dir
 
 ```mach
@@ -108,4 +98,13 @@ open the directory at `root`, read relative to the working directory, writing it
 | `root` | path of the directory |
 | `out` | receives the handle on success |
 | **returns** | 0 on success, otherwise the negative native error code |
+
+### relative
+
+```mach
+pub fun relative(root_fd: usize, rel: str) Removal
+```
+
+remove the tree at `rel` beneath `root_fd`, walking to the parent of the
+last component with a descriptor held at each step
 

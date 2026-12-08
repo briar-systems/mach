@@ -6,8 +6,9 @@ the lexer: a file's source as a token stream, with its lexical errors and the ru
 line comments that documentation is read from
 
 line-adjacent `#` comments that each start their own line fold into one run, and the
-parser asks for the run directly above a declaration (`doc_run_above`) and the run
-opening the file (`leading_run`)
+parser asks for the run directly above a declaration (`doc_run_above`), the comment
+trailing a one-line declaration (`doc_run_after`) and the run opening the file
+(`leading_run`)
 
 `asm` where a statement begins, followed on its line by a word, opens an inline-asm block:
 its head runs to the `{` on that line, and its body, the instruction set's text, is one
@@ -21,17 +22,20 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`TokenStream`](#tokenstream) | `rec` | a lexed file: its tokens ending in one end of file token, its lex errors and its comment runs |
 
-| On `TokenStream` | |
+| Functions | |
 | :--- | :--- |
 | [`tokenize`](#tokenize) | splits `source`, a NUL-terminated text, into tokens, the lex errors met, and the comment runs a later doc lookup reads; the stream borrows `source` and owns the rest |
 | [`dnit`](#dnit) | release a token stream; a nil stream holds nothing |
 | [`doc_run_above`](#doc_run_above) | the doc comment of a declaration: the last comment run ending before it, when that run starts its own line and sits on the line directly above with only layout between |
+| [`doc_run_after`](#doc_run_after) | the doc comment trailing a declaration that sits on one line: the comment after its end on that same line, with only spaces and tabs between |
 | [`leading_run`](#leading_run) | the comment run that opens the file, when nothing but layout comes before it |
 | [`emit_diagnostics`](#emit_diagnostics) | report every lex error the stream holds, in the order met |
 
 ---
 
-## TokenStream
+## Types
+
+### TokenStream
 
 ```mach
 pub rec TokenStream {
@@ -68,6 +72,8 @@ a lexed file: its tokens ending in one end of file token, its lex errors and its
 | `comment_len` | `usize` | how many runs are held |
 | `comment_cap` | `usize` | how many runs `comments` has room for |
 
+## Functions
+
 ### tokenize
 
 ```mach
@@ -99,6 +105,22 @@ starts its own line and sits on the line directly above with only layout between
 | `stream` | the lexed file |
 | `decl_offset` | where the declaration begins |
 | **returns** | the run's span, or an empty span at offset 0 when the declaration has none |
+
+### doc_run_after
+
+```mach
+pub fun doc_run_after(stream: *TokenStream, start: usize, end: usize) mach.base.source.Span
+```
+
+the doc comment trailing a declaration that sits on one line: the comment after its end
+on that same line, with only spaces and tabs between
+
+| Parameter | |
+| :--- | :--- |
+| `stream` | the lexed file |
+| `start` | where the declaration's keyword begins, after any decorators |
+| `end` | where the declaration ends |
+| **returns** | the comment's span, or an empty span at offset 0 when the declaration spans several lines or no comment trails it |
 
 ### leading_run
 

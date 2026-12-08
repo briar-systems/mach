@@ -26,20 +26,26 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 | :--- | :--- | :--- |
 | [`Server`](#server) | `rec` | the long-lived server state |
 
-| On `Server` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | build a server over the given allocator |
 | [`dnit`](#dnit) | tear down the server's owned state |
 | [`run`](#run) | read framed messages until input ends, handing each to the analysis thread |
 
-| Constants | |
-| :--- | :--- |
-| [`STATUS_UNINITIALIZED`](#constants) | lifecycle statuses |
-| [`STATUS_RUNNING`](#constants), [`STATUS_SHUTTING_DOWN`](#constants), [`STATUS_EXITED`](#constants) | |
-
 ---
 
-## Server
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `STATUS_UNINITIALIZED` | `u8` | `0` | lifecycle statuses |
+| `STATUS_RUNNING` | `u8` | `1` |  |
+| `STATUS_SHUTTING_DOWN` | `u8` | `2` |  |
+| `STATUS_EXITED` | `u8` | `3` |  |
+
+## Types
+
+### Server
 
 ```mach
 pub rec Server {
@@ -99,6 +105,8 @@ the long-lived server state
 | `served_stale` | `bool` | an answer came from a snapshot behind its buffer since the last swap, so the client is asked to refresh after the next |
 | `refresh_seq` | `u64` | ids for the refresh requests the server sends |
 
+## Functions
+
 ### init
 
 ```mach
@@ -146,13 +154,4 @@ mistaken for input closing before shutdown.
 | :--- | :--- |
 | `srv` | the server to drive |
 | **returns** | the process exit code |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `STATUS_UNINITIALIZED` | `u8` | `0` | lifecycle statuses |
-| `STATUS_RUNNING` | `u8` | `1` |  |
-| `STATUS_SHUTTING_DOWN` | `u8` | `2` |  |
-| `STATUS_EXITED` | `u8` | `3` |  |
 

@@ -35,17 +35,9 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.lsp.textdiff`](t
 | [`LspRange`](#lsprange) | `rec` | a 0-based LSP range, the form a `Location` / hover range needs |
 | [`Text`](#text) | `rec` | a source file paired with the byte length of its text |
 
-| On `Encoding` | |
+| Functions | |
 | :--- | :--- |
-| [`ENC_UTF16`](#encoding), [`ENC_UTF8`](#encoding), [`ENC_UTF32`](#encoding) | |
 | [`use_encoding`](#use_encoding) | set the negotiated encoding |
-
-| On `LspRange` | |
-| :--- | :--- |
-| [`range_of`](#range_of) | the LSP range covering a byte span in `file` |
-
-| On `Text` | |
-| :--- | :--- |
 | [`text_of`](#text_of) | pair `file` with its text length, scanning once |
 | [`text_against`](#text_against) | `analyzed` read against the client's `live` buffer through `wins` |
 | [`live_span`](#live_span) | `span` carried into the client's buffer, or none when it cannot be |
@@ -58,16 +50,24 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.lsp.textdiff`](t
 | [`bound_at`](#bound_at) | as `offset_at`, for one end of a range the client uses as a filter rather than a cursor: a bound inside a window widens to that window's edge instead of failing, so a visible range that spans an edit still covers what the analysis can say about either side of it |
 | [`span_range`](#span_range) | the client's LSP range for a span of the analyzed text, or none when the span cannot be carried into the client's buffer (see `maps`) |
 | [`span_range_around`](#span_range_around) | as `span_range`, carrying a range that surrounds the window; see `maps_around` |
+| [`range_of`](#range_of) | the LSP range covering a byte span in `file` |
 | [`span_equals`](#span_equals) | whether the bytes under `span` in `t` spell `name`, without copying |
 | [`span_text`](#span_text) | an owned copy of the source text a span covers, nil-terminated, or nil on an empty span / allocation failure |
-
-| Functions | |
-| :--- | :--- |
 | [`offset_in_text`](#offset_in_text) | the byte offset of a 0-based LSP (line, character) within raw text |
 
 ---
 
-## Encoding
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `ENC_UTF16` | `Encoding` | `0` |  |
+| `ENC_UTF8` | `Encoding` | `1` |  |
+| `ENC_UTF32` | `Encoding` | `2` |  |
+
+## Types
+
+### Encoding
 
 ```mach
 pub def Encoding: u8
@@ -77,22 +77,7 @@ the LSP position encoding in force: which code units the `character` column
 counts. UTF-16 is the protocol default and the 1.0 contract; UTF-8 counts
 bytes (so the column is the byte offset outright); UTF-32 counts codepoints.
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `ENC_UTF16` | `0` |  |
-| `ENC_UTF8` | `1` |  |
-| `ENC_UTF32` | `2` |  |
-
-### use_encoding
-
-```mach
-pub fun use_encoding(e: Encoding)
-```
-
-set the negotiated encoding. the single point that changes what a `character`
-column means across every conversion below.
-
-## LspRange
+### LspRange
 
 ```mach
 pub rec LspRange {
@@ -112,23 +97,7 @@ a 0-based LSP range, the form a `Location` / hover range needs
 | `end_line` | `usize` | 0-based end line |
 | `end_char` | `usize` | 0-based end character (in the negotiated encoding) |
 
-### range_of
-
-```mach
-pub fun range_of(file: *mach.base.source.SourceFile, span: mach.base.source.Span) LspRange
-```
-
-the LSP range covering a byte span in `file`. a zero-length span
-yields an empty range at its offset. columns are reported in the negotiated encoding's code-unit
-offsets within their line
-
-| Parameter | |
-| :--- | :--- |
-| `file` | the source file the span addresses |
-| `span` | the byte range to convert |
-| **returns** | the equivalent 0-based LSP range |
-
-## Text
+### Text
 
 ```mach
 pub rec Text {
@@ -174,6 +143,17 @@ feature answering from a stale snapshot needs no knowledge that it is doing so.
 | `wins` | `*mach.lsp.textdiff.Window` | where `file` and `live` differ, ordered, borrowed; meaningful only when `live` is set |
 | `win_count` | `usize` | how many windows `wins` holds |
 | `blind` | `bool` | the differences could not be computed, so nothing maps |
+
+## Functions
+
+### use_encoding
+
+```mach
+pub fun use_encoding(e: Encoding)
+```
+
+set the negotiated encoding. the single point that changes what a `character`
+column means across every conversion below.
 
 ### text_of
 
@@ -348,6 +328,22 @@ pub fun span_range_around(t: Text, span: mach.base.source.Span) opt[LspRange]
 
 as `span_range`, carrying a range that surrounds the window; see `maps_around`
 
+### range_of
+
+```mach
+pub fun range_of(file: *mach.base.source.SourceFile, span: mach.base.source.Span) LspRange
+```
+
+the LSP range covering a byte span in `file`. a zero-length span
+yields an empty range at its offset. columns are reported in the negotiated encoding's code-unit
+offsets within their line
+
+| Parameter | |
+| :--- | :--- |
+| `file` | the source file the span addresses |
+| `span` | the byte range to convert |
+| **returns** | the equivalent 0-based LSP range |
+
 ### span_equals
 
 ```mach
@@ -379,8 +375,6 @@ decl name or type as written
 | `span` | the byte range to copy |
 | `alloc` | allocator backing the returned string |
 | **returns** | owned copy of the span text, or nil |
-
-## Functions
 
 ### offset_in_text
 

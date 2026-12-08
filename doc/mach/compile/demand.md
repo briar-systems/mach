@@ -21,15 +21,12 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Entry`](#entry) | `rec` | one instance the closure reached |
 | [`Demand`](#demand) | `rec` | the closure, in the order it was met |
 
-| On `Registry` | |
+| Functions | |
 | :--- | :--- |
 | [`registry_init`](#registry_init) | a registry holding nothing yet: its set is made on the first instance it keeps |
 | [`registry_dnit`](#registry_dnit) | free everything the registry holds |
 | [`registered`](#registered) | the symbol of the instance `item` describes, named in `s`'s interner, which a typing registered before: a lowering reads the registry and never writes it, since every instance it reaches was registered by the typing that decided its module's instances, so it names each as that typing did |
 | [`described`](#described) | the instance the symbol `name` names, none when nothing described it |
-
-| On `Demand` | |
-| :--- | :--- |
 | [`init`](#init) | an empty demand |
 | [`dnit`](#dnit) | free the demand's own storage, never the typings its entries point to |
 | [`offer_module`](#offer_module) | every instance the module's `set` asks for, where its code asks for it |
@@ -38,7 +35,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 ---
 
-## Registry
+## Types
+
+### Registry
 
 ```mach
 pub rec Registry {
@@ -55,6 +54,65 @@ instance is typed again in a later operation of the build when what it reads mov
 | Field | Type | |
 | :--- | :--- | :--- |
 | `growth` | `Map[u64, u32]` | how many instances of each growing cycle the build has met, keyed by the cycle's module and members |
+
+### GrowthWatch
+
+```mach
+pub rec GrowthWatch {
+    ctx:      ptr;
+    expanded: fun(ptr, mach.base.intern.StrId, mach.base.intern.StrId, u32);
+}
+```
+
+who hears of a growing cycle's expansion: the module that declares it, the templates on it,
+and how many instances of it the build has met so far. a nil `expanded` hears nothing
+
+### Typer
+
+```mach
+pub rec Typer {
+    ctx:   ptr;
+    typed: fun(ptr, mach.base.intern.StrId, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail];
+}
+```
+
+how the demand types an instance: the typing of the instance a symbol and its description name
+
+### Entry
+
+```mach
+pub rec Entry {
+    name:  mach.base.intern.StrId;
+    text:  str;
+    typed: *mach.front.sema.product.InstanceResult;
+}
+```
+
+one instance the closure reached
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `typed` | `*mach.front.sema.product.InstanceResult` | its typing this build, nil when it could not be typed |
+
+### Demand
+
+```mach
+pub rec Demand {
+    entries:  Vector[Entry];
+    edges:    Vector[Edge];
+    asks:     Vector[Ask];
+    index:    Map[mach.base.intern.StrId, u32];
+    rejected: bool;
+}
+```
+
+the closure, in the order it was met
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `rejected` | `bool` | an instance in the closure does not type check, or could not be typed |
+
+## Functions
 
 ### registry_init
 
@@ -101,63 +159,6 @@ pub fun described(r: *Registry, name: mach.base.intern.StrId) opt[*mach.front.se
 ```
 
 the instance the symbol `name` names, none when nothing described it
-
-## GrowthWatch
-
-```mach
-pub rec GrowthWatch {
-    ctx:      ptr;
-    expanded: fun(ptr, mach.base.intern.StrId, mach.base.intern.StrId, u32);
-}
-```
-
-who hears of a growing cycle's expansion: the module that declares it, the templates on it,
-and how many instances of it the build has met so far. a nil `expanded` hears nothing
-
-## Typer
-
-```mach
-pub rec Typer {
-    ctx:   ptr;
-    typed: fun(ptr, mach.base.intern.StrId, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail];
-}
-```
-
-how the demand types an instance: the typing of the instance a symbol and its description name
-
-## Entry
-
-```mach
-pub rec Entry {
-    name:  mach.base.intern.StrId;
-    text:  str;
-    typed: *mach.front.sema.product.InstanceResult;
-}
-```
-
-one instance the closure reached
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `typed` | `*mach.front.sema.product.InstanceResult` | its typing this build, nil when it could not be typed |
-
-## Demand
-
-```mach
-pub rec Demand {
-    entries:  Vector[Entry];
-    edges:    Vector[Edge];
-    asks:     Vector[Ask];
-    index:    Map[mach.base.intern.StrId, u32];
-    rejected: bool;
-}
-```
-
-the closure, in the order it was met
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `rejected` | `bool` | an instance in the closure does not type check, or could not be typed |
 
 ### init
 

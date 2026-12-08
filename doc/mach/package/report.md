@@ -17,12 +17,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.layout`](../r
 | [`Sink`](#sink) | `rec` | what a report's sink does with each thing reported |
 | [`Report`](#report) | `rec` | a sink for results, notes, faults and fetches, with the effect notes an operation collected and the fetches it made |
 
-| On `Sink` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a report over the given sink, whose effects `a` owns |
-
-| On `Report` | |
-| :--- | :--- |
 | [`dnit`](#dnit) | free the effect notes the report kept |
 | [`said`](#said) | write a result to the sink: verb v, what it acted on, then the n fields at `fields`, each borrowed for the call |
 | [`note`](#note) | write a note to the sink |
@@ -36,7 +33,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.layout`](../r
 
 ---
 
-## Sink
+## Types
+
+### Sink
 
 ```mach
 pub rec Sink {
@@ -58,15 +57,7 @@ what a report's sink does with each thing reported
 | `fetching` | `FetchingFn` | shows a fetch beginning |
 | `fetched` | `FetchedFn` | shows a fetch ended |
 
-### init
-
-```mach
-pub fun init(a: *std.allocator.Allocator, ctx: ptr, sink: Sink) Report
-```
-
-a report over the given sink, whose effects `a` owns
-
-## Report
+### Report
 
 ```mach
 pub rec Report {
@@ -92,6 +83,16 @@ collected and the fetches it made
 | `expected` | `u32` | the fetches the caller expects in its stage, 0 when it cannot count them |
 | `fetches` | `u32` | the fetches ended since the stage opened |
 | `fetching` | `std.chrono.duration.Duration` | the time they took together |
+
+## Functions
+
+### init
+
+```mach
+pub fun init(a: *std.allocator.Allocator, ctx: ptr, sink: Sink) Report
+```
+
+a report over the given sink, whose effects `a` owns
 
 ### dnit
 

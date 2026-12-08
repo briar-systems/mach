@@ -57,11 +57,13 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`stride`](#stride) | the bytes from one element of the array `ty` to the next |
 | [`padded`](#padded) | whether `ty` lays out a byte no member or element of it covers: a gap between a structure's members or after its last, a union member shorter than the union, or such a byte inside any member or element |
 
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants) | no type: what a function that gives nothing returns |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `Type` | `0xFFFFFFFF` | no type: what a function that gives nothing returns |
 
 ## Functions
 
@@ -531,10 +533,4 @@ pub fun padded(l: *mirl.target.layout.Layout, t: *mirl.ir.type.table.Table, ty: 
 whether `ty` lays out a byte no member or element of it covers: a gap between a
 structure's members or after its last, a union member shorter than the union, or such a
 byte inside any member or element
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `Type` | `0xFFFFFFFF` | no type: what a function that gives nothing returns |
 

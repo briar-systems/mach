@@ -44,24 +44,19 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`Type`](#type) | `rec` | one interned type |
 | [`Side`](#side) | `rec` | what a table keeps beside its types: the memos, each a pure function of a type and the projection, dense by type index, and the visited sets of the scans its walks open, scratch that holds no fact |
 | [`TypeInterner`](#typeinterner) | `rec` | the type table: every type interned once and named by its `TypeId` |
-| [`Elements`](#elements-1) | `rec` | the elements of an array type, as a `$each` walks them |
+| [`Elements`](#elements) | `rec` | the elements of an array type, as a `$each` walks them |
 | [`Projected`](#projected) | `def` | a fact of a type that reads the field tables, so it holds for one projection |
 | [`Remap`](#remap) | `rec` | where each type a merged layer made landed in the table it was merged into: an id below the layer's own range is its base's and stands, one in it is mapped |
 
-| On `GenericOwner` | |
+| Functions | |
 | :--- | :--- |
+| [`abi_type_c_name`](#abi_type_c_name) | the C type an ABI type tag stands for, absent for a tag outside the catalog |
 | [`generic_owner_equals`](#generic_owner_equals) | whether two generic owners name the same declaration |
 | [`param_owner`](#param_owner) | the declaration that owns a generic parameter |
 | [`param_owned_by`](#param_owned_by) | whether a generic parameter belongs to declaration `who` |
-
-| On `Side` | |
-| :--- | :--- |
+| [`facts_of`](#facts_of) | the facts of `tid`, none for the nil and error types |
 | [`side_init`](#side_init) | an empty side |
 | [`side_dnit`](#side_dnit) | release a side's memos and visited sets |
-
-| On `TypeInterner` | |
-| :--- | :--- |
-| [`facts_of`](#facts_of) | the facts of `tid`, none for the nil and error types |
 | [`init`](#init) | set up an empty type store with every primitive and seeded vector interned |
 | [`layer_init`](#layer_init) | a table layered over `base` in `ti`, handed `side`, the side of the table or thread that made it |
 | [`layer_side`](#layer_side) | the side a layer was handed, back from it with every memo of a type it made dropped |
@@ -118,7 +113,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_pack`](#intern_pack) | the one type of a variadic pack |
 | [`intern_case_selector`](#intern_case_selector) | the type of a selector naming one case of a tag |
 | [`is_case_selector`](#is_case_selector) | whether `tid` is a case selector type |
-| [`elements`](#elements) | the elements of `tid` as an array, `[N]T` or `^[N]T`: an outer `^` qualifies each element, as every element of a secret array is secret |
+| [`elements`](#elements-1) | the elements of `tid` as an array, `[N]T` or `^[N]T`: an outer `^` qualifies each element, as every element of a secret array is secret |
 | [`is_pack`](#is_pack) | whether `tid` is the variadic pack type |
 | [`case_selector_tag_type`](#case_selector_tag_type) | the tag a case selector type selects from |
 | [`intern_nominal`](#intern_nominal) | the type of a named record, union or tag |
@@ -148,6 +143,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`set_tag_discriminator`](#set_tag_discriminator) | record the discriminator type the tag behind `tid` declares, under the current projection |
 | [`tag_discriminator`](#tag_discriminator) | the discriminator type the tag behind `tid` declares |
 | [`tag_discriminator_bytes`](#tag_discriminator_bytes) | the declared discriminator width in bytes, or zero when the tag has no usable declaration |
+| [`is_valid_discriminator_kind`](#is_valid_discriminator_kind) | whether a tag may declare kind `k` as its discriminator: u8, u16, u32 or u64 |
 | [`is_union`](#is_union) | whether `tid` is a union or an instance of one |
 | [`is_record`](#is_record) | whether `tid` is a record or an instance of one |
 | [`field_table_for`](#field_table_for) | the field table published for `ty` under the current projection |
@@ -155,39 +151,35 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`field_at`](#field_at) | one field or case of `ty`'s table |
 | [`field_entry_at`](#field_entry_at) | entry `ix` of a published table, which holds more than `ix` entries |
 | [`memo_keyed`](#memo_keyed) | whether a fact of `tid` may be kept in a store `ti` shares with other tables, as the type facts and a laying are: every type of a root, and on a layer only its base's |
+| [`remap_dnit`](#remap_dnit) | release a remap's ids |
+| [`remapped`](#remapped) | the id `tid` of the merged layer names in the table it was merged into |
 | [`merge`](#merge) | `layer` merged into `into`, a table over the same base: each type the layer made interned there in the order the layer made it, its parts first mapped, since a type's parts are made before it, then each field table the layer published, published there for the type it landed as |
 | [`descends`](#descends) | whether `ti` answers every type `base` holds: it is `base`, or layered over it |
 | [`fold`](#fold) | `layer` folded into its base, which took nothing since the layer was made: each type, parameter, handle operand and field table the layer made appended there in order, so every id the layer gave names the same type in the base |
 
-| On `Projected` | |
-| :--- | :--- |
-| [`PROJECTED_HELD_SECRET`](#projected) | a value of the type holds a secret in its own storage (`contains_secret`) |
-| [`PROJECTED_REACHES_SECRET`](#projected) | the type reaches a secret anywhere, through pointers, with an instance's arguments counted where its generic places them (`query.deep.secret`) |
-| [`PROJECTED_SPELLS_SECRET`](#projected) | a secret is spelled anywhere the type reaches, through every edge and every instance argument (`query.reach.module_secret`) |
-
-| On `Remap` | |
-| :--- | :--- |
-| [`remap_dnit`](#remap_dnit) | release a remap's ids |
-| [`remapped`](#remapped) | the id `tid` of the merged layer names in the table it was merged into |
-
-| Functions | |
-| :--- | :--- |
-| [`abi_type_c_name`](#abi_type_c_name) | the C type an ABI type tag stands for, absent for a tag outside the catalog |
-| [`is_valid_discriminator_kind`](#is_valid_discriminator_kind) | whether a tag may declare kind `k` as its discriminator: u8, u16, u32 or u64 |
-
-| Constants | |
-| :--- | :--- |
-| [`NO_HANDLE_CTOR`](#constants) | the constructor of a handle no target mints in this build: its operands are its declaration's site, so its identity is the declaration's |
-| [`HANDLE_PART_WORD`](#constants) | a minted handle's constructor is the interned name of the kind the target's family mints, as `spirv.image`, and its operands are pairs, the part then its value: a word is the number itself, a type operand the type's id, and a named one the interned name of an enumerant its row's grammar states |
-| [`HANDLE_PART_TYPE`](#constants), [`HANDLE_PART_NAME`](#constants), [`ABI_TYPE_VA_LIST`](#constants) | |
-| [`TIMED_NONE`](#constants) | the constant-time modes a function type states, weakest first: a value of a marked type holds only a function declared in that mode or a stronger one, and the mode is spelled only by a `def` marked `#[constant_time]` |
-| [`TIMED_SOFT`](#constants), [`TIMED_HARD`](#constants) | |
-| [`FACT_PARAM`](#constants) | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
-| [`FACT_CARRIES_HANDLE`](#constants) | the type is a handle, or reaches one through pointers, arrays and secrets alone |
-
 ---
 
-## TypeSecret
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NO_HANDLE_CTOR` | `u32` | `0xFFFFFFFF` | the constructor of a handle no target mints in this build: its operands are its declaration's site, so its identity is the declaration's |
+| `HANDLE_PART_WORD` | `u32` | `0` | a minted handle's constructor is the interned name of the kind the target's family mints, as `spirv.image`, and its operands are pairs, the part then its value: a word is the number itself, a type operand the type's id, and a named one the interned name of an enumerant its row's grammar states |
+| `HANDLE_PART_TYPE` | `u32` | `1` |  |
+| `HANDLE_PART_NAME` | `u32` | `2` |  |
+| `ABI_TYPE_VA_LIST` | `u32` | `0` |  |
+| `TIMED_NONE` | `u8` | `0` | the constant-time modes a function type states, weakest first: a value of a marked type holds only a function declared in that mode or a stronger one, and the mode is spelled only by a `def` marked `#[constant_time]` |
+| `TIMED_SOFT` | `u8` | `1` |  |
+| `TIMED_HARD` | `u8` | `2` |  |
+| `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
+| `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
+| `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
+| `PROJECTED_REACHES_SECRET` | `Projected` | `1` | the type reaches a secret anywhere, through pointers, with an instance's arguments counted where its generic places them (`query.deep.secret`) |
+| `PROJECTED_SPELLS_SECRET` | `Projected` | `2` | a secret is spelled anywhere the type reaches, through every edge and every instance argument (`query.reach.module_secret`) |
+
+## Types
+
+### TypeSecret
 
 ```mach
 pub rec TypeSecret {
@@ -201,7 +193,7 @@ the parts of a secret type
 | :--- | :--- | :--- |
 | `base` | `TypeId` | the type the secret qualifier wraps |
 
-## TypeHandle
+### TypeHandle
 
 ```mach
 pub rec TypeHandle {
@@ -221,7 +213,7 @@ the parts of a target handle type
 | `ops_start` | `u32` | where its operands start in the store's handle operand pool |
 | `ops_len` | `u32` | how many operands it has |
 
-## TypeArray
+### TypeArray
 
 ```mach
 pub rec TypeArray {
@@ -237,7 +229,7 @@ the parts of an array type
 | `base` | `TypeId` | the element type |
 | `count` | `u32` | the element count |
 
-## TypeRuntime
+### TypeRuntime
 
 ```mach
 pub rec TypeRuntime {
@@ -251,7 +243,7 @@ the parts of a run-time array type, `[]T`, which has an element type and no coun
 | :--- | :--- | :--- |
 | `base` | `TypeId` | the element type |
 
-## TypeFun
+### TypeFun
 
 ```mach
 pub rec TypeFun {
@@ -275,7 +267,7 @@ the parts of a function type
 | `timed` | `u8` | the constant-time mode it states, one of the `TIMED_` values, part of its identity |
 | `next_in_bucket` | `TypeId` | the next function type whose signature hash shares its bucket, TYPE_NIL at the end |
 
-## TypeOwner
+### TypeOwner
 
 ```mach
 pub rec TypeOwner {
@@ -286,7 +278,7 @@ pub rec TypeOwner {
 
 persistent source identity, independent of the current module registry
 
-## TypeNominal
+### TypeNominal
 
 ```mach
 pub rec TypeNominal {
@@ -306,7 +298,7 @@ the identity of a record, union or tag
 | `incarnation` | `u64` | the source incarnation of an anonymous aggregate, 0 for a named one |
 | `syntax` | `mach.base.intern.StrId` | the structural recipe of an anonymous aggregate, STR_NIL for a named one |
 
-## GenericOwner
+### GenericOwner
 
 ```mach
 pub rec GenericOwner {
@@ -319,48 +311,7 @@ pub rec GenericOwner {
 the declaration whose type parameters a substitution replaces: a parameter
 of any other declaration, an enclosing generic's for one, is left as it is
 
-### generic_owner_equals
-
-```mach
-pub fun generic_owner_equals(a: *GenericOwner, b: *GenericOwner) bool
-```
-
-whether two generic owners name the same declaration
-
-| Parameter | |
-| :--- | :--- |
-| `a` | one owner |
-| `b` | the other owner |
-| **returns** | true when their module, file, name and kind all match |
-
-### param_owner
-
-```mach
-pub fun param_owner(p: *TypeGenericParam) GenericOwner
-```
-
-the declaration that owns a generic parameter
-
-| Parameter | |
-| :--- | :--- |
-| `p` | the parameter's parts |
-| **returns** | its owning declaration |
-
-### param_owned_by
-
-```mach
-pub fun param_owned_by(p: *TypeGenericParam, who: *GenericOwner) bool
-```
-
-whether a generic parameter belongs to declaration `who`
-
-| Parameter | |
-| :--- | :--- |
-| `p` | the parameter's parts |
-| `who` | the declaration |
-| **returns** | true when `who` owns it |
-
-## Type
+### Type
 
 ```mach
 pub rec Type {
@@ -393,7 +344,7 @@ one interned type
 | `facts` | `u8` | what the type spells (`FACT_*`) |
 | `data` | `uni { pointer: TypePointer; secret: TypeSecret; array: TypeArray; runtime: TypeRuntime; vector: TypeVector; handle: TypeHandle; abi: TypeAbi; fn: TypeFun; nominal: TypeNominal; generic_param: TypeGenericParam; instance: TypeInstance; case_selector: TypeCaseSelector; }` | the parts of the type, one member per kind that has any |
 
-## Side
+### Side
 
 ```mach
 pub rec Side {
@@ -413,32 +364,7 @@ holds no fact. a table owns one and moves it to a layer made over it (layer_init
 | `identities` | `Vector[u64]` | the identity recipe gave each type, zero until it is asked for. it names the type by its recipe alone, so no projection drops it |
 | `scans` | `mach.type.scan.Sets` | the visited sets |
 
-### side_init
-
-```mach
-pub fun side_init(a: *std.allocator.Allocator) Side
-```
-
-an empty side
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the allocator it is held in |
-| **returns** | the side, released by side_dnit |
-
-### side_dnit
-
-```mach
-pub fun side_dnit(side: *Side)
-```
-
-release a side's memos and visited sets
-
-| Parameter | |
-| :--- | :--- |
-| `side` | the side |
-
-## TypeInterner
+### TypeInterner
 
 ```mach
 pub rec TypeInterner {
@@ -522,6 +448,102 @@ base, which it reads as its own (the header states the contract)
 | `projection_generation` | `u64` | bumped by every projection reset |
 | `side` | `Side` | the memos and the visited sets of the open scans, moved, never shared |
 
+### Elements
+
+```mach
+pub rec Elements {
+    elem:  TypeId;
+    count: u32;
+}
+```
+
+the elements of an array type, as a `$each` walks them
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `elem` | `TypeId` | the element type, `^` over the array's element where the array is secret whole |
+| `count` | `u32` | the element count |
+
+### Projected
+
+```mach
+pub def Projected: u8
+```
+
+a fact of a type that reads the field tables, so it holds for one projection. it is recorded
+only once every table it read was published. a reset of the projection drops them all, and
+so does a table published over one that held other fields. each takes two bits: settled, then its answer
+
+### Remap
+
+```mach
+pub rec Remap {
+    base_types: u32;
+    ids:        *TypeId;
+    len:        u32;
+}
+```
+
+where each type a merged layer made landed in the table it was merged into: an id below the
+layer's own range is its base's and stands, one in it is mapped
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `base_types` | `u32` | how many types the layer's base held, the first id the layer made |
+| `ids` | `*TypeId` | where each type the layer made landed, in the order it made them |
+| `len` | `u32` | how many of `ids` are filled |
+
+## Functions
+
+### abi_type_c_name
+
+```mach
+pub fun abi_type_c_name(tag: u32) opt[str]
+```
+
+the C type an ABI type tag stands for, absent for a tag outside the catalog
+
+### generic_owner_equals
+
+```mach
+pub fun generic_owner_equals(a: *GenericOwner, b: *GenericOwner) bool
+```
+
+whether two generic owners name the same declaration
+
+| Parameter | |
+| :--- | :--- |
+| `a` | one owner |
+| `b` | the other owner |
+| **returns** | true when their module, file, name and kind all match |
+
+### param_owner
+
+```mach
+pub fun param_owner(p: *TypeGenericParam) GenericOwner
+```
+
+the declaration that owns a generic parameter
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the parameter's parts |
+| **returns** | its owning declaration |
+
+### param_owned_by
+
+```mach
+pub fun param_owned_by(p: *TypeGenericParam, who: *GenericOwner) bool
+```
+
+whether a generic parameter belongs to declaration `who`
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the parameter's parts |
+| `who` | the declaration |
+| **returns** | true when `who` owns it |
+
 ### facts_of
 
 ```mach
@@ -529,6 +551,31 @@ pub fun facts_of(ti: *TypeInterner, tid: TypeId) u8
 ```
 
 the facts of `tid`, none for the nil and error types
+
+### side_init
+
+```mach
+pub fun side_init(a: *std.allocator.Allocator) Side
+```
+
+an empty side
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator it is held in |
+| **returns** | the side, released by side_dnit |
+
+### side_dnit
+
+```mach
+pub fun side_dnit(side: *Side)
+```
+
+release a side's memos and visited sets
+
+| Parameter | |
+| :--- | :--- |
+| `side` | the side |
 
 ### init
 
@@ -1627,6 +1674,19 @@ pub fun tag_discriminator_bytes(ti: *TypeInterner, tid: TypeId) u32
 
 the declared discriminator width in bytes, or zero when the tag has no usable declaration
 
+### is_valid_discriminator_kind
+
+```mach
+pub fun is_valid_discriminator_kind(k: TypeKind) bool
+```
+
+whether a tag may declare kind `k` as its discriminator: u8, u16, u32 or u64
+
+| Parameter | |
+| :--- | :--- |
+| `k` | the kind |
+| **returns** | true when it may |
+
 ### is_union
 
 ```mach
@@ -1723,6 +1783,33 @@ pub fun memo_keyed(ti: *TypeInterner, tid: TypeId) bool
 whether a fact of `tid` may be kept in a store `ti` shares with other tables, as the type facts
 and a laying are: every type of a root, and on a layer only its base's
 
+### remap_dnit
+
+```mach
+pub fun remap_dnit(a: *std.allocator.Allocator, r: *Remap)
+```
+
+release a remap's ids
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator `merge` was given |
+| `r` | the remap |
+
+### remapped
+
+```mach
+pub fun remapped(r: *Remap, tid: TypeId) TypeId
+```
+
+the id `tid` of the merged layer names in the table it was merged into
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the remap |
+| `tid` | an id the layer gave or read |
+| **returns** | `tid` itself for the nil and error types and an id of the base, else where it landed |
+
 ### merge
 
 ```mach
@@ -1753,120 +1840,4 @@ pub fun fold(layer: *TypeInterner) err[mach.base.fail.Fail]
 `layer` folded into its base, which took nothing since the layer was made: each type, parameter,
 handle operand and field table the layer made appended there in order, so every id the layer
 gave names the same type in the base. its side's memos hold for the base after, uncut (side_take)
-
-## Elements
-
-```mach
-pub rec Elements {
-    elem:  TypeId;
-    count: u32;
-}
-```
-
-the elements of an array type, as a `$each` walks them
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `elem` | `TypeId` | the element type, `^` over the array's element where the array is secret whole |
-| `count` | `u32` | the element count |
-
-## Projected
-
-```mach
-pub def Projected: u8
-```
-
-a fact of a type that reads the field tables, so it holds for one projection. it is recorded
-only once every table it read was published. a reset of the projection drops them all, and
-so does a table published over one that held other fields. each takes two bits: settled, then its answer
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PROJECTED_HELD_SECRET` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
-| `PROJECTED_REACHES_SECRET` | `1` | the type reaches a secret anywhere, through pointers, with an instance's arguments counted where its generic places them (`query.deep.secret`) |
-| `PROJECTED_SPELLS_SECRET` | `2` | a secret is spelled anywhere the type reaches, through every edge and every instance argument (`query.reach.module_secret`) |
-
-## Remap
-
-```mach
-pub rec Remap {
-    base_types: u32;
-    ids:        *TypeId;
-    len:        u32;
-}
-```
-
-where each type a merged layer made landed in the table it was merged into: an id below the
-layer's own range is its base's and stands, one in it is mapped
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `base_types` | `u32` | how many types the layer's base held, the first id the layer made |
-| `ids` | `*TypeId` | where each type the layer made landed, in the order it made them |
-| `len` | `u32` | how many of `ids` are filled |
-
-### remap_dnit
-
-```mach
-pub fun remap_dnit(a: *std.allocator.Allocator, r: *Remap)
-```
-
-release a remap's ids
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the allocator `merge` was given |
-| `r` | the remap |
-
-### remapped
-
-```mach
-pub fun remapped(r: *Remap, tid: TypeId) TypeId
-```
-
-the id `tid` of the merged layer names in the table it was merged into
-
-| Parameter | |
-| :--- | :--- |
-| `r` | the remap |
-| `tid` | an id the layer gave or read |
-| **returns** | `tid` itself for the nil and error types and an id of the base, else where it landed |
-
-## Functions
-
-### abi_type_c_name
-
-```mach
-pub fun abi_type_c_name(tag: u32) opt[str]
-```
-
-the C type an ABI type tag stands for, absent for a tag outside the catalog
-
-### is_valid_discriminator_kind
-
-```mach
-pub fun is_valid_discriminator_kind(k: TypeKind) bool
-```
-
-whether a tag may declare kind `k` as its discriminator: u8, u16, u32 or u64
-
-| Parameter | |
-| :--- | :--- |
-| `k` | the kind |
-| **returns** | true when it may |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NO_HANDLE_CTOR` | `u32` | `0xFFFFFFFF` | the constructor of a handle no target mints in this build: its operands are its declaration's site, so its identity is the declaration's |
-| `HANDLE_PART_WORD` | `u32` | `0` | a minted handle's constructor is the interned name of the kind the target's family mints, as `spirv.image`, and its operands are pairs, the part then its value: a word is the number itself, a type operand the type's id, and a named one the interned name of an enumerant its row's grammar states |
-| `HANDLE_PART_TYPE` | `u32` | `1` |  |
-| `HANDLE_PART_NAME` | `u32` | `2` |  |
-| `ABI_TYPE_VA_LIST` | `u32` | `0` |  |
-| `TIMED_NONE` | `u8` | `0` | the constant-time modes a function type states, weakest first: a value of a marked type holds only a function declared in that mode or a stronger one, and the mode is spelled only by a `def` marked `#[constant_time]` |
-| `TIMED_SOFT` | `u8` | `1` |  |
-| `TIMED_HARD` | `u8` | `2` |  |
-| `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
-| `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
 

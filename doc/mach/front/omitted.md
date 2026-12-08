@@ -17,20 +17,19 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Omitted`](#omitted) | `rec` | one name a branch the build does not select declares |
 
-| On `Omitted` | |
+| Functions | |
 | :--- | :--- |
 | [`record`](#record) | record every name branch `br` of a module-scope chain declares, at any depth, as left out by condition `cond`; a nested chain is left out by the same condition, since it was never decided |
+| [`condition`](#condition) | the span of a branch's condition, empty for a bare `$or` |
 | [`find`](#find) | the first record of `name` among `count` records, nil when the build leaves no such name out |
 | [`attach`](#attach) | point a report of a name no lookup found at where the build left it out: the declaration, and the condition that excluded it |
 | [`same`](#same) | whether two records say the same, so an importer reading one reports what it would read in the other |
 
-| Functions | |
-| :--- | :--- |
-| [`condition`](#condition) | the span of a branch's condition, empty for a bare `$or` |
-
 ---
 
-## Omitted
+## Types
+
+### Omitted
 
 ```mach
 pub rec Omitted {
@@ -52,6 +51,8 @@ one name a branch the build does not select declares
 | `cond` | `mach.base.source.Span` | the condition that left it out: the branch's own, which is false, or, for a branch after the one the build selects, the selected branch's |
 | `selected` | `bool` | `cond` is the selected branch's |
 
+## Functions
+
 ### record
 
 ```mach
@@ -72,6 +73,14 @@ condition `cond`; a nested chain is left out by the same condition, since it was
 | `cond` | the condition that left it out |
 | `selected` | `cond` is an earlier branch's, which the build selects |
 | **returns** | the allocator's refusal, or a nesting refusal for chains deeper than the stack |
+
+### condition
+
+```mach
+pub fun condition(a: *mach.front.ast.Ast, br: *mach.front.ast.decl.ComptimeBranch) mach.base.source.Span
+```
+
+the span of a branch's condition, empty for a bare `$or`
 
 ### find
 
@@ -97,14 +106,4 @@ pub fun same(l: *Omitted, r: *Omitted) bool
 ```
 
 whether two records say the same, so an importer reading one reports what it would read in the other
-
-## Functions
-
-### condition
-
-```mach
-pub fun condition(a: *mach.front.ast.Ast, br: *mach.front.ast.decl.ComptimeBranch) mach.base.source.Span
-```
-
-the span of a branch's condition, empty for a bare `$or`
 

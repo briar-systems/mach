@@ -16,49 +16,38 @@ Uses types from [`mach.report.phase`](../report/phase.md), [`mach.type`](../type
 | [`Verdict`](#verdict) | `def` | what a leaf predicate says of one type |
 | [`Walk`](#walk) | `rec` | one walk for one property |
 
-| On `Edges` | |
-| :--- | :--- |
-| [`EDGE_BASE`](#edges) | a secret's base |
-| [`EDGE_ELEMENT`](#edges) | an array's element |
-| [`EDGE_POINTEE`](#edges) | |
-| [`EDGE_SIGNATURE`](#edges) | a function's return, then its parameters |
-| [`EDGE_ARGUMENT`](#edges) | an instance's arguments |
-| [`EDGE_DECLARATION`](#edges) | the generic declaration an instance instantiates |
-| [`EDGE_FIELD`](#edges) | a record's, union's or tag's declared fields |
-| [`EDGES_VALUE`](#edges) | what a value holds in its own storage |
-| [`EDGES_SPELLING`](#edges) | every type a type is spelled from, through pointers and signatures included |
-
-| On `Verdict` | |
-| :--- | :--- |
-| [`DESCEND`](#verdict) | the property may lie below: follow the edges |
-| [`PRUNE`](#verdict) | the property is not here and not below |
-| [`FOUND`](#verdict) | the property is here, which ends the walk |
-
-| On `Walk` | |
+| Functions | |
 | :--- | :--- |
 | [`reaches`](#reaches) | whether the property holds at `tid` or below it; false once the walk has failed |
 
 ---
 
-## Edges
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `EDGE_BASE` | `Edges` | `1` | a secret's base |
+| `EDGE_ELEMENT` | `Edges` | `2` | an array's element |
+| `EDGE_POINTEE` | `Edges` | `4` |  |
+| `EDGE_SIGNATURE` | `Edges` | `8` | a function's return, then its parameters |
+| `EDGE_ARGUMENT` | `Edges` | `16` | an instance's arguments |
+| `EDGE_DECLARATION` | `Edges` | `32` | the generic declaration an instance instantiates |
+| `EDGE_FIELD` | `Edges` | `64` | a record's, union's or tag's declared fields |
+| `EDGES_VALUE` | `Edges` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_FIELD \| EDGE_INSTANCE_FIELD` | what a value holds in its own storage |
+| `EDGES_SPELLING` | `Edges` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_POINTEE \| EDGE_SIGNATURE \| EDGE_ARGUMENT` | every type a type is spelled from, through pointers and signatures included |
+| `DESCEND` | `Verdict` | `0` | the property may lie below: follow the edges |
+| `PRUNE` | `Verdict` | `1` | the property is not here and not below |
+| `FOUND` | `Verdict` | `2` | the property is here, which ends the walk |
+
+## Types
+
+### Edges
 
 ```mach
 pub def Edges: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `EDGE_BASE` | `1` | a secret's base |
-| `EDGE_ELEMENT` | `2` | an array's element |
-| `EDGE_POINTEE` | `4` |  |
-| `EDGE_SIGNATURE` | `8` | a function's return, then its parameters |
-| `EDGE_ARGUMENT` | `16` | an instance's arguments |
-| `EDGE_DECLARATION` | `32` | the generic declaration an instance instantiates |
-| `EDGE_FIELD` | `64` | a record's, union's or tag's declared fields |
-| `EDGES_VALUE` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_FIELD \| EDGE_INSTANCE_FIELD` | what a value holds in its own storage |
-| `EDGES_SPELLING` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_POINTEE \| EDGE_SIGNATURE \| EDGE_ARGUMENT` | every type a type is spelled from, through pointers and signatures included |
-
-## Verdict
+### Verdict
 
 ```mach
 pub def Verdict: u8
@@ -66,13 +55,7 @@ pub def Verdict: u8
 
 what a leaf predicate says of one type
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `DESCEND` | `0` | the property may lie below: follow the edges |
-| `PRUNE` | `1` | the property is not here and not below |
-| `FOUND` | `2` | the property is here, which ends the walk |
-
-## Walk
+### Walk
 
 ```mach
 pub rec Walk[C] {
@@ -101,6 +84,8 @@ one walk for one property
 | `edges` | `Edges` | the edges the walk follows |
 | `ctx` | `*C` | the property's context |
 | `leaf` | `fun(*C, mach.type.kind.TypeId, *mach.type.Type) Verdict` | the property's verdict on each type the walk visits |
+
+## Functions
 
 ### reaches
 

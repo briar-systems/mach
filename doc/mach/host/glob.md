@@ -13,17 +13,16 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | :--- | :--- | :--- |
 | [`Role`](#role) | `rec` | what a pattern is to the site expanding it, as its refusals name it |
 
-| On `Role` | |
-| :--- | :--- |
-| [`expand`](#expand) | the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them |
-
 | Functions | |
 | :--- | :--- |
 | [`shape_ok`](#shape_ok) | whether a pattern has an allowed shape: wildcards only in the last segment, no two adjacent there, and at most one `**` directory segment before it |
+| [`expand`](#expand) | the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them |
 
 ---
 
-## Role
+## Types
+
+### Role
 
 ```mach
 pub rec Role {
@@ -43,6 +42,22 @@ what a pattern is to the site expanding it, as its refusals name it
 | `directory` | `str` | a directory the walk lists, as an operation's role |
 | `walked` | `str` | a directory the walk enters, as a contained path check labels it |
 
+## Functions
+
+### shape_ok
+
+```mach
+pub fun shape_ok(pattern: str) bool
+```
+
+whether a pattern has an allowed shape: wildcards only in the last segment, no
+two adjacent there, and at most one `**` directory segment before it
+
+| Parameter | |
+| :--- | :--- |
+| `pattern` | the pattern, relative to its root |
+| **returns** | true when the shape is allowed |
+
 ### expand
 
 ```mach
@@ -61,20 +76,4 @@ only the directory its last segment is in
 | `pattern` | the pattern, its shape already checked by `shape_ok` |
 | `out` | receives the matched paths, the caller's to free |
 | **returns** | ok, or the refusal of a directory that cannot be read, a symlink or a special entry |
-
-## Functions
-
-### shape_ok
-
-```mach
-pub fun shape_ok(pattern: str) bool
-```
-
-whether a pattern has an allowed shape: wildcards only in the last segment, no
-two adjacent there, and at most one `**` directory segment before it
-
-| Parameter | |
-| :--- | :--- |
-| `pattern` | the pattern, relative to its root |
-| **returns** | true when the shape is allowed |
 

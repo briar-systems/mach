@@ -24,13 +24,9 @@ Uses types from [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md)
 | [`Place`](#place) | `def` | one bit of a parameter's places |
 | [`Places`](#places) | `rec` | the parameter places of every generic a question has met |
 
-| On `Place` | |
+| Functions | |
 | :--- | :--- |
-| [`LAID`](#place), [`LAID_SECRET`](#place), [`POINTEE`](#place) | |
 | [`place_at`](#place_at) | the place at one bit index |
-
-| On `Places` | |
-| :--- | :--- |
 | [`init`](#init) | empty places for a query |
 | [`dnit`](#dnit) | release what the places hold |
 | [`settle`](#settle) | settles the places of `generic` and every generic it reaches; false when they cannot be known, because a generic it reaches has no fields yet or the walk failed |
@@ -38,13 +34,20 @@ Uses types from [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md)
 | [`reached`](#reached) | whether parameter `param` of a settled generic is reached, through storage or not |
 | [`via`](#via) | the field of `generic` through which `param` first took place `place`, which it must take |
 
-| Constants | |
-| :--- | :--- |
-| [`PLACE_COUNT`](#constants) | |
-
 ---
 
-## Place
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `LAID` | `Place` | `1` |  |
+| `LAID_SECRET` | `Place` | `2` |  |
+| `POINTEE` | `Place` | `4` |  |
+| `PLACE_COUNT` | `u32` | `4` |  |
+
+## Types
+
+### Place
 
 ```mach
 pub def Place: u8
@@ -52,26 +55,7 @@ pub def Place: u8
 
 one bit of a parameter's places
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `LAID` | `1` |  |
-| `LAID_SECRET` | `2` |  |
-| `POINTEE` | `4` |  |
-
-### place_at
-
-```mach
-pub fun place_at(i: u32) Place
-```
-
-the place at one bit index
-
-| Parameter | |
-| :--- | :--- |
-| `i` | the bit index, below PLACE_COUNT |
-| **returns** | the place |
-
-## Places
+### Places
 
 ```mach
 pub rec Places {
@@ -95,6 +79,21 @@ the parameter places of every generic a question has met
 | `params` | `Vector[Param]` | every parameter's places, linked from its entry |
 | `incomplete` | `bool` | whether a generic met had no field table |
 | `grew` | `bool` | whether the current pass added anything |
+
+## Functions
+
+### place_at
+
+```mach
+pub fun place_at(i: u32) Place
+```
+
+the place at one bit index
+
+| Parameter | |
+| :--- | :--- |
+| `i` | the bit index, below PLACE_COUNT |
+| **returns** | the place |
 
 ### init
 
@@ -153,10 +152,4 @@ pub fun via(p: *Places, generic: mach.type.kind.TypeId, param: u32, place: Place
 ```
 
 the field of `generic` through which `param` first took place `place`, which it must take
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `PLACE_COUNT` | `u32` | `4` |  |
 

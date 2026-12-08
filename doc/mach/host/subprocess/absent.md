@@ -15,16 +15,13 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`Error`](#error) | `rec` | the one refusal of this member, named with the pathname the caller gave |
 | [`OwnedSubprocess`](#ownedsubprocess) | `rec` | the owner of a child that is never started |
 
-| On `Error` | |
+| Functions | |
 | :--- | :--- |
 | [`refusal`](#refusal) | the machine's refusal `e` to `verb` the child, an environment failure under `k` naming the child and, when `cwd` is given, the directory it would have run in |
 | [`refusal_of`](#refusal_of) | the machine's refusal `e` of `op`, which names the child as its caller knows it |
 | [`reason`](#reason) | what refused in `e`, static, for a line that names the child itself |
 | [`unable`](#unable) | the refusal every spawn here meets, named by `identity`, so a command that would start a process can say so before it does the work that leads up to one |
 | [`resolve`](#resolve) | refuse the search: no program found on PATH could be started |
-
-| On `OwnedSubprocess` | |
-| :--- | :--- |
 | [`init`](#init) | |
 | [`bound`](#bound) | record the bound a child would have run under |
 | [`expired`](#expired) | false: no child ran to outlive its bound |
@@ -38,7 +35,9 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 ---
 
-## Error
+## Types
+
+### Error
 
 ```mach
 pub rec Error {
@@ -51,6 +50,26 @@ the one refusal of this member, named with the pathname the caller gave
 | Field | Type | |
 | :--- | :--- | :--- |
 | `identity` | `str` | the pathname of the child that was not started, borrowed from the caller |
+
+### OwnedSubprocess
+
+```mach
+pub rec OwnedSubprocess {
+    terminal: SubprocessTerminal;
+    pathname: str;
+    timeout:  std.chrono.duration.Duration;
+}
+```
+
+the owner of a child that is never started
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `terminal` | `SubprocessTerminal` | STATE_UNSTARTED, then STATE_SPAWN_FAILURE once its spawn was refused |
+| `pathname` | `str` | the pathname its spawn was given, naming its refusals, borrowed from the caller |
+| `timeout` | `std.chrono.duration.Duration` | the bound `bound` was given |
+
+## Functions
 
 ### refusal
 
@@ -93,24 +112,6 @@ pub fun resolve(a: *std.allocator.Allocator, name: str) res[str, Error]
 ```
 
 refuse the search: no program found on PATH could be started
-
-## OwnedSubprocess
-
-```mach
-pub rec OwnedSubprocess {
-    terminal: SubprocessTerminal;
-    pathname: str;
-    timeout:  std.chrono.duration.Duration;
-}
-```
-
-the owner of a child that is never started
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `terminal` | `SubprocessTerminal` | STATE_UNSTARTED, then STATE_SPAWN_FAILURE once its spawn was refused |
-| `pathname` | `str` | the pathname its spawn was given, naming its refusals, borrowed from the caller |
-| `timeout` | `std.chrono.duration.Duration` | the bound `bound` was given |
 
 ### init
 

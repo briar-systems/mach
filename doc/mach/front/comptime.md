@@ -20,11 +20,18 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.base.intern`](../b
 | [`literal_head_type`](#literal_head_type) | the head type of a literal in either parsed spelling: the parser emits a positional `T.c{x}` as a lane list, which name resolution reads as a case construction once it learns the head names a case |
 | [`literal_case`](#literal_case) | the case the head of the literal `e` selects, STR_NIL for a record literal or any other expression |
 
-| Constants | |
-| :--- | :--- |
-| [`COMPTIME_TYPE_NEEDS_INSTANCE_MSG`](#constants), [`COMPTIME_IDENT_PER_INSTANCE_MSG`](#constants), [`COMPTIME_FIELD_UNKNOWN_MEMBER_MSG`](#constants), [`COMPTIME_CASE_UNKNOWN_MEMBER_MSG`](#constants), [`COMPTIME_DESCRIPTOR_LAYOUT_MSG`](#constants), [`COMPTIME_SECRET_MSG`](#constants) | |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COMPTIME_TYPE_NEEDS_INSTANCE_MSG` | `str` | `"a type comparison on an unsubstituted generic parameter is only decidable at an instantiation"` |  |
+| `COMPTIME_IDENT_PER_INSTANCE_MSG` | `str` | `"identifier names a comptime parameter, which has a value only in each instance of its function"` |  |
+| `COMPTIME_FIELD_UNKNOWN_MEMBER_MSG` | `str` | `` "a field descriptor has only `.name`, `.type`, and `.offset`" `` |  |
+| `COMPTIME_CASE_UNKNOWN_MEMBER_MSG` | `str` | `` "a case descriptor has only `.name`, `.has_payload`, `.type`, `.offset`, and `.code`" `` |  |
+| `COMPTIME_DESCRIPTOR_LAYOUT_MSG` | `str` | `"this descriptor's offset has no answer, because the layout of its owning type could not be determined"` |  |
+| `COMPTIME_SECRET_MSG` | `str` | `` "a secret may not choose which code or layout exists, as a compile-time value does. declassify it where a public value is meant, as in `K:>u64`" `` |  |
 
 ## Functions
 
@@ -174,15 +181,4 @@ pub fun literal_case[T](
 ```
 
 the case the head of the literal `e` selects, STR_NIL for a record literal or any other expression
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COMPTIME_TYPE_NEEDS_INSTANCE_MSG` | `str` | `"a type comparison on an unsubstituted generic parameter is only decidable at an instantiation"` |  |
-| `COMPTIME_IDENT_PER_INSTANCE_MSG` | `str` | `"identifier names a comptime parameter, which has a value only in each instance of its function"` |  |
-| `COMPTIME_FIELD_UNKNOWN_MEMBER_MSG` | `str` | `` "a field descriptor has only `.name`, `.type`, and `.offset`" `` |  |
-| `COMPTIME_CASE_UNKNOWN_MEMBER_MSG` | `str` | `` "a case descriptor has only `.name`, `.has_payload`, `.type`, `.offset`, and `.code`" `` |  |
-| `COMPTIME_DESCRIPTOR_LAYOUT_MSG` | `str` | `"this descriptor's offset has no answer, because the layout of its owning type could not be determined"` |  |
-| `COMPTIME_SECRET_MSG` | `str` | `` "a secret may not choose which code or layout exists, as a compile-time value does. declassify it where a public value is meant, as in `K:>u64`" `` |  |
 

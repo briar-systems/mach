@@ -21,32 +21,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Bindings`](#bindings) | `rec` | what one stage binds over one module, which that stage alone writes and every later stage reads |
 | [`ComptimeCtx`](#comptimectx) | `rec` | the scope one stage evaluates a module in: the shared description of the build and the module, the bindings of the stages before it, which it only reads, and its own, which it alone writes |
 
-| On `GateState` | |
-| :--- | :--- |
-| [`GATE_STATE_UNKNOWN`](#gatestate), [`GATE_STATE_TRUE`](#gatestate), [`GATE_STATE_FALSE`](#gatestate), [`GATE_STATE_REJECTED`](#gatestate) | |
-
-| On `ComptimeEnv` | |
-| :--- | :--- |
-| [`lowering_over`](#lowering_over) | a lowering scope over the description `env` that reads the bindings the load, resolve and sema made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads |
-
-| On `BuildFacts` | |
+| Functions | |
 | :--- | :--- |
 | [`build_facts`](#build_facts) | the build facts of a build that names no project, artifact or target entry |
-| [`init`](#init) | a load scope over the target and build `target` and `build` describe, with no module yet |
-
-| On `EmbedPathKind` | |
-| :--- | :--- |
-| [`EMBED_PATH_RESOLVED`](#embedpathkind), [`EMBED_PATH_NO_LOCATION`](#embedpathkind), [`EMBED_PATH_REFUSED`](#embedpathkind), [`EMBED_PATH_ESCAPED`](#embedpathkind) | |
-
-| On `Bindings` | |
-| :--- | :--- |
 | [`bindings_init`](#bindings_init) | empty bindings that grow from `alloc` |
 | [`bindings_dnit`](#bindings_dnit) | release a binding list; a nil list, or one never made, holds nothing |
 | [`bindings_copy`](#bindings_copy) | an owned copy of `b` from `alloc`, which reads as `b` does |
-
-| On `ComptimeCtx` | |
-| :--- | :--- |
+| [`lowering_over`](#lowering_over) | a lowering scope over the description `env` that reads the bindings the load, resolve and sema made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads |
 | [`environment`](#environment) | the description of the build and the module the scope evaluates in |
+| [`init`](#init) | a load scope over the target and build `target` and `build` describe, with no module yet |
 | [`stage_init`](#stage_init) | the scope `stage` evaluates a module in, over the load's scope of the module: the load's description and bindings, with every stage between them left for `layer_set` |
 | [`lowering_prepare`](#lowering_prepare) | make or bring up to date the scope lowering binds a module's constants in, over what the module's load scope `load`, its resolution and its typing bound, nil where there is none |
 | [`layer_set`](#layer_set) | read the bindings `b` an earlier stage made, beneath the scope's own |
@@ -75,26 +58,34 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`decorators_clear`](#decorators_clear) | drop every decorator record of the scope's own, before they are recorded again |
 | [`field_type_of_binding`](#field_type_of_binding) | the type of the field a bound field descriptor names |
 
-| Constants | |
-| :--- | :--- |
-| [`STAGE_LOAD`](#constants), [`STAGE_RESOLVE`](#constants), [`STAGE_SEMA`](#constants), [`STAGE_LOWER`](#constants) | |
-
 ---
 
-## GateState
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `GATE_STATE_UNKNOWN` | `GateState` | `0` |  |
+| `GATE_STATE_TRUE` | `GateState` | `1` |  |
+| `GATE_STATE_FALSE` | `GateState` | `2` |  |
+| `GATE_STATE_REJECTED` | `GateState` | `3` |  |
+| `STAGE_LOAD` | `Stage` | `0` |  |
+| `STAGE_RESOLVE` | `Stage` | `1` |  |
+| `STAGE_SEMA` | `Stage` | `2` |  |
+| `STAGE_LOWER` | `Stage` | `3` |  |
+| `EMBED_PATH_RESOLVED` | `EmbedPathKind` | `0` |  |
+| `EMBED_PATH_NO_LOCATION` | `EmbedPathKind` | `1` |  |
+| `EMBED_PATH_REFUSED` | `EmbedPathKind` | `2` |  |
+| `EMBED_PATH_ESCAPED` | `EmbedPathKind` | `3` |  |
+
+## Types
+
+### GateState
 
 ```mach
 pub def GateState: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `GATE_STATE_UNKNOWN` | `0` |  |
-| `GATE_STATE_TRUE` | `1` |  |
-| `GATE_STATE_FALSE` | `2` |  |
-| `GATE_STATE_REJECTED` | `3` |  |
-
-## NamedConst
+### NamedConst
 
 ```mach
 pub rec NamedConst {
@@ -112,7 +103,7 @@ one comptime value a stage binds
 | `value` | `mach.front.comptime.value.CTValue` | its value |
 | `local` | `bool` | bound by a body's frame, a comptime parameter or an `$each` loop variable, rather than a constant |
 
-## FrameMark
+### FrameMark
 
 ```mach
 pub rec FrameMark {
@@ -134,7 +125,7 @@ where a frame of a scope's own bindings began, which frame_end rolls back to
 | `generation` | `u64` | the frame's number, unique within the scope |
 | `parent` | `u64` | the generation of the frame it was opened inside, 0 at the top |
 
-## ComptimeEnv
+### ComptimeEnv
 
 ```mach
 pub rec ComptimeEnv {
@@ -149,16 +140,7 @@ pub rec ComptimeEnv {
 laying: what the build lays its types out by, borrowed from its back end, nil where it
         opened no target
 
-### lowering_over
-
-```mach
-pub fun lowering_over(env: ComptimeEnv, load: *Bindings, resolved: *Bindings, typed: *Bindings, alloc: *std.allocator.Allocator) ComptimeCtx
-```
-
-a lowering scope over the description `env` that reads the bindings the load, resolve and sema
-made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads
-
-## BuildFacts
+### BuildFacts
 
 ```mach
 pub rec BuildFacts {
@@ -181,23 +163,7 @@ the build a program is compiled by and for: its mode, the compiler, the project,
 names its target entry gives the os, isa, abi and platform, and the binary: its name and its
 kind as the manifest spells it
 
-### build_facts
-
-```mach
-pub fun build_facts(mode_id: u32, pie: u32, compiler_name: mach.base.intern.StrId, compiler_ver: mach.base.intern.StrId) BuildFacts
-```
-
-the build facts of a build that names no project, artifact or target entry
-
-### init
-
-```mach
-pub fun init(alloc: *std.allocator.Allocator, target: mach.target.facts.Facts, build: BuildFacts) ComptimeCtx
-```
-
-a load scope over the target and build `target` and `build` describe, with no module yet
-
-## EmbedPathKind
+### EmbedPathKind
 
 ```mach
 pub def EmbedPathKind: u8
@@ -212,14 +178,7 @@ what the load made of an `embed` argument
 | `EMBED_PATH_REFUSED` |  | its path template is refused, for the reason `text` |
 | `EMBED_PATH_ESCAPED` |  | it names a file outside the project root, which is never read |
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `EMBED_PATH_RESOLVED` | `0` |  |
-| `EMBED_PATH_NO_LOCATION` | `1` |  |
-| `EMBED_PATH_REFUSED` | `2` |  |
-| `EMBED_PATH_ESCAPED` | `3` |  |
-
-## EmbedPath
+### EmbedPath
 
 ```mach
 pub rec EmbedPath {
@@ -233,7 +192,7 @@ pub rec EmbedPath {
 artifact: the artifact whose output a resolved template names, nil when it names none
 align:    the alignment the file's bytes need, the named output's format word, 1 otherwise
 
-## Bindings
+### Bindings
 
 ```mach
 pub rec Bindings {
@@ -266,6 +225,37 @@ what one stage binds over one module, which that stage alone writes and every la
 | `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each decorator argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
 | `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument; only the load records them |
 
+### ComptimeCtx
+
+```mach
+pub rec ComptimeCtx {
+    env:              ComptimeEnv;
+    stage:            Stage;
+    own:              Bindings;
+    below:            [STAGE_COUNT]*Bindings;
+    frame_generation: u64;
+    frame_top:        u64;
+}
+```
+
+the scope one stage evaluates a module in: the shared description of the build and the module,
+the bindings of the stages before it, which it only reads, and its own, which it alone writes
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `stage` | `Stage` | the stage whose bindings `own` holds |
+| `below` | `[STAGE_COUNT]*Bindings` | each earlier stage's bindings by stage, nil where the scope reads none |
+
+## Functions
+
+### build_facts
+
+```mach
+pub fun build_facts(mode_id: u32, pie: u32, compiler_name: mach.base.intern.StrId, compiler_ver: mach.base.intern.StrId) BuildFacts
+```
+
+the build facts of a build that names no project, artifact or target entry
+
 ### bindings_init
 
 ```mach
@@ -295,26 +285,14 @@ pub fun bindings_copy(b: *Bindings, alloc: *std.allocator.Allocator) res[Binding
 
 an owned copy of `b` from `alloc`, which reads as `b` does
 
-## ComptimeCtx
+### lowering_over
 
 ```mach
-pub rec ComptimeCtx {
-    env:              ComptimeEnv;
-    stage:            Stage;
-    own:              Bindings;
-    below:            [STAGE_COUNT]*Bindings;
-    frame_generation: u64;
-    frame_top:        u64;
-}
+pub fun lowering_over(env: ComptimeEnv, load: *Bindings, resolved: *Bindings, typed: *Bindings, alloc: *std.allocator.Allocator) ComptimeCtx
 ```
 
-the scope one stage evaluates a module in: the shared description of the build and the module,
-the bindings of the stages before it, which it only reads, and its own, which it alone writes
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `stage` | `Stage` | the stage whose bindings `own` holds |
-| `below` | `[STAGE_COUNT]*Bindings` | each earlier stage's bindings by stage, nil where the scope reads none |
+a lowering scope over the description `env` that reads the bindings the load, resolve and sema
+made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads
 
 ### environment
 
@@ -328,6 +306,14 @@ the description of the build and the module the scope evaluates in
 | :--- | :--- |
 | `c` | the scope |
 | **returns** | a copy of its description |
+
+### init
+
+```mach
+pub fun init(alloc: *std.allocator.Allocator, target: mach.target.facts.Facts, build: BuildFacts) ComptimeCtx
+```
+
+a load scope over the target and build `target` and `build` describe, with no module yet
 
 ### stage_init
 
@@ -610,13 +596,4 @@ the type of the field a bound field descriptor names
 | `caps` | the phase's capabilities |
 | `name` | the bound name |
 | **returns** | the field's type id, none when the name binds no descriptor, the phase knows no types or the descriptor names no field, or the failure of reading the field, a payloadless case's refusal included |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `STAGE_LOAD` | `Stage` | `0` |  |
-| `STAGE_RESOLVE` | `Stage` | `1` |  |
-| `STAGE_SEMA` | `Stage` | `2` |  |
-| `STAGE_LOWER` | `Stage` | `3` |  |
 

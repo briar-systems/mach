@@ -13,14 +13,18 @@ Source: [`src/package/pin.mach`](../../../src/package/pin.mach)
 | :--- | :--- | :--- |
 | [`Pin`](#pin) | `rec` | a member of the pin contract: its context and the operations it fills |
 
-| Constants | |
-| :--- | :--- |
-| [`REPOSITORY_ROOT`](#constants) | how a project records pins: a repository root records its own at dep/\<id>; a project in a subdirectory of a repository records them under its prefix when the enclosing repository commits one, and a project in no repository records none |
-| [`SUBPROJECT`](#constants) | |
-
 ---
 
-## Pin
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `REPOSITORY_ROOT` | `u8` | `0` | how a project records pins: a repository root records its own at dep/\<id>; a project in a subdirectory of a repository records them under its prefix when the enclosing repository commits one, and a project in no repository records none |
+| `SUBPROJECT` | `u8` | `1` |  |
+
+## Types
+
+### Pin
 
 ```mach
 pub rec Pin {
@@ -49,11 +53,4 @@ a member of the pin contract: its context and the operations it fills
 | `recorded` | `RecordedFn` | whether a root records a pin for an id |
 | `record` | `RecordFn` | records what dep/\<id> holds as its pin |
 | `drop` | `DropFn` | stops recording a pin for an id |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `REPOSITORY_ROOT` | `u8` | `0` | how a project records pins: a repository root records its own at dep/\<id>; a project in a subdirectory of a repository records them under its prefix when the enclosing repository commits one, and a project in no repository records none |
-| `SUBPROJECT` | `u8` | `1` |  |
 

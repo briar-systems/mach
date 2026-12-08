@@ -14,38 +14,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 | :--- | :--- |
 | [`run`](#run) | `mach dep`: route to one action: list, add, remove, update, pull, verify or outdated, each a command over the dependency manager (mach.package) that renders what it reports |
 
-| Constants | |
-| :--- | :--- |
-| [`LIST`](#constants) | `mach dep list` |
-| [`ADD`](#constants) | `mach dep add` |
-| [`REMOVE`](#constants) | `mach dep remove` |
-| [`UPDATE`](#constants) | `mach dep update` |
-| [`PULL`](#constants) | `mach dep pull` |
-| [`OUTDATED`](#constants) | `mach dep outdated` |
-| [`VERIFY`](#constants) | `mach dep verify` |
-| [`ADD_POLICY`](#constants) | what mach holds `mach dep add` to beyond the parse |
-| [`UPDATE_POLICY`](#constants) | what mach holds `mach dep update` to beyond the parse |
-| [`VERIFY_POLICY`](#constants) | what mach holds `mach dep verify` to beyond the parse |
-| [`POLICY`](#constants) | what mach holds `mach dep` and its other actions to beyond the parse |
-| [`COMMAND`](#constants) | `mach dep` |
-
 ---
-
-## Functions
-
-### run
-
-```mach
-pub fun run(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
-```
-
-`mach dep`: route to one action: list, add, remove, update, pull, verify or outdated, each a
-command over the dependency manager (mach.package) that renders what it reports
-
-| Parameter | |
-| :--- | :--- |
-| `cx` | the call, its action read and its operands counted |
-| **returns** | exit.OK, the code `exit.of` maps the action's rendered failure to, or the failure that kept the action from starting |
 
 ## Constants
 
@@ -63,4 +32,20 @@ command over the dependency manager (mach.package) that renders what it reports
 | `VERIFY_POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach dep verify` to beyond the parse |
 | `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach dep` and its other actions to beyond the parse |
 | `COMMAND` | `std.args.Command` | `std_args.Command{name: "dep", aliases: args.NO_WORDS, help: "manage project dependencies", usage: "", flags: Slice[*std_args.Flag]{data: ?PLAIN_FLAGS[0], size: 3}, commands: Slice[*std_args.Command]{data: ?ACTIONS[0], size: ACTIONS_N}, operand_min: 0, operand_max: 0, passthrough: false}` | `mach dep` |
+
+## Functions
+
+### run
+
+```mach
+pub fun run(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
+```
+
+`mach dep`: route to one action: list, add, remove, update, pull, verify or outdated, each a
+command over the dependency manager (mach.package) that renders what it reports
+
+| Parameter | |
+| :--- | :--- |
+| `cx` | the call, its action read and its operands counted |
+| **returns** | exit.OK, the code `exit.of` maps the action's rendered failure to, or the failure that kept the action from starting |
 

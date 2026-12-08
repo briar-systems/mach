@@ -15,17 +15,16 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.model`](../
 | [`Narrowing`](#narrowing) | `rec` | the flags that narrow an entry build's target, each as written and nil when absent |
 | [`EntryRequest`](#entryrequest) | `rec` | what the command line states of an entry build |
 
-| On `Narrowing` | |
+| Functions | |
 | :--- | :--- |
 | [`narrowed`](#narrowed) | whether any narrowing flag is given |
-
-| On `EntryRequest` | |
-| :--- | :--- |
 | [`entry_manifest`](#entry_manifest) | the project an entry build states, made as its manifest |
 
 ---
 
-## Narrowing
+## Types
+
+### Narrowing
 
 ```mach
 pub rec Narrowing {
@@ -49,15 +48,7 @@ the flags that narrow an entry build's target, each as written and nil when abse
 | `ext_count` | `usize` | length of `exts` |
 | `code_model` | `str` | `--code-model` |
 
-### narrowed
-
-```mach
-pub fun narrowed(n: *Narrowing) bool
-```
-
-whether any narrowing flag is given
-
-## EntryRequest
+### EntryRequest
 
 ```mach
 pub rec EntryRequest {
@@ -88,6 +79,16 @@ what the command line states of an entry build
 | `optimize` | `bool` | the build runs the optimization pass set |
 | `debug` | `bool` | the build emits debug information |
 | `checks` | `opt[bool]` | whether the build emits the run-time checks, none to follow optimize |
+
+## Functions
+
+### narrowed
+
+```mach
+pub fun narrowed(n: *Narrowing) bool
+```
+
+whether any narrowing flag is given
 
 ### entry_manifest
 

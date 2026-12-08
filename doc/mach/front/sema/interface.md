@@ -21,7 +21,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Interface`](#interface) | `rec` | the interface of one module, which owns every table it holds |
 | [`Reader`](#reader) | `rec` | how a lowering reads the interface another module published |
 
-| On `Interface` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty interface with no template part |
 | [`dnit`](#dnit) | release an interface; a nil one, or one never made, holds nothing |
@@ -34,18 +34,25 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`template_of`](#template_of) | the template part, none for a module with no generic, comptime-parameter or pack function |
 | [`exported_add`](#exported_add) | adds `e` to the module's public surface |
 
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants), [`DECLARATION_EXT`](#constants), [`DECLARATION_BODY`](#constants), [`DECLARATION_PACK`](#constants) | |
-| [`DECLARATION_THREAD`](#constants) | a `#[thread]` var: each thread holds its own copy, which every reference reaches through the thread |
-| [`DECLARATION_SOFT`](#constants) | a function declared `#[constant_time("soft")]` or `#[constant_time("hard")]`: what a constant-time caller may trust of it, from its declaration alone |
-| [`DECLARATION_HARD`](#constants) | |
-| [`DECLARATION_WEAK`](#constants) | a `#[weak]` function, a link-time default another definition may replace |
-| [`DECLARATION_NORETURN`](#constants) | a `#[noreturn]` function, a call to which ends its block |
-
 ---
 
-## Native
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `u32` | `0xFFFFFFFF` |  |
+| `DECLARATION_EXT` | `DeclarationFlags` | `1` |  |
+| `DECLARATION_BODY` | `DeclarationFlags` | `2` |  |
+| `DECLARATION_PACK` | `DeclarationFlags` | `4` |  |
+| `DECLARATION_THREAD` | `DeclarationFlags` | `8` | a `#[thread]` var: each thread holds its own copy, which every reference reaches through the thread |
+| `DECLARATION_SOFT` | `DeclarationFlags` | `16` | a function declared `#[constant_time("soft")]` or `#[constant_time("hard")]`: what a constant-time caller may trust of it, from its declaration alone |
+| `DECLARATION_HARD` | `DeclarationFlags` | `32` |  |
+| `DECLARATION_WEAK` | `DeclarationFlags` | `64` | a `#[weak]` function, a link-time default another definition may replace |
+| `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
+
+## Types
+
+### Native
 
 ```mach
 pub rec Native {
@@ -61,7 +68,7 @@ an instruction of the selected target's catalog
 | `set` | `mach.base.intern.StrId` | its instruction set |
 | `name` | `mach.base.intern.StrId` | its name in the set |
 
-## Intrinsic
+### Intrinsic
 
 ```mach
 pub tag Intrinsic: u8 {
@@ -79,7 +86,7 @@ what an `#[intrinsic]` of the build makes a call of its function
 | `native` | `Native` | the instruction of the selected target's catalog |
 | `operation` | `Opcode` | mirl's own operation, by its opcode, on every target |
 
-## Declaration
+### Declaration
 
 ```mach
 pub rec Declaration {
@@ -107,7 +114,7 @@ one module-level function, `val` or `var`
 | `intrinsic` | `Intrinsic` | what an `#[intrinsic]` of the build makes a call of the function |
 | `value` | `mach.front.comptime.deep.Node` | the node in `values` of a `val`'s constant value, or of the value a `var`'s initializer gives it, comptime_deep.NONE when it has none |
 
-## Param
+### Param
 
 ```mach
 pub rec Param {
@@ -121,7 +128,7 @@ one parameter of a declared function, as an importer's lowering needs it
 | :--- | :--- | :--- |
 | `comptime` | `bool` | whether the parameter is a `$` comptime parameter |
 
-## Exported
+### Exported
 
 ```mach
 pub rec Exported {
@@ -143,7 +150,7 @@ one symbol on the module's public surface, as an importer of it names it
 | `origin` | `mach.session.module.StableModuleId` | the module that declares it, which may be one this module re-exports |
 | `module` | `mach.session.module.StableModuleId` | the module a `fwd` names, for a module symbol |
 
-## Interface
+### Interface
 
 ```mach
 pub rec Interface {
@@ -171,6 +178,19 @@ the interface of one module, which owns every table it holds
 | `surface` | `std.collections.vector.Vector[Exported]` | the symbols on the module's public surface |
 | `by_decl` | `std.collections.map.Map[u32, u32]` | the index in `declarations` of each declaration id |
 | `by_canon` | `std.collections.map.Map[u64, u32]` | the index of each kind and canonical name, `NONE` when the name is ambiguous |
+
+### Reader
+
+```mach
+pub rec Reader {
+    ctx:  ptr;
+    read: fun(ptr, mach.session.module.ModuleId) res[*Interface, mach.base.fail.Fail];
+}
+```
+
+how a lowering reads the interface another module published
+
+## Functions
 
 ### init
 
@@ -276,29 +296,4 @@ adds `e` to the module's public surface
 | `iface` | the interface to add to |
 | `e` | the exported symbol |
 | **returns** | ok, or the failure of the allocation |
-
-## Reader
-
-```mach
-pub rec Reader {
-    ctx:  ptr;
-    read: fun(ptr, mach.session.module.ModuleId) res[*Interface, mach.base.fail.Fail];
-}
-```
-
-how a lowering reads the interface another module published
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0xFFFFFFFF` |  |
-| `DECLARATION_EXT` | `DeclarationFlags` | `1` |  |
-| `DECLARATION_BODY` | `DeclarationFlags` | `2` |  |
-| `DECLARATION_PACK` | `DeclarationFlags` | `4` |  |
-| `DECLARATION_THREAD` | `DeclarationFlags` | `8` | a `#[thread]` var: each thread holds its own copy, which every reference reaches through the thread |
-| `DECLARATION_SOFT` | `DeclarationFlags` | `16` | a function declared `#[constant_time("soft")]` or `#[constant_time("hard")]`: what a constant-time caller may trust of it, from its declaration alone |
-| `DECLARATION_HARD` | `DeclarationFlags` | `32` |  |
-| `DECLARATION_WEAK` | `DeclarationFlags` | `64` | a `#[weak]` function, a link-time default another definition may replace |
-| `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
 

@@ -17,10 +17,6 @@ Uses types from [`mach.base.diagnostic.kind`](base/diagnostic/kind.md), [`mach.b
 | :--- | :--- | :--- |
 | [`ArtifactName`](#artifactname) | `rec` | the naming of an artifact's file, as mink's system names a file of its kind: prefix, then the artifact's name, then the extension |
 
-| On `ArtifactName` | |
-| :--- | :--- |
-| [`artifact_naming`](#artifact_naming) | the name an artifact of kind `k` takes on the target, mink's system's name of the file of its output kind, an executable's under the linkage the target resolved to |
-
 | Functions | |
 | :--- | :--- |
 | [`host_arch_name`](#host_arch_name) | the architecture the compiler itself was built for, as its manifest names it |
@@ -35,6 +31,7 @@ Uses types from [`mach.base.diagnostic.kind`](base/diagnostic/kind.md), [`mach.b
 | [`is_row`](#is_row) | whether `k` is the one output kind `row` |
 | [`output_of`](#output_of) | the output kind mink makes of `k`: an executable's from its linkage, every other its own row |
 | [`executable_output`](#executable_output) | the output kind of the executable a build for `t` links, refused where the host runs no executable |
+| [`artifact_naming`](#artifact_naming) | the name an artifact of kind `k` takes on the target, mink's system's name of the file of its output kind, an executable's under the linkage the target resolved to |
 | [`finished_modules`](#finished_modules) | whether the target's object format holds each module as its own artifact, as a SPIR-V module: mink builds a module of the format and no executable of it |
 | [`word`](#word) | the alignment an artifact the target builds needs for its bytes to be read in place, its format's word: a spir-v module's 4-byte word, the target's address in an object or image format whose headers hold addresses, and a byte for a format read as a byte stream |
 | [`flat_image`](#flat_image) | whether the target's object format is a flat image, mink's flat format |
@@ -44,7 +41,9 @@ Uses types from [`mach.base.diagnostic.kind`](base/diagnostic/kind.md), [`mach.b
 
 ---
 
-## ArtifactName
+## Types
+
+### ArtifactName
 
 ```mach
 pub rec ArtifactName {
@@ -60,17 +59,6 @@ prefix, then the artifact's name, then the extension
 | :--- | :--- | :--- |
 | `prefix` | `str` | written before its name |
 | `suffix` | `str` | written after its name, with its dot |
-
-### artifact_naming
-
-```mach
-pub fun artifact_naming(a: *std.allocator.Allocator, t: *mach.target.resolved.Target, k: Spelled) res[ArtifactName, mach.base.fail.Fail]
-```
-
-the name an artifact of kind `k` takes on the target, mink's system's name of the file of
-its output kind, an executable's under the linkage the target resolved to. refused, with
-mink's reason, where the system builds none, and an executable on a target of finished
-modules naming the kind it builds
 
 ## Functions
 
@@ -175,6 +163,17 @@ pub fun executable_output(a: *std.allocator.Allocator, t: *mach.target.resolved.
 
 the output kind of the executable a build for `t` links, refused where the host runs no
 executable
+
+### artifact_naming
+
+```mach
+pub fun artifact_naming(a: *std.allocator.Allocator, t: *mach.target.resolved.Target, k: Spelled) res[ArtifactName, mach.base.fail.Fail]
+```
+
+the name an artifact of kind `k` takes on the target, mink's system's name of the file of
+its output kind, an executable's under the linkage the target resolved to. refused, with
+mink's reason, where the system builds none, and an executable on a target of finished
+modules naming the kind it builds
 
 ### finished_modules
 

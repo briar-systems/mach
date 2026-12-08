@@ -19,17 +19,14 @@ Uses types from [`mach.base.fail`](base/fail.md).
 | [`Cursor`](#cursor) | `rec` | a contained walk's hold on a path: on posix a descriptor for the directory the next component is read beneath, opened one component at a time; windows reads each prefix by path, beneath the same root |
 | [`Fault`](#fault) | `rec` | a refusal to read the running image's identity |
 
-| On `NativeTextError` | |
+| Functions | |
 | :--- | :--- |
+| [`terminate_command`](#terminate_command) | the program that ends a process the host cannot signal directly, and its arguments for the process named by pid, written to argv and ended by nil |
 | [`native_text`](#native_text) | `text` in std.runtime.native units, owned and terminated: converted from UTF-8 once on windows, the bytes as they are elsewhere |
+| [`native_text_dnit`](#native_text_dnit) | release a native text; an empty one owns no units |
 | [`native_text_message`](#native_text_message) | the refusal of a native text conversion as text |
-
-| On `ProbeKind` | |
-| :--- | :--- |
-| [`PROBE_ABSENT`](#probekind), [`PROBE_FAILED`](#probekind), [`PROBE_LINK`](#probekind), [`PROBE_DIR`](#probekind), [`PROBE_FILE`](#probekind), [`PROBE_OTHER`](#probekind) | |
-
-| On `Cursor` | |
-| :--- | :--- |
+| [`compare_env_names`](#compare_env_names) | compare two environment variable names in native units by the host's identity, returning -1, 0 or 1, as std.process.env.compare_names_native orders them: ordinal case-insensitive UTF-16 order on windows, byte order elsewhere |
+| [`program_resolve`](#program_resolve) | locate an executable the way a shell would: a name with a path separator is used directly and must be an existing executable file; any other name is searched on PATH |
 | [`cursor_open`](#cursor_open) | start a contained walk at `root`, opening it as a directory on posix |
 | [`cursor_close`](#cursor_close) | release the directory a cursor holds, a closed cursor holds none |
 | [`cursor_probe`](#cursor_probe) | the component's kind; windows resolves the prefix against the root |
@@ -37,29 +34,29 @@ Uses types from [`mach.base.fail`](base/fail.md).
 | [`cursor_unlink`](#cursor_unlink) | remove a stale non-directory component, never following it |
 | [`cursor_enter`](#cursor_enter) | step beneath a component already read as a real directory, checking that what was opened is still one enter:   the refusal of a component that cannot be opened, formatted with label, rel, prefix and the native detail invalid: the refusal of one that opened as something else, formatted with label, rel and prefix |
 | [`cursor_root`](#cursor_root) | the root itself, which posix opened as a directory; windows reads it by path, so a symlinked root is refused there as any component is |
-
-| On `Fault` | |
-| :--- | :--- |
 | [`image_digest`](#image_digest) | the sha-256 of the running image's file, read through a handle checked to be the file the process maps |
-
-| Functions | |
-| :--- | :--- |
-| [`terminate_command`](#terminate_command) | the program that ends a process the host cannot signal directly, and its arguments for the process named by pid, written to argv and ended by nil |
-| [`native_text_dnit`](#native_text_dnit) | release a native text; an empty one owns no units |
-| [`compare_env_names`](#compare_env_names) | compare two environment variable names in native units by the host's identity, returning -1, 0 or 1, as std.process.env.compare_names_native orders them: ordinal case-insensitive UTF-16 order on windows, byte order elsewhere |
-| [`program_resolve`](#program_resolve) | locate an executable the way a shell would: a name with a path separator is used directly and must be an existing executable file; any other name is searched on PATH |
-
-| Constants | |
-| :--- | :--- |
-| [`OPEN_NOFOLLOW`](#constants) | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
-| [`OPEN_NONBLOCK`](#constants) | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
-| [`PERMISSIONS`](#constants) | whether the host keeps posix permission bits on a file |
-| [`FAULT_UNAVAILABLE`](#constants) | why the running image's identity could not be read: unavailable on this host or in this process, or an internal fault of the reader |
-| [`FAULT_INTERNAL`](#constants) | |
 
 ---
 
-## NativeTextError
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `OPEN_NOFOLLOW` | `i32` | `native_os.O_NOFOLLOW` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
+| `OPEN_NONBLOCK` | `i32` | `native_os.O_NONBLOCK` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
+| `PERMISSIONS` | `bool` | `false` where `$mach.build.sys == $mach.sys.windows`; `true` otherwise | whether the host keeps posix permission bits on a file |
+| `PROBE_ABSENT` | `ProbeKind` | `0` |  |
+| `PROBE_FAILED` | `ProbeKind` | `1` |  |
+| `PROBE_LINK` | `ProbeKind` | `2` |  |
+| `PROBE_DIR` | `ProbeKind` | `3` |  |
+| `PROBE_FILE` | `ProbeKind` | `4` |  |
+| `PROBE_OTHER` | `ProbeKind` | `5` |  |
+| `FAULT_UNAVAILABLE` | `u8` | `1` | why the running image's identity could not be read: unavailable on this host or in this process, or an internal fault of the reader |
+| `FAULT_INTERNAL` | `u8` | `2` |  |
+
+## Types
+
+### NativeTextError
 
 ```mach
 pub tag NativeTextError: u8 {
@@ -74,6 +71,69 @@ why text could not be put in native units
 | :--- | :--- | :--- |
 | `native` | `i64` | the conversion refused it, malformed UTF-8 on windows; the native code |
 | `alloc` | `std.allocator.Error` | the owned copy could not be acquired |
+
+### ProbeKind
+
+```mach
+pub def ProbeKind: u8
+```
+
+what a component is, read without following it
+
+### Probe
+
+```mach
+pub rec Probe {
+    kind:  ProbeKind;
+    cause: mach.base.fail.Cause;
+}
+```
+
+cause: what refused the probe, read only for PROBE_ABSENT and PROBE_FAILED
+
+### Cursor
+
+```mach
+pub rec Cursor {
+    alloc: *std.allocator.Allocator;
+    root:  str;
+    fd:    usize;
+}
+```
+
+a contained walk's hold on a path: on posix a descriptor for the directory the next
+component is read beneath, opened one component at a time; windows reads
+each prefix by path, beneath the same root
+
+### Fault
+
+```mach
+pub rec Fault { kind: u8; message: str; }
+```
+
+a refusal to read the running image's identity
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `kind` | `u8` | FAULT_UNAVAILABLE or FAULT_INTERNAL |
+| `message` | `str` | the text of what refused |
+
+## Functions
+
+### terminate_command
+
+```mach
+pub fun terminate_command(pid: *u8, argv: **u8) *u8
+```
+
+the program that ends a process the host cannot signal directly, and its
+arguments for the process named by pid, written to argv and ended by nil
+
+| Parameter | |
+| :--- | :--- |
+| `pid` | the process id as decimal text |
+| `argv` | room for four entries |
+| **returns** | the program's path, which argv[0] also names |
 
 ### native_text
 
@@ -90,6 +150,14 @@ UTF-8 once on windows, the bytes as they are elsewhere
 | `text` | the UTF-8 text, nil read as empty |
 | **returns** | the units and their length, or the refusal |
 
+### native_text_dnit
+
+```mach
+pub fun native_text_dnit(a: *std.allocator.Allocator, name: *NativeName)
+```
+
+release a native text; an empty one owns no units
+
 ### native_text_message
 
 ```mach
@@ -98,47 +166,35 @@ pub fun native_text_message(error: NativeTextError) str
 
 the refusal of a native text conversion as text
 
-## ProbeKind
+### compare_env_names
 
 ```mach
-pub def ProbeKind: u8
+pub fun compare_env_names(a: *std.allocator.Allocator, left: *Unit, left_length: usize, right: *Unit, right_length: usize) res[i32, mach.base.fail.Fail]
 ```
 
-what a component is, read without following it
+compare two environment variable names in native units by the host's
+identity, returning -1, 0 or 1, as std.process.env.compare_names_native
+orders them: ordinal case-insensitive UTF-16 order on windows, byte order
+elsewhere
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PROBE_ABSENT` | `0` |  |
-| `PROBE_FAILED` | `1` |  |
-| `PROBE_LINK` | `2` |  |
-| `PROBE_DIR` | `3` |  |
-| `PROBE_FILE` | `4` |  |
-| `PROBE_OTHER` | `5` |  |
+| Parameter | |
+| :--- | :--- |
+| **returns** | the order, or the refusal of a name past the platform's length limit |
 
-## Probe
+### program_resolve
 
 ```mach
-pub rec Probe {
-    kind:  ProbeKind;
-    cause: mach.base.fail.Cause;
-}
+pub fun program_resolve(a: *std.allocator.Allocator, name: str) res[str, mach.base.fail.Fail]
 ```
 
-cause: what refused the probe, read only for PROBE_ABSENT and PROBE_FAILED
+locate an executable the way a shell would: a name with a path separator is used directly
+and must be an existing executable file; any other name is searched on PATH
 
-## Cursor
-
-```mach
-pub rec Cursor {
-    alloc: *std.allocator.Allocator;
-    root:  str;
-    fd:    usize;
-}
-```
-
-a contained walk's hold on a path: on posix a descriptor for the directory the next
-component is read beneath, opened one component at a time; windows reads
-each prefix by path, beneath the same root
+| Parameter | |
+| :--- | :--- |
+| `a` | allocator for the returned path |
+| `name` | the program name or path |
+| **returns** | the resolved path, owned by the caller; "PATH unset", "not found on PATH", or the direct-path error |
 
 ### cursor_open
 
@@ -213,19 +269,6 @@ pub fun cursor_root(c: *Cursor) Probe
 the root itself, which posix opened as a directory; windows reads it by path,
 so a symlinked root is refused there as any component is
 
-## Fault
-
-```mach
-pub rec Fault { kind: u8; message: str; }
-```
-
-a refusal to read the running image's identity
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `kind` | `u8` | FAULT_UNAVAILABLE or FAULT_INTERNAL |
-| `message` | `str` | the text of what refused |
-
 ### image_digest
 
 ```mach
@@ -234,69 +277,4 @@ pub fun image_digest(alloc: *std.allocator.Allocator, out: *u8) err[Fault]
 
 the sha-256 of the running image's file, read through a handle checked to be
 the file the process maps
-
-## Functions
-
-### terminate_command
-
-```mach
-pub fun terminate_command(pid: *u8, argv: **u8) *u8
-```
-
-the program that ends a process the host cannot signal directly, and its
-arguments for the process named by pid, written to argv and ended by nil
-
-| Parameter | |
-| :--- | :--- |
-| `pid` | the process id as decimal text |
-| `argv` | room for four entries |
-| **returns** | the program's path, which argv[0] also names |
-
-### native_text_dnit
-
-```mach
-pub fun native_text_dnit(a: *std.allocator.Allocator, name: *NativeName)
-```
-
-release a native text; an empty one owns no units
-
-### compare_env_names
-
-```mach
-pub fun compare_env_names(a: *std.allocator.Allocator, left: *Unit, left_length: usize, right: *Unit, right_length: usize) res[i32, mach.base.fail.Fail]
-```
-
-compare two environment variable names in native units by the host's
-identity, returning -1, 0 or 1, as std.process.env.compare_names_native
-orders them: ordinal case-insensitive UTF-16 order on windows, byte order
-elsewhere
-
-| Parameter | |
-| :--- | :--- |
-| **returns** | the order, or the refusal of a name past the platform's length limit |
-
-### program_resolve
-
-```mach
-pub fun program_resolve(a: *std.allocator.Allocator, name: str) res[str, mach.base.fail.Fail]
-```
-
-locate an executable the way a shell would: a name with a path separator is used directly
-and must be an existing executable file; any other name is searched on PATH
-
-| Parameter | |
-| :--- | :--- |
-| `a` | allocator for the returned path |
-| `name` | the program name or path |
-| **returns** | the resolved path, owned by the caller; "PATH unset", "not found on PATH", or the direct-path error |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `OPEN_NOFOLLOW` | `i32` | `native_os.O_NOFOLLOW` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
-| `OPEN_NONBLOCK` | `i32` | `native_os.O_NONBLOCK` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
-| `PERMISSIONS` | `bool` | `false` where `$mach.build.sys == $mach.sys.windows`; `true` otherwise | whether the host keeps posix permission bits on a file |
-| `FAULT_UNAVAILABLE` | `u8` | `1` | why the running image's identity could not be read: unavailable on this host or in this process, or an internal fault of the reader |
-| `FAULT_INTERNAL` | `u8` | `2` |  |
 

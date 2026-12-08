@@ -22,24 +22,23 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | :--- | :--- | :--- |
 | [`Analyzed`](#analyzed) | `rec` | one document's analysis, as a request sees it |
 
-| On `Analyzed` | |
+| Functions | |
 | :--- | :--- |
 | [`analyze`](#analyze) | resolve `uri` to its current analysis |
 | [`analyze_uri`](#analyze_uri) | resolve `uri` to its current analysis whether or not the document is open |
 | [`standalone`](#standalone) | run the standalone frontend on one open buffer up to `phase` |
+| [`syntax_tree`](#syntax_tree) | the parsed tree for an open document, or nil when it cannot be parsed |
 | [`syntax_of`](#syntax_of) | the syntax-only view of an open document: its parse and its text, nothing semantic |
 | [`locate`](#locate) | analyze the requested document and convert its cursor position to a byte offset, or none when the document is unknown, unanalyzable, or the position falls outside it |
 | [`locate_current`](#locate_current) | as `locate`, for a request that must not answer from a root that is behind its buffers: a reference list or a rename is wrong, not merely approximate, when built from earlier text |
-
-| Functions | |
-| :--- | :--- |
-| [`syntax_tree`](#syntax_tree) | the parsed tree for an open document, or nil when it cannot be parsed |
 | [`offset_of`](#offset_of) | the byte offset denoted by a request's `position`, or none when it is absent or outside the file |
 | [`request_range`](#request_range) | the byte offsets denoted by a request's `range`, a filter over the document rather than a cursor: a bound inside an edit window widens to the window's edge (`positions.bound_at`), so a visible range that spans an edit still covers what the analysis can say on either side of it |
 
 ---
 
-## Analyzed
+## Types
+
+### Analyzed
 
 ```mach
 pub rec Analyzed {
@@ -70,6 +69,8 @@ one document's analysis, as a request sees it
 | `root` | `*mach.lsp.project.Root` | the project root that governs it, or nil for a standalone buffer |
 | `stale` | `bool` | the snapshot predates this document's text; `text` maps between them |
 | `current` | `bool` | the root's snapshot covers every buffer it mirrors, or there is no root |
+
+## Functions
 
 ### analyze
 
@@ -145,6 +146,19 @@ released here and the products are borrowed for the rest of the request.
 | `out` | receives `a`, `rr` and `sr`; a product the phase did not reach is nil |
 | **returns** | true when the frontend ran; the products may still be nil on a rejected phase |
 
+### syntax_tree
+
+```mach
+pub fun syntax_tree(es: *mach.editor.EditorSession, doc: *mach.lsp.documents.Document) *mach.front.ast.Ast
+```
+
+the parsed tree for an open document, or nil when it cannot be parsed
+
+| Parameter | |
+| :--- | :--- |
+| `es` | the standalone editor session |
+| `doc` | the open document |
+
 ### syntax_of
 
 ```mach
@@ -199,21 +213,6 @@ as `locate`, for a request that must not answer from a root that is behind
 its buffers: a reference list or a rename is wrong, not merely approximate,
 when built from earlier text. the server holds such a request while a rebuild
 is on its way, so reaching here behind means no rebuild will arrive
-
-## Functions
-
-### syntax_tree
-
-```mach
-pub fun syntax_tree(es: *mach.editor.EditorSession, doc: *mach.lsp.documents.Document) *mach.front.ast.Ast
-```
-
-the parsed tree for an open document, or nil when it cannot be parsed
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the standalone editor session |
-| `doc` | the open document |
 
 ### offset_of
 

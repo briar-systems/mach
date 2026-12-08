@@ -18,10 +18,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.host.environment`](.
 | [`Inspector`](#inspector) | `rec` | an inspector spawns git with one environment and answers every committed-mode question about a checkout from one tree listing, so verification costs a constant number of git processes per checkout rather than one per walked path |
 | [`Bytes`](#bytes) | `rec` | a git command's captured output, nul-terminated past `len` |
 
-| On `Inspector` | |
+| Functions | |
 | :--- | :--- |
 | [`inspector_init`](#inspector_init) | an inspector whose git processes inherit `environ`, a session's environment |
 | [`inspector_dnit`](#inspector_dnit) | release an inspector: its tree listings, its environment and the resolved git path |
+| [`bytes_dnit`](#bytes_dnit) | free captured output and leave it empty |
 | [`query_capture`](#query_capture) | run git in a directory, with fsmonitor and the untracked cache turned off, and capture what it prints |
 | [`query`](#query) | run git in a directory and answer its output as text, trailing line ends dropped |
 | [`query_raw`](#query_raw) | `query` with the output kept exactly as printed |
@@ -33,27 +34,25 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.host.environment`](.
 | [`require_root`](#require_root) | refuse a directory that is not inside a git work tree |
 | [`project_root_authority`](#project_root_authority) | whether a project root is a repository's own root or nested in one: a root with no `.git` entry, or one below the top of its work tree, is nested |
 | [`declaring_prefix`](#declaring_prefix) | the path of a directory below the top of its work tree, as `git rev-parse --show-prefix` prints it, empty at the top |
+| [`object_id_valid`](#object_id_valid) | whether a text is a full git object id: 40 or 64 lowercase hex digits |
 | [`index_entry_field`](#index_entry_field) | one space-separated field of a path's index entry, as `git ls-files --stage` prints it |
 | [`require_matches_index`](#require_matches_index) | refuse a path whose work-tree state differs from what is staged, an untracked path included |
 | [`require_tracked`](#require_tracked) | refuse a path the index does not hold |
 | [`ignore_rule`](#ignore_rule) | the ignore rule that ignores `path` in the work tree at `dir`, as git names it (`<source>:<line>:<pattern>`), none when no rule ignores it |
 | [`is_work_tree`](#is_work_tree) | whether `dir` lies inside a git work tree: git answers by its exit, so a refusing exit is false, and a failure to run git or read its answer is the failure |
 
-| On `Bytes` | |
-| :--- | :--- |
-| [`bytes_dnit`](#bytes_dnit) | free captured output and leave it empty |
-
-| Functions | |
-| :--- | :--- |
-| [`object_id_valid`](#object_id_valid) | whether a text is a full git object id: 40 or 64 lowercase hex digits |
-
-| Constants | |
-| :--- | :--- |
-| [`AUTHORITY_REPO`](#constants), [`AUTHORITY_NESTED`](#constants) | |
-
 ---
 
-## Entry
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `AUTHORITY_REPO` | `u8` | `0` |  |
+| `AUTHORITY_NESTED` | `u8` | `1` |  |
+
+## Types
+
+### Entry
 
 ```mach
 pub rec Entry {
@@ -69,7 +68,7 @@ one committed entry of a tree listing
 | `path` | `str` | the repository-relative path |
 | `mode` | `str` | its object mode as git prints it, such as `100644` or `160000` |
 
-## Inspector
+### Inspector
 
 ```mach
 pub rec Inspector {
@@ -88,6 +87,24 @@ an inspector spawns git with one environment and answers every committed-mode qu
 about a checkout from one tree listing, so verification costs a constant number of git
 processes per checkout rather than one per walked path. a command that can move
 a checkout drops the listings.
+
+### Bytes
+
+```mach
+pub rec Bytes {
+    data: *u8;
+    len:  usize;
+}
+```
+
+a git command's captured output, nul-terminated past `len`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `data` | `*u8` | the bytes, or nil once released |
+| `len` | `usize` | the number of bytes before the terminator |
+
+## Functions
 
 ### inspector_init
 
@@ -109,6 +126,19 @@ release an inspector: its tree listings, its environment and the resolved git pa
 | :--- | :--- |
 | `alloc` | the allocator that owns the git path |
 | `gi` | the inspector to release |
+
+### bytes_dnit
+
+```mach
+pub fun bytes_dnit(alloc: *std.allocator.Allocator, bytes: *Bytes)
+```
+
+free captured output and leave it empty
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | the allocator that owns the bytes |
+| `bytes` | the output to release |
 
 ### query_capture
 
@@ -283,6 +313,19 @@ prints it, empty at the top
 | `dir` | the directory |
 | **returns** | the prefix, err when git fails |
 
+### object_id_valid
+
+```mach
+pub fun object_id_valid(id: str) bool
+```
+
+whether a text is a full git object id: 40 or 64 lowercase hex digits
+
+| Parameter | |
+| :--- | :--- |
+| `id` | the text |
+| **returns** | true for a sha-1 or sha-256 object id |
+
 ### index_entry_field
 
 ```mach
@@ -358,55 +401,4 @@ pub fun is_work_tree(alloc: *std.allocator.Allocator, gi: *Inspector, dir: str) 
 
 whether `dir` lies inside a git work tree: git answers by its exit, so a refusing exit is
 false, and a failure to run git or read its answer is the failure
-
-## Bytes
-
-```mach
-pub rec Bytes {
-    data: *u8;
-    len:  usize;
-}
-```
-
-a git command's captured output, nul-terminated past `len`
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `data` | `*u8` | the bytes, or nil once released |
-| `len` | `usize` | the number of bytes before the terminator |
-
-### bytes_dnit
-
-```mach
-pub fun bytes_dnit(alloc: *std.allocator.Allocator, bytes: *Bytes)
-```
-
-free captured output and leave it empty
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | the allocator that owns the bytes |
-| `bytes` | the output to release |
-
-## Functions
-
-### object_id_valid
-
-```mach
-pub fun object_id_valid(id: str) bool
-```
-
-whether a text is a full git object id: 40 or 64 lowercase hex digits
-
-| Parameter | |
-| :--- | :--- |
-| `id` | the text |
-| **returns** | true for a sha-1 or sha-256 object id |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `AUTHORITY_REPO` | `u8` | `0` |  |
-| `AUTHORITY_NESTED` | `u8` | `1` |  |
 

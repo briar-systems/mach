@@ -17,21 +17,20 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Index`](#index) | `rec` | where a module's `#[expect]` declarations stand in its syntax, read once per parse so a refresh of the diagnostics walks none of the module's declarations |
 
-| On `Index` | |
+| Functions | |
 | :--- | :--- |
+| [`key_of`](#key_of) | the key an argument evaluates to; none when the argument is not a constant string |
+| [`arg_span`](#arg_span) | the span an argument occupies, where a refused or unfulfilled key is reported |
 | [`index_dnit`](#index_dnit) | free the index's site and step lists and mark it unread |
 | [`site_count`](#site_count) | how many declarations in the module the index holds carry `#[expect]` |
 | [`index`](#index-1) | bring the index up to the parsed module `a`, reading its sites when it was read from another parse; a failed read leaves it unread, so the next one walks the module again |
 | [`collect`](#collect) | every `#[expect]` key at the sites the index read from `a`, one expectation each |
 
-| Functions | |
-| :--- | :--- |
-| [`key_of`](#key_of) | the key an argument evaluates to; none when the argument is not a constant string |
-| [`arg_span`](#arg_span) | the span an argument occupies, where a refused or unfulfilled key is reported |
-
 ---
 
-## Index
+## Types
+
+### Index
 
 ```mach
 pub rec Index {
@@ -53,6 +52,24 @@ refresh of the diagnostics walks none of the module's declarations
 | `sites` | `Vector[Site]` | each declaration that carries `#[expect]`, in source order |
 | `steps` | `Vector[Step]` | the `$if` arms each site stands in, outermost first, as the sites' ranges name them |
 | `visited` | `u64` | the declarations every read has walked, over the module's parses |
+
+## Functions
+
+### key_of
+
+```mach
+pub fun key_of(s: *mach.session.Session, ctx: *mach.front.comptime.scope.ComptimeCtx, eid: mach.front.ast.id.ExprId) opt[str]
+```
+
+the key an argument evaluates to; none when the argument is not a constant string
+
+### arg_span
+
+```mach
+pub fun arg_span(a: *mach.front.ast.Ast, eid: mach.front.ast.id.ExprId, fallback: mach.base.source.Span) mach.base.source.Span
+```
+
+the span an argument occupies, where a refused or unfulfilled key is reported
 
 ### index_dnit
 
@@ -99,22 +116,4 @@ ctx:     the comptime scope whose gate decisions say which `$if` branch is taken
          bindings that hold its keys
 checked: the module was type checked this build, or its warnings replayed
 out:     the list the expectations are appended to
-
-## Functions
-
-### key_of
-
-```mach
-pub fun key_of(s: *mach.session.Session, ctx: *mach.front.comptime.scope.ComptimeCtx, eid: mach.front.ast.id.ExprId) opt[str]
-```
-
-the key an argument evaluates to; none when the argument is not a constant string
-
-### arg_span
-
-```mach
-pub fun arg_span(a: *mach.front.ast.Ast, eid: mach.front.ast.id.ExprId, fallback: mach.base.source.Span) mach.base.source.Span
-```
-
-the span an argument occupies, where a refused or unfulfilled key is reported
 

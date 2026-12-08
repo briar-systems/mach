@@ -14,17 +14,16 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Owner`](#owner) | `rec` | the module whose surface is built: its ids and its load scope |
 | [`Origins`](#origins) | `rec` | where the surfaces of the modules a surface forwards from are read: a loaded module's published surface, owned by the caller |
 
-| On `Owner` | |
-| :--- | :--- |
-| [`exports`](#exports) | the exports of `owner`'s typed surface, allocated from `a`; a symbol it forwards is read from the surface its origin published |
-
 | Functions | |
 | :--- | :--- |
+| [`exports`](#exports) | the exports of `owner`'s typed surface, allocated from `a`; a symbol it forwards is read from the surface its origin published |
 | [`graph`](#graph) | the field recipes of every type the exports of `surface` reach, and of the type each exported constant names, read from the session's type table |
 
 ---
 
-## Owner
+## Types
+
+### Owner
 
 ```mach
 pub rec Owner {
@@ -37,17 +36,7 @@ pub rec Owner {
 
 the module whose surface is built: its ids and its load scope
 
-### exports
-
-```mach
-pub fun exports(s: *mach.session.Session, owner: *Owner, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult,
-    origins: *Origins, a: *std.allocator.Allocator) res[mach.front.sema.product.ModuleSema, mach.base.fail.Fail]
-```
-
-the exports of `owner`'s typed surface, allocated from `a`; a symbol it forwards is read
-from the surface its origin published
-
-## Origins
+### Origins
 
 ```mach
 pub rec Origins {
@@ -60,6 +49,16 @@ where the surfaces of the modules a surface forwards from are read: a loaded mod
 published surface, owned by the caller
 
 ## Functions
+
+### exports
+
+```mach
+pub fun exports(s: *mach.session.Session, owner: *Owner, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult,
+    origins: *Origins, a: *std.allocator.Allocator) res[mach.front.sema.product.ModuleSema, mach.base.fail.Fail]
+```
+
+the exports of `owner`'s typed surface, allocated from `a`; a symbol it forwards is read
+from the surface its origin published
 
 ### graph
 

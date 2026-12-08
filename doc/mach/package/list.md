@@ -15,13 +15,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.closure`](cl
 | :--- | :--- | :--- |
 | [`Row`](#row) | `rec` | one row of `mach dep list`: a root declaration's cells, or under it, with no name, a requirement it overrides |
 
-| On `Row` | |
+| Functions | |
 | :--- | :--- |
 | [`lines`](#lines) | the rows `mach dep list` shows, appended to `out`, none when the manifest declares no dependency |
 
 ---
 
-## Row
+## Types
+
+### Row
 
 ```mach
 pub rec Row {
@@ -45,6 +47,8 @@ requirement it overrides
 | `state` | `str` | realized, missing, out of range, release unknown, unreadable or invalid |
 | `source` | `str` | its git url or its path |
 | `text` | `str` | an override's line, nil for a declaration |
+
+## Functions
 
 ### lines
 

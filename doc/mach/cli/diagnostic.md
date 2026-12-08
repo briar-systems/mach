@@ -18,21 +18,18 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Format`](#format) | `def` | how a command reports to stderr: `--report human`, the default, or the records in one of their two encodings, `--report json` or `--report lines` |
 | [`Report`](#report) | `rec` | how a build-shaped command reports to stderr, and what it has reported |
 
-| On `Readout` | |
+| Functions | |
 | :--- | :--- |
+| [`report_store`](#report_store) | render every diagnostic of a store through a command's report: as text, counted into the report's errors and warnings, or a record each under json |
+| [`render_fail`](#render_fail) | print a Fail to stderr as the diagnostic it reads as, and map it to an exit code a reported Fail prints nothing, its diagnostics having been rendered already |
+| [`refuse`](#refuse) | render_fail for a failure built in place |
+| [`dependency_report`](#dependency_report) | where a dependency command reports: results on standard output, notes and failures, the ones the command goes on past too, through the command's report, and each fetch on the live line and in the log |
+| [`dependency_outcome`](#dependency_outcome) | show how a dependency command ended: its failure, then a note for each change it made before failing |
+| [`outcome_code`](#outcome_code) | map a build outcome's severity to the process exit code, an unknown severity reported to stderr |
 | [`readout_begin`](#readout_begin) | start rendering a command's events to r, at the level and quietness its command line set |
 | [`readout_unit`](#readout_unit) | the unit a test run that follows belongs to, which its results name; each name borrowed until the run ends |
 | [`readout_end`](#readout_end) | close a plan's rendering: the live line goes |
-
-| On `Format` | |
-| :--- | :--- |
-| [`FORMAT_HUMAN`](#format) | |
-| [`format_named`](#format_named) | the format a `--report` value names |
-
-| On `Report` | |
-| :--- | :--- |
-| [`report_store`](#report_store) | render every diagnostic of a store through a command's report: as text, counted into the report's errors and warnings, or a record each under json |
-| [`dependency_report`](#dependency_report) | where a dependency command reports: results on standard output, notes and failures, the ones the command goes on past too, through the command's report, and each fetch on the live line and in the log |
+| [`shown_path`](#shown_path) | a path as a result shows it, without a leading `./` |
 | [`report_level`](#report_level) | the readout level and quietness the command line asked for |
 | [`results_shown`](#results_shown) | whether a command's results are written: human text without `--quiet` |
 | [`log_stage`](#log_stage) | a stage of a command that is not a build closed: under -v its log line, `[t] label  time  detail` |
@@ -40,6 +37,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`live_begin`](#live_begin) | the live line shows the stage `label` running from now, on a terminal and without `--quiet` |
 | [`live_reached`](#live_reached) | the running stage has done `done` of `total` and reached `name`, 0 of 0 for a stage that counts nothing |
 | [`live_end`](#live_end) | nothing runs now, and the live line goes |
+| [`has_capture`](#has_capture) | whether a result kept output worth pointing at |
+| [`format_named`](#format_named) | the format a `--report` value names |
 | [`is_records`](#is_records) | whether the report writes records rather than human text |
 | [`record_open`](#record_open) | open a record of `kind` on a records report, for a command whose record is its own to lay out: it writes the fields through mach.report.record and closes it with `record.end` |
 | [`report_init`](#report_init) | start a report in place; it holds its own arena, so it stays where it was made until `report_dnit` |
@@ -51,22 +50,18 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`report_skip`](#report_skip) | a (target, profile) whose tests were built and not run, as a record under json; human text writes nothing here |
 | [`report_dnit`](#report_dnit) | end the run: a refusal kept while it ran, such as a refused write to stdout, reported, then under json the summary record, the last line the command writes; the report's arena is released either way |
 
-| Functions | |
-| :--- | :--- |
-| [`render_fail`](#render_fail) | print a Fail to stderr as the diagnostic it reads as, and map it to an exit code a reported Fail prints nothing, its diagnostics having been rendered already |
-| [`refuse`](#refuse) | render_fail for a failure built in place |
-| [`dependency_outcome`](#dependency_outcome) | show how a dependency command ended: its failure, then a note for each change it made before failing |
-| [`outcome_code`](#outcome_code) | map a build outcome's severity to the process exit code, an unknown severity reported to stderr |
-| [`shown_path`](#shown_path) | a path as a result shows it, without a leading `./` |
-| [`has_capture`](#has_capture) | whether a result kept output worth pointing at |
-
-| Constants | |
-| :--- | :--- |
-| [`FETCH_LABEL`](#constants) | what the dependency work calls a fetch from a remote, on the live line and in the log |
-
 ---
 
-## Readout
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FETCH_LABEL` | `str` | `"fetch"` | what the dependency work calls a fetch from a remote, on the live line and in the log |
+| `FORMAT_HUMAN` | `Format` | `0` |  |
+
+## Types
+
+### Readout
 
 ```mach
 pub rec Readout {
@@ -108,37 +103,7 @@ record, and under -v each unit, phase row, item, fact and counter
 | `run` | `*mach.report.readout.TestResult` | the running test run's results, from its run_start to its run_end, `count` of them |
 | `finished` | `u32` | how many of them have finished |
 
-### readout_begin
-
-```mach
-pub fun readout_begin(rd: *Readout, r: *Report)
-```
-
-start rendering a command's events to r, at the level and quietness its command line set
-
-| Parameter | |
-| :--- | :--- |
-| `rd` | the renderer, initialised in place since its sink points at it |
-| `r` | the command's report |
-
-### readout_unit
-
-```mach
-pub fun readout_unit(rd: *Readout, artifact: str, target: str, profile: str)
-```
-
-the unit a test run that follows belongs to, which its results name; each name borrowed
-until the run ends
-
-### readout_end
-
-```mach
-pub fun readout_end(rd: *Readout)
-```
-
-close a plan's rendering: the live line goes
-
-## Format
+### Format
 
 ```mach
 pub def Format: u8
@@ -147,24 +112,7 @@ pub def Format: u8
 how a command reports to stderr: `--report human`, the default, or the records in one of
 their two encodings, `--report json` or `--report lines`
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `FORMAT_HUMAN` | `0` |  |
-
-### format_named
-
-```mach
-pub fun format_named(name: str) opt[Format]
-```
-
-the format a `--report` value names
-
-| Parameter | |
-| :--- | :--- |
-| `name` | the value |
-| **returns** | the format, or none for a name outside `human`, `json` and `lines` |
-
-## Report
+### Report
 
 ```mach
 pub rec Report {
@@ -224,6 +172,8 @@ summary record, whose counts are the severities of the records before it
 | `built` | `Vector[Built]` | under json, each unit's `built` line, which the summary record carries |
 | `out` | `std.io.writer.Writer` | stdout as the command writes it, its first refused write kept as the report's refusal |
 
+## Functions
+
 ### report_store
 
 ```mach
@@ -238,6 +188,35 @@ report's errors and warnings, or a record each under json
 | `r` | the command's report |
 | `sources` | the SourceMap that locates each diagnostic |
 | `list` | the diagnostics, in order |
+
+### render_fail
+
+```mach
+pub fun render_fail(sources: *mach.base.source.SourceMap, f: *mach.base.fail.Fail) i64
+```
+
+print a Fail to stderr as the diagnostic it reads as, and map it to an exit code
+a reported Fail prints nothing, its diagnostics having been rendered already
+
+| Parameter | |
+| :--- | :--- |
+| `sources` | the source map the failure's places are in, nil when it can point at none |
+| `f` | the Fail |
+| **returns** | the exit code `exit.of` maps the failure to |
+
+### refuse
+
+```mach
+pub fun refuse(sources: *mach.base.source.SourceMap, f: mach.base.fail.Fail) i64
+```
+
+render_fail for a failure built in place
+
+| Parameter | |
+| :--- | :--- |
+| `sources` | the source map the failure's places are in, nil when it can point at none |
+| `f` | the Fail |
+| **returns** | the exit code `exit.of` maps the failure to |
 
 ### dependency_report
 
@@ -254,6 +233,72 @@ line and in the log
 | `a` | owns the report's effect notes |
 | `r` | the command's report, in the format `--report` selected |
 | **returns** | the report, released with `report.dnit` |
+
+### dependency_outcome
+
+```mach
+pub fun dependency_outcome(rep: *mach.package.report.Report, outcome: err[mach.base.fail.Fail]) i64
+```
+
+show how a dependency command ended: its failure, then a note for each change it made
+before failing
+
+| Parameter | |
+| :--- | :--- |
+| `rep` | the report the command used |
+| `outcome` | how it ended |
+| **returns** | exit.OK, or the code `exit.of` maps the failure to |
+
+### outcome_code
+
+```mach
+pub fun outcome_code(bo: *mach.build.outcome.BuildOutcome) i64
+```
+
+map a build outcome's severity to the process exit code, an unknown severity reported to stderr
+
+| Parameter | |
+| :--- | :--- |
+| `bo` | the outcome |
+| **returns** | the shared exit code of the severity, exit.INTERNAL for one outside the catalog |
+
+### readout_begin
+
+```mach
+pub fun readout_begin(rd: *Readout, r: *Report)
+```
+
+start rendering a command's events to r, at the level and quietness its command line set
+
+| Parameter | |
+| :--- | :--- |
+| `rd` | the renderer, initialised in place since its sink points at it |
+| `r` | the command's report |
+
+### readout_unit
+
+```mach
+pub fun readout_unit(rd: *Readout, artifact: str, target: str, profile: str)
+```
+
+the unit a test run that follows belongs to, which its results name; each name borrowed
+until the run ends
+
+### readout_end
+
+```mach
+pub fun readout_end(rd: *Readout)
+```
+
+close a plan's rendering: the live line goes
+
+### shown_path
+
+```mach
+pub fun shown_path(p: str) str
+```
+
+a path as a result shows it, without a leading `./`
 
 ### report_level
 
@@ -336,6 +381,27 @@ pub fun live_end(r: *Report)
 ```
 
 nothing runs now, and the live line goes
+
+### has_capture
+
+```mach
+pub fun has_capture(r: *mach.report.testrun.GateResult) bool
+```
+
+whether a result kept output worth pointing at
+
+### format_named
+
+```mach
+pub fun format_named(name: str) opt[Format]
+```
+
+the format a `--report` value names
+
+| Parameter | |
+| :--- | :--- |
+| `name` | the value |
+| **returns** | the format, or none for a name outside `human`, `json` and `lines` |
 
 ### is_records
 
@@ -479,85 +545,4 @@ stopped ends with the one line report_interrupted writes instead
 | `r` | the command's report |
 | `code` | the exit code the command returns |
 | **returns** | the worse of code and the kept refusal's |
-
-## Functions
-
-### render_fail
-
-```mach
-pub fun render_fail(sources: *mach.base.source.SourceMap, f: *mach.base.fail.Fail) i64
-```
-
-print a Fail to stderr as the diagnostic it reads as, and map it to an exit code
-a reported Fail prints nothing, its diagnostics having been rendered already
-
-| Parameter | |
-| :--- | :--- |
-| `sources` | the source map the failure's places are in, nil when it can point at none |
-| `f` | the Fail |
-| **returns** | the exit code `exit.of` maps the failure to |
-
-### refuse
-
-```mach
-pub fun refuse(sources: *mach.base.source.SourceMap, f: mach.base.fail.Fail) i64
-```
-
-render_fail for a failure built in place
-
-| Parameter | |
-| :--- | :--- |
-| `sources` | the source map the failure's places are in, nil when it can point at none |
-| `f` | the Fail |
-| **returns** | the exit code `exit.of` maps the failure to |
-
-### dependency_outcome
-
-```mach
-pub fun dependency_outcome(rep: *mach.package.report.Report, outcome: err[mach.base.fail.Fail]) i64
-```
-
-show how a dependency command ended: its failure, then a note for each change it made
-before failing
-
-| Parameter | |
-| :--- | :--- |
-| `rep` | the report the command used |
-| `outcome` | how it ended |
-| **returns** | exit.OK, or the code `exit.of` maps the failure to |
-
-### outcome_code
-
-```mach
-pub fun outcome_code(bo: *mach.build.outcome.BuildOutcome) i64
-```
-
-map a build outcome's severity to the process exit code, an unknown severity reported to stderr
-
-| Parameter | |
-| :--- | :--- |
-| `bo` | the outcome |
-| **returns** | the shared exit code of the severity, exit.INTERNAL for one outside the catalog |
-
-### shown_path
-
-```mach
-pub fun shown_path(p: str) str
-```
-
-a path as a result shows it, without a leading `./`
-
-### has_capture
-
-```mach
-pub fun has_capture(r: *mach.report.testrun.GateResult) bool
-```
-
-whether a result kept output worth pointing at
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FETCH_LABEL` | `str` | `"fetch"` | what the dependency work calls a fetch from a remote, on the live line and in the log |
 

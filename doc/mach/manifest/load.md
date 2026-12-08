@@ -15,33 +15,34 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Type | | |
 | :--- | :--- | :--- |
 | [`Doc`](#doc) | `rec` | a manifest's text, the file it was read from, its slot in the source map its reader holds, and its TOML tree, owned through the allocator that made it and released with `doc_dnit` |
-| [`Header`](#header-1) | `rec` | what a manifest states that every compiler reads alike, before holding it to its own schema: the project id and the compiler range it builds with, and where the range is written |
-
-| On `Doc` | |
-| :--- | :--- |
-| [`parse`](#parse) | build a `Manifest` from a parsed TOML document, in three stages |
-| [`doc_parse`](#doc_parse) | `text`, the manifest at `path`, as a doc whose text is loaded into `sources`: bytes a manifest refuses and a document that is not TOML are failures pointing at the byte refused |
-| [`doc_parse_bytes`](#doc_parse_bytes) | `doc_parse` over the `n` bytes at `data`, which need not end in a NUL and may hold one, which is refused where it is written |
-| [`doc_read`](#doc_read) | the manifest file at `path` read and parsed as `doc_parse` parses it; a file that cannot be read is refused as a path the project names |
-| [`header`](#header) | the header `doc` states, read from its TOML tree with no schema check |
-| [`doc_dnit`](#doc_dnit) | release a doc and everything it owns |
+| [`Header`](#header) | `rec` | what a manifest states that every compiler reads alike, before holding it to its own schema: the project id and the compiler range it builds with, and where the range is written |
 
 | Functions | |
 | :--- | :--- |
+| [`parse`](#parse) | build a `Manifest` from a parsed TOML document, in three stages |
 | [`project_parse`](#project_parse) | the `[project]` table of a parsed TOML document alone, held to its rows as `parse` holds it, for a reader such as `mach fmt` that needs nothing else |
+| [`doc_parse`](#doc_parse) | `text`, the manifest at `path`, as a doc whose text is loaded into `sources`: bytes a manifest refuses and a document that is not TOML are failures pointing at the byte refused |
+| [`doc_parse_bytes`](#doc_parse_bytes) | `doc_parse` over the `n` bytes at `data`, which need not end in a NUL and may hold one, which is refused where it is written |
 | [`source_load`](#source_load) | the `n` bytes at `data`, the file at `path`, loaded into `sources` so a refusal can point into them; a NUL ends the text the map holds, and a refusal at it points at its end |
+| [`doc_read`](#doc_read) | the manifest file at `path` read and parsed as `doc_parse` parses it; a file that cannot be read is refused as a path the project names |
 | [`parse_text`](#parse_text) | the manifest `text`, read from `path`, parsed and checked |
 | [`read_at`](#read_at) | the manifest of the project rooted at `dir`, read off disk and parsed |
 | [`realize`](#realize) | realize the families of a parsed manifest over its project's checkout, then hold the `need` entries that waited for the members to the rules every entry holds to |
+| [`header`](#header-1) | the header `doc` states, read from its TOML tree with no schema check |
+| [`doc_dnit`](#doc_dnit) | release a doc and everything it owns |
 | [`check`](#check) | the checks every manifest model passes, whether decoded from mach.toml or made by an entry build: the rules that span its entries and values, then the host target it builds for where it declares none |
-
-| Constants | |
-| :--- | :--- |
-| [`MANIFEST_FILE`](#constants) | the file name of a project manifest, looked up in a project root |
 
 ---
 
-## Doc
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `MANIFEST_FILE` | `str` | `"mach.toml"` | the file name of a project manifest, looked up in a project root |
+
+## Types
+
+### Doc
 
 ```mach
 pub rec Doc {
@@ -55,6 +56,30 @@ pub rec Doc {
 a manifest's text, the file it was read from, its slot in the source map its
 reader holds, and its TOML tree, owned through the allocator that made it and
 released with `doc_dnit`. a failure that names a key points into `file`
+
+### Header
+
+```mach
+pub rec Header {
+    id:      str;
+    mach:    str;
+    mach_at: mach.base.source.Location;
+}
+```
+
+what a manifest states that every compiler reads alike, before holding it to its own schema:
+the project id and the compiler range it builds with, and where the range is written. a
+manifest written for another compiler's schema is read this far, so its range can refuse it
+ahead of a key this schema removed or renamed. each text is empty when the manifest does not
+write it as a string, and borrows from the doc
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `id` | `str` | `[project].id` |
+| `mach` | `str` | `[project].mach` |
+| `mach_at` | `mach.base.source.Location` | where `mach`'s value is written, in the doc's file, or nowhere |
+
+## Functions
 
 ### parse
 
@@ -80,6 +105,23 @@ built. on any error every array allocated so far is freed
 | `doc` | the manifest's text and its TOML document |
 | **returns** | the manifest, or the first error as a "mach.toml: ..." message pointing at the key or value in `doc` it concerns. the manifest records where each field a later refusal names is written, in `doc`'s file |
 
+### project_parse
+
+```mach
+pub fun project_parse(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, t: *toml.value.Table, m: *Manifest) err[mach.base.fail.Fail]
+```
+
+the `[project]` table of a parsed TOML document alone, held to its rows as
+`parse` holds it, for a reader such as `mach fmt` that needs nothing else
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the refusal's text |
+| `itn` | receives the table's strings |
+| `t` | the document root |
+| `m` | receives the project fields |
+| **returns** | ok, or the first refusal |
+
 ### doc_parse
 
 ```mach
@@ -99,72 +141,6 @@ pub fun doc_parse_bytes(alloc: *std.allocator.Allocator, sources: *mach.base.sou
 `doc_parse` over the `n` bytes at `data`, which need not end in a NUL and may
 hold one, which is refused where it is written
 
-### doc_read
-
-```mach
-pub fun doc_read(alloc: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, path: str) res[Doc, mach.base.fail.Fail]
-```
-
-the manifest file at `path` read and parsed as `doc_parse` parses it; a file
-that cannot be read is refused as a path the project names
-
-### header
-
-```mach
-pub fun header(doc: *Doc) Header
-```
-
-the header `doc` states, read from its TOML tree with no schema check
-
-### doc_dnit
-
-```mach
-pub fun doc_dnit(alloc: *std.allocator.Allocator, d: *Doc)
-```
-
-release a doc and everything it owns
-
-## Header
-
-```mach
-pub rec Header {
-    id:      str;
-    mach:    str;
-    mach_at: mach.base.source.Location;
-}
-```
-
-what a manifest states that every compiler reads alike, before holding it to its own schema:
-the project id and the compiler range it builds with, and where the range is written. a
-manifest written for another compiler's schema is read this far, so its range can refuse it
-ahead of a key this schema removed or renamed. each text is empty when the manifest does not
-write it as a string, and borrows from the doc
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `id` | `str` | `[project].id` |
-| `mach` | `str` | `[project].mach` |
-| `mach_at` | `mach.base.source.Location` | where `mach`'s value is written, in the doc's file, or nowhere |
-
-## Functions
-
-### project_parse
-
-```mach
-pub fun project_parse(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, t: *toml.value.Table, m: *Manifest) err[mach.base.fail.Fail]
-```
-
-the `[project]` table of a parsed TOML document alone, held to its rows as
-`parse` holds it, for a reader such as `mach fmt` that needs nothing else
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the refusal's text |
-| `itn` | receives the table's strings |
-| `t` | the document root |
-| `m` | receives the project fields |
-| **returns** | ok, or the first refusal |
-
 ### source_load
 
 ```mach
@@ -173,6 +149,15 @@ pub fun source_load(alloc: *std.allocator.Allocator, sources: *mach.base.source.
 
 the `n` bytes at `data`, the file at `path`, loaded into `sources` so a refusal can point
 into them; a NUL ends the text the map holds, and a refusal at it points at its end
+
+### doc_read
+
+```mach
+pub fun doc_read(alloc: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, path: str) res[Doc, mach.base.fail.Fail]
+```
+
+the manifest file at `path` read and parsed as `doc_parse` parses it; a file
+that cannot be read is refused as a path the project names
 
 ### parse_text
 
@@ -223,6 +208,22 @@ manifest read from a git object has no checkout and is never realized
 | `root` | the project root, which holds `[project].src` |
 | **returns** | ok; err as a family's glob cannot be walked, matches nothing or makes no member name, or as a `need` entry selects no member |
 
+### header
+
+```mach
+pub fun header(doc: *Doc) Header
+```
+
+the header `doc` states, read from its TOML tree with no schema check
+
+### doc_dnit
+
+```mach
+pub fun doc_dnit(alloc: *std.allocator.Allocator, d: *Doc)
+```
+
+release a doc and everything it owns
+
 ### check
 
 ```mach
@@ -239,10 +240,4 @@ it declares none
 | `itn` | holds the model's strings |
 | `m` | the model, which gains its native target where it declares none |
 | **returns** | ok, or the first refusal |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MANIFEST_FILE` | `str` | `"mach.toml"` | the file name of a project manifest, looked up in a project root |
 

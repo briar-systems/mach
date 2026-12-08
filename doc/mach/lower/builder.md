@@ -17,14 +17,16 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`Builder`](#builder) | `rec` | the state lowering emits a module's code through |
 | [`Opening`](#opening) | `rec` | where a scope of temporaries opened: past instruction `after` of `block`, or with `after` NO_INSTRUCTION at the block's start, past the entry's stack slots when it is the entry |
 | [`Temps`](#temps) | `rec` | how the scoping of temporaries stood before a scope took it over (`temps_begin`) |
+| [`Marks`](#marks) | `rec` | the marks an access takes from the declared types along the path to the place it reaches |
 
-| On `Builder` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a builder over `m`, whose types the target's layout lays out under the build's context, with its stack slots in the address space `slots` |
 | [`dnit`](#dnit) | release the builder's own storage, the module stays |
 | [`fault`](#fault) | keep `f` as the builder's failure unless one is already kept, placed at the source the builder is lowering when `f` names no place of its own, since it is reported long after |
 | [`failed`](#failed) | whether lowering or mirl's builder has kept a failure |
 | [`done`](#done) | the first failure of the work: lowering's own, else the one mirl's builder kept |
+| [`module_refusal`](#module_refusal) | mirl's refusal of what `what` names, as lowering's failure: storage refused where it stands for that, else a defect of the lowering |
 | [`after_err_pub`](#after_err_pub) | mirl's refusal, once its builder has kept one, as lowering's failure |
 | [`bind_storage`](#bind_storage) | bind a variable to the stack slot `slot` holds it in: the slot's alloca names it |
 | [`state_publics`](#state_publics) | state the bytes of the stack slot `slot` that the source type of what it holds lays out as public, `ranges` as the module takes them: the public ranges of its alloca, which the walk of a constant-time function's code takes as typed frame extents, and every other byte of it as of a secret type |
@@ -62,14 +64,16 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`set_secret`](#set_secret) | whether the next instructions are marked secret: a load, call or atomic read of a secret |
 | [`set_access`](#set_access) | the next accesses through an address state the memory they read or write as the source type says: secret, which marks them so, or public |
 | [`end_access`](#end_access) | the next accesses state nothing of the memory they reach |
-| [`set_volatile`](#set_volatile) | whether the next memory accesses are volatile |
+| [`marked`](#marked) | whether `m` marks an access at all |
+| [`either`](#either) | the marks of either access, as a copy from one place into another takes them |
+| [`set_marks`](#set_marks) | the marks of the next memory accesses |
 | [`set_kept`](#set_kept) | whether the next writes are kept: a wipe of memory that held a secret |
 | [`spec_constant`](#spec_constant) | the specialization constant `spec_id`, whose default is the integer or float constant `default` |
 | [`constant_of`](#constant_of) | the module constant a constant value stands for |
 | [`use`](#use) | the mirl value `v` stands for in the function being built |
 | [`emit_function_address`](#emit_function_address) | the address of function value `v` as a value of the function being built |
-| [`emit_store_marked`](#emit_store_marked) | a store marked volatile where `vol` holds: an access of a volatile place |
-| [`emit_load_marked`](#emit_load_marked) | a load marked volatile where `vol` holds |
+| [`emit_store_marked`](#emit_store_marked) | a store taking the marks `m`: an access of a volatile or coherent place |
+| [`emit_load_marked`](#emit_load_marked) | a load taking the marks `m` |
 | [`emit_add`](#emit_add) | the sum of `x` and `y`: a pointer and an integer step the pointer by that many bytes, floats add as floats |
 | [`emit_sub`](#emit_sub) | `x` minus `y`: a pointer less an integer steps the pointer back by that many bytes, two pointers give the difference of their addresses, floats subtract as floats |
 | [`emit_mul`](#emit_mul) | the product of `x` and `y`, floats multiplied as floats |
@@ -125,6 +129,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_spill`](#emit_spill) | the aggregate `v` held whole written to a stack slot of its own, whose address is the value: what a read of its bytes as another type needs |
 | [`emit_load`](#emit_load) | a value of `ty` read from `addr`: an aggregate is copied into a slot of its own, whose address is the value, as secret as the read or `addr` |
 | [`emit_load_as`](#emit_load_as) | a value of `ty` read from `addr` that is as secret as `secret`, whatever the reads around it are marked |
+| [`emit_load_as_marked`](#emit_load_as_marked) | a value read as `emit_load_as` reads it, taking the marks `m` |
 | [`emit_load_discriminator`](#emit_load_discriminator) | a tag's discriminator of `ty` read from `addr`, stated public: the layout keeps it apart from the bytes of every case, so it is public whatever the cases hold |
 | [`emit_store`](#emit_store) | write `v` to `addr`: an aggregate, held at an address, is copied |
 | [`emit_copy`](#emit_copy) | copy the bytes of a `ty` from `src` to `dst`, marked secret where the read is or `src` is |
@@ -183,13 +188,17 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`br`](#br) | emit_br with a failure kept as the builder's |
 | [`cbr`](#cbr) | emit_cbr with a failure kept as the builder's |
 
-| Functions | |
-| :--- | :--- |
-| [`module_refusal`](#module_refusal) | mirl's refusal of what `what` names, as lowering's failure: storage refused where it stands for that, else a defect of the lowering |
-
 ---
 
-## Builder
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `UNMARKED` | `Marks` | `Marks{volatile: false, coherent: false}` |  |
+
+## Types
+
+### Builder
 
 ```mach
 pub rec Builder {
@@ -210,16 +219,16 @@ pub rec Builder {
     # the next call's aggregate result is held whole, with no slot
     whole: bool;
     # the declaration the next call, one through a value, states its callee keeps
-    callee:   opt[mirl.ir.id.Stated];
-    ended:    std.collections.vector.Vector[bool];
-    secret:   bool;
-    stated:   bool;
-    volatile: bool;
-    loc:      mach.base.source.Location;
-    debug:    bool;
-    sources:  *mach.base.source.SourceMap;
-    files:    std.collections.vector.Vector[u32];
-    failure:  opt[mach.base.fail.Fail];
+    callee:  opt[mirl.ir.id.Stated];
+    ended:   std.collections.vector.Vector[bool];
+    secret:  bool;
+    stated:  bool;
+    marks:   Marks;
+    loc:     mach.base.source.Location;
+    debug:   bool;
+    sources: *mach.base.source.SourceMap;
+    files:   std.collections.vector.Vector[u32];
+    failure: opt[mach.base.fail.Fail];
     # where the scope of the statement or condition being lowered opened, none outside one (`temps_begin`)
     temp_open: opt[Opening];
     # the temporaries whose storage has begun and not ended, the innermost scope's last
@@ -248,12 +257,58 @@ the state lowering emits a module's code through
 | `ended` | `std.collections.vector.Vector[bool]` | per block, whether it already ends |
 | `secret` | `bool` | whether the next instructions are marked secret |
 | `stated` | `bool` | whether the next accesses state the memory they reach |
-| `volatile` | `bool` | whether the next memory accesses are volatile |
+| `marks` | `Marks` | the marks the next memory accesses take from the place they reach |
 | `loc` | `mach.base.source.Location` | the source location of what is being built |
 | `debug` | `bool` | whether locations are recorded for debug info |
 | `sources` | `*mach.base.source.SourceMap` | the source files locations are read against |
 | `files` | `std.collections.vector.Vector[u32]` | per source file, its debug table file, NO_FILE before one is made |
 | `failure` | `opt[mach.base.fail.Fail]` | lowering's first failure, kept until done |
+
+### Opening
+
+```mach
+pub rec Opening {
+    block: mirl.ir.id.Block;
+    after: mirl.ir.id.Instruction;
+}
+```
+
+where a scope of temporaries opened: past instruction `after` of `block`, or with `after` NO_INSTRUCTION at the
+block's start, past the entry's stack slots when it is the entry
+
+### Temps
+
+```mach
+pub rec Temps {
+    open: opt[Opening];
+    from: usize;
+}
+```
+
+how the scoping of temporaries stood before a scope took it over (`temps_begin`)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `open` | `opt[Opening]` | where the enclosing scope opened, none outside one |
+| `from` | `usize` | how many temporaries had begun before the scope |
+
+### Marks
+
+```mach
+pub rec Marks {
+    volatile: bool;
+    coherent: bool;
+}
+```
+
+the marks an access takes from the declared types along the path to the place it reaches
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `volatile` | `bool` | a `#[volatile]` type is on the path, so the access is observable |
+| `coherent` | `bool` | a `#[gpu.coherent]` record is on the path, so the access is not private to the invocation |
+
+## Functions
 
 ### init
 
@@ -310,6 +365,21 @@ pub fun done(b: *Builder) err[mach.base.fail.Fail]
 ```
 
 the first failure of the work: lowering's own, else the one mirl's builder kept
+
+### module_refusal
+
+```mach
+pub fun module_refusal(e: mirl.ir.module.Error, what: str) mach.base.fail.Fail
+```
+
+mirl's refusal of what `what` names, as lowering's failure: storage refused where it stands for
+that, else a defect of the lowering
+
+| Parameter | |
+| :--- | :--- |
+| `e` | mirl's refusal |
+| `what` | the defect's message |
+| **returns** | the failure |
 
 ### after_err_pub
 
@@ -708,13 +778,29 @@ pub fun end_access(b: *Builder)
 
 the next accesses state nothing of the memory they reach
 
-### set_volatile
+### marked
 
 ```mach
-pub fun set_volatile(b: *Builder, v: bool)
+pub fun marked(m: Marks) bool
 ```
 
-whether the next memory accesses are volatile
+whether `m` marks an access at all
+
+### either
+
+```mach
+pub fun either(a: Marks, b: Marks) Marks
+```
+
+the marks of either access, as a copy from one place into another takes them
+
+### set_marks
+
+```mach
+pub fun set_marks(b: *Builder, m: Marks)
+```
+
+the marks of the next memory accesses
 
 ### set_kept
 
@@ -771,18 +857,18 @@ the address of function value `v` as a value of the function being built
 ### emit_store_marked
 
 ```mach
-pub fun emit_store_marked(b: *Builder, v: mach.lower.value.Value, ptr: mach.lower.value.Value, vol: bool) err[mach.base.fail.Fail]
+pub fun emit_store_marked(b: *Builder, v: mach.lower.value.Value, ptr: mach.lower.value.Value, m: Marks) err[mach.base.fail.Fail]
 ```
 
-a store marked volatile where `vol` holds: an access of a volatile place
+a store taking the marks `m`: an access of a volatile or coherent place
 
 ### emit_load_marked
 
 ```mach
-pub fun emit_load_marked(b: *Builder, ptr: mach.lower.value.Value, ty: Type, vol: bool) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_load_marked(b: *Builder, ptr: mach.lower.value.Value, ty: Type, m: Marks) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-a load marked volatile where `vol` holds
+a load taking the marks `m`
 
 ### emit_add
 
@@ -1529,14 +1615,22 @@ pub fun emit_load_as(b: *Builder, addr: mach.lower.value.Value, ty: Type, secret
 a value of `ty` read from `addr` that is as secret as `secret`, whatever the reads around
 it are marked
 
+### emit_load_as_marked
+
+```mach
+pub fun emit_load_as_marked(b: *Builder, addr: mach.lower.value.Value, ty: Type, secret: bool, m: Marks) res[mach.lower.value.Value, mach.base.fail.Fail]
+```
+
+a value read as `emit_load_as` reads it, taking the marks `m`
+
 ### emit_load_discriminator
 
 ```mach
-pub fun emit_load_discriminator(b: *Builder, addr: mach.lower.value.Value, ty: Type) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_load_discriminator(b: *Builder, addr: mach.lower.value.Value, ty: Type, m: Marks) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
 a tag's discriminator of `ty` read from `addr`, stated public: the layout keeps it apart from the bytes of every
-case, so it is public whatever the cases hold
+case, so it is public whatever the cases hold. it takes the marks `m` of the tag's place, as any read of it does
 
 ### emit_store
 
@@ -2201,49 +2295,4 @@ emit_cbr with a failure kept as the builder's
 | `c` | the condition |
 | `then_b` | the block taken where `c` holds |
 | `else_b` | the block taken otherwise |
-
-## Opening
-
-```mach
-pub rec Opening {
-    block: mirl.ir.id.Block;
-    after: mirl.ir.id.Instruction;
-}
-```
-
-where a scope of temporaries opened: past instruction `after` of `block`, or with `after` NO_INSTRUCTION at the
-block's start, past the entry's stack slots when it is the entry
-
-## Temps
-
-```mach
-pub rec Temps {
-    open: opt[Opening];
-    from: usize;
-}
-```
-
-how the scoping of temporaries stood before a scope took it over (`temps_begin`)
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `open` | `opt[Opening]` | where the enclosing scope opened, none outside one |
-| `from` | `usize` | how many temporaries had begun before the scope |
-
-## Functions
-
-### module_refusal
-
-```mach
-pub fun module_refusal(e: mirl.ir.module.Error, what: str) mach.base.fail.Fail
-```
-
-mirl's refusal of what `what` names, as lowering's failure: storage refused where it stands for
-that, else a defect of the lowering
-
-| Parameter | |
-| :--- | :--- |
-| `e` | mirl's refusal |
-| `what` | the defect's message |
-| **returns** | the failure |
 

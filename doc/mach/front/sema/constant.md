@@ -29,11 +29,13 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](..
 | [`node_build`](#node_build) | the node of the expression `eid`: an aggregate literal member by member, the value of the constant it names, an address, or anything else as the evaluator answers it at the type the walk gave it |
 | [`zero_of`](#zero_of) | the zero of the type `ty` as a value, for an evaluation that holds a type and no expression |
 
-| Constants | |
-| :--- | :--- |
-| [`CONSTANT_PENDING`](#constants) | pending: not bound yet, and tried again on the next read; none: no constant, for good; refused: no constant, for good, since the evaluator rejected its initializer; unevaluable: no constant, for good, since its initializer needs a value no constant gives |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CONSTANT_PENDING` | `u8` | `0` | pending: not bound yet, and tried again on the next read; none: no constant, for good; refused: no constant, for good, since the evaluator rejected its initializer; unevaluable: no constant, for good, since its initializer needs a value no constant gives |
 
 ## Functions
 
@@ -155,10 +157,4 @@ pub fun zero_of(sc: *mach.front.sema.context.SemaContext, ty: u32) res[mach.fron
 ```
 
 the zero of the type `ty` as a value, for an evaluation that holds a type and no expression
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `CONSTANT_PENDING` | `u8` | `0` | pending: not bound yet, and tried again on the next read; none: no constant, for good; refused: no constant, for good, since the evaluator rejected its initializer; unevaluable: no constant, for good, since its initializer needs a value no constant gives |
 

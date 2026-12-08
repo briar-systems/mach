@@ -20,7 +20,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 | [`EmbedCache`](#embedcache) | `rec` | the embedded files of one build, found by interned path |
 | [`Resolution`](#resolution) | `rec` | what an `embed` argument resolves to |
 
-| On `EmbedCache` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty cache with no root and no scopes bound, building artifacts |
 | [`set_path_env`](#set_path_env) | bind the build a path resolves in: the root embeds are contained in and templates expand against, and the requirement scope of each project whose modules the build compiles |
@@ -32,14 +32,19 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 | [`count`](#count) | the number of entries the cache holds |
 | [`insert`](#insert) | add an entry under a path the cache does not hold yet, into a chunk it never leaves; the entry's bytes belong to the cache from here and dnit frees them |
 
-| Constants | |
-| :--- | :--- |
-| [`EMBED_OK`](#constants), [`EMBED_UNREADABLE`](#constants) | |
-| [`EMBED_FILE`](#constants) | a file a module embeds, as the cache last saw it: its status and digest, keyed by the interned path |
-
 ---
 
-## EmbedFile
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `EMBED_OK` | `EmbedStatus` | `0` |  |
+| `EMBED_UNREADABLE` | `EmbedStatus` | `3` |  |
+| `EMBED_FILE` | `mach.session.query.Kind` | `query.Kind{name: "embedded file", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file a module embeds, as the cache last saw it: its status and digest, keyed by the interned path |
+
+## Types
+
+### EmbedFile
 
 ```mach
 pub rec EmbedFile {
@@ -63,7 +68,7 @@ one embedded file as the cache last read it
 | `len` | `u32` | the byte length of `bytes` |
 | `digest` | `[32]u8` | the sha-256 of the contents, all zero when the file was not read |
 
-## EmbedCache
+### EmbedCache
 
 ```mach
 pub rec EmbedCache {
@@ -87,6 +92,26 @@ the store is a handle.StableChunks: an entry is written once into a fixed
 chunk and never moves, so a `*EmbedFile` from `get` or `insert` stays valid
 until `dnit` however many files a later refresh adds. a refresh rewrites the
 entry in place, so a holder reads the current status, bytes and digest
+
+### Resolution
+
+```mach
+pub rec Resolution {
+    path:     str;
+    artifact: mach.base.intern.StrId;
+    align:    u32;
+}
+```
+
+what an `embed` argument resolves to
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `path` | `str` | the file it names, owned by the allocator resolve_arg was given |
+| `artifact` | `mach.base.intern.StrId` | the artifact whose output a template names, nil for a literal path or a template that names none |
+| `align` | `u32` | the alignment the named output's bytes need, its format's word, and 1 for a literal path |
+
+## Functions
 
 ### init
 
@@ -214,30 +239,4 @@ pub fun insert(c: *EmbedCache, e: EmbedFile) res[*EmbedFile, mach.base.fail.Fail
 
 add an entry under a path the cache does not hold yet, into a chunk it never
 leaves; the entry's bytes belong to the cache from here and dnit frees them
-
-## Resolution
-
-```mach
-pub rec Resolution {
-    path:     str;
-    artifact: mach.base.intern.StrId;
-    align:    u32;
-}
-```
-
-what an `embed` argument resolves to
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `path` | `str` | the file it names, owned by the allocator resolve_arg was given |
-| `artifact` | `mach.base.intern.StrId` | the artifact whose output a template names, nil for a literal path or a template that names none |
-| `align` | `u32` | the alignment the named output's bytes need, its format's word, and 1 for a literal path |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `EMBED_OK` | `EmbedStatus` | `0` |  |
-| `EMBED_UNREADABLE` | `EmbedStatus` | `3` |  |
-| `EMBED_FILE` | `mach.session.query.Kind` | `query.Kind{name: "embedded file", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file a module embeds, as the cache last saw it: its status and digest, keyed by the interned path |
 

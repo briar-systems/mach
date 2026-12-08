@@ -23,11 +23,13 @@ Source: [`src/base/growth.mach`](../../../src/base/growth.mach)
 | [`resize`](#resize) | give the array at `data`, of `cap` elements, exactly `count`; zero releases it |
 | [`resize_usize`](#resize_usize) | resize for an array whose capacity is a usize |
 
-| Constants | |
-| :--- | :--- |
-| [`MINIMUM`](#constants) | the first capacity reserve gives an empty array |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `MINIMUM` | `usize` | `8` | the first capacity reserve gives an empty array |
 
 ## Functions
 
@@ -62,10 +64,4 @@ pub fun resize_usize[T](a: *std.allocator.Allocator, data: **T, cap: *usize, cou
 ```
 
 resize for an array whose capacity is a usize
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MINIMUM` | `usize` | `8` | the first capacity reserve gives an empty array |
 

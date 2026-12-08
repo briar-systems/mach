@@ -35,11 +35,13 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`of_module`](#of_module) | the source identity of module `mid` |
 | [`of_instance`](#of_instance) | the identity of the instance `item` of symbol `name`, its modules' identities read through `reads` and its types and name in `s`, the session as the reader sees it |
 
-| Constants | |
-| :--- | :--- |
-| [`SOURCE_IDENTITY`](#constants) | a module's source identity, keyed by its stable id |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `SOURCE_IDENTITY` | `mach.session.query.Kind` | `query.Kind{ name: "source identity", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: module_compute }` | a module's source identity, keyed by its stable id |
 
 ## Functions
 
@@ -59,10 +61,4 @@ pub fun of_instance(p: *mach.compile.project.Project, s: *mach.session.Session, 
 
 the identity of the instance `item` of symbol `name`, its modules' identities read through `reads` and
 its types and name in `s`, the session as the reader sees it
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `SOURCE_IDENTITY` | `mach.session.query.Kind` | `query.Kind{ name: "source identity", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: module_compute }` | a module's source identity, keyed by its stable id |
 

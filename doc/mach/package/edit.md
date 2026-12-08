@@ -15,24 +15,23 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.edit`](../m
 | :--- | :--- | :--- |
 | [`Edit`](#edit) | `rec` | the project root held open for an edit: the manifest is replaced through a sibling temporary and the dependency root is reached through it |
 
-| On `Edit` | |
+| Functions | |
 | :--- | :--- |
 | [`begin`](#begin) | open an edit: hold the project root open and check its dependency root |
 | [`finish`](#finish) | release the project root; err when closing it fails |
-| [`apply`](#apply) | add or remove a declaration within an open edit |
-
-| Functions | |
-| :--- | :--- |
 | [`start`](#start) | start recording pins for a new project at `root`, as `mach init` does before it adds the project's dependencies; a root that records them already is left as it is |
 | [`update`](#update) | `mach dep update`: move one root-declared or transitive identity, or every one under `all` |
 | [`update_apply`](#update_apply) | update: the fixed git selectors move first (a ref is fetched and checked out), so their manifests are the closure's when the version ranges resolve; then every chosen release is realized and the closure is pulled, which syncs every path copy once and reports it |
 | [`notes`](#notes) | a resolution's notes, as a command shows them unless --quiet |
 | [`release_range`](#release_range) | the caret range of the release resolution picks for the running compiler for the git dependency `spec` declares, added to the manifest `text` of the operation's project, which need not exist yet |
 | [`change`](#change) | add or remove the [dep] table `spec` describes and realize the closure it leaves |
+| [`apply`](#apply) | add or remove a declaration within an open edit |
 
 ---
 
-## Edit
+## Types
+
+### Edit
 
 ```mach
 pub rec Edit {
@@ -50,6 +49,8 @@ temporary and the dependency root is reached through it
 | `a` | `*std.allocator.Allocator` | holds the text of a refusal |
 | `root` | `str` | the project root, as a refusal names it |
 | `root_fd` | `usize` | the project root held open |
+
+## Functions
 
 ### begin
 
@@ -73,18 +74,6 @@ pub fun finish(edit: *Edit) err[mach.base.fail.Fail]
 ```
 
 release the project root; err when closing it fails
-
-### apply
-
-```mach
-pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, mode: u8, spec: *mach.manifest.edit.DepTableSpec, name: str, adding: bool,
-    purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
-```
-
-add or remove a declaration within an open edit. realize false only declares: the manifest
-gains the table (a git one at its resolved range) and nothing is checked out
-
-## Functions
 
 ### start
 
@@ -174,4 +163,14 @@ add or remove the [dep] table `spec` describes and realize the closure it leaves
 | `realize` | realize the closure; false only writes the table |
 | `offline` | fetch nothing |
 | **returns** | err naming the failure, whose effects the operation's report holds |
+
+### apply
+
+```mach
+pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, mode: u8, spec: *mach.manifest.edit.DepTableSpec, name: str, adding: bool,
+    purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
+```
+
+add or remove a declaration within an open edit. realize false only declares: the manifest
+gains the table (a git one at its resolved range) and nothing is checked out
 

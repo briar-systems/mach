@@ -22,37 +22,32 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`ResolvedTarget`](#resolvedtarget) | `rec` | the outcome of target resolution for a selection |
 | [`ResolvedProfile`](#resolvedprofile) | `rec` | the profile a selection resolves to, copied out of its `ProfileDef` |
 
-| On `ArtifactDefault` | |
+| Functions | |
 | :--- | :--- |
-| [`ARTIFACT_DEFAULT_SET`](#artifactdefault) | every artifact the default selection holds for the target: build and check |
-| [`ARTIFACT_DEFAULT_ONE`](#artifactdefault) | the one artifact the default selection holds, refused when it holds several: test and doc |
-| [`ARTIFACT_DEFAULT_EXECUTABLE`](#artifactdefault) | the one `bin` the default selection holds, else the sole declared artifact: run |
-| [`ARTIFACT_DEFAULT_NONE`](#artifactdefault) | no artifact: the cell is its target and profile alone, for an analysis over every artifact |
-
-| On `Selectors` | |
-| :--- | :--- |
+| [`cell_of`](#cell_of) | a cell named outright, for a caller that already holds exact names: a dependency's requirement, or a cell carried from an earlier plan |
+| [`resolve_target`](#resolve_target) | the target a selector names: a declared name, `native` for the declared target matching the host, or "" for the artifact's pinned target and otherwise `native` |
+| [`resolve_profile`](#resolve_profile) | choose the profile a selection names |
 | [`selectors_init`](#selectors_init) | empty selectors: every axis takes the manifest's default |
 | [`selectors_dnit`](#selectors_dnit) | release the pattern vectors of selectors; the patterns themselves are borrowed |
 | [`selectors_of`](#selectors_of) | selectors naming at most one pattern per axis: each non-empty value is its axis's one pattern, and an empty value leaves the axis to the manifest's default |
+| [`single_selection_fail`](#single_selection_fail) | the refusal of an option or command that needs one (artifact, target, profile) when the selection resolved to several, naming each and the selectors of the axes that hold more than one value, the only ones narrowing can help |
 | [`resolve_cells`](#resolve_cells) | resolve selectors against a manifest into the cells they cover, profiles outermost, then targets, then artifacts, each in declaration order |
 | [`resolve_cell`](#resolve_cell) | resolve selectors a command needs one cell of: `resolve_cells`, refused as `single_selection_fail` refuses when the selection holds several |
 
-| On `Cell` | |
-| :--- | :--- |
-| [`cell_of`](#cell_of) | a cell named outright, for a caller that already holds exact names: a dependency's requirement, or a cell carried from an earlier plan |
-| [`single_selection_fail`](#single_selection_fail) | the refusal of an option or command that needs one (artifact, target, profile) when the selection resolved to several, naming each and the selectors of the axes that hold more than one value, the only ones narrowing can help |
-
-| On `ResolvedTarget` | |
-| :--- | :--- |
-| [`resolve_target`](#resolve_target) | the target a selector names: a declared name, `native` for the declared target matching the host, or "" for the artifact's pinned target and otherwise `native` |
-
-| On `ResolvedProfile` | |
-| :--- | :--- |
-| [`resolve_profile`](#resolve_profile) | choose the profile a selection names |
-
 ---
 
-## ArtifactDefault
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `ARTIFACT_DEFAULT_SET` | `ArtifactDefault` | `0` | every artifact the default selection holds for the target: build and check |
+| `ARTIFACT_DEFAULT_ONE` | `ArtifactDefault` | `1` | the one artifact the default selection holds, refused when it holds several: test and doc |
+| `ARTIFACT_DEFAULT_EXECUTABLE` | `ArtifactDefault` | `2` | the one `bin` the default selection holds, else the sole declared artifact: run |
+| `ARTIFACT_DEFAULT_NONE` | `ArtifactDefault` | `3` | no artifact: the cell is its target and profile alone, for an analysis over every artifact |
+
+## Types
+
+### ArtifactDefault
 
 ```mach
 pub def ArtifactDefault: u8
@@ -60,14 +55,7 @@ pub def ArtifactDefault: u8
 
 how an artifact axis given no pattern is filled when `--all` does not fill it
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `ARTIFACT_DEFAULT_SET` | `0` | every artifact the default selection holds for the target: build and check |
-| `ARTIFACT_DEFAULT_ONE` | `1` | the one artifact the default selection holds, refused when it holds several: test and doc |
-| `ARTIFACT_DEFAULT_EXECUTABLE` | `2` | the one `bin` the default selection holds, else the sole declared artifact: run |
-| `ARTIFACT_DEFAULT_NONE` | `3` | no artifact: the cell is its target and profile alone, for an analysis over every artifact |
-
-## Selectors
+### Selectors
 
 ```mach
 pub rec Selectors {
@@ -87,81 +75,7 @@ the selector axes as a command gave them
 | `profiles` | `Vector[str]` | `-p` patterns in the order given |
 | `all` | `bool` | `--all`: every axis given no pattern is `*` |
 
-### selectors_init
-
-```mach
-pub fun selectors_init(alloc: *std.allocator.Allocator) Selectors
-```
-
-empty selectors: every axis takes the manifest's default
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | backs the three pattern vectors |
-
-### selectors_dnit
-
-```mach
-pub fun selectors_dnit(s: *Selectors)
-```
-
-release the pattern vectors of selectors; the patterns themselves are borrowed
-
-### selectors_of
-
-```mach
-pub fun selectors_of(alloc: *std.allocator.Allocator, artifact: str, target: str, profile: str) res[Selectors, mach.base.fail.Fail]
-```
-
-selectors naming at most one pattern per axis: each non-empty value is its
-axis's one pattern, and an empty value leaves the axis to the manifest's default
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | backs the three pattern vectors |
-| `artifact` | the `-a` pattern, or empty |
-| `target` | the `-t` pattern, or empty |
-| `profile` | the `-p` pattern, or empty |
-| **returns** | the selectors; err when a vector cannot grow |
-
-### resolve_cells
-
-```mach
-pub fun resolve_cells(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, s: *Selectors,
-    mode: ArtifactDefault) res[Vector[Cell], mach.base.fail.Fail]
-```
-
-resolve selectors against a manifest into the cells they cover, profiles
-outermost, then targets, then artifacts, each in declaration order. an
-artifact is paired only with the targets its `targets` list supports: an
-exact artifact with an exact target it does not support is refused, any
-other unsupported pair is left out. an empty selection is refused
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the cells and every message |
-| `itn` | resolves names |
-| `m` | the root manifest |
-| `s` | the selectors |
-| `mode` | how an artifact axis given no pattern is filled without `--all` |
-| **returns** | the cells, never empty; err for an unknown name, a glob matching nothing, an unsupported exact pair, an ambiguous default or an empty selection |
-
-### resolve_cell
-
-```mach
-pub fun resolve_cell(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, s: *Selectors,
-    mode: ArtifactDefault, what: str) res[Cell, mach.base.fail.Fail]
-```
-
-resolve selectors a command needs one cell of: `resolve_cells`, refused as
-`single_selection_fail` refuses when the selection holds several
-
-| Parameter | |
-| :--- | :--- |
-| `what` | what needs one cell, such as "mach doc renders one artifact" |
-| **returns** | the cell; the `resolve_cells` errors, or the refusal of several cells |
-
-## Cell
+### Cell
 
 ```mach
 pub rec Cell {
@@ -183,39 +97,7 @@ one resolved cell of a selection
 | `profile` | `str` | the declared profile name |
 | `native` | `bool` | the target's `sys` and `arch` are the host's, so its programs run here |
 
-### cell_of
-
-```mach
-pub fun cell_of(artifact: str, target: str, profile: str) Cell
-```
-
-a cell named outright, for a caller that already holds exact names: a
-dependency's requirement, or a cell carried from an earlier plan
-
-| Parameter | |
-| :--- | :--- |
-| `artifact` | the declared artifact name |
-| `target` | the declared target name, or "" for the artifact's default target |
-| `profile` | the declared profile name, or "" for the default profile |
-
-### single_selection_fail
-
-```mach
-pub fun single_selection_fail(alloc: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, what: str, cells: *Vector[Cell]) mach.base.fail.Fail
-```
-
-the refusal of an option or command that needs one (artifact, target, profile)
-when the selection resolved to several, naming each and the selectors of the axes
-that hold more than one value, the only ones narrowing can help
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the message |
-| `k` | the kind the refusal is reported as |
-| `what` | what needs one, such as "-o names one output" |
-| `cells` | the resolved cells |
-
-## ResolvedTarget
+### ResolvedTarget
 
 ```mach
 pub rec ResolvedTarget {
@@ -229,18 +111,7 @@ the outcome of target resolution for a selection
 | :--- | :--- | :--- |
 | `target` | `*TargetDef` | the chosen target; points into the manifest, or for a manifest with no `[target.*]` at its synthesized host target, which the manifest owns and `dnit` frees target borrows its manifest-owned declaration until manifest destruction |
 
-### resolve_target
-
-```mach
-pub fun resolve_target(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, selector: str,
-    art: *ArtifactDef) res[ResolvedTarget, mach.base.fail.Fail]
-```
-
-the target a selector names: a declared name, `native` for the declared
-target matching the host, or "" for the artifact's pinned target and
-otherwise `native`
-
-## ResolvedProfile
+### ResolvedProfile
 
 ```mach
 pub rec ResolvedProfile {
@@ -282,6 +153,34 @@ the profile a selection resolves to, copied out of its `ProfileDef`
 | `allow` | `mach.base.diagnostic.kind.KindSet` | as `ProfileDef` |
 | `written` | `bool` | as `ProfileDef` |
 
+## Functions
+
+### cell_of
+
+```mach
+pub fun cell_of(artifact: str, target: str, profile: str) Cell
+```
+
+a cell named outright, for a caller that already holds exact names: a
+dependency's requirement, or a cell carried from an earlier plan
+
+| Parameter | |
+| :--- | :--- |
+| `artifact` | the declared artifact name |
+| `target` | the declared target name, or "" for the artifact's default target |
+| `profile` | the declared profile name, or "" for the default profile |
+
+### resolve_target
+
+```mach
+pub fun resolve_target(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, selector: str,
+    art: *ArtifactDef) res[ResolvedTarget, mach.base.fail.Fail]
+```
+
+the target a selector names: a declared name, `native` for the declared
+target matching the host, or "" for the artifact's pinned target and
+otherwise `native`
+
 ### resolve_profile
 
 ```mach
@@ -300,4 +199,95 @@ default are refused: no profile is ever selected by table order
 | `m` | the manifest |
 | `pick` | the profile name, or "" for the default |
 | **returns** | the profile; err "mach.toml: no profile named '\<pick>'" or, with an empty name, an error when several profiles are declared and none is the default |
+
+### selectors_init
+
+```mach
+pub fun selectors_init(alloc: *std.allocator.Allocator) Selectors
+```
+
+empty selectors: every axis takes the manifest's default
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | backs the three pattern vectors |
+
+### selectors_dnit
+
+```mach
+pub fun selectors_dnit(s: *Selectors)
+```
+
+release the pattern vectors of selectors; the patterns themselves are borrowed
+
+### selectors_of
+
+```mach
+pub fun selectors_of(alloc: *std.allocator.Allocator, artifact: str, target: str, profile: str) res[Selectors, mach.base.fail.Fail]
+```
+
+selectors naming at most one pattern per axis: each non-empty value is its
+axis's one pattern, and an empty value leaves the axis to the manifest's default
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | backs the three pattern vectors |
+| `artifact` | the `-a` pattern, or empty |
+| `target` | the `-t` pattern, or empty |
+| `profile` | the `-p` pattern, or empty |
+| **returns** | the selectors; err when a vector cannot grow |
+
+### single_selection_fail
+
+```mach
+pub fun single_selection_fail(alloc: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, what: str, cells: *Vector[Cell]) mach.base.fail.Fail
+```
+
+the refusal of an option or command that needs one (artifact, target, profile)
+when the selection resolved to several, naming each and the selectors of the axes
+that hold more than one value, the only ones narrowing can help
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the message |
+| `k` | the kind the refusal is reported as |
+| `what` | what needs one, such as "-o names one output" |
+| `cells` | the resolved cells |
+
+### resolve_cells
+
+```mach
+pub fun resolve_cells(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, s: *Selectors,
+    mode: ArtifactDefault) res[Vector[Cell], mach.base.fail.Fail]
+```
+
+resolve selectors against a manifest into the cells they cover, profiles
+outermost, then targets, then artifacts, each in declaration order. an
+artifact is paired only with the targets its `targets` list supports: an
+exact artifact with an exact target it does not support is refused, any
+other unsupported pair is left out. an empty selection is refused
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the cells and every message |
+| `itn` | resolves names |
+| `m` | the root manifest |
+| `s` | the selectors |
+| `mode` | how an artifact axis given no pattern is filled without `--all` |
+| **returns** | the cells, never empty; err for an unknown name, a glob matching nothing, an unsupported exact pair, an ambiguous default or an empty selection |
+
+### resolve_cell
+
+```mach
+pub fun resolve_cell(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, s: *Selectors,
+    mode: ArtifactDefault, what: str) res[Cell, mach.base.fail.Fail]
+```
+
+resolve selectors a command needs one cell of: `resolve_cells`, refused as
+`single_selection_fail` refuses when the selection holds several
+
+| Parameter | |
+| :--- | :--- |
+| `what` | what needs one cell, such as "mach doc renders one artifact" |
+| **returns** | the cell; the `resolve_cells` errors, or the refusal of several cells |
 

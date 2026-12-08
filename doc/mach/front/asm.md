@@ -15,23 +15,24 @@ Uses types from [`mach.base.source`](../base/source.md).
 | :--- | :--- | :--- |
 | [`Ref`](#ref) | `rec` | one brace group of a body: its kind and the text between its braces |
 
-| On `Ref` | |
-| :--- | :--- |
-| [`ref_next`](#ref_next) | the next brace group of `body` at or after `at`, outside any comment or literal of `dialect`; `at` moves past it |
-
 | Functions | |
 | :--- | :--- |
 | [`dialect`](#dialect) | the one instruction set of masc's whose catalog reads the head at `head` of `source` as a selection, whose source dialect says where the body's comments and literals lie |
-
-| Constants | |
-| :--- | :--- |
-| [`REF_END`](#constants) | the body has no more braces |
-| [`REF_NAME`](#constants) | `{name}`, a local the block reads or writes |
-| [`REF_EMPTY`](#constants) | `{}` |
+| [`ref_next`](#ref_next) | the next brace group of `body` at or after `at`, outside any comment or literal of `dialect`; `at` moves past it |
 
 ---
 
-## Ref
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `REF_END` | `RefKind` | `0` | the body has no more braces |
+| `REF_NAME` | `RefKind` | `1` | `{name}`, a local the block reads or writes |
+| `REF_EMPTY` | `RefKind` | `3` | `{}` |
+
+## Types
+
+### Ref
 
 ```mach
 pub rec Ref {
@@ -41,22 +42,6 @@ pub rec Ref {
 ```
 
 one brace group of a body: its kind and the text between its braces
-
-### ref_next
-
-```mach
-pub fun ref_next(dialect: *masc.core.source.Source, source: str, body: mach.base.source.Span, at: *usize) Ref
-```
-
-the next brace group of `body` at or after `at`, outside any comment or literal of
-`dialect`; `at` moves past it. the lexer closed every brace of the body
-
-| Parameter | |
-| :--- | :--- |
-| `dialect` | the body's source dialect |
-| `source` | the text the body indexes |
-| `body` | the body's span in `source` |
-| `at` | the scan's offset into `source`, which starts at body.offset |
 
 ## Functions
 
@@ -77,11 +62,19 @@ previous major wrote names the set of the selection that stands for it
 | `head` | the head's span in `source` |
 | **returns** | the reader masc finds, or the allocator's refusal |
 
-## Constants
+### ref_next
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `REF_END` | `RefKind` | `0` | the body has no more braces |
-| `REF_NAME` | `RefKind` | `1` | `{name}`, a local the block reads or writes |
-| `REF_EMPTY` | `RefKind` | `3` | `{}` |
+```mach
+pub fun ref_next(dialect: *masc.core.source.Source, source: str, body: mach.base.source.Span, at: *usize) Ref
+```
+
+the next brace group of `body` at or after `at`, outside any comment or literal of
+`dialect`; `at` moves past it. the lexer closed every brace of the body
+
+| Parameter | |
+| :--- | :--- |
+| `dialect` | the body's source dialect |
+| `source` | the text the body indexes |
+| `body` | the body's span in `source` |
+| `at` | the scan's offset into `source`, which starts at body.offset |
 

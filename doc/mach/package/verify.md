@@ -15,18 +15,17 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- | :--- |
 | [`RootOverride`](#rootoverride) | `rec` | a requirer's selector that the root's own declaration replaced |
 
-| On `RootOverride` | |
+| Functions | |
 | :--- | :--- |
 | [`root_override_text`](#root_override_text) | the note `mach dep verify` prints for one override |
 | [`dependencies`](#dependencies) | check a project's realized dependency closure without changing it |
-
-| Functions | |
-| :--- | :--- |
 | [`project_closure`](#project_closure) | `mach dep verify`: check that every dependency of a project is realized and consistent without changing anything |
 
 ---
 
-## RootOverride
+## Types
+
+### RootOverride
 
 ```mach
 pub rec RootOverride {
@@ -47,6 +46,8 @@ wins over every requirer with no check that the dependency supports it; a root
 | `chain` | `mach.base.intern.StrId` | the requiring chain, ending at the dependency |
 | `requested` | `mach.base.intern.StrId` | the requirer's selector, as `ref = "..."`, `version = "..."` or `path = "..."` |
 | `declared` | `mach.base.intern.StrId` | the root's selector, in the same form |
+
+## Functions
 
 ### root_override_text
 
@@ -73,8 +74,6 @@ check a project's realized dependency closure without changing it
 | `walked` | the closure the walk read from the same manifests, whose git sources it resolved |
 | `overrides` | when not nil, receives every requirer selector a root override replaced |
 | **returns** | err naming the first mismatch |
-
-## Functions
 
 ### project_closure
 

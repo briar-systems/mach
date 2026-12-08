@@ -35,29 +35,30 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Dependency`](#dependency) | `rec` | a dependency in the root project's closure, as `mach migrate` reads it |
 
-| On `Dependency` | |
-| :--- | :--- |
-| [`dependencies`](#dependencies) | each dependency in the closure of the manifest `text`, whose project is at `root`, as dep/ holds it: its own `[dep]`, then each `[dep]` of a manifest dep/ holds for one, which the flat closure places in dep/ beside it |
-| [`source`](#source) | a source's text in this major's spelling: each comptime path whose leading segments a previous major named, each decorator it named, each `asm` head and each `#` comment of a body whose dialect comments otherwise, each truth alias over a width and each bare use of a project rewritten |
-
 | Functions | |
 | :--- | :--- |
 | [`manifest`](#manifest) | a manifest's text in this major's spelling: each key the schema retires with a rewrite rewritten, and each template variable a previous major named renamed wherever a string writes it |
 | [`on_previous_major`](#on_previous_major) | whether a dependency's `[project].mach` range stands on the major this release migrates |
+| [`dependencies`](#dependencies) | each dependency in the closure of the manifest `text`, whose project is at `root`, as dep/ holds it: its own `[dep]`, then each `[dep]` of a manifest dep/ holds for one, which the flat closure places in dep/ beside it |
 | [`default_library`](#default_library) | whether the artifact `t` is a library marked `default = true`, which a previous major made its project's export surface |
 | [`word_in`](#word_in) | the offset of `word` standing as a word in `text` from `at` to `end`, `end` when it does not: after a quote, a space or a path's `/`, and before a quote, a space or an `=` |
 | [`export_candidates`](#export_candidates) | how many artifacts of the `[artifact]` table `artifacts` are default libraries a previous major made the export surface, 0 when one states `export`, as this major's manifest does |
 | [`spirv_mixed`](#spirv_mixed) | whether the `bin` artifact `row` of the manifest `doc` lists a spir-v target beside another, which no one kind builds |
 | [`table_heading`](#table_heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a change there; the text's length where none stands above it |
 | [`runs_mach`](#runs_mach) | whether a step's `argv`, its literals in `text`, runs mach |
-
-| Constants | |
-| :--- | :--- |
-| [`FROM_MAJOR`](#constants) | the major this release migrates from |
+| [`source`](#source) | a source's text in this major's spelling: each comptime path whose leading segments a previous major named, each decorator it named, each `asm` head and each `#` comment of a body whose dialect comments otherwise, each truth alias over a width and each bare use of a project rewritten |
 
 ---
 
-## Dependency
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FROM_MAJOR` | `u32` | `6` | the major this release migrates from |
+
+## Types
+
+### Dependency
 
 ```mach
 pub rec Dependency {
@@ -74,44 +75,6 @@ a dependency in the root project's closure, as `mach migrate` reads it
 | `id` | `str` | its key under `[dep]` |
 | `range` | `str` | its `[project].mach`, nil when dep/ holds no manifest for it |
 | `module` | `str` | the module its exported artifact's entry is, nil when it exports none |
-
-### dependencies
-
-```mach
-pub fun dependencies(a: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, root: str, text: str, out: *Vector[Dependency]) err[mach.base.fail.Fail]
-```
-
-each dependency in the closure of the manifest `text`, whose project is at `root`, as dep/
-holds it: its own `[dep]`, then each `[dep]` of a manifest dep/ holds for one, which the
-flat closure places in dep/ beside it
-
-| Parameter | |
-| :--- | :--- |
-| `a` | owns what `out` holds |
-| `sources` | receives the text of each dependency's manifest dep/ holds |
-| `root` | the project's directory |
-| `text` | its manifest's text |
-| `out` | receives the dependencies |
-
-### source
-
-```mach
-pub fun source(a: *std.allocator.Allocator, text: str, diags: *mach.base.diagnostic.DiagnosticStore, deps: *Vector[Dependency]) res[str, mach.base.fail.Fail]
-```
-
-a source's text in this major's spelling: each comptime path whose leading
-segments a previous major named, each decorator it named, each `asm` head and each
-`#` comment of a body whose dialect comments otherwise, each truth alias over a
-width and each bare use of a project rewritten. only tokens are read, so a comment
-or a string that spells one is left as written
-
-| Parameter | |
-| :--- | :--- |
-| `a` | owns the returned text |
-| `text` | the source's text |
-| `diags` | receives the lexer's diagnostics of a text that is not source, and one for each bare use the rewrite left, beside a text it still rewrites |
-| `deps` | the root project's dependencies |
-| **returns** | the rewritten text, owned by `a`, reported when the text has lexical errors, or the lexer's refusal |
 
 ## Functions
 
@@ -139,6 +102,24 @@ pub fun on_previous_major(range: str) bool
 ```
 
 whether a dependency's `[project].mach` range stands on the major this release migrates
+
+### dependencies
+
+```mach
+pub fun dependencies(a: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, root: str, text: str, out: *Vector[Dependency]) err[mach.base.fail.Fail]
+```
+
+each dependency in the closure of the manifest `text`, whose project is at `root`, as dep/
+holds it: its own `[dep]`, then each `[dep]` of a manifest dep/ holds for one, which the
+flat closure places in dep/ beside it
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns what `out` holds |
+| `sources` | receives the text of each dependency's manifest dep/ holds |
+| `root` | the project's directory |
+| `text` | its manifest's text |
+| `out` | receives the dependencies |
 
 ### default_library
 
@@ -193,9 +174,23 @@ pub fun runs_mach(text: str, args: *toml.value.Array) bool
 
 whether a step's `argv`, its literals in `text`, runs mach
 
-## Constants
+### source
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FROM_MAJOR` | `u32` | `6` | the major this release migrates from |
+```mach
+pub fun source(a: *std.allocator.Allocator, text: str, diags: *mach.base.diagnostic.DiagnosticStore, deps: *Vector[Dependency]) res[str, mach.base.fail.Fail]
+```
+
+a source's text in this major's spelling: each comptime path whose leading
+segments a previous major named, each decorator it named, each `asm` head and each
+`#` comment of a body whose dialect comments otherwise, each truth alias over a
+width and each bare use of a project rewritten. only tokens are read, so a comment
+or a string that spells one is left as written
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the returned text |
+| `text` | the source's text |
+| `diags` | receives the lexer's diagnostics of a text that is not source, and one for each bare use the rewrite left, beside a text it still rewrites |
+| `deps` | the root project's dependencies |
+| **returns** | the rewritten text, owned by `a`, reported when the text has lexical errors, or the lexer's refusal |
 

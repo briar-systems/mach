@@ -8,14 +8,6 @@ Source: [`src/cli/cmd/lsp/shape.mach`](../../../../../src/cli/cmd/lsp/shape.mach
 
 Uses types from [`mach.cli.args`](../../args.md).
 
-| Constants | |
-| :--- | :--- |
-| [`WORKER`](#constants) | `--worker`: run as the analysis worker the supervisor starts, not for a client to give |
-| [`COMMAND`](#constants) | `mach lsp` |
-| [`POLICY`](#constants) | what mach holds `mach lsp` to beyond the parse |
-
----
-
 ## Constants
 
 | Name | Type | Value | |

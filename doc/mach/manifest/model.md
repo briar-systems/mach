@@ -31,69 +31,43 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`SourceRoot`](#sourceroot) | `rec` | a module prefix an entry build binds to a directory with `-s name=dir`: a package with no manifest, whose modules are the files under the directory |
 | [`Manifest`](#manifest) | `rec` | a parsed `mach.toml` |
 
-| On `NameList` | |
-| :--- | :--- |
-| [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
-
-| On `SimdMode` | |
-| :--- | :--- |
-| [`SIMD_SCALARIZE`](#simdmode) | `simd = "scalarize"`: emit the scalar expansion |
-| [`SIMD_REQUIRE`](#simdmode) | `simd = "require"`: a missing packed instruction is a build error |
-| [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it; none for any other name |
-
-| On `TargetDef` | |
-| :--- | :--- |
-| [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
-
-| On `ArtifactDef` | |
-| :--- | :--- |
-| [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
-| [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns; a family's member owns none |
-
-| On `PassChoices` | |
-| :--- | :--- |
-| [`choices_dnit`](#choices_dnit) | release what a name list owns give back the keys of a `passes` table |
-| [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
-
-| On `ProfileDef` | |
-| :--- | :--- |
-| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
-
-| On `LinkSource` | |
-| :--- | :--- |
-| [`LINK_LOCAL`](#linksource) | `source = "local"`: a file at a project-relative `path` |
-| [`LINK_SYSTEM`](#linksource) | `source = "system"`: a system library found by `name` |
-| [`LINK_FRAMEWORK`](#linksource) | `source = "framework"`: a macOS framework found by `name` |
-
-| On `LinkDef` | |
-| :--- | :--- |
-| [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, and a shared library |
-
-| On `StepDef` | |
-| :--- | :--- |
-| [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
-
-| On `Manifest` | |
-| :--- | :--- |
-| [`init`](#init) | a manifest with every array nil and every count 0 |
-| [`dnit`](#dnit) | free every array a parsed manifest owns and zero the counts |
-| [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
-| [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
-
 | Functions | |
 | :--- | :--- |
+| [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it; none for any other name |
+| [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
+| [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
+| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
+| [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, and a shared library |
+| [`init`](#init) | a manifest with every array nil and every count 0 |
+| [`dnit`](#dnit) | free every array a parsed manifest owns and zero the counts |
+| [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns; a family's member owns none |
+| [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
+| [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
+| [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
 | [`free_strarr`](#free_strarr) | release an array of `count` ids, nothing when it is nil or empty |
+| [`choices_dnit`](#choices_dnit) | release what a name list owns give back the keys of a `passes` table |
+| [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
+| [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
 | [`site_of`](#site_of) | the place `i` of a model's per-entry places, the zero place when none were recorded |
 | [`id_of`](#id_of) | the id of `text`, interned in `itn`; a refused allocation is the failure |
 | [`optional_id_of`](#optional_id_of) | `id_of` for an optional key's value: STR_NIL for the empty text an absent key reads as |
 
-| Constants | |
-| :--- | :--- |
-| [`TARGET_PART_KEYS`](#constants) | how many keys of a target a resolution refuses by the part they state |
-
 ---
 
-## NameList
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `SIMD_SCALARIZE` | `SimdMode` | `0` | `simd = "scalarize"`: emit the scalar expansion |
+| `SIMD_REQUIRE` | `SimdMode` | `1` | `simd = "require"`: a missing packed instruction is a build error |
+| `TARGET_PART_KEYS` | `usize` | `8` | how many keys of a target a resolution refuses by the part they state |
+| `LINK_LOCAL` | `LinkSource` | `0` | `source = "local"`: a file at a project-relative `path` |
+| `LINK_SYSTEM` | `LinkSource` | `1` | `source = "system"`: a system library found by `name` |
+| `LINK_FRAMEWORK` | `LinkSource` | `2` | `source = "framework"`: a macOS framework found by `name` |
+
+## Types
+
+### NameList
 
 ```mach
 pub rec NameList {
@@ -112,15 +86,7 @@ each against the catalog it names into
 | `sites` | `*mach.base.source.Location` | where each is written, parallel to `items` |
 | `count` | `u32` | how many |
 
-### names_dnit
-
-```mach
-pub fun names_dnit(alloc: *std.allocator.Allocator, l: *NameList)
-```
-
-release a name list's names and sites and leave it empty
-
-## SimdMode
+### SimdMode
 
 ```mach
 pub def SimdMode: u8
@@ -129,21 +95,7 @@ pub def SimdMode: u8
 what happens when a vector operator has no packed instruction on the target,
 decoded from `[profile.<name>].simd`
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `SIMD_SCALARIZE` | `0` | `simd = "scalarize"`: emit the scalar expansion |
-| `SIMD_REQUIRE` | `1` | `simd = "require"`: a missing packed instruction is a build error |
-
-### simd_named
-
-```mach
-pub fun simd_named(name: str) opt[SimdMode]
-```
-
-the mode `name` names, as a manifest and the command line write it; none for
-any other name
-
-## TargetDef
+### TargetDef
 
 ```mach
 pub rec TargetDef {
@@ -200,17 +152,7 @@ the manifest text, unvalidated against the target registry
 | `parts_at` | `[TARGET_PART_KEYS]mach.base.source.Location` | where each key a resolution refuses by its part is written, in the order of target.PART_KEYS, the nil location for a key the table does not write |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 
-### target_def
-
-```mach
-pub fun target_def() TargetDef
-```
-
-a target with every key a table may leave out at its default: no env, isa, object format,
-platform, code model, extension or runner, and a zero base and stack. the caller sets the
-name, arch, sys and abi
-
-## Origin
+### Origin
 
 ```mach
 pub rec Origin {
@@ -228,7 +170,7 @@ to the text that wrote it
 | `named` | `str` | the value as a refusal names it, `mach.toml: [target.x].base` or `--set base`, nil where the key was not written |
 | `at` | `mach.base.source.Location` | where the value is written, resolved in its manifest or in the `--set` text |
 
-## ArtifactDef
+### ArtifactDef
 
 ```mach
 pub rec ArtifactDef {
@@ -320,25 +262,7 @@ manifest and freed by `dnit`
 | `family` | `mach.base.intern.StrId` | the `[family.<name>]` a member was realized from, nil for an `[artifact.<name>]`. a member borrows every array of its family's definition, which the family frees |
 | `member` | `mach.base.intern.StrId` | a member's path under its family's glob root, `.mach` dropped, which `{member}` names; nil for an `[artifact.<name>]` |
 
-### artifact_def
-
-```mach
-pub fun artifact_def() ArtifactDef
-```
-
-an artifact with every key a table may leave out at its default: no list, linkage, icon,
-manifest, size or region, the console subsystem, neither default nor exported. the caller
-sets the name, kind, entry, out and targets
-
-### artifacts_free
-
-```mach
-pub fun artifacts_free(alloc: *std.allocator.Allocator, items: *ArtifactDef, count: u32)
-```
-
-free `count` artifacts at `items` and every array each owns; a family's member owns none
-
-## RegionDef
+### RegionDef
 
 ```mach
 pub rec RegionDef {
@@ -369,7 +293,7 @@ MEMORY lays one
 | `load_count` | `u32` | length of `load` |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 
-## PassChoice
+### PassChoice
 
 ```mach
 pub rec PassChoice {
@@ -389,7 +313,7 @@ one key of a profile's `passes` table: an optimisation pass turned on or off by 
 | `named` | `str` | the table as a refusal names it, `mach.toml: [profile.x].passes` or `--set passes` |
 | `at` | `mach.base.source.Location` | where the key is written |
 
-## PassChoices
+### PassChoices
 
 ```mach
 pub rec PassChoices {
@@ -400,25 +324,7 @@ pub rec PassChoices {
 
 the keys of a profile's `passes` table, each name once, a later write of a name in place of the earlier
 
-### choices_dnit
-
-```mach
-pub fun choices_dnit(alloc: *std.allocator.Allocator, c: *PassChoices)
-```
-
-release what a name list owns
-give back the keys of a `passes` table
-
-### choices_set
-
-```mach
-pub fun choices_set(alloc: *std.allocator.Allocator, c: *PassChoices, name: mach.base.intern.StrId, on: bool, named: str, at: mach.base.source.Location) err[mach.base.fail.Fail]
-```
-
-the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name
-replaced, or the name added after the rest
-
-## ProfileDef
+### ProfileDef
 
 ```mach
 pub rec ProfileDef {
@@ -467,17 +373,7 @@ least one
 | `at` | `mach.base.source.Location` | where the table's key is written |
 | `default_at` | `mach.base.source.Location` | where its `default` value is written, the zero place when absent |
 
-### profile_def
-
-```mach
-pub fun profile_def() ProfileDef
-```
-
-a profile with every key a table may leave out at its default: not the default, no relax
-and no allow, the linker free to relax, vectors scalarized, and checks following optimize.
-the caller sets the name
-
-## DepDef
+### DepDef
 
 ```mach
 pub rec DepDef {
@@ -500,7 +396,7 @@ one `[dep.<name>]` table as parsed. exactly one of `git` and `path` is set
 | `ref` | `mach.base.intern.StrId` | the `ref` key, required with `git` unless `version` is written, and rejected with `path`; one of `branch/<name>`, `tag/<name>`, `commit/<40 or 64 lowercase hex digits>`. STR_NIL for a path dependency a git dependency names exactly one of `ref` (an exact or branch selector) and `version` (a release range); STR_NIL marks the one it does not |
 | `range` | `opt[mach.manifest.version.Range]` | `version` parsed, which its pre-release identifiers borrow from; none with no `version` |
 
-## LinkSource
+### LinkSource
 
 ```mach
 pub def LinkSource: u8
@@ -508,13 +404,7 @@ pub def LinkSource: u8
 
 where a `[link.<name>]` entry is resolved from, decoded from its `source` key
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `LINK_LOCAL` | `0` | `source = "local"`: a file at a project-relative `path` |
-| `LINK_SYSTEM` | `1` | `source = "system"`: a system library found by `name` |
-| `LINK_FRAMEWORK` | `2` | `source = "framework"`: a macOS framework found by `name` |
-
-## LinkDef
+### LinkDef
 
 ```mach
 pub rec LinkDef {
@@ -567,17 +457,7 @@ and freed by `dnit`
 | `path_at` | `mach.base.source.Location` | where the `path` value is written, the zero place when absent |
 | `dir_at` | `mach.base.source.Location` | where the `dir` value is written, the zero place when absent |
 
-### link_def
-
-```mach
-pub fun link_def() LinkDef
-```
-
-a link with every key a table may leave out at its default: no symbol or filter, not
-exported, always included, and a shared library. the caller sets the name, source and the
-name or path its source takes
-
-## LinkVersions
+### LinkVersions
 
 ```mach
 pub rec LinkVersions {
@@ -597,7 +477,7 @@ and the patch in 8 bits each
 | `current` | `u32` | the version the image is linked against |
 | `compat` | `u32` | the oldest version the image may load instead |
 
-## StepDef
+### StepDef
 
 ```mach
 pub rec StepDef {
@@ -654,16 +534,7 @@ and freed by `dnit`. the removed keys `cmd` and `shell` are rejected by name
 | `out_at` | `*mach.base.source.Location` | where each `out` entry is written, parallel to `out` |
 | `need_at` | `*mach.base.source.Location` | where each `need` entry is written, parallel to `need` |
 
-### step_dnit
-
-```mach
-pub fun step_dnit(alloc: *std.allocator.Allocator, s: *StepDef)
-```
-
-free every array a step owns, its entries and the places they are written at;
-the step itself is its owner's
-
-## SourceRoot
+### SourceRoot
 
 ```mach
 pub rec SourceRoot {
@@ -680,7 +551,7 @@ no manifest, whose modules are the files under the directory
 | `name` | `mach.base.intern.StrId` | the prefix, a portable identifier |
 | `dir` | `mach.base.intern.StrId` | the directory, as the command line wrote it |
 
-## Manifest
+### Manifest
 
 ```mach
 pub rec Manifest {
@@ -754,6 +625,57 @@ that caused it
 | `sources` | `*SourceRoot` | the source roots an entry build binds with `-s`, each a package with no manifest; nil for a manifest read from mach.toml, which states none |
 | `source_count` | `u32` | length of `sources` |
 
+## Functions
+
+### simd_named
+
+```mach
+pub fun simd_named(name: str) opt[SimdMode]
+```
+
+the mode `name` names, as a manifest and the command line write it; none for
+any other name
+
+### target_def
+
+```mach
+pub fun target_def() TargetDef
+```
+
+a target with every key a table may leave out at its default: no env, isa, object format,
+platform, code model, extension or runner, and a zero base and stack. the caller sets the
+name, arch, sys and abi
+
+### artifact_def
+
+```mach
+pub fun artifact_def() ArtifactDef
+```
+
+an artifact with every key a table may leave out at its default: no list, linkage, icon,
+manifest, size or region, the console subsystem, neither default nor exported. the caller
+sets the name, kind, entry, out and targets
+
+### profile_def
+
+```mach
+pub fun profile_def() ProfileDef
+```
+
+a profile with every key a table may leave out at its default: not the default, no relax
+and no allow, the linker free to relax, vectors scalarized, and checks following optimize.
+the caller sets the name
+
+### link_def
+
+```mach
+pub fun link_def() LinkDef
+```
+
+a link with every key a table may leave out at its default: no symbol or filter, not
+exported, always included, and a shared library. the caller sets the name, source and the
+name or path its source takes
+
 ### init
 
 ```mach
@@ -781,6 +703,14 @@ result of `init` and on a manifest already released
 | `m` | the manifest |
 | `alloc` | the allocator `parse` was given |
 
+### artifacts_free
+
+```mach
+pub fun artifacts_free(alloc: *std.allocator.Allocator, items: *ArtifactDef, count: u32)
+```
+
+free `count` artifacts at `items` and every array each owns; a family's member owns none
+
 ### effective_target_count
 
 ```mach
@@ -804,7 +734,14 @@ the target at `i` of the set `effective_target_count` counts
 | `i` | the index, below `effective_target_count(m)` |
 | **returns** | the target definition |
 
-## Functions
+### step_dnit
+
+```mach
+pub fun step_dnit(alloc: *std.allocator.Allocator, s: *StepDef)
+```
+
+free every array a step owns, its entries and the places they are written at;
+the step itself is its owner's
 
 ### free_strarr
 
@@ -813,6 +750,32 @@ pub fun free_strarr(alloc: *std.allocator.Allocator, items: *mach.base.intern.St
 ```
 
 release an array of `count` ids, nothing when it is nil or empty
+
+### choices_dnit
+
+```mach
+pub fun choices_dnit(alloc: *std.allocator.Allocator, c: *PassChoices)
+```
+
+release what a name list owns
+give back the keys of a `passes` table
+
+### choices_set
+
+```mach
+pub fun choices_set(alloc: *std.allocator.Allocator, c: *PassChoices, name: mach.base.intern.StrId, on: bool, named: str, at: mach.base.source.Location) err[mach.base.fail.Fail]
+```
+
+the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name
+replaced, or the name added after the rest
+
+### names_dnit
+
+```mach
+pub fun names_dnit(alloc: *std.allocator.Allocator, l: *NameList)
+```
+
+release a name list's names and sites and leave it empty
 
 ### site_of
 
@@ -837,10 +800,4 @@ pub fun optional_id_of(itn: *mach.base.intern.Interner, text: str) res[mach.base
 ```
 
 `id_of` for an optional key's value: STR_NIL for the empty text an absent key reads as
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TARGET_PART_KEYS` | `usize` | `8` | how many keys of a target a resolution refuses by the part they state |
 

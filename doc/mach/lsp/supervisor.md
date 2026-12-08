@@ -49,13 +49,15 @@ Source: [`src/lsp/supervisor.mach`](../../../src/lsp/supervisor.mach)
 | :--- | :--- |
 | [`run`](#run) | run as the client-facing supervisor, returning the process exit code |
 
-| Constants | |
-| :--- | :--- |
-| [`WORKER_FLAG`](#constants) | the argument that selects the worker role |
-| [`COMMAND_WORD`](#constants) | the command of `mach` that serves the protocol, which a worker is started under too |
-| [`EXIT_WORKER_CRASHED`](#constants) | exit code when the worker died on a signal and could not be recovered, distinct from a clean protocol exit (0) and a transport failure (1) so a wrapper can tell them apart |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `WORKER_FLAG` | `str` | `"--worker"` | the argument that selects the worker role |
+| `COMMAND_WORD` | `str` | `"lsp"` | the command of `mach` that serves the protocol, which a worker is started under too |
+| `EXIT_WORKER_CRASHED` | `i64` | `3` | exit code when the worker died on a signal and could not be recovered, distinct from a clean protocol exit (0) and a transport failure (1) so a wrapper can tell them apart |
 
 ## Functions
 
@@ -66,12 +68,4 @@ pub fun run(alloc: *Allocator) i64
 ```
 
 run as the client-facing supervisor, returning the process exit code
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `WORKER_FLAG` | `str` | `"--worker"` | the argument that selects the worker role |
-| `COMMAND_WORD` | `str` | `"lsp"` | the command of `mach` that serves the protocol, which a worker is started under too |
-| `EXIT_WORKER_CRASHED` | `i64` | `3` | exit code when the worker died on a signal and could not be recovered, distinct from a clean protocol exit (0) and a transport failure (1) so a wrapper can tell them apart |
 

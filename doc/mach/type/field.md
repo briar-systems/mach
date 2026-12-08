@@ -22,11 +22,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 | Type | | |
 | :--- | :--- | :--- |
 | [`Entry`](#entry) | `rec` | one field of a record or union, or one case of a tag |
-| [`Decoration`](#decoration) | `rec` | the layout decorations a nominal declares: its alignment, zero when it declares none, and whether it is packed or volatile |
+| [`Decoration`](#decoration) | `rec` | the layout decorations a nominal declares: its alignment, zero when it declares none, whether it is packed or volatile, and whether its storage is coherent |
 | [`Table`](#table) | `rec` | the published field table of one type |
 | [`Projection`](#projection) | `rec` | the field tables of every aggregate, the declared discriminator of every tag and the layout decorations of every nominal, for one type projection; a projection reset clears all of it |
 
-| On `Projection` | |
+| Functions | |
 | :--- | :--- |
 | [`projection_init`](#projection_init) | an empty projection |
 | [`layer_init`](#layer_init) | a projection layered over `base`, which takes nothing new while it lives |
@@ -48,7 +48,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 
 ---
 
-## Entry
+## Types
+
+### Entry
 
 ```mach
 pub rec Entry {
@@ -67,20 +69,21 @@ one field of a record or union, or one case of a tag
 | `ty` | `TypeId` | its type, TYPE_NIL for a tag case with no payload |
 | `deprecation` | `mach.type.deprecation.Deprecation` | its deprecation notice |
 
-## Decoration
+### Decoration
 
 ```mach
 pub rec Decoration {
     align:     u32;
     packed:    bool;
     volatile_: bool;
+    coherent:  bool;
 }
 ```
 
 the layout decorations a nominal declares: its alignment, zero when it declares
-none, and whether it is packed or volatile
+none, whether it is packed or volatile, and whether its storage is coherent
 
-## Table
+### Table
 
 ```mach
 pub rec Table {
@@ -98,7 +101,7 @@ the published field table of one type
 | `fields_start` | `u32` | where its entries start in the projection's pool |
 | `fields_len` | `u32` | how many entries it holds |
 
-## Projection
+### Projection
 
 ```mach
 pub rec Projection {
@@ -126,6 +129,8 @@ pub rec Projection {
 the field tables of every aggregate, the declared discriminator of every tag and
 the layout decorations of every nominal, for one type projection; a projection
 reset clears all of it
+
+## Functions
 
 ### projection_init
 

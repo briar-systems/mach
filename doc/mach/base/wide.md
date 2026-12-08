@@ -16,7 +16,7 @@ Source: [`src/base/wide.mach`](../../../src/base/wide.mach)
 | [`Wide`](#wide) | `rec` | a 128-bit integer, read signed or unsigned by the operation |
 | [`QuotRem`](#quotrem) | `rec` | a quotient and its remainder |
 
-| On `Wide` | |
+| Functions | |
 | :--- | :--- |
 | [`zero`](#zero) | the value 0 |
 | [`make`](#make) | the value whose low and high limbs are `lo` and `hi` |
@@ -55,13 +55,17 @@ Source: [`src/base/wide.mach`](../../../src/base/wide.mach)
 | [`text_u`](#text_u) | the decimal text of an unsigned value, terminated, in a FORMAT_CAP buffer |
 | [`text_s`](#text_s) | the decimal text of a signed value, terminated, in a FORMAT_CAP buffer |
 
-| Constants | |
-| :--- | :--- |
-| [`FORMAT_CAP`](#constants) | room for any formatted value: a sign, 39 decimal digits and the terminator |
-
 ---
 
-## Wide
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FORMAT_CAP` | `usize` | `41` | room for any formatted value: a sign, 39 decimal digits and the terminator |
+
+## Types
+
+### Wide
 
 ```mach
 pub rec Wide {
@@ -76,6 +80,19 @@ a 128-bit integer, read signed or unsigned by the operation
 | :--- | :--- | :--- |
 | `lo` | `u64` | the low 64 bits |
 | `hi` | `u64` | the high 64 bits |
+
+### QuotRem
+
+```mach
+pub rec QuotRem {
+    q: Wide;
+    r: Wide;
+}
+```
+
+a quotient and its remainder
+
+## Functions
 
 ### zero
 
@@ -381,21 +398,4 @@ pub fun text_s(a: Wide, buf: *u8) str
 ```
 
 the decimal text of a signed value, terminated, in a FORMAT_CAP buffer
-
-## QuotRem
-
-```mach
-pub rec QuotRem {
-    q: Wide;
-    r: Wide;
-}
-```
-
-a quotient and its remainder
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FORMAT_CAP` | `usize` | `41` | room for any formatted value: a sign, 39 decimal digits and the terminator |
 

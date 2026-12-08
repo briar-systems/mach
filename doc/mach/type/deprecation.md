@@ -12,14 +12,16 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | :--- | :--- | :--- |
 | [`Deprecation`](#deprecation) | `rec` | a deprecation notice recorded on a declaration or a tag case: the file that owns the annotation (so it never warns on itself) and the optional message |
 
-| On `Deprecation` | |
+| Functions | |
 | :--- | :--- |
 | [`none`](#none) | the absent notice |
 | [`equal`](#equal) | an absent notice is one value whatever its other fields hold, so a zero-filled record and `none()` compare equal |
 
 ---
 
-## Deprecation
+## Types
+
+### Deprecation
 
 ```mach
 pub rec Deprecation {
@@ -31,6 +33,8 @@ pub rec Deprecation {
 
 a deprecation notice recorded on a declaration or a tag case: the file that owns the
 annotation (so it never warns on itself) and the optional message
+
+## Functions
 
 ### none
 

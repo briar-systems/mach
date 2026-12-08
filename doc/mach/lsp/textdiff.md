@@ -28,14 +28,16 @@ Uses types from [`mach.base.source`](../base/source.md).
 | [`Window`](#window) | `rec` | one region where the old and new texts differ: `[old_start, old_end)` in the old text became `[new_start, new_end)` in the new one |
 | [`Windows`](#windows) | `rec` | an owned, ordered list of windows |
 
-| On `Windows` | |
+| Functions | |
 | :--- | :--- |
 | [`empty`](#empty), [`dnit`](#dnit) | |
 | [`compute`](#compute) | replace `out` with the windows where `old` became `new` |
 
 ---
 
-## Window
+## Types
+
+### Window
 
 ```mach
 pub rec Window {
@@ -50,7 +52,7 @@ one region where the old and new texts differ: `[old_start, old_end)` in the
 old text became `[new_start, new_end)` in the new one. windows are ordered and
 never touch, so the bytes between two windows are equal in both texts
 
-## Windows
+### Windows
 
 ```mach
 pub rec Windows {
@@ -61,6 +63,8 @@ pub rec Windows {
 ```
 
 an owned, ordered list of windows
+
+## Functions
 
 ### empty
 

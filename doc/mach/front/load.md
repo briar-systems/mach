@@ -25,19 +25,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Host`](#host) | `rec` | what the load asks of the program that runs it, which owns the module table and the parses |
 | [`Loader`](#loader) | `rec` | the front end's loading stage: from the modules it is asked for, it finds every module they reach through the source provider, decides each one's declaring gates and binds the constants those gates read, and leaves a load record on each |
 
-| On `Module` | |
-| :--- | :--- |
-| [`module_dnit`](#module_dnit) | release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index |
-| [`walked`](#walked) | whether the walk reached a declaration in the module's build target's frame |
-| [`binding_for`](#binding_for) | the record of what the import declaration `decl` binds, none when the load recorded none |
-
-| On `Loader` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a loader with no modules, no host and no union tuples |
 | [`dnit`](#dnit) | release what the loader owns; each module's record is released by its row's owner |
 | [`bind`](#bind) | point the loader at what runs it, which may have moved since its last use |
 | [`unbind`](#unbind) | drop the host `bind` gave, whose context lives only as long as the walk it serves |
 | [`tuples_set`](#tuples_set) | make a union build: every gate is decided under each of `count` tuples, which the loader owns |
+| [`module_dnit`](#module_dnit) | release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index |
 | [`module_find`](#module_find) | the id of the module named `fqn`, none when the load has not reached it |
 | [`module_of`](#module_of) | the id of the module a load product names by stable id, MODULE_NIL when the load has not reached it |
 | [`gated_at`](#gated_at) | whether the module is gated out of this build |
@@ -45,21 +40,26 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`module_load_one`](#module_load_one) | parse the module `fqn` names without walking it, as a root a later phase reads alone |
 | [`module_load`](#module_load) | load the module `fqn` names and everything it reaches: each is parsed, its gates decided and its imports loaded first, then handed to the host as done |
 | [`module_reload`](#module_reload) | reparse and re-walk one loaded module in place, after its text changed, and say whether its load surface survived: the modules it reaches, the public constants it declares to importers' gates, its own gate outcome and its target gating |
+| [`walked`](#walked) | whether the walk reached a declaration in the module's build target's frame |
 | [`build_reach`](#build_reach) | mark in `reached`, by module index, every module the build target's own frame reaches from the modules marked there already: through each import declaration at module scope and in each arm its frame selected |
+| [`binding_for`](#binding_for) | the record of what the import declaration `decl` binds, none when the load recorded none |
 | [`decorators_record`](#decorators_record) | records the load's reading of the module's decorator arguments, in the build target's frame the walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names |
-
-| Functions | |
-| :--- | :--- |
 | [`embeds_record`](#embeds_record) | records into the load scope `c` what each `embed` argument of a module names, reading the string `c` holds for it: a declaration `reached` does not mark is left out, where it marks any, and so is an argument with no string, which type checking reports |
-
-| Constants | |
-| :--- | :--- |
-| [`FRAME_BUILD`](#constants) | the frame the load walk reads and binds in: the build target's, or a union tuple's by index |
-| [`BINDING_MODULE`](#constants), [`BINDING_MEMBER`](#constants), [`BINDING_UNBOUND`](#constants) | |
 
 ---
 
-## State
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FRAME_BUILD` | `u32` | `0xFFFFFFFF` | the frame the load walk reads and binds in: the build target's, or a union tuple's by index |
+| `BINDING_MODULE` | `BindingKind` | `0` |  |
+| `BINDING_MEMBER` | `BindingKind` | `1` |  |
+| `BINDING_UNBOUND` | `BindingKind` | `2` |  |
+
+## Types
+
+### State
 
 ```mach
 pub def State: u8
@@ -67,7 +67,7 @@ pub def State: u8
 
 how far the load has reached a module
 
-## Binding
+### Binding
 
 ```mach
 pub rec Binding {
@@ -91,7 +91,7 @@ the record of one import declaration, which resolve binds from rather than readi
 | `span` | `mach.base.source.Span` | its path |
 | `constant` | `bool` | a `use` of a member under the member's own name, so the member's public constant is bound for the importer's gates |
 
-## Tuple
+### Tuple
 
 ```mach
 pub rec Tuple {
@@ -105,7 +105,7 @@ pub rec Tuple {
 
 one target a union build decides every gate under
 
-## Module
+### Module
 
 ```mach
 pub rec Module {
@@ -154,36 +154,7 @@ stable id
 | `bindings` | `std.collections.vector.Vector[Binding]` | one record per import declaration the walk reached |
 | `binders` | `DemandIndex` | where a demand finds each name a declaration list binds, built once per syntax (see demand_index) |
 
-### module_dnit
-
-```mach
-pub fun module_dnit(a: *std.allocator.Allocator, m: *Module)
-```
-
-release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the allocator the record's storage came from, the loader's |
-| `m` | the record to release |
-
-### walked
-
-```mach
-pub fun walked(m: *Module, did: mach.front.ast.id.DeclId) bool
-```
-
-whether the walk reached a declaration in the module's build target's frame
-
-### binding_for
-
-```mach
-pub fun binding_for(m: *Module, decl: mach.front.ast.id.DeclId) opt[*Binding]
-```
-
-the record of what the import declaration `decl` binds, none when the load recorded none
-
-## Row
+### Row
 
 ```mach
 pub rec Row {
@@ -196,7 +167,7 @@ pub rec Row {
 
 a module as the load's host holds it: its identity and its load record
 
-## Host
+### Host
 
 ```mach
 pub rec Host {
@@ -226,7 +197,7 @@ decorators_record) whole, and replaces no module's syntax while one runs but thr
 | `context` | `fun(ptr, mach.base.intern.StrId) res[mach.front.comptime.scope.ComptimeCtx, mach.base.fail.Fail]` | the comptime context of a module of `artifact` under the build target, with nothing of the module itself |
 | `done` | `fun(ptr, mach.session.module.ModuleId) err[mach.base.fail.Fail]` | a module and everything it imports finished loading |
 
-## Loader
+### Loader
 
 ```mach
 pub rec Loader {
@@ -275,6 +246,8 @@ those gates read, and leaves a load record on each
 | `artifact` | `mach.base.intern.StrId` | the artifact a module reached now is attributed to |
 | `dirty` | `bool` | a module reached under a new tuple after it loaded was walked again, which can give it dependencies the host's order placed after it |
 
+## Functions
+
 ### init
 
 ```mach
@@ -320,6 +293,19 @@ pub fun tuples_set(l: *Loader, tuples: *Tuple, count: u32, cap: u32)
 ```
 
 make a union build: every gate is decided under each of `count` tuples, which the loader owns
+
+### module_dnit
+
+```mach
+pub fun module_dnit(a: *std.allocator.Allocator, m: *Module)
+```
+
+release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator the record's storage came from, the loader's |
+| `m` | the record to release |
 
 ### module_find
 
@@ -393,6 +379,14 @@ since gate states and load marks are keyed by the old syntax tree's ids
 | `mid` | the module whose text changed |
 | **returns** | ok(true) when the surface is unchanged; ok(false) when the caller must reload; or the parse or walk failure |
 
+### walked
+
+```mach
+pub fun walked(m: *Module, did: mach.front.ast.id.DeclId) bool
+```
+
+whether the walk reached a declaration in the module's build target's frame
+
 ### build_reach
 
 ```mach
@@ -403,6 +397,14 @@ mark in `reached`, by module index, every module the build target's own frame re
 modules marked there already: through each import declaration at module scope and in each arm
 its frame selected. a module the union loaded only under another tuple's arms stays unmarked
 
+### binding_for
+
+```mach
+pub fun binding_for(m: *Module, decl: mach.front.ast.id.DeclId) opt[*Binding]
+```
+
+the record of what the import declaration `decl` binds, none when the load recorded none
+
 ### decorators_record
 
 ```mach
@@ -411,8 +413,6 @@ pub fun decorators_record(l: *Loader, mid: mach.session.module.ModuleId) err[mac
 
 records the load's reading of the module's decorator arguments, in the build target's frame the
 walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names
-
-## Functions
 
 ### embeds_record
 
@@ -424,13 +424,4 @@ pub fun embeds_record(s: *mach.session.Session, c: *mach.front.comptime.scope.Co
 records into the load scope `c` what each `embed` argument of a module names, reading the string
 `c` holds for it: a declaration `reached` does not mark is left out, where it marks any, and so
 is an argument with no string, which type checking reports
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FRAME_BUILD` | `u32` | `0xFFFFFFFF` | the frame the load walk reads and binds in: the build target's, or a union tuple's by index |
-| `BINDING_MODULE` | `BindingKind` | `0` |  |
-| `BINDING_MEMBER` | `BindingKind` | `1` |  |
-| `BINDING_UNBOUND` | `BindingKind` | `2` |  |
 

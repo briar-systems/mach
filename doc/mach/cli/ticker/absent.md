@@ -11,14 +11,16 @@ Source: [`src/cli/ticker/absent.mach`](../../../../src/cli/ticker/absent.mach)
 | :--- | :--- | :--- |
 | [`Ticker`](#ticker) | `rec` | a ticker that never runs |
 
-| On `Ticker` | |
+| Functions | |
 | :--- | :--- |
 | [`start`](#start) | refuse the ticker: the host has no thread to run it on |
 | [`stop`](#stop) | |
 
 ---
 
-## Ticker
+## Types
+
+### Ticker
 
 ```mach
 pub rec Ticker {
@@ -27,6 +29,8 @@ pub rec Ticker {
 ```
 
 a ticker that never runs
+
+## Functions
 
 ### start
 

@@ -17,24 +17,16 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.base.textbuil
 | :--- | :--- | :--- |
 | [`Id`](#id) | `def` |  |
 | [`Class`](#class) | `def` | what an intrinsic answers |
-| [`Row`](#row-1) | `rec` | one intrinsic |
-
-| On `Id` | |
-| :--- | :--- |
-| [`NONE`](#id), [`SIZE_OF`](#id), [`ALIGN_OF`](#id), [`OFFSET_OF`](#id), [`LENGTH_OF`](#id), [`TYPE_ID`](#id), [`TYPE_NAME`](#id), [`IS_RECORD`](#id), [`IS_UNION`](#id), [`IS_TAG`](#id), [`IS_POINTER`](#id), [`IS_SECRET`](#id), [`HOLDS_SECRET`](#id), [`IS_INTEGER`](#id), [`IS_FLOAT`](#id), [`TYPE_OF`](#id), [`POINTEE_OF`](#id), [`DISCRIMINANT_OF`](#id), [`ZEROIZE`](#id) | |
-| [`row`](#row) | the row of `id`; nil for NONE and any id no row declares |
-| [`id_of`](#id_of) | the intrinsic the name at `name` in `source` spells, without its `$`; NONE when it spells none |
-| [`in_class`](#in_class) | whether `id` answers within `class` |
-| [`call_intrinsic`](#call_intrinsic) | the intrinsic a comptime call `$name(...)` names; NONE for any other expression |
-| [`ident_intrinsic`](#ident_intrinsic) | the intrinsic a `$name` token spells |
-
-| On `Class` | |
-| :--- | :--- |
-| [`CLASS_LAYOUT`](#class), [`CLASS_QUERY`](#class) | |
+| [`Row`](#row) | `rec` | one intrinsic |
 
 | Functions | |
 | :--- | :--- |
+| [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
+| [`id_of`](#id_of) | the intrinsic the name at `name` in `source` spells, without its `$`; NONE when it spells none |
+| [`in_class`](#in_class) | whether `id` answers within `class` |
 | [`constructor_refusal`](#constructor_refusal) | the refusal of a `$` in a type that names no type constructor, listing the ones there are |
+| [`call_intrinsic`](#call_intrinsic) | the intrinsic a comptime call `$name(...)` names; NONE for any other expression |
+| [`ident_intrinsic`](#ident_intrinsic) | the intrinsic a `$name` token spells |
 | [`first_call_arg`](#first_call_arg) | the first argument of a call |
 | [`intrinsic_takes_type_operand`](#intrinsic_takes_type_operand) | whether the intrinsic a `$name` token spells takes a type as its first argument |
 | [`is_type_of_call`](#is_type_of_call) | whether an expression is a `$type_of(...)` call |
@@ -64,33 +56,78 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.base.textbuil
 
 ---
 
-## Id
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `Id` | `0` |  |
+| `SIZE_OF` | `Id` | `1` |  |
+| `ALIGN_OF` | `Id` | `2` |  |
+| `OFFSET_OF` | `Id` | `3` |  |
+| `LENGTH_OF` | `Id` | `4` |  |
+| `TYPE_ID` | `Id` | `5` |  |
+| `TYPE_NAME` | `Id` | `6` |  |
+| `IS_RECORD` | `Id` | `7` |  |
+| `IS_UNION` | `Id` | `8` |  |
+| `IS_TAG` | `Id` | `9` |  |
+| `IS_POINTER` | `Id` | `10` |  |
+| `IS_SECRET` | `Id` | `11` |  |
+| `HOLDS_SECRET` | `Id` | `12` |  |
+| `IS_INTEGER` | `Id` | `13` |  |
+| `IS_FLOAT` | `Id` | `14` |  |
+| `TYPE_OF` | `Id` | `15` |  |
+| `POINTEE_OF` | `Id` | `16` |  |
+| `DISCRIMINANT_OF` | `Id` | `17` |  |
+| `ZEROIZE` | `Id` | `21` |  |
+| `CLASS_LAYOUT` | `Class` | `0` |  |
+| `CLASS_QUERY` | `Class` | `1` |  |
+
+## Types
+
+### Id
 
 ```mach
 pub def Id: u8
 ```
 
-| Name | Value | |
+### Class
+
+```mach
+pub def Class: u8
+```
+
+what an intrinsic answers
+
+| Field | Type | |
 | :--- | :--- | :--- |
-| `NONE` | `0` |  |
-| `SIZE_OF` | `1` |  |
-| `ALIGN_OF` | `2` |  |
-| `OFFSET_OF` | `3` |  |
-| `LENGTH_OF` | `4` |  |
-| `TYPE_ID` | `5` |  |
-| `TYPE_NAME` | `6` |  |
-| `IS_RECORD` | `7` |  |
-| `IS_UNION` | `8` |  |
-| `IS_TAG` | `9` |  |
-| `IS_POINTER` | `10` |  |
-| `IS_SECRET` | `11` |  |
-| `HOLDS_SECRET` | `12` |  |
-| `IS_INTEGER` | `13` |  |
-| `IS_FLOAT` | `14` |  |
-| `TYPE_OF` | `15` |  |
-| `POINTEE_OF` | `16` |  |
-| `DISCRIMINANT_OF` | `17` |  |
-| `ZEROIZE` | `21` |  |
+| `CLASS_LAYOUT` |  | a constant measured from a type's layout or identity |
+| `CLASS_QUERY` |  | a predicate over a type, or its spelling |
+| `CLASS_GATE` |  | a type compared inside a `$if` gate, never a value |
+| `CLASS_CONSTRUCTOR` |  | a type built from a type, written where a type is expected |
+| `CLASS_ITERATION` |  | the members a `$each` walks |
+| `CLASS_DIRECTIVE` |  | a compile-time refusal |
+| `CLASS_EFFECT` |  | a run-time operation only the compiler can state |
+
+### Row
+
+```mach
+pub rec Row {
+    id:           Id;
+    name:         str;
+    class:        Class;
+    args:         u32;
+    type_operand: bool;
+}
+```
+
+one intrinsic
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `args` | `u32` | the argument count it takes |
+| `type_operand` | `bool` | its first argument is a type, written in the full type grammar |
+
+## Functions
 
 ### row
 
@@ -116,6 +153,14 @@ pub fun in_class(id: Id, class: Class) bool
 
 whether `id` answers within `class`
 
+### constructor_refusal
+
+```mach
+pub fun constructor_refusal(a: *std.allocator.Allocator) res[str, mach.base.textbuild.Error]
+```
+
+the refusal of a `$` in a type that names no type constructor, listing the ones there are
+
 ### call_intrinsic
 
 ```mach
@@ -131,58 +176,6 @@ pub fun ident_intrinsic(source: str, full: mach.base.source.Span) Id
 ```
 
 the intrinsic a `$name` token spells
-
-## Class
-
-```mach
-pub def Class: u8
-```
-
-what an intrinsic answers
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `CLASS_LAYOUT` |  | a constant measured from a type's layout or identity |
-| `CLASS_QUERY` |  | a predicate over a type, or its spelling |
-| `CLASS_GATE` |  | a type compared inside a `$if` gate, never a value |
-| `CLASS_CONSTRUCTOR` |  | a type built from a type, written where a type is expected |
-| `CLASS_ITERATION` |  | the members a `$each` walks |
-| `CLASS_DIRECTIVE` |  | a compile-time refusal |
-| `CLASS_EFFECT` |  | a run-time operation only the compiler can state |
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `CLASS_LAYOUT` | `0` |  |
-| `CLASS_QUERY` | `1` |  |
-
-## Row
-
-```mach
-pub rec Row {
-    id:           Id;
-    name:         str;
-    class:        Class;
-    args:         u32;
-    type_operand: bool;
-}
-```
-
-one intrinsic
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `args` | `u32` | the argument count it takes |
-| `type_operand` | `bool` | its first argument is a type, written in the full type grammar |
-
-## Functions
-
-### constructor_refusal
-
-```mach
-pub fun constructor_refusal(a: *std.allocator.Allocator) res[str, mach.base.textbuild.Error]
-```
-
-the refusal of a `$` in a type that names no type constructor, listing the ones there are
 
 ### first_call_arg
 

@@ -53,26 +53,22 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | [`Candidate`](#candidate) | `rec` | an offer a unit may bind, as its run reads it: views of the text and the names of an offer held on a module's entry, which outlive the unit's compile |
 | [`Handover`](#handover) | `rec` | the hand-over of a pass's offers to the units that bind them, each module's handed over once: by its unit's run as soon as its lowering ran, empty when that lowering failed or made no offer, or by the owner when the pass begins or its unit begins without running, as its entry holds it |
 
-| On `Candidate` | |
+| Functions | |
 | :--- | :--- |
-| [`attach`](#attach) | bind into module `m` the pieces of `offers` it binds (mirl.opt.offer): those chosen on the module as lowered, before any is bound, then each bound in order where it fits the module as it stands with those bound before it |
-
-| On `Handover` | |
-| :--- | :--- |
+| [`made`](#made) | whether the build makes offers: its inliner runs and the target's family compiles one module per unit |
+| [`make`](#make) | the offer of the lowered module `m`, made by its unit's run before the compile reads it, its bytes and a failure's words drawn from `a`, which any thread may use |
 | [`handover_init`](#handover_init) | the hand-over of a pass over the modules of `p` in `h`, drawn from `a`, every module handed over as its entry holds its offer but the `count` modules at `pending`, whose units hand theirs over as they run or begin |
 | [`handover_dnit`](#handover_dnit) | the hand-over given back, once no run reads it |
 | [`hand`](#hand) | module `mid`'s offer `o` handed over, views of bytes that stay put until the pass ends, its waiters woken |
 | [`handover_cancel`](#handover_cancel) | the pass ended: a run still waiting stops waiting and compiles nothing |
 | [`bound`](#bound) | the offers a unit binds, those of the modules `binds` names that hold one, in that order, as views in `a`, the unit's own storage, read by its run once each is handed over |
-
-| Functions | |
-| :--- | :--- |
-| [`made`](#made) | whether the build makes offers: its inliner runs and the target's family compiles one module per unit |
-| [`make`](#make) | the offer of the lowered module `m`, made by its unit's run before the compile reads it, its bytes and a failure's words drawn from `a`, which any thread may use |
+| [`attach`](#attach) | bind into module `m` the pieces of `offers` it binds (mirl.opt.offer): those chosen on the module as lowered, before any is bound, then each bound in order where it fits the module as it stands with those bound before it |
 
 ---
 
-## Candidate
+## Types
+
+### Candidate
 
 ```mach
 pub rec Candidate {
@@ -89,25 +85,7 @@ entry, which outlive the unit's compile
 | `text` | `View` | the offered bodies |
 | `names` | `View` | the offer's names list (mirl.opt.offer) |
 
-### attach
-
-```mach
-pub fun attach(m: *Module, a: *std.allocator.Allocator, words: *std.allocator.Allocator, offers: Slice[Candidate]) err[mach.base.fail.Fail]
-```
-
-bind into module `m` the pieces of `offers` it binds (mirl.opt.offer): those chosen on the module as lowered, before
-any is bound, then each bound in order where it fits the module as it stands with those bound before it. scratch
-storage from `a`, the words of a failure from `words`. a refusal is a defect of the offer
-
-| Parameter | |
-| :--- | :--- |
-| `m` | the unit's module |
-| `a` | the unit's scratch storage |
-| `words` | where a failure's words are drawn from |
-| `offers` | the offers handed over that it may bind, in its prepare's order |
-| **returns** | the failure binding one, ok when every piece it binds is bound |
-
-## Handover
+### Handover
 
 ```mach
 pub rec Handover {
@@ -136,6 +114,31 @@ written under `lock`, and a hand-over or the pass's end wakes the waiters
 | `count` | `u32` | the modules both cover |
 | `cancelled` | `bool` | the pass ended, so a run still waiting compiles nothing |
 | `a` | `*std.allocator.Allocator` | where both are drawn from |
+
+## Functions
+
+### made
+
+```mach
+pub fun made(p: *mach.compile.project.Project) bool
+```
+
+whether the build makes offers: its inliner runs and the target's family compiles one module per unit
+
+### make
+
+```mach
+pub fun make(a: *std.allocator.Allocator, m: *Module) res[mach.compile.project.Offer, mach.base.fail.Fail]
+```
+
+the offer of the lowered module `m`, made by its unit's run before the compile reads it, its bytes and a failure's
+words drawn from `a`, which any thread may use. it reads `m` alone and names no string
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator the offer's bytes are drawn from |
+| `m` | the lowered module |
+| **returns** | the offer, empty when it offers nothing |
 
 ### handover_init
 
@@ -188,28 +191,21 @@ own storage, read by its run once each is handed over. none when the pass ended 
 | `a` | the unit's storage |
 | **returns** | the views, empty when none holds an offer, or none when the pass ended before every one was handed over |
 
-## Functions
-
-### made
+### attach
 
 ```mach
-pub fun made(p: *mach.compile.project.Project) bool
+pub fun attach(m: *Module, a: *std.allocator.Allocator, words: *std.allocator.Allocator, offers: Slice[Candidate]) err[mach.base.fail.Fail]
 ```
 
-whether the build makes offers: its inliner runs and the target's family compiles one module per unit
-
-### make
-
-```mach
-pub fun make(a: *std.allocator.Allocator, m: *Module) res[mach.compile.project.Offer, mach.base.fail.Fail]
-```
-
-the offer of the lowered module `m`, made by its unit's run before the compile reads it, its bytes and a failure's
-words drawn from `a`, which any thread may use. it reads `m` alone and names no string
+bind into module `m` the pieces of `offers` it binds (mirl.opt.offer): those chosen on the module as lowered, before
+any is bound, then each bound in order where it fits the module as it stands with those bound before it. scratch
+storage from `a`, the words of a failure from `words`. a refusal is a defect of the offer
 
 | Parameter | |
 | :--- | :--- |
-| `a` | the allocator the offer's bytes are drawn from |
-| `m` | the lowered module |
-| **returns** | the offer, empty when it offers nothing |
+| `m` | the unit's module |
+| `a` | the unit's scratch storage |
+| `words` | where a failure's words are drawn from |
+| `offers` | the offers handed over that it may bind, in its prepare's order |
+| **returns** | the failure binding one, ok when every piece it binds is bound |
 

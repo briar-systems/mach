@@ -28,39 +28,37 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 | [`Decorator`](#decorator) | `rec` | `#[name(args)]`, all of which `span` covers; `id` is the decorator registry's id the name spells, decoded once by the parser, and 0 when it spells none |
 | [`Decl`](#decl) | `rec` | one declaration node |
 
-| On `DeclKind` | |
-| :--- | :--- |
-| [`DECL_KIND_USE`](#declkind), [`DECL_KIND_FWD`](#declkind), [`DECL_KIND_FUN`](#declkind), [`DECL_KIND_REC`](#declkind), [`DECL_KIND_VAL`](#declkind), [`DECL_KIND_VAR`](#declkind), [`DECL_KIND_DEF`](#declkind), [`DECL_KIND_TEST`](#declkind), [`DECL_KIND_COMPTIME_IF`](#declkind), [`DECL_KIND_COMPTIME_DIRECTIVE`](#declkind), [`DECL_KIND_UNI`](#declkind), [`DECL_KIND_TAG`](#declkind), [`DECL_KIND_ERROR`](#declkind) | |
-
-| Constants | |
-| :--- | :--- |
-| [`DECL_FLAG_PUB`](#constants), [`DECL_FLAG_EXT`](#constants) | |
-
 ---
 
-## DeclKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `DECL_KIND_USE` | `DeclKind` | `0` |  |
+| `DECL_KIND_FWD` | `DeclKind` | `1` |  |
+| `DECL_KIND_FUN` | `DeclKind` | `2` |  |
+| `DECL_KIND_REC` | `DeclKind` | `3` |  |
+| `DECL_KIND_VAL` | `DeclKind` | `4` |  |
+| `DECL_KIND_VAR` | `DeclKind` | `5` |  |
+| `DECL_KIND_DEF` | `DeclKind` | `6` |  |
+| `DECL_KIND_TEST` | `DeclKind` | `7` |  |
+| `DECL_KIND_COMPTIME_IF` | `DeclKind` | `8` |  |
+| `DECL_KIND_COMPTIME_DIRECTIVE` | `DeclKind` | `9` |  |
+| `DECL_KIND_UNI` | `DeclKind` | `10` |  |
+| `DECL_KIND_TAG` | `DeclKind` | `11` |  |
+| `DECL_KIND_ERROR` | `DeclKind` | `255` |  |
+| `DECL_FLAG_PUB` | `u8` | `1` |  |
+| `DECL_FLAG_EXT` | `u8` | `2` |  |
+
+## Types
+
+### DeclKind
 
 ```mach
 pub def DeclKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `DECL_KIND_USE` | `0` |  |
-| `DECL_KIND_FWD` | `1` |  |
-| `DECL_KIND_FUN` | `2` |  |
-| `DECL_KIND_REC` | `3` |  |
-| `DECL_KIND_VAL` | `4` |  |
-| `DECL_KIND_VAR` | `5` |  |
-| `DECL_KIND_DEF` | `6` |  |
-| `DECL_KIND_TEST` | `7` |  |
-| `DECL_KIND_COMPTIME_IF` | `8` |  |
-| `DECL_KIND_COMPTIME_DIRECTIVE` | `9` |  |
-| `DECL_KIND_UNI` | `10` |  |
-| `DECL_KIND_TAG` | `11` |  |
-| `DECL_KIND_ERROR` | `255` |  |
-
-## TypedName
+### TypedName
 
 ```mach
 pub rec TypedName {
@@ -78,7 +76,7 @@ a name with its type syntax: one parameter or one field
 | `ty` | `mach.front.ast.id.TypeId` | its type syntax |
 | `comptime` | `bool` | whether a parameter is written `$name`, so its argument is a comptime value |
 
-## DeclUse
+### DeclUse
 
 ```mach
 pub rec DeclUse {
@@ -94,7 +92,7 @@ a `use` import
 | `alias` | `mach.base.source.Span` | the span of the written alias, empty when none is written |
 | `path` | `mach.base.source.Span` | the span of the imported path |
 
-## DeclFwd
+### DeclFwd
 
 ```mach
 pub rec DeclFwd {
@@ -110,7 +108,7 @@ a `fwd` re-export
 | `alias` | `mach.base.source.Span` | the span of the written alias, empty when none is written |
 | `path` | `mach.base.source.Span` | the span of the re-exported path |
 
-## DeclFun
+### DeclFun
 
 ```mach
 pub rec DeclFun {
@@ -138,7 +136,7 @@ a `fun` or `ext fun` declaration
 | `body` | `mach.front.ast.id.StmtId` | the body block, STMT_NIL for a declaration with no body |
 | `c_variadic` | `bool` | whether an `ext fun` ends in a C `...` |
 
-## DeclRec
+### DeclRec
 
 ```mach
 pub rec DeclRec {
@@ -160,7 +158,7 @@ a `rec` declaration
 | `fields_start` | `u32` | first field in the typed name table |
 | `fields_len` | `u32` | how many fields |
 
-## DeclUni
+### DeclUni
 
 ```mach
 pub rec DeclUni {
@@ -182,7 +180,7 @@ a `uni` declaration
 | `fields_start` | `u32` | first field in the typed name table |
 | `fields_len` | `u32` | how many fields |
 
-## TagCase
+### TagCase
 
 ```mach
 pub rec TagCase {
@@ -202,7 +200,7 @@ one case of a `tag`
 | `decorators_start` | `u32` | first decorator on the case in the decorator table |
 | `decorators_len` | `u32` | how many decorators |
 
-## DeclTag
+### DeclTag
 
 ```mach
 pub rec DeclTag {
@@ -226,7 +224,7 @@ a `tag` declaration
 | `cases_len` | `u32` | how many cases |
 | `disc` | `mach.front.ast.id.TypeId` | the discriminator type syntax |
 
-## DeclBind
+### DeclBind
 
 ```mach
 pub rec DeclBind {
@@ -244,7 +242,7 @@ a `val` or `var` binding, top-level or local
 | `ty` | `mach.front.ast.id.TypeId` | its type syntax |
 | `init` | `mach.front.ast.id.ExprId` | the initializer, EXPR_NIL when none is written |
 
-## DeclDef
+### DeclDef
 
 ```mach
 pub rec DeclDef {
@@ -260,7 +258,7 @@ a `def` type alias
 | `name` | `mach.base.source.Span` | the span of the alias name |
 | `ty` | `mach.front.ast.id.TypeId` | the aliased type syntax |
 
-## DeclTest
+### DeclTest
 
 ```mach
 pub rec DeclTest {
@@ -276,7 +274,7 @@ a `test` declaration
 | `name` | `mach.base.source.Span` | the span of the test name |
 | `body` | `mach.front.ast.id.StmtId` | the body block |
 
-## ComptimeBranch
+### ComptimeBranch
 
 ```mach
 pub rec ComptimeBranch {
@@ -294,7 +292,7 @@ one arm of a `$if` chain, shared by declaration and statement chains
 | `body_start` | `u32` | first body item, in the declaration id table for a declaration chain and the statement id table for a statement chain |
 | `body_len` | `u32` | how many body items |
 
-## DeclComptimeIf
+### DeclComptimeIf
 
 ```mach
 pub rec DeclComptimeIf {
@@ -310,7 +308,7 @@ a top-level `$if` chain
 | `branches_start` | `u32` | first arm in the comptime branch table |
 | `branches_len` | `u32` | how many arms |
 
-## DeclComptimeDirective
+### DeclComptimeDirective
 
 ```mach
 pub rec DeclComptimeDirective {
@@ -324,7 +322,7 @@ a top-level comptime directive statement such as `$error(...)`
 | :--- | :--- | :--- |
 | `target` | `mach.front.ast.id.ExprId` | the directive expression |
 
-## Decorator
+### Decorator
 
 ```mach
 pub rec Decorator {
@@ -339,7 +337,7 @@ pub rec Decorator {
 `#[name(args)]`, all of which `span` covers; `id` is the decorator registry's id the
 name spells, decoded once by the parser, and 0 when it spells none
 
-## Decl
+### Decl
 
 ```mach
 pub rec Decl {
@@ -372,15 +370,8 @@ one declaration node
 | `span` | `mach.base.source.Span` | the whole declaration |
 | `kind` | `DeclKind` | which DECL_KIND_ the declaration is, which names the active `data` field |
 | `flags` | `u8` | DECL_FLAG_PUB and DECL_FLAG_EXT bits |
-| `doc` | `mach.base.source.Span` | the docstring above the declaration, empty when there is none |
+| `doc` | `mach.base.source.Span` | the docstring above the declaration, or else the comment trailing it when it sits on one line; empty when there is none. only one directly above starts before `span` |
 | `decorators_start` | `u32` | first decorator in the decorator table |
 | `decorators_len` | `u32` | how many decorators |
 | `data` | `uni { use_: DeclUse; fwd_: DeclFwd; fun_: DeclFun; rec_: DeclRec; uni_: DeclUni; tag_: DeclTag; bind: DeclBind; def_: DeclDef; test_: DeclTest; comptime_if: DeclComptimeIf; comptime_directive: DeclComptimeDirective; }` | the payload of the declaration's kind |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `DECL_FLAG_PUB` | `u8` | `1` |  |
-| `DECL_FLAG_EXT` | `u8` | `2` |  |
 

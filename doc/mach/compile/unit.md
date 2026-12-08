@@ -24,18 +24,17 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.backend`](ba
 | [`Stats`](#stats) | `rec` | what compiling one lowered unit measured: mach's verifier and mirl's own stages and counts |
 | [`Made`](#made) | `rec` | a unit's object and the warnings mirl gave compiling it, owned by the caller, and what the compile measured |
 
-| On `Lowered` | |
+| Functions | |
 | :--- | :--- |
 | [`lower`](#lower) | the modules the `count` requests at `reqs` name lowered for `back`'s target into one mirl module on a heap drawing its spans from `spans`, the pool every unit of the build shares under its lock, the value held in `out` until `dnit`, or why it was not lowered |
 | [`dnit`](#dnit) | tear down what `lower` made in `out`: the heap and the module on it, unless compiling tore them down |
-
-| On `Job` | |
-| :--- | :--- |
 | [`compile`](#compile) | the object of the lowered unit `l`, compiled as `job` says, or why it was not made, unplaced |
 
 ---
 
-## Codegen
+## Types
+
+### Codegen
 
 ```mach
 pub rec Codegen {
@@ -55,7 +54,7 @@ the linker may relax the code, whether the objects state frames for unwind table
 operation taken lane by lane is refused, as `simd = "require"` asks, and whether the object is closed, as the one
 object of a finished module that nothing else links against
 
-## Lowered
+### Lowered
 
 ```mach
 pub rec Lowered {
@@ -84,27 +83,7 @@ until `dnit`
 | `offers` | `Slice[mach.compile.offer.Candidate]` | the other modules' offers of their bodies the module may bind before it is compiled (compile/offer), views on the heap of offers handed over, which outlive the compile |
 | `spent` | `bool` | compiling the module tore down the heap |
 
-### lower
-
-```mach
-pub fun lower(reqs: *mach.lower.context.LowerRequest, count: usize, back: *mach.compile.backend.Back, spans: *std.allocator.heap.Pool, out: *std.allocator.Allocator) res[*Lowered, mach.base.fail.Fail]
-```
-
-the modules the `count` requests at `reqs` name lowered for `back`'s target into one mirl module
-on a heap drawing its spans from `spans`, the pool every unit of the build shares under its lock, the
-value held in `out` until `dnit`, or why it was not lowered. the requests' `malloc` holds the facts
-and any refusal
-
-### dnit
-
-```mach
-pub fun dnit(out: *std.allocator.Allocator, l: *Lowered)
-```
-
-tear down what `lower` made in `out`: the heap and the module on it, unless compiling tore them
-down. the facts are the holder's, who gives them back or hands them on
-
-## Job
+### Job
 
 ```mach
 pub rec Job {
@@ -130,16 +109,7 @@ how one lowered unit is compiled, all of it read only to the step
 | `timed` | `bool` | whether mirl times and counts its stages, which only a readout reads |
 | `owner` | `str` | the dependency whose code the module is, which a refusal names, nil for the project being built |
 
-### compile
-
-```mach
-pub fun compile(job: *Job, l: *Lowered) res[Made, mach.compile.backend.compile.Unplaced]
-```
-
-the object of the lowered unit `l`, compiled as `job` says, or why it was not made, unplaced.
-compiling spends the module and tears down the unit's heap, so a lowered unit is compiled once
-
-## Stats
+### Stats
 
 ```mach
 pub rec Stats {
@@ -163,7 +133,7 @@ what compiling one lowered unit measured: mach's verifier and mirl's own stages 
 | `peak` | `u64` | the most bytes the unit's heap mapped |
 | `mirl` | `mirl.base.stats.Stats` | mirl's stages and counts, masc's beside them, all zero for an untimed job |
 
-## Made
+### Made
 
 ```mach
 pub rec Made {
@@ -174,4 +144,35 @@ pub rec Made {
 
 a unit's object and the warnings mirl gave compiling it, owned by the caller, and what the
 compile measured
+
+## Functions
+
+### lower
+
+```mach
+pub fun lower(reqs: *mach.lower.context.LowerRequest, count: usize, back: *mach.compile.backend.Back, spans: *std.allocator.heap.Pool, out: *std.allocator.Allocator) res[*Lowered, mach.base.fail.Fail]
+```
+
+the modules the `count` requests at `reqs` name lowered for `back`'s target into one mirl module
+on a heap drawing its spans from `spans`, the pool every unit of the build shares under its lock, the
+value held in `out` until `dnit`, or why it was not lowered. the requests' `malloc` holds the facts
+and any refusal
+
+### dnit
+
+```mach
+pub fun dnit(out: *std.allocator.Allocator, l: *Lowered)
+```
+
+tear down what `lower` made in `out`: the heap and the module on it, unless compiling tore them
+down. the facts are the holder's, who gives them back or hands them on
+
+### compile
+
+```mach
+pub fun compile(job: *Job, l: *Lowered) res[Made, mach.compile.backend.compile.Unplaced]
+```
+
+the object of the lowered unit `l`, compiled as `job` says, or why it was not made, unplaced.
+compiling spends the module and tears down the unit's heap, so a lowered unit is compiled once
 

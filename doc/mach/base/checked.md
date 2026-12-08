@@ -10,22 +10,27 @@ Source: [`src/base/checked.mach`](../../../src/base/checked.mach)
 | :--- | :--- | :--- |
 | [`Cause`](#cause) | `def` |  |
 
-| On `Cause` | |
+| Functions | |
 | :--- | :--- |
-| [`ADD_OVERFLOW`](#cause) | |
 | [`usize_add`](#usize_add) | the sum of two sizes, refused when it does not fit a usize |
 
 ---
 
-## Cause
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `ADD_OVERFLOW` | `Cause` | `1` |  |
+
+## Types
+
+### Cause
 
 ```mach
 pub def Cause: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `ADD_OVERFLOW` | `1` |  |
+## Functions
 
 ### usize_add
 

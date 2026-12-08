@@ -19,37 +19,45 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | [`Choice`](#choice) | `def` |  |
 | [`Head`](#head) | `def` | how name resolution read a literal head's path: as written, or as a type and the tag case its last segment selects |
 
-| On `Choice` | |
-| :--- | :--- |
-| [`PARSED`](#choice), [`GENERIC`](#choice), [`INDEX_CALL`](#choice), [`INDEX_VALUE`](#choice), [`REJECTED`](#choice) | |
-| [`CASE_LITERAL`](#choice) | a positional literal whose head names a tag case: a case construction carrying its elements as the payload, not a vector's lanes |
-| [`get`](#get) | the expression `eid` as name resolution read it, a copy rewritten by its choice |
-
-| On `Head` | |
-| :--- | :--- |
-| [`HEAD_PARSED`](#head), [`HEAD_CASE`](#head) | |
-| [`type_node`](#type_node) | the type node `tid` as name resolution read it: a split head names the type by its path's prefix and the case by its last segment |
-
 | Functions | |
 | :--- | :--- |
+| [`get`](#get) | the expression `eid` as name resolution read it, a copy rewritten by its choice |
+| [`type_node`](#type_node) | the type node `tid` as name resolution read it: a split head names the type by its path's prefix and the case by its last segment |
 | [`split`](#split) | a named head read as type and case: the path's prefix names the type, its last segment the case |
 
 ---
 
-## Choice
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PARSED` | `Choice` | `0` |  |
+| `GENERIC` | `Choice` | `1` |  |
+| `INDEX_CALL` | `Choice` | `2` |  |
+| `INDEX_VALUE` | `Choice` | `3` |  |
+| `REJECTED` | `Choice` | `4` |  |
+| `CASE_LITERAL` | `Choice` | `5` | a positional literal whose head names a tag case: a case construction carrying its elements as the payload, not a vector's lanes |
+| `HEAD_PARSED` | `Head` | `0` |  |
+| `HEAD_CASE` | `Head` | `1` |  |
+
+## Types
+
+### Choice
 
 ```mach
 pub def Choice: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PARSED` | `0` |  |
-| `GENERIC` | `1` |  |
-| `INDEX_CALL` | `2` |  |
-| `INDEX_VALUE` | `3` |  |
-| `REJECTED` | `4` |  |
-| `CASE_LITERAL` | `5` | a positional literal whose head names a tag case: a case construction carrying its elements as the payload, not a vector's lanes |
+### Head
+
+```mach
+pub def Head: u8
+```
+
+how name resolution read a literal head's path: as written, or as a type and the tag case its
+last segment selects
+
+## Functions
 
 ### get
 
@@ -67,20 +75,6 @@ the expression `eid` as name resolution read it, a copy rewritten by its choice
 | `eid` | the expression |
 | **returns** | the expression as read, or a failure when the choices do not match the tree, the id is out of range or the choice does not fit the node |
 
-## Head
-
-```mach
-pub def Head: u8
-```
-
-how name resolution read a literal head's path: as written, or as a type and the tag case its
-last segment selects
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `HEAD_PARSED` | `0` |  |
-| `HEAD_CASE` | `1` |  |
-
 ### type_node
 
 ```mach
@@ -89,8 +83,6 @@ pub fun type_node(a: *mach.front.ast.Ast, source: str, heads: *Head, count: usiz
 
 the type node `tid` as name resolution read it: a split head names the type by its path's
 prefix and the case by its last segment
-
-## Functions
 
 ### split
 

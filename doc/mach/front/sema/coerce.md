@@ -19,27 +19,31 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.wide`](../..
 | :--- | :--- | :--- |
 | [`CoerceResult`](#coerceresult) | `rec` | what coercing a literal-shaped expression to a type found |
 
-| On `CoerceResult` | |
+| Functions | |
 | :--- | :--- |
 | [`out_of_range`](#out_of_range) | an out-of-range result for `value` against type `to` |
 | [`try_coerce_literal`](#try_coerce_literal) | give a literal-shaped expression type `to` when every value in it fits, recording the types |
 | [`probe_literal_range`](#probe_literal_range) | ask whether a literal-shaped expression fits the integer range of `to` without retyping anything: `COERCE_OUT_OF_RANGE` carries the offending leaf's value and sign, and any other kind means the shape is not a literal or it fits |
-| [`fit_ct_int`](#fit_ct_int) | whether a comptime integer value fits integer type `to`, retyping nothing: not applicable unless both are integers |
-
-| Functions | |
-| :--- | :--- |
 | [`is_untyped_int_literal`](#is_untyped_int_literal) | whether an expression is built only from unsuffixed integer literals under the operators a literal coerces through, so its exact value is still untyped |
+| [`fit_ct_int`](#fit_ct_int) | whether a comptime integer value fits integer type `to`, retyping nothing: not applicable unless both are integers |
 | [`int_bounds_of`](#int_bounds_of) | the integer range of type `to`, its secrecy stripped |
 | [`check_float_literal`](#check_float_literal) | the float literal rule, applied once the literal's type is final |
 | [`is_assignable`](#is_assignable) | whether a value of type `from` may be assigned where `to` is expected: the same type, an error on either side, added secrecy, a secret array spread onto its elements, `ptr` to or from a typed pointer that reaches no secret, or function types with equal signatures |
 
-| Constants | |
-| :--- | :--- |
-| [`COERCE_COERCED`](#constants), [`COERCE_OUT_OF_RANGE`](#constants), [`COERCE_BYTES_LENGTH`](#constants), [`COERCE_BYTES_ELEMENT`](#constants) | |
-
 ---
 
-## CoerceResult
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COERCE_COERCED` | `CoerceKind` | `1` |  |
+| `COERCE_OUT_OF_RANGE` | `CoerceKind` | `2` |  |
+| `COERCE_BYTES_LENGTH` | `CoerceKind` | `3` |  |
+| `COERCE_BYTES_ELEMENT` | `CoerceKind` | `4` |  |
+
+## Types
+
+### CoerceResult
 
 ```mach
 pub rec CoerceResult {
@@ -67,6 +71,8 @@ what coercing a literal-shaped expression to a type found
 | `literal` | `bool` | out of range, whether the value is a written literal rather than a comptime value |
 | `bytes` | `u64` | a string literal's refusal, the bytes the literal holds |
 | `length` | `u64` | a string literal's refusal, the length of the array it missed |
+
+## Functions
 
 ### out_of_range
 
@@ -119,17 +125,6 @@ sign, and any other kind means the shape is not a literal or it fits
 | `to` | the integer type whose range is asked about |
 | **returns** | the probe result, or the failure of a refused read; never commits an expression type |
 
-### fit_ct_int
-
-```mach
-pub fun fit_ct_int(sc: *mach.front.sema.context.SemaContext, ctval: mach.front.comptime.value.CTValue, to: mach.type.kind.TypeId) CoerceResult
-```
-
-whether a comptime integer value fits integer type `to`, retyping nothing:
-not applicable unless both are integers
-
-## Functions
-
 ### is_untyped_int_literal
 
 ```mach
@@ -144,6 +139,15 @@ operators a literal coerces through, so its exact value is still untyped
 | `sc` | the semantic context |
 | `eid` | the expression to ask about |
 | **returns** | true when every leaf is an unsuffixed integer literal, or the failure of a refused read |
+
+### fit_ct_int
+
+```mach
+pub fun fit_ct_int(sc: *mach.front.sema.context.SemaContext, ctval: mach.front.comptime.value.CTValue, to: mach.type.kind.TypeId) CoerceResult
+```
+
+whether a comptime integer value fits integer type `to`, retyping nothing:
+not applicable unless both are integers
 
 ### int_bounds_of
 
@@ -192,13 +196,4 @@ a typed pointer that reaches no secret, or function types with equal signatures
 | `from` | the value's type |
 | `to` | the expected type |
 | **returns** | true when the assignment is allowed |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COERCE_COERCED` | `CoerceKind` | `1` |  |
-| `COERCE_OUT_OF_RANGE` | `CoerceKind` | `2` |  |
-| `COERCE_BYTES_LENGTH` | `CoerceKind` | `3` |  |
-| `COERCE_BYTES_ELEMENT` | `CoerceKind` | `4` |  |
 

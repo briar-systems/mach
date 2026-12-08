@@ -11,14 +11,16 @@ Source: [`src/compile/cache/compiler.mach`](../../../../src/compile/cache/compil
 | [`Error`](#error) | `rec` | why the compiler identity could not be read |
 | [`Identity`](#identity) | `rec` | the sha-256 of the running image's file |
 
-| On `Identity` | |
+| Functions | |
 | :--- | :--- |
 | [`identity_clear`](#identity_clear) | zero an identity's digest bytes and length |
 | [`identity`](#identity-1) | identifies the current executable, never argv[0], once per process, by the sha-256 of its file success fills the identity, failure leaves the output and the memo untouched |
 
 ---
 
-## Error
+## Types
+
+### Error
 
 ```mach
 pub rec Error { kind: u8; message: str; }
@@ -31,13 +33,15 @@ why the compiler identity could not be read
 | `kind` | `u8` | the host fault kind |
 | `message` | `str` | what went wrong |
 
-## Identity
+### Identity
 
 ```mach
 pub rec Identity { bytes: [32]u8; len: usize; }
 ```
 
 the sha-256 of the running image's file
+
+## Functions
 
 ### identity_clear
 

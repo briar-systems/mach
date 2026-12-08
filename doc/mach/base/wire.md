@@ -26,11 +26,7 @@ Uses types from [`mach.base.fail`](fail.md).
 | [`Sink`](#sink) | `rec` | where a format writes: a measure, fixed storage, grown storage or a digest |
 | [`Source`](#source) | `rec` | a bounded span a format reads from |
 
-| On `Destination` | |
-| :--- | :--- |
-| [`FIXED`](#destination) | |
-
-| On `Sink` | |
+| Functions | |
 | :--- | :--- |
 | [`measure`](#measure) | a sink that counts the bytes a sequence takes and writes none |
 | [`fixed`](#fixed) | a sink that writes into `cap` bytes at `storage`; a sequence longer than that fails the sink |
@@ -51,9 +47,6 @@ Uses types from [`mach.base.fail`](fail.md).
 | [`put_sized`](#put_sized) | a byte run's u32 length, then its bytes |
 | [`take`](#take) | hand off a grown sink's bytes, exactly its length, owned by the caller in the sink's allocator; nil when it holds none |
 | [`digest_final`](#digest_final) | the digest of everything a digest sink was fed |
-
-| On `Source` | |
-| :--- | :--- |
 | [`source`](#source-1) | a source over the `len` bytes at `data`, which it borrows |
 | [`reject`](#reject) | fail the source: what it read does not form a record |
 | [`remaining`](#remaining) | the bytes left to read, 0 once the source failed |
@@ -68,7 +61,15 @@ Uses types from [`mach.base.fail`](fail.md).
 
 ---
 
-## Destination
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FIXED` | `Destination` | `1` |  |
+
+## Types
+
+### Destination
 
 ```mach
 pub def Destination: u8
@@ -76,11 +77,7 @@ pub def Destination: u8
 
 where a sink's bytes go
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `FIXED` | `1` |  |
-
-## Sink
+### Sink
 
 ```mach
 pub rec Sink {
@@ -108,6 +105,28 @@ where a format writes: a measure, fixed storage, grown storage or a digest
 | `len` | `usize` | the bytes put so far |
 | `failed` | `bool` | an operation failed, and every later one does nothing |
 | `failure` | `mach.base.fail.Fail` | the first failure |
+
+### Source
+
+```mach
+pub rec Source {
+    data: *u8;
+    len:  usize;
+    pos:  usize;
+    bad:  bool;
+}
+```
+
+a bounded span a format reads from
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `data` | `*u8` | the span |
+| `len` | `usize` | its length in bytes |
+| `pos` | `usize` | the bytes read so far |
+| `bad` | `bool` | a read failed or the record was rejected, and every later read gives nothing |
+
+## Functions
 
 ### measure
 
@@ -265,26 +284,6 @@ pub fun digest_final(s: *Sink, out: *[32]u8)
 ```
 
 the digest of everything a digest sink was fed
-
-## Source
-
-```mach
-pub rec Source {
-    data: *u8;
-    len:  usize;
-    pos:  usize;
-    bad:  bool;
-}
-```
-
-a bounded span a format reads from
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `data` | `*u8` | the span |
-| `len` | `usize` | its length in bytes |
-| `pos` | `usize` | the bytes read so far |
-| `bad` | `bool` | a read failed or the record was rejected, and every later read gives nothing |
 
 ### source
 

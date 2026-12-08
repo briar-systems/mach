@@ -20,14 +20,10 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.dec
 | :--- | :--- | :--- |
 | [`Place`](#place) | `def` | where a `[]T` is spelled: the last field of a record, another field of one, or anywhere else |
 
-| On `Place` | |
-| :--- | :--- |
-| [`PLACE_LAST`](#place), [`PLACE_FIELD`](#place), [`PLACE_OTHER`](#place) | |
-| [`place_of`](#place_of) | where the type node `tid` stands: as a field of a declared or anonymous record, last or not, or anywhere else |
-| [`report_place`](#report_place) | reports a `[]T` spelled at `place`, which is not the last field of a record |
-
 | Functions | |
 | :--- | :--- |
+| [`place_of`](#place_of) | where the type node `tid` stands: as a field of a declared or anonymous record, last or not, or anywhere else |
+| [`report_place`](#report_place) | reports a `[]T` spelled at `place`, which is not the last field of a record |
 | [`unsized`](#unsized) | whether `t` has no size and so is never a value |
 | [`refuse_value`](#refuse_value) | refuses `t` at `span` when it has no size, where `what` names the position that needs a value |
 | [`check_decl`](#check_decl) | holds a function's parameters and result, and a module binding, to the rules of a type without size: never a parameter or result, and a binding only as `gpu.storage` on a target that has storage buffers |
@@ -36,7 +32,17 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.dec
 
 ---
 
-## Place
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PLACE_LAST` | `Place` | `0` |  |
+| `PLACE_FIELD` | `Place` | `1` |  |
+| `PLACE_OTHER` | `Place` | `2` |  |
+
+## Types
+
+### Place
 
 ```mach
 pub def Place: u8
@@ -44,11 +50,7 @@ pub def Place: u8
 
 where a `[]T` is spelled: the last field of a record, another field of one, or anywhere else
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PLACE_LAST` | `0` |  |
-| `PLACE_FIELD` | `1` |  |
-| `PLACE_OTHER` | `2` |  |
+## Functions
 
 ### place_of
 
@@ -72,8 +74,6 @@ pub fun report_place(sc: *mach.front.sema.context.SemaContext, place: Place, spa
 ```
 
 reports a `[]T` spelled at `place`, which is not the last field of a record
-
-## Functions
 
 ### unsized
 

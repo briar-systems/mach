@@ -11,7 +11,7 @@ Source: [`src/compile/workers/absent.mach`](../../../../src/compile/workers/abse
 | :--- | :--- | :--- |
 | [`Crew`](#crew) | `rec` | a crew that holds nothing |
 
-| On `Crew` | |
+| Functions | |
 | :--- | :--- |
 | [`open`](#open) | refuse the crew: the host has no thread to run one on |
 | [`submit`](#submit) | refuse the task: no crew is open to take it |
@@ -21,7 +21,9 @@ Source: [`src/compile/workers/absent.mach`](../../../../src/compile/workers/abse
 
 ---
 
-## Crew
+## Types
+
+### Crew
 
 ```mach
 pub rec Crew {
@@ -34,6 +36,8 @@ a crew that holds nothing
 | Field | Type | |
 | :--- | :--- | :--- |
 | `started` | `u32` | the threads the pool runs, always none |
+
+## Functions
 
 ### open
 

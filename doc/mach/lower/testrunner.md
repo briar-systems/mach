@@ -17,28 +17,26 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Test`](#test) | `rec` | name: the qualified name `<module path>#<identifier>`, which is also the test's symbol |
 | [`Collected`](#collected) | `rec` | the tests a build has collected, in dispatch order, owned by the session's allocator |
 
-| On `Test` | |
-| :--- | :--- |
-| [`synthesize_dispatcher`](#synthesize_dispatcher) | synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1] as a decimal test index, calls that test, and exits with its result folded to the status protocol |
-
-| On `Collected` | |
+| Functions | |
 | :--- | :--- |
 | [`collected_init`](#collected_init) | an empty collection that allocates nothing until its first push |
 | [`collect_module`](#collect_module) | the test declarations of one lowered module, in function order |
 | [`collected_dnit`](#collected_dnit) | release a collection; a nil collection holds nothing |
-| [`push`](#push) | append the test `t` to `c`, growing it from the session's allocator |
-
-| Functions | |
-| :--- | :--- |
 | [`declares_tests`](#declares_tests) | the module has a test object: its source declares a test or a `#[testing]` declaration, in any comptime branch |
-
-| Constants | |
-| :--- | :--- |
-| [`MAIN_LINKAGE`](#constants) | the dispatcher's entry as a C name: the name the runtime's start routine calls, which the target's objects spell with its C symbol prefix |
+| [`synthesize_dispatcher`](#synthesize_dispatcher) | synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1] as a decimal test index, calls that test, and exits with its result folded to the status protocol |
+| [`push`](#push) | append the test `t` to `c`, growing it from the session's allocator |
 
 ---
 
-## Test
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `MAIN_LINKAGE` | `str` | `"main"` | the dispatcher's entry as a C name: the name the runtime's start routine calls, which the target's objects spell with its C symbol prefix |
+
+## Types
+
+### Test
 
 ```mach
 pub rec Test {
@@ -50,28 +48,7 @@ pub rec Test {
 
 name: the qualified name `<module path>#<identifier>`, which is also the test's symbol
 
-### synthesize_dispatcher
-
-```mach
-pub fun synthesize_dispatcher(s: *mach.session.Session, machine: *mach.lower.context.Machine, main: mach.base.intern.StrId, tests: *Test, count: u32) res[mirl.ir.module.Module, mach.base.fail.Fail]
-```
-
-synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1]
-as a decimal test index, calls that test, and exits with its result folded to the
-status protocol. a result in 0..255 is the exit code as is; any other result
-exits `TEST_STATUS_WIDE`; a missing or malformed index, or one past `count`,
-exits 2
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session whose interner names the dispatcher |
-| `machine` | the target the dispatcher is built for |
-| `main` | the entry's name in the target's objects, MAIN_LINKAGE with its prefix |
-| `tests` | the collected tests in dispatch order, indexed by argv[1] |
-| `count` | how many tests there are, at least one |
-| **returns** | the dispatcher's mirl module, owned by the caller, or why it could not be built |
-
-## Collected
+### Collected
 
 ```mach
 pub rec Collected {
@@ -88,6 +65,8 @@ the tests a build has collected, in dispatch order, owned by the session's alloc
 | `tests` | `*Test` | the tests, nil before the first push |
 | `count` | `u32` | how many tests are held |
 | `cap` | `u32` | how many tests the allocation at `tests` has room for |
+
+## Functions
 
 ### collected_init
 
@@ -117,6 +96,38 @@ pub fun collected_dnit(s: *mach.session.Session, c: *Collected)
 
 release a collection; a nil collection holds nothing
 
+### declares_tests
+
+```mach
+pub fun declares_tests(a: *mach.front.ast.Ast) bool
+```
+
+the module has a test object: its source declares a test or a `#[testing]`
+declaration, in any comptime branch. the declaration lists of the module and of
+every branch of a declaring chain are the only lists the declaration pool holds,
+so one pass over the pool reads every branch at any depth without descending
+
+### synthesize_dispatcher
+
+```mach
+pub fun synthesize_dispatcher(s: *mach.session.Session, machine: *mach.lower.context.Machine, main: mach.base.intern.StrId, tests: *Test, count: u32) res[mirl.ir.module.Module, mach.base.fail.Fail]
+```
+
+synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1]
+as a decimal test index, calls that test, and exits with its result folded to the
+status protocol. a result in 0..255 is the exit code as is; any other result
+exits `TEST_STATUS_WIDE`; a missing or malformed index, or one past `count`,
+exits 2
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session whose interner names the dispatcher |
+| `machine` | the target the dispatcher is built for |
+| `main` | the entry's name in the target's objects, MAIN_LINKAGE with its prefix |
+| `tests` | the collected tests in dispatch order, indexed by argv[1] |
+| `count` | how many tests there are, at least one |
+| **returns** | the dispatcher's mirl module, owned by the caller, or why it could not be built |
+
 ### push
 
 ```mach
@@ -131,23 +142,4 @@ append the test `t` to `c`, growing it from the session's allocator
 | `c` | the collection |
 | `t` | the test to append |
 | **returns** | ok, or the allocator's refusal with `c` left as it was |
-
-## Functions
-
-### declares_tests
-
-```mach
-pub fun declares_tests(a: *mach.front.ast.Ast) bool
-```
-
-the module has a test object: its source declares a test or a `#[testing]`
-declaration, in any comptime branch. the declaration lists of the module and of
-every branch of a declaring chain are the only lists the declaration pool holds,
-so one pass over the pool reads every branch at any depth without descending
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MAIN_LINKAGE` | `str` | `"main"` | the dispatcher's entry as a C name: the name the runtime's start routine calls, which the target's objects spell with its C symbol prefix |
 

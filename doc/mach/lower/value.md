@@ -16,12 +16,7 @@ Uses types from [`mach.base.wide`](../base/wide.md).
 | [`ValueKind`](#valuekind) | `def` |  |
 | [`Value`](#value) | `rec` | space: the address space of the storage an address points into, which a value retyped        as its aggregate keeps held:  what a stack slot was made to hold, none for any other value whole: an aggregate held as a mirl value of its own type, which has no address align: the alignment an address is known to have, which a part of a packed aggregate holds below        its own type's, 0 where nothing is known past what its pointee's type states |
 
-| On `ValueKind` | |
-| :--- | :--- |
-| [`VAL_NONE`](#valuekind) | none:   no value, what a call of a function that gives nothing yields ssa:    a mirl value of the function being built int:    an integer constant, its bits in `bits` float:  a float constant, the bits of its binary64 encoding in `bits` null:   every bit zero fn:     function `index` of the module, called by name or taken as an address global: the address of global `index` of the module const:  constant `index` of the module, a scalar or an aggregate laid out as its type |
-| [`VAL_SSA`](#valuekind), [`VAL_INT`](#valuekind), [`VAL_FLOAT`](#valuekind), [`VAL_NULL`](#valuekind), [`VAL_FN`](#valuekind), [`VAL_GLOBAL`](#valuekind), [`VAL_CONST`](#valuekind) | |
-
-| On `Value` | |
+| Functions | |
 | :--- | :--- |
 | [`none`](#none) | no value, what a call of a function that gives nothing yields |
 | [`ssa`](#ssa) | the mirl value `at` of the function being built |
@@ -43,24 +38,28 @@ Uses types from [`mach.base.wide`](../base/wide.md).
 
 ---
 
-## ValueKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `VAL_NONE` | `ValueKind` | `0` | none:   no value, what a call of a function that gives nothing yields ssa:    a mirl value of the function being built int:    an integer constant, its bits in `bits` float:  a float constant, the bits of its binary64 encoding in `bits` null:   every bit zero fn:     function `index` of the module, called by name or taken as an address global: the address of global `index` of the module const:  constant `index` of the module, a scalar or an aggregate laid out as its type |
+| `VAL_SSA` | `ValueKind` | `1` |  |
+| `VAL_INT` | `ValueKind` | `2` |  |
+| `VAL_FLOAT` | `ValueKind` | `3` |  |
+| `VAL_NULL` | `ValueKind` | `4` |  |
+| `VAL_FN` | `ValueKind` | `5` |  |
+| `VAL_GLOBAL` | `ValueKind` | `6` |  |
+| `VAL_CONST` | `ValueKind` | `7` |  |
+
+## Types
+
+### ValueKind
 
 ```mach
 pub def ValueKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `VAL_NONE` | `0` | none:   no value, what a call of a function that gives nothing yields ssa:    a mirl value of the function being built int:    an integer constant, its bits in `bits` float:  a float constant, the bits of its binary64 encoding in `bits` null:   every bit zero fn:     function `index` of the module, called by name or taken as an address global: the address of global `index` of the module const:  constant `index` of the module, a scalar or an aggregate laid out as its type |
-| `VAL_SSA` | `1` |  |
-| `VAL_INT` | `2` |  |
-| `VAL_FLOAT` | `3` |  |
-| `VAL_NULL` | `4` |  |
-| `VAL_FN` | `5` |  |
-| `VAL_GLOBAL` | `6` |  |
-| `VAL_CONST` | `7` |  |
-
-## Value
+### Value
 
 ```mach
 pub rec Value {
@@ -88,6 +87,8 @@ held:  what a stack slot was made to hold, none for any other value
 whole: an aggregate held as a mirl value of its own type, which has no address
 align: the alignment an address is known to have, which a part of a packed aggregate holds below
        its own type's, 0 where nothing is known past what its pointee's type states
+
+## Functions
 
 ### none
 

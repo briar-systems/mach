@@ -34,7 +34,7 @@ Source: [`src/lsp/mirror.mach`](../../../src/lsp/mirror.mach)
 | :--- | :--- | :--- |
 | [`Mirror`](#mirror) | `rec` | the replayable half of a session |
 
-| On `Mirror` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty mirror |
 | [`dnit`](#dnit) | release every owned string and the slot array |
@@ -45,7 +45,9 @@ Source: [`src/lsp/mirror.mach`](../../../src/lsp/mirror.mach)
 
 ---
 
-## Mirror
+## Types
+
+### Mirror
 
 ```mach
 pub rec Mirror {
@@ -70,6 +72,8 @@ the replayable half of a session
 | `trace_body` | `str` | owned verbatim last `$/setTrace` frame, nil until seen |
 | `docs` | `*Doc` | open-document slots |
 | `len` | `usize` | number of slots |
+
+## Functions
 
 ### init
 
