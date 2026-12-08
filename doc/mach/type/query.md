@@ -17,14 +17,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.phase`](../re
 | [`Facts`](#facts) | `rec` | the cached facts: whether each decided generic is expansive, and whether each nominal's fields mention a type parameter |
 | [`Query`](#query) | `rec` | one question put to the store: what it reads, the facts it may consult and record, and where an internal failure lands |
 
-| On `Facts` | |
+| Functions | |
 | :--- | :--- |
 | [`facts_init`](#facts_init) | an empty fact cache |
 | [`facts_dnit`](#facts_dnit) | release a fact cache |
-
-| On `Query` | |
-| :--- | :--- |
 | [`descend`](#descend) | whether a walk that builds types may descend another level: false once the stack has no room left, which refuses the query and unwinds every walk under it |
+| [`nesting`](#nesting) | the refusal of a query whose walk ran out of stack |
 | [`answer`](#answer) | a query's answer, or the internal failure it met, or its refusal of the input |
 | [`settled`](#settled) | a query that answers nothing but whether it met an internal failure or refused the input |
 | [`refused`](#refused) | record an allocation failure as the query's internal failure |
@@ -38,13 +36,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.phase`](../re
 | [`mentions_get`](#mentions_get) | the recorded answer to whether `nominal`'s fields mention a type parameter |
 | [`mentions_set`](#mentions_set) | record whether a nominal's fields mention a type parameter, replacing any earlier answer |
 
-| Functions | |
-| :--- | :--- |
-| [`nesting`](#nesting) | the refusal of a query whose walk ran out of stack |
-
 ---
 
-## Facts
+## Types
+
+### Facts
 
 ```mach
 pub rec Facts {
@@ -58,6 +54,25 @@ the cached facts: whether each decided generic is expansive, and whether each no
 fields mention a type parameter. a lookup under a later generation drops them first. a store is
 shared by the tables over one base, the session's or the one lent to the thread a layer works on,
 so it keeps facts only of the types every such table names alike (type.memo_keyed)
+
+### Query
+
+```mach
+pub rec Query {
+    types:  *mach.type.TypeInterner;
+    facts:  *Facts;
+    status: *mach.report.phase.PhaseStatus;
+    # a walk that builds types met one nested deeper than the stack lets it descend, so
+    # the query has no answer and refuses the input (`nesting`), which the node that asked
+    # reports
+    nested: bool;
+}
+```
+
+one question put to the store: what it reads, the facts it may consult and record, and
+where an internal failure lands
+
+## Functions
 
 ### facts_init
 
@@ -84,23 +99,6 @@ release a fact cache
 | :--- | :--- |
 | `f` | the cache |
 
-## Query
-
-```mach
-pub rec Query {
-    types:  *mach.type.TypeInterner;
-    facts:  *Facts;
-    status: *mach.report.phase.PhaseStatus;
-    # a walk that builds types met one nested deeper than the stack lets it descend, so
-    # the query has no answer and refuses the input (`nesting`), which the node that asked
-    # reports
-    nested: bool;
-}
-```
-
-one question put to the store: what it reads, the facts it may consult and record, and
-where an internal failure lands
-
 ### descend
 
 ```mach
@@ -109,6 +107,14 @@ pub fun descend(q: *Query) bool
 
 whether a walk that builds types may descend another level: false once the stack has no
 room left, which refuses the query and unwinds every walk under it
+
+### nesting
+
+```mach
+pub fun nesting() mach.base.fail.Fail
+```
+
+the refusal of a query whose walk ran out of stack
 
 ### answer
 
@@ -228,14 +234,4 @@ record whether a nominal's fields mention a type parameter, replacing any earlie
 | `q` | the query |
 | `nominal` | the nominal |
 | `mentions` | the answer |
-
-## Functions
-
-### nesting
-
-```mach
-pub fun nesting() mach.base.fail.Fail
-```
-
-the refusal of a query whose walk ran out of stack
 

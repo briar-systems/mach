@@ -34,29 +34,20 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`InstanceReader`](#instancereader) | `rec` | how lowering reads an instance: the instance product of the instance a set names, which the reader's owner keeps alive for the lowering's life, and how its definition is bound where no constant-time code calls it |
 | [`LowerRequest`](#lowerrequest) | `rec` | what one lowering of a module is asked to do and what it reads, made by request the fields not listed here are described in place |
 | [`LowerContext`](#lowercontext) | `rec` | the state of one lowering: what its request gave, the mirl module and its builder, the scope being read, and the walk's locals, loops, `fin` blocks and per-function state |
-| [`Declared`](#declared-1) | `rec` | a module-level declaration as the interface of its module describes it |
+| [`Declared`](#declared) | `rec` | a module-level declaration as the interface of its module describes it |
 | [`FnSig`](#fnsig) | `rec` | a function's signature: its parameters and result, each narrow integer stating the extension its source type's signedness gives it a function's ir signature and the source types it was lowered from |
 
-| On `Machine` | |
+| Functions | |
 | :--- | :--- |
 | [`machine_of`](#machine_of) | the machine of a target the owners assembled, borrowing it |
-| [`module_init`](#module_init) | an empty mirl module in `a`, built for the machine's target and stated as mach's |
-| [`request`](#request) | a lowering request for one module, checked for every reader and table it needs |
-
-| On `Unit` | |
-| :--- | :--- |
 | [`unit_init`](#unit_init) | an empty unit named `name`, its facts held in `a` |
 | [`unit_dnit`](#unit_dnit) | release a unit's facts |
+| [`module_init`](#module_init) | an empty mirl module in `a`, built for the machine's target and stated as mach's |
 | [`fn_info`](#fn_info) | the facts of function `f` of a unit, none past its functions |
-
-| On `ModuleScope` | |
-| :--- | :--- |
-| [`module_scope`](#module_scope) | the scope of a module lowered from its own syntax tree and sema's results |
-
-| On `LowerContext` | |
-| :--- | :--- |
 | [`normal_defines`](#normal_defines) | lowering the test object, which declares `name` because the normal object defines it |
+| [`module_scope`](#module_scope) | the scope of a module lowered from its own syntax tree and sema's results |
 | [`origin_scope`](#origin_scope) | the scope another module's template is read in: the copy its interface publishes, with a comptime scope over its constants that this lowering owns, so what an instance binds stays here |
+| [`request`](#request) | a lowering request for one module, checked for every reader and table it needs |
 | [`scope_enter`](#scope_enter) | read code from `next` until the matching scope_leave, keeping the current scope |
 | [`scope_leave`](#scope_leave) | return to the scope the matching scope_enter left |
 | [`init_context`](#init_context) | make a lowering context for the `count` requests at `reqs`, which builds into `m` from the first and records its functions' facts in `unit` |
@@ -65,7 +56,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`each_element_of`](#each_element_of) | the element the innermost `$each` loop variable `name` names |
 | [`interface_of`](#interface_of) | the interface of the module `origin`: the one the lowering module published, or an import's |
 | [`foreign`](#foreign) | whether `sym` names a binding a module other than the one in scope declares |
-| [`declared`](#declared) | the declaration `sym` names: one of the module in scope by its id, or another module's by its kind and canonical name |
+| [`declared`](#declared-1) | the declaration `sym` names: one of the module in scope by its id, or another module's by its kind and canonical name |
 | [`constant_store`](#constant_store) | the store of constant values the module with stable id `module_index` publishes in its interface, or the store of the instance being lowered |
 | [`declared_named`](#declared_named) | the one declaration of `kind` the module `origin` defines under `canon` |
 | [`declared_scalar`](#declared_scalar) | the scalar a module `val` holds, none when it holds no constant or an aggregate |
@@ -90,7 +81,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`begin_function`](#begin_function) | reset the per-function state to lower function `fn_index`, whose mirl result type is `ret_type`: no locals, loops or `fin` blocks, and no armed destination, result slot, exit or pack |
 | [`bind_local`](#bind_local) | bind a local to `v`, the stack slot it lives in, in place of any direct binding |
 | [`binds_direct`](#binds_direct) | whether a local of source type `tid`, held in `ir`, is bound to its value and has no slot: a scalar that holds no secret, or an aggregate held whole, which nothing stores to, takes the address of or names in an asm block, and, for an aggregate, whose parts nothing writes or takes the address of |
-| [`holds_whole`](#holds_whole) | whether a value of source type `tid`, held in the aggregate `ir`, is held whole, a mirl value with no storage: a record, tag or union of at most two pointer widths that holds no secret, is not volatile and has no array or vector in it, so each of its members is reached by a constant path, on a target whose memory a value's bytes can be reinterpreted in |
+| [`holds_whole`](#holds_whole) | whether a value of source type `tid`, held in the aggregate `ir`, is held whole, a mirl value with no storage: a record, tag or union of at most two pointer widths that holds no secret, is neither volatile nor coherent and has no array or vector in it, so each of its members is reached by a constant path, on a target whose memory a value's bytes can be reinterpreted in |
 | [`returns_whole`](#returns_whole) | whether the function being lowered returns an aggregate held whole, which its returns pass to its one exit as the exit's parameter |
 | [`bind_direct`](#bind_direct) | bind a local to the value it is |
 | [`lookup_direct`](#lookup_direct) | the value a local bound by bind_direct is |
@@ -145,6 +136,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`each_array`](#each_array) | the published value of the array sema typed the `$each` at `stmt` over, in the frame the code is read through |
 | [`iteration_frame`](#iteration_frame) | the frame of iteration `index` of the `$each` at `stmt` under the current frame |
 | [`decl_ret_sem`](#decl_ret_sem) | the source result type of the function `did` declares |
+| [`bare_sig`](#bare_sig) | the ir signature `sig` with no source types |
 | [`lower_fn_sig`](#lower_fn_sig) | the signature of the function `did` declares |
 | [`fn_sig_of_type`](#fn_sig_of_type) | the signature a value of the source function type `tid` is called through |
 | [`c_variadic_fixed`](#c_variadic_fixed) | how many parameters the C-variadic function type `tid` names, none for any other type |
@@ -159,6 +151,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`describe_global`](#describe_global) | the source variable the module's global `g` is, named at `name_span` with source type `ty_sem`, which a debugger reads its type and declaration line from; nothing when this lowering keeps no debug information |
 | [`symbol_of`](#symbol_of) | the symbol `sid` of the module in scope |
 | [`symbol_name`](#symbol_name) | the handle of the symbol name `name` in the module's names, interned once, by which its function or global is declared |
+| [`external_linkage`](#external_linkage) | the linkage of a symbol another module defines, or a definition every module sees |
 | [`image_linkage`](#image_linkage) | the linkage of a definition every module of the image may reach and no other image sees, `pub` or not, unless `#[export]` says so, and of a reference to a private declaration, which an instance another module lowers reaches |
 | [`internal_visibility`](#internal_visibility) | the visibility that keeps a definition inside its image: hidden, or the default where the format exports only what its export directives name and states no visibility, as PE does |
 | [`add_function`](#add_function) | add a function to the module with what mach declares of it |
@@ -172,6 +165,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`define_global`](#define_global) | the module's definition of the global `name`, in place of a declaration a reference made |
 | [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed` its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it |
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
+| [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
 | [`mode_of`](#mode_of) | the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it |
 | [`class_copy`](#class_copy) | the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters take the classes `sig` states, declared here and lowered once the module's own declarations are, of the instance `instance` of the set being read where it is one |
 | [`building_constant_time`](#building_constant_time) | the function being built requires constant time |
@@ -183,18 +177,11 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`add_global`](#add_global) | add a global to the module |
 | [`constant_global`](#constant_global) | a read-only global of the module's own holding the constant `v`, whose address is the value |
 
-| On `FnSig` | |
-| :--- | :--- |
-| [`bare_sig`](#bare_sig) | the ir signature `sig` with no source types |
-
-| Functions | |
-| :--- | :--- |
-| [`external_linkage`](#external_linkage) | the linkage of a symbol another module defines, or a definition every module sees |
-| [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
-
 ---
 
-## LoopFrame
+## Types
+
+### LoopFrame
 
 ```mach
 pub rec LoopFrame {
@@ -216,7 +203,7 @@ a loop the walk is inside, which `brk` and `cnt` branch out of
 | `scope_depth` | `u32` | the locals whose storage had begun when the loop began, whose storage a jump out of it does not end |
 | `temps` | `usize` | the temporaries begun when the loop began, whose storage a jump out of it does not end |
 
-## Machine
+### Machine
 
 ```mach
 pub rec Machine {
@@ -236,78 +223,7 @@ slots:    the address space the target's frame slots live in
 directed: the format exports only what export directives name
 sealed:   the visibility an exported definition no load may preempt takes
 
-### machine_of
-
-```mach
-pub fun machine_of(x: *mach.target.assembled.Assembled) res[Machine, mach.base.fail.Fail]
-```
-
-the machine of a target the owners assembled, borrowing it
-
-### module_init
-
-```mach
-pub fun module_init(a: *std.allocator.Allocator, machine: *Machine) res[mirl.ir.module.Module, mach.base.fail.Fail]
-```
-
-an empty mirl module in `a`, built for the machine's target and stated as mach's
-
-### request
-
-```mach
-pub fun request(
-    s: *mach.session.Session,
-    l: *mach.lower.linkage.Linkage,
-    named: *mach.lower.linkage.Named,
-    facts: *mach.target.facts.Facts,
-    machine: *Machine,
-    laying: *mach.type.query.extent.Laying,
-    malloc: *std.allocator.Allocator,
-    a: *mach.front.ast.Ast,
-    fqn: mach.base.intern.StrId,
-    own_module: mach.session.module.ModuleId,
-    sema_result: *mach.front.sema.product.SemaResult,
-    rr: *mach.front.resolve.ResolveResult,
-    ctx: *mach.front.comptime.scope.ComptimeCtx,
-    normal_object: *NormalObject,
-    shared_artifact: bool,
-    debug: bool,
-    directory: mach.base.intern.StrId,
-    standalone: bool,
-    checks: bool,
-    diags: *mach.base.diagnostic.DiagnosticStore,
-    interfaces: mach.front.sema.interface.Reader,
-    typed: InstanceReader) res[LowerRequest, mach.base.fail.Fail]
-```
-
-a lowering request for one module, checked for every reader and table it needs
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session |
-| `l` | the project's linkage |
-| `facts` | the target's facts |
-| `machine` | the target lowering builds for |
-| `laying` | what the build lays its types out by |
-| `malloc` | allocator for the unit's facts |
-| `a` | the module's syntax tree |
-| `fqn` | its qualified name |
-| `own_module` | its module id |
-| `sema_result` | sema's result for it |
-| `rr` | its name resolution |
-| `ctx` | its comptime context |
-| `normal_object` | nil for the normal object, what it defines for the test object |
-| `shared_artifact` | whether the artifact fed is a shared library |
-| `debug` | whether debug information is kept |
-| `directory` | the directory the build runs in, absolute |
-| `standalone` | whether the objects are an archive's members |
-| `checks` | whether runtime checks are emitted |
-| `diags` | the diagnostic store |
-| `interfaces` | the reader of imported interfaces |
-| `typed` | the reader of typed instances |
-| **returns** | the request, borrowing what it is given, or the refusal of a missing piece |
-
-## FnInfo
+### FnInfo
 
 ```mach
 pub rec FnInfo {
@@ -330,7 +246,7 @@ each function of the module by index, what mach declared it as
 | `defined` | `bool` | the module gives it a body |
 | `at` | `mach.base.source.Location` | where the module defines it, its name in the source declaring it, which an instance's generic is, nowhere for one the module only declares |
 
-## Unit
+### Unit
 
 ```mach
 pub rec Unit {
@@ -342,31 +258,7 @@ pub rec Unit {
 what mach keeps of a lowered module once its mirl module is compiled and gone: its name
 and the facts of its functions
 
-### unit_init
-
-```mach
-pub fun unit_init(a: *std.allocator.Allocator, name: mach.base.intern.StrId) Unit
-```
-
-an empty unit named `name`, its facts held in `a`
-
-### unit_dnit
-
-```mach
-pub fun unit_dnit(u: *Unit)
-```
-
-release a unit's facts
-
-### fn_info
-
-```mach
-pub fun fn_info(u: *Unit, f: u32) opt[*FnInfo]
-```
-
-the facts of function `f` of a unit, none past its functions
-
-## NormalObject
+### NormalObject
 
 ```mach
 pub rec NormalObject {
@@ -382,7 +274,7 @@ holds is declared in the test object instead, so each symbol has one definition
 | :--- | :--- | :--- |
 | `defined` | `std.collections.map.Map[mach.base.intern.StrId, bool]` | the global symbols the normal object defines |
 
-## Signed
+### Signed
 
 ```mach
 pub rec Signed {
@@ -401,7 +293,7 @@ and its declaration
 | `decl` | `mach.front.ast.id.DeclId` | its declaration |
 | `sem` | `mach.type.kind.TypeId` | its function type |
 
-## Defines
+### Defines
 
 ```mach
 pub tag Defines: u8 {
@@ -416,7 +308,7 @@ pub tag Defines: u8 {
 what the object defines under a symbol, from a declaration written where its name is. a `#[weak]` default is
 replaced at link by the definition another module gives, so it is not the module's meaning of the symbol
 
-## Meaning
+### Meaning
 
 ```mach
 pub rec Meaning {
@@ -427,7 +319,7 @@ pub rec Meaning {
 
 what the object means by a symbol: its own definition, or what another module declares
 
-## ModuleScope
+### ModuleScope
 
 ```mach
 pub rec ModuleScope {
@@ -470,33 +362,7 @@ the module or template a lowering reads code from
 | `subst_owner` | `mach.type.GenericOwner` | the generic whose parameters they stand for |
 | `frame` | `u32` | the typing frame, described in place |
 
-### module_scope
-
-```mach
-pub fun module_scope(
-    s: *mach.session.Session,
-    own_module: mach.session.module.ModuleId,
-    a: *mach.front.ast.Ast,
-    fqn: mach.base.intern.StrId,
-    sema_result: *mach.front.sema.product.SemaResult,
-    rr: *mach.front.resolve.ResolveResult,
-    ctx: *mach.front.comptime.scope.ComptimeCtx) res[ModuleScope, mach.base.fail.Fail]
-```
-
-the scope of a module lowered from its own syntax tree and sema's results
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session |
-| `own_module` | the module's id |
-| `a` | its syntax tree |
-| `fqn` | its qualified name |
-| `sema_result` | sema's result for it |
-| `rr` | its name resolution |
-| `ctx` | its comptime context |
-| **returns** | the scope, borrowing each piece, or the refusal of a missing piece or of pieces made from another tree or module |
-
-## SpecClaim
+### SpecClaim
 
 ```mach
 pub rec SpecClaim {
@@ -509,7 +375,7 @@ pub rec SpecClaim {
 the `#[gpu.spec]` var that claims a specialization id: the module that declares it, its
 declaration there and its qualified name
 
-## EachElement
+### EachElement
 
 ```mach
 pub rec EachElement {
@@ -522,7 +388,7 @@ pub rec EachElement {
 the element of a constant array a `$each` loop variable names: the array's expression and the
 element's index in it, where the element is stored
 
-## ScopeMark
+### ScopeMark
 
 ```mach
 pub rec ScopeMark {
@@ -542,7 +408,7 @@ what scope_enter hands back for the matching scope_leave
 | `generation` | `u64` | the enter's generation, unique within the context |
 | `parent` | `u64` | the generation of the enclosing enter, 0 for none |
 
-## ClassCopy
+### ClassCopy
 
 ```mach
 pub rec ClassCopy {
@@ -567,7 +433,7 @@ lowered into this module once the module's own declarations are
 | `instance` | `u32` | the instance of `set` the copy is of, sema_instance.NONE for a plain function |
 | `set` | `*mach.front.sema.instance.Set` | the instance set whose frames the code asking for the copy was read through |
 
-## Defining
+### Defining
 
 ```mach
 pub tag Defining: u8 {
@@ -585,7 +451,7 @@ how an instance's definition is bound in an object that reaches it
 | `instance` |  | weak, every definition of its name equivalent, for a target whose objects hold no merged definitions |
 | `merged` | `u64` | a merged definition of this source identity (mink.model.merged), every copy of its name and identity made from the same source |
 
-## Reached
+### Reached
 
 ```mach
 pub rec Reached {
@@ -599,7 +465,7 @@ an instance the object's code reaches, as a set being read names it: the set and
 and whether constant-time code calls it. the code lowered for it is read through the instance's
 own typing, which the request's reader gives
 
-## InstanceReader
+### InstanceReader
 
 ```mach
 pub rec InstanceReader {
@@ -613,7 +479,7 @@ how lowering reads an instance: the instance product of the instance a set names
 reader's owner keeps alive for the lowering's life, and how its definition is bound where no
 constant-time code calls it
 
-## LowerRequest
+### LowerRequest
 
 ```mach
 pub rec LowerRequest {
@@ -665,7 +531,7 @@ the fields not listed here are described in place
 | `directory` | `mach.base.intern.StrId` | the directory the build runs in, which debug information names as the unit's compilation directory |
 | `checks` | `bool` | whether the run-time checks are emitted, as the build request composes it |
 
-## LowerContext
+### LowerContext
 
 ```mach
 pub rec LowerContext {
@@ -810,6 +676,85 @@ the state of one lowering: what its request gave, the mirl module and its builde
 scope being read, and the walk's locals, loops, `fin` blocks and per-function state.
 init_context makes it and dnit_context releases it, and its fields are described in place
 
+### Declared
+
+```mach
+pub rec Declared {
+    iface:       *mach.front.sema.interface.Interface;
+    declaration: *mach.front.sema.interface.Declaration;
+}
+```
+
+a module-level declaration as the interface of its module describes it
+
+### FnSig
+
+```mach
+pub rec FnSig {
+    sig:       Type;
+    sem:       mach.type.kind.TypeId;
+    fixed:     u32;
+    extra:     *mach.type.kind.TypeId;
+    extra_len: u32;
+    ret:       mach.type.kind.TypeId;
+}
+```
+
+a function's signature: its parameters and result, each narrow integer stating the
+extension its source type's signedness gives it
+a function's ir signature and the source types it was lowered from
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `sig` | `Type` | its ir signature |
+| `sem` | `mach.type.kind.TypeId` | the source function type, type_kind.TYPE_NIL for a signature no source type states, as a class copy's |
+| `fixed` | `u32` | how many of its parameters are the source type's own |
+| `extra` | `*mach.type.kind.TypeId` | the source type of each parameter past those, a pack instance's element types |
+| `extra_len` | `u32` | how many there are |
+| `ret` | `mach.type.kind.TypeId` | the source type of its result, type_kind.TYPE_NIL where no source type states it |
+
+## Functions
+
+### machine_of
+
+```mach
+pub fun machine_of(x: *mach.target.assembled.Assembled) res[Machine, mach.base.fail.Fail]
+```
+
+the machine of a target the owners assembled, borrowing it
+
+### unit_init
+
+```mach
+pub fun unit_init(a: *std.allocator.Allocator, name: mach.base.intern.StrId) Unit
+```
+
+an empty unit named `name`, its facts held in `a`
+
+### unit_dnit
+
+```mach
+pub fun unit_dnit(u: *Unit)
+```
+
+release a unit's facts
+
+### module_init
+
+```mach
+pub fun module_init(a: *std.allocator.Allocator, machine: *Machine) res[mirl.ir.module.Module, mach.base.fail.Fail]
+```
+
+an empty mirl module in `a`, built for the machine's target and stated as mach's
+
+### fn_info
+
+```mach
+pub fun fn_info(u: *Unit, f: u32) opt[*FnInfo]
+```
+
+the facts of function `f` of a unit, none past its functions
+
 ### normal_defines
 
 ```mach
@@ -817,6 +762,32 @@ pub fun normal_defines(lc: *LowerContext, name: mach.base.intern.StrId) bool
 ```
 
 lowering the test object, which declares `name` because the normal object defines it
+
+### module_scope
+
+```mach
+pub fun module_scope(
+    s: *mach.session.Session,
+    own_module: mach.session.module.ModuleId,
+    a: *mach.front.ast.Ast,
+    fqn: mach.base.intern.StrId,
+    sema_result: *mach.front.sema.product.SemaResult,
+    rr: *mach.front.resolve.ResolveResult,
+    ctx: *mach.front.comptime.scope.ComptimeCtx) res[ModuleScope, mach.base.fail.Fail]
+```
+
+the scope of a module lowered from its own syntax tree and sema's results
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `own_module` | the module's id |
+| `a` | its syntax tree |
+| `fqn` | its qualified name |
+| `sema_result` | sema's result for it |
+| `rr` | its name resolution |
+| `ctx` | its comptime context |
+| **returns** | the scope, borrowing each piece, or the refusal of a missing piece or of pieces made from another tree or module |
 
 ### origin_scope
 
@@ -826,6 +797,61 @@ pub fun origin_scope(lc: *LowerContext, origin: mach.session.module.ModuleId) re
 
 the scope another module's template is read in: the copy its interface publishes, with a
 comptime scope over its constants that this lowering owns, so what an instance binds stays here
+
+### request
+
+```mach
+pub fun request(
+    s: *mach.session.Session,
+    l: *mach.lower.linkage.Linkage,
+    named: *mach.lower.linkage.Named,
+    facts: *mach.target.facts.Facts,
+    machine: *Machine,
+    laying: *mach.type.query.extent.Laying,
+    malloc: *std.allocator.Allocator,
+    a: *mach.front.ast.Ast,
+    fqn: mach.base.intern.StrId,
+    own_module: mach.session.module.ModuleId,
+    sema_result: *mach.front.sema.product.SemaResult,
+    rr: *mach.front.resolve.ResolveResult,
+    ctx: *mach.front.comptime.scope.ComptimeCtx,
+    normal_object: *NormalObject,
+    shared_artifact: bool,
+    debug: bool,
+    directory: mach.base.intern.StrId,
+    standalone: bool,
+    checks: bool,
+    diags: *mach.base.diagnostic.DiagnosticStore,
+    interfaces: mach.front.sema.interface.Reader,
+    typed: InstanceReader) res[LowerRequest, mach.base.fail.Fail]
+```
+
+a lowering request for one module, checked for every reader and table it needs
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `l` | the project's linkage |
+| `facts` | the target's facts |
+| `machine` | the target lowering builds for |
+| `laying` | what the build lays its types out by |
+| `malloc` | allocator for the unit's facts |
+| `a` | the module's syntax tree |
+| `fqn` | its qualified name |
+| `own_module` | its module id |
+| `sema_result` | sema's result for it |
+| `rr` | its name resolution |
+| `ctx` | its comptime context |
+| `normal_object` | nil for the normal object, what it defines for the test object |
+| `shared_artifact` | whether the artifact fed is a shared library |
+| `debug` | whether debug information is kept |
+| `directory` | the directory the build runs in, absolute |
+| `standalone` | whether the objects are an archive's members |
+| `checks` | whether runtime checks are emitted |
+| `diags` | the diagnostic store |
+| `interfaces` | the reader of imported interfaces |
+| `typed` | the reader of typed instances |
+| **returns** | the request, borrowing what it is given, or the refusal of a missing piece |
 
 ### scope_enter
 
@@ -1172,7 +1198,7 @@ pub fun holds_whole(lc: *LowerContext, tid: mach.type.kind.TypeId, ir: Type) boo
 
 whether a value of source type `tid`, held in the aggregate `ir`, is held whole, a mirl value
 with no storage: a record, tag or union of at most two pointer widths that holds no secret,
-is not volatile and has no array or vector in it, so each of its members is reached by a
+is neither volatile nor coherent and has no array or vector in it, so each of its members is reached by a
 constant path, on a target whose memory a value's bytes can be reinterpreted in
 
 ### returns_whole
@@ -1781,6 +1807,14 @@ the source result type of the function `did` declares
 | `did` | the declaration |
 | **returns** | the result type, TYPE_NIL for no result or a declaration that is no function |
 
+### bare_sig
+
+```mach
+pub fun bare_sig(sig: Type) FnSig
+```
+
+the ir signature `sig` with no source types
+
 ### lower_fn_sig
 
 ```mach
@@ -1920,6 +1954,14 @@ pub fun symbol_name(lc: *LowerContext, name: mach.base.intern.StrId) Id[Name]
 the handle of the symbol name `name` in the module's names, interned once, by which its
 function or global is declared. a refusal faults the builder, which the declaration reports
 
+### external_linkage
+
+```mach
+pub fun external_linkage() Linkage
+```
+
+the linkage of a symbol another module defines, or a definition every module sees
+
 ### image_linkage
 
 ```mach
@@ -2042,6 +2084,15 @@ with no constant-time mode: the type's mode, and the secret parameters, secret r
 of that signature declares, so the call is trusted as one naming such a function is. a value of the type holds only
 a function declared so, which sema decides, and the declaration names no symbol
 
+### declaration_mode
+
+```mach
+pub fun declaration_mode(d: *mach.front.sema.interface.Declaration) ConstantTime
+```
+
+the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may
+replace, as a `#[weak]` default, since what runs need not be the body that was checked
+
 ### mode_of
 
 ```mach
@@ -2140,68 +2191,4 @@ pub fun constant_global(lc: *LowerContext, v: mach.lower.value.Value) res[mach.l
 ```
 
 a read-only global of the module's own holding the constant `v`, whose address is the value
-
-## Declared
-
-```mach
-pub rec Declared {
-    iface:       *mach.front.sema.interface.Interface;
-    declaration: *mach.front.sema.interface.Declaration;
-}
-```
-
-a module-level declaration as the interface of its module describes it
-
-## FnSig
-
-```mach
-pub rec FnSig {
-    sig:       Type;
-    sem:       mach.type.kind.TypeId;
-    fixed:     u32;
-    extra:     *mach.type.kind.TypeId;
-    extra_len: u32;
-    ret:       mach.type.kind.TypeId;
-}
-```
-
-a function's signature: its parameters and result, each narrow integer stating the
-extension its source type's signedness gives it
-a function's ir signature and the source types it was lowered from
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `sig` | `Type` | its ir signature |
-| `sem` | `mach.type.kind.TypeId` | the source function type, type_kind.TYPE_NIL for a signature no source type states, as a class copy's |
-| `fixed` | `u32` | how many of its parameters are the source type's own |
-| `extra` | `*mach.type.kind.TypeId` | the source type of each parameter past those, a pack instance's element types |
-| `extra_len` | `u32` | how many there are |
-| `ret` | `mach.type.kind.TypeId` | the source type of its result, type_kind.TYPE_NIL where no source type states it |
-
-### bare_sig
-
-```mach
-pub fun bare_sig(sig: Type) FnSig
-```
-
-the ir signature `sig` with no source types
-
-## Functions
-
-### external_linkage
-
-```mach
-pub fun external_linkage() Linkage
-```
-
-the linkage of a symbol another module defines, or a definition every module sees
-
-### declaration_mode
-
-```mach
-pub fun declaration_mode(d: *mach.front.sema.interface.Declaration) ConstantTime
-```
-
-the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may
-replace, as a `#[weak]` default, since what runs need not be the body that was checked
 

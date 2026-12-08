@@ -17,32 +17,30 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Node`](#node) | `rec` | one declaration of the graph: entry `index` of its category's tables |
 | [`Walk`](#walk) | `rec` | a walk of the need graph of one manifest |
 
-| On `Node` | |
-| :--- | :--- |
-| [`step_node`](#step_node) | the node of the step at `index` of the manifest's steps |
-
-| On `Walk` | |
-| :--- | :--- |
-| [`walk_init`](#walk_init) | a walk of `m` with every node unvisited, released with `walk_dnit` |
-| [`walk_dnit`](#walk_dnit) | release what a walk owns, its order included |
-| [`visit`](#visit) | visit `n` and every declaration its `need` reaches, adding each to `order` after what it needs; reaching a declaration again while its own visit is open is a cycle, refused at the first edge of the cycle with the others related |
-
 | Functions | |
 | :--- | :--- |
+| [`step_node`](#step_node) | the node of the step at `index` of the manifest's steps |
 | [`is_glob`](#is_glob) | whether a pattern holds a wildcard: `*` matches any run of bytes, `?` any one byte |
 | [`glob_matches`](#glob_matches) | whether `pat` matches all of `name`, `*` matching any run of bytes and `?` any one |
 | [`member_pattern`](#member_pattern) | whether `pattern`, an artifact name pattern, could select a member of some family of `m`: it names `<family>.` and more, or a glob of it could match such a name |
 | [`selects`](#selects) | whether the `need` entry `entry` selects the declaration of category `c` named `name` |
+| [`walk_init`](#walk_init) | a walk of `m` with every node unvisited, released with `walk_dnit` |
+| [`walk_dnit`](#walk_dnit) | release what a walk owns, its order included |
+| [`visit`](#visit) | visit `n` and every declaration its `need` reaches, adding each to `order` after what it needs; reaching a declaration again while its own visit is open is a cycle, refused at the first edge of the cycle with the others related |
 | [`validate`](#validate) | the rules every `need` entry holds to: it selects a category its declaration may need, by name or pattern; it selects at least one other declaration; it does not name its own declaration exactly; and no chain of entries cycles |
-
-| Constants | |
-| :--- | :--- |
-| [`CATEGORY_STEP`](#constants) | a `[step.<name>]` |
-| [`CATEGORY_ARTIFACT`](#constants) | an `[artifact.<name>]` |
 
 ---
 
-## Node
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CATEGORY_STEP` | `Category` | `0` | a `[step.<name>]` |
+| `CATEGORY_ARTIFACT` | `Category` | `1` | an `[artifact.<name>]` |
+
+## Types
+
+### Node
 
 ```mach
 pub rec Node {
@@ -53,15 +51,7 @@ pub rec Node {
 
 one declaration of the graph: entry `index` of its category's tables
 
-### step_node
-
-```mach
-pub fun step_node(index: u32) Node
-```
-
-the node of the step at `index` of the manifest's steps
-
-## Walk
+### Walk
 
 ```mach
 pub rec Walk {
@@ -85,40 +75,15 @@ a walk of the need graph of one manifest
 | `depth` | `u32` | how many of `trail` are followed |
 | `order` | `Vector[Node]` | the nodes done, each after every node it needs |
 
-### walk_init
-
-```mach
-pub fun walk_init(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest) res[Walk, mach.base.fail.Fail]
-```
-
-a walk of `m` with every node unvisited, released with `walk_dnit`
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the walk's state, trail and order |
-| `itn` | resolves the names `need` entries select |
-| `m` | the manifest walked, which must outlive the walk |
-| **returns** | the walk, or the refused allocation |
-
-### walk_dnit
-
-```mach
-pub fun walk_dnit(w: *Walk)
-```
-
-release what a walk owns, its order included
-
-### visit
-
-```mach
-pub fun visit(w: *Walk, n: Node) err[mach.base.fail.Fail]
-```
-
-visit `n` and every declaration its `need` reaches, adding each to `order`
-after what it needs; reaching a declaration again while its own visit is open
-is a cycle, refused at the first edge of the cycle with the others related
-
 ## Functions
+
+### step_node
+
+```mach
+pub fun step_node(index: u32) Node
+```
+
+the node of the step at `index` of the manifest's steps
 
 ### is_glob
 
@@ -159,6 +124,39 @@ pub fun selects(itn: *mach.base.intern.Interner, entry: mach.base.intern.StrId, 
 
 whether the `need` entry `entry` selects the declaration of category `c` named `name`
 
+### walk_init
+
+```mach
+pub fun walk_init(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest) res[Walk, mach.base.fail.Fail]
+```
+
+a walk of `m` with every node unvisited, released with `walk_dnit`
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the walk's state, trail and order |
+| `itn` | resolves the names `need` entries select |
+| `m` | the manifest walked, which must outlive the walk |
+| **returns** | the walk, or the refused allocation |
+
+### walk_dnit
+
+```mach
+pub fun walk_dnit(w: *Walk)
+```
+
+release what a walk owns, its order included
+
+### visit
+
+```mach
+pub fun visit(w: *Walk, n: Node) err[mach.base.fail.Fail]
+```
+
+visit `n` and every declaration its `need` reaches, adding each to `order`
+after what it needs; reaching a declaration again while its own visit is open
+is a cycle, refused at the first edge of the cycle with the others related
+
 ### validate
 
 ```mach
@@ -171,11 +169,4 @@ does not name its own declaration exactly; and no chain of entries cycles.
 artifacts are checked before steps, and each refusal points at its entry. a
 manifest whose families are not yet realized has their entries checked for
 their form, and an entry that could select only members waits for the members
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `CATEGORY_STEP` | `Category` | `0` | a `[step.<name>]` |
-| `CATEGORY_ARTIFACT` | `Category` | `1` | an `[artifact.<name>]` |
 

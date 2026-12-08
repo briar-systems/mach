@@ -20,21 +20,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Unmet`](#unmet) | `rec` | a compiler range the running compiler is outside of, stated by one manifest of the closure |
 | [`Unrealized`](#unrealized) | `def` | what locating makes of a dependency nothing is realized for under dep/ |
 
-| On `Check` | |
-| :--- | :--- |
-| [`locate`](#locate) | locate a root manifest's dependency closure as a build reads it: every dependency is the directory its key names under dep/, read through its manifest |
-
-| On `Unmet` | |
-| :--- | :--- |
-| [`unmet_names`](#unmet_names) | whether `unmet` already names the dependency `key` |
-| [`admitted`](#admitted) | what a dependency's manifest is held to as read, before its schema: the identity rule, then the compiler range |
-| [`unaccepted`](#unaccepted) | the refusal of a closure that does not accept the running compiler, naming every unmet range with who states it and pointing at the first |
-
-| On `Unrealized` | |
-| :--- | :--- |
-| [`UNREALIZED_REFUSED`](#unrealized) | a build needs every dependency, so it is refused, naming `mach dep pull` |
-| [`UNREALIZED_UNBUILT`](#unrealized) | a dependency never realized was never built: it is left out with what it would reach, and an edge to it names no project |
-
 | Functions | |
 | :--- | :--- |
 | [`root_dependency`](#root_dependency) | the root manifest's own declaration of a dependency |
@@ -42,9 +27,13 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`compiler_admitted`](#compiler_admitted) | whether the running compiler satisfies `text`, a range read raw from a manifest no check has passed; a range that does not parse counts as unmet |
 | [`range_outside`](#range_outside) | `text`, a compiler range read raw from a manifest before its schema, parsed, when the running compiler is outside it; none when it is not, or when it does not parse, which is the schema's to refuse |
 | [`compiler_outside`](#compiler_outside) | whether `text` is a range the running compiler is outside of, as `range_outside` reads it |
+| [`unmet_names`](#unmet_names) | whether `unmet` already names the dependency `key` |
+| [`admitted`](#admitted) | what a dependency's manifest is held to as read, before its schema: the identity rule, then the compiler range |
+| [`unaccepted`](#unaccepted) | the refusal of a closure that does not accept the running compiler, naming every unmet range with who states it and pointing at the first |
 | [`running_mach_range_floor`](#running_mach_range_floor) | mach_range_floor for this compiler |
 | [`running_floor_of`](#running_floor_of) | state the running compiler's floor as the compiler range of `m`, a manifest the compiler makes for a build that reads none from a file |
 | [`check_dep_root`](#check_dep_root) | whether the dependency root exists; err when it is anything but a physical directory |
+| [`locate`](#locate) | locate a root manifest's dependency closure as a build reads it: every dependency is the directory its key names under dep/, read through its manifest |
 | [`adopt`](#adopt) | the cell `p` configures compiles against `c`: its `deps` borrow every entry |
 | [`scope_closure_to_dependency`](#scope_closure_to_dependency) | make a resolved closure the closure of one of its dependencies: the dependency's entry becomes `p.config.owner` and `p.config.deps` keeps only what it reaches through its own edges, in closure order |
 | [`resolve_requirement_scopes`](#resolve_requirement_scopes) | the requirement scope of each project a configured cell compiles: the declaring project's, holding the cell artifact's requirements, then one per closure dependency, holding what its export library artifact requires |
@@ -57,14 +46,20 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`cell_tmpl_vars`](#cell_tmpl_vars) | the template values a manifest of the cell expands in: its target, profile and artifact requirements |
 | [`owner_tmpl_vars`](#owner_tmpl_vars) | `cell_tmpl_vars` whose `{artifact.<id>.out}` resolves in the requirement scope of the project `owner` names, empty when the cell binds no scope for it |
 
-| Constants | |
-| :--- | :--- |
-| [`DEP_ROOT_REFUSED`](#constants) | `dep` is the project's reserved dependency root: absent, or a physical directory |
-| [`DEP_DIR`](#constants) | |
-
 ---
 
-## Check
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `DEP_ROOT_REFUSED` | `str` | `"dependency root 'dep' must be a physical directory, not a symlink or another kind of entry"` | `dep` is the project's reserved dependency root: absent, or a physical directory |
+| `UNREALIZED_REFUSED` | `Unrealized` | `0` | a build needs every dependency, so it is refused, naming `mach dep pull` |
+| `UNREALIZED_UNBUILT` | `Unrealized` | `1` | a dependency never realized was never built: it is left out with what it would reach, and an edge to it names no project |
+| `DEP_DIR` | `str` | `"dep"` |  |
+
+## Types
+
+### Check
 
 ```mach
 pub rec Check {
@@ -84,30 +79,7 @@ the checks a caller holds each located edge to, nil for a build
 | `release` | `ReleaseFn` | holds a release-selecting edge to the release rule, as ReleaseFn states |
 | `selector` | `SelectorFn` | checks a requirer's declaration against what it reaches, as SelectorFn states |
 
-### locate
-
-```mach
-pub fun locate(s: *mach.session.Session, alloc: *std.allocator.Allocator, m: *mach.manifest.model.Manifest, project_root: str,
-    check: *Check, unrealized: Unrealized) res[mach.compile.project.Closure, mach.base.fail.Fail]
-```
-
-locate a root manifest's dependency closure as a build reads it: every
-dependency is the directory its key names under dep/, read through its
-manifest. nothing is checked against git, a pin or a selector; `mach dep pull`
-realizes what is missing and `mach dep verify` checks what exists. a root with no
-dependency still has its compiler range checked
-
-| Parameter | |
-| :--- | :--- |
-| `s` | interns the names the manifests carry |
-| `alloc` | owns the closure |
-| `m` | the root manifest |
-| `project_root` | the root project's directory |
-| `check` | what each located edge is also held to, or nil for a build, which locates only |
-| `unrealized` | what a dependency nothing is realized for is |
-| **returns** | the closure; err naming a missing dependency, an unreadable manifest, a cycle or an unaccepted compiler range, or the first edge that does not hold to `check` |
-
-## Unmet
+### Unmet
 
 ```mach
 pub rec Unmet {
@@ -127,55 +99,13 @@ a compiler range the running compiler is outside of, stated by one manifest of t
 | `range` | `mach.base.intern.StrId` | the range as written |
 | `at` | `mach.base.source.Location` | where the range is written |
 
-### unmet_names
-
-```mach
-pub fun unmet_names(unmet: *Vector[Unmet], key: mach.base.intern.StrId) bool
-```
-
-whether `unmet` already names the dependency `key`
-
-### admitted
-
-```mach
-pub fun admitted(s: *mach.session.Session, key: str, chain: str, doc: *mach.manifest.load.Doc) res[opt[Unmet], mach.base.fail.Fail]
-```
-
-what a dependency's manifest is held to as read, before its schema: the identity rule, then
-the compiler range. a manifest written for another compiler may lack or misspell keys this
-one requires, so a range the running compiler is outside of stops it before the schema
-reads it, and the closure is refused once with every such range. an id or a range it does
-not state, or a range that does not parse, is the schema's to refuse
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session, which interns the unmet range |
-| `key` | the dependency's key |
-| `chain` | the chain that reaches it |
-| `doc` | its manifest, read |
-| **returns** | the range it states that the running compiler is outside of, none when the schema is to read it; err when it realizes another project |
-
-### unaccepted
-
-```mach
-pub fun unaccepted(s: *mach.session.Session, alloc: *std.allocator.Allocator, unmet: *Vector[Unmet]) mach.base.fail.Fail
-```
-
-the refusal of a closure that does not accept the running compiler, naming every unmet range
-with who states it and pointing at the first
-
-## Unrealized
+### Unrealized
 
 ```mach
 pub def Unrealized: u8
 ```
 
 what locating makes of a dependency nothing is realized for under dep/
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `UNREALIZED_REFUSED` | `0` | a build needs every dependency, so it is refused, naming `mach dep pull` |
-| `UNREALIZED_UNBUILT` | `1` | a dependency never realized was never built: it is left out with what it would reach, and an edge to it names no project |
 
 ## Functions
 
@@ -228,6 +158,43 @@ pub fun compiler_outside(text: str) bool
 
 whether `text` is a range the running compiler is outside of, as `range_outside` reads it
 
+### unmet_names
+
+```mach
+pub fun unmet_names(unmet: *Vector[Unmet], key: mach.base.intern.StrId) bool
+```
+
+whether `unmet` already names the dependency `key`
+
+### admitted
+
+```mach
+pub fun admitted(s: *mach.session.Session, key: str, chain: str, doc: *mach.manifest.load.Doc) res[opt[Unmet], mach.base.fail.Fail]
+```
+
+what a dependency's manifest is held to as read, before its schema: the identity rule, then
+the compiler range. a manifest written for another compiler may lack or misspell keys this
+one requires, so a range the running compiler is outside of stops it before the schema
+reads it, and the closure is refused once with every such range. an id or a range it does
+not state, or a range that does not parse, is the schema's to refuse
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session, which interns the unmet range |
+| `key` | the dependency's key |
+| `chain` | the chain that reaches it |
+| `doc` | its manifest, read |
+| **returns** | the range it states that the running compiler is outside of, none when the schema is to read it; err when it realizes another project |
+
+### unaccepted
+
+```mach
+pub fun unaccepted(s: *mach.session.Session, alloc: *std.allocator.Allocator, unmet: *Vector[Unmet]) mach.base.fail.Fail
+```
+
+the refusal of a closure that does not accept the running compiler, naming every unmet range
+with who states it and pointing at the first
+
 ### running_mach_range_floor
 
 ```mach
@@ -253,6 +220,29 @@ pub fun check_dep_root(a: *std.allocator.Allocator, project_root: str) res[bool,
 
 whether the dependency root exists; err when it is anything but a physical directory. a
 refusal's text is allocated in `a`
+
+### locate
+
+```mach
+pub fun locate(s: *mach.session.Session, alloc: *std.allocator.Allocator, m: *mach.manifest.model.Manifest, project_root: str,
+    check: *Check, unrealized: Unrealized) res[mach.compile.project.Closure, mach.base.fail.Fail]
+```
+
+locate a root manifest's dependency closure as a build reads it: every
+dependency is the directory its key names under dep/, read through its
+manifest. nothing is checked against git, a pin or a selector; `mach dep pull`
+realizes what is missing and `mach dep verify` checks what exists. a root with no
+dependency still has its compiler range checked
+
+| Parameter | |
+| :--- | :--- |
+| `s` | interns the names the manifests carry |
+| `alloc` | owns the closure |
+| `m` | the root manifest |
+| `project_root` | the root project's directory |
+| `check` | what each located edge is also held to, or nil for a build, which locates only |
+| `unrealized` | what a dependency nothing is realized for is |
+| **returns** | the closure; err naming a missing dependency, an unreadable manifest, a cycle or an unaccepted compiler range, or the first edge that does not hold to `check` |
 
 ### adopt
 
@@ -398,11 +388,4 @@ pub fun owner_tmpl_vars(p: *mach.compile.project.Project, owner: str) mach.manif
 
 `cell_tmpl_vars` whose `{artifact.<id>.out}` resolves in the requirement scope
 of the project `owner` names, empty when the cell binds no scope for it
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `DEP_ROOT_REFUSED` | `str` | `"dependency root 'dep' must be a physical directory, not a symlink or another kind of entry"` | `dep` is the project's reserved dependency root: absent, or a physical directory |
-| `DEP_DIR` | `str` | `"dep"` |  |
 

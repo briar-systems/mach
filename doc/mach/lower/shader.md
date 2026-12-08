@@ -18,23 +18,22 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- | :--- |
 | [`SpecVar`](#specvar) | `rec` | a `#[gpu.spec]` var as its specialization constant: the id the host sets it by and the default its initializer gives |
 
-| On `SpecVar` | |
-| :--- | :--- |
-| [`spec_var`](#spec_var) | the `#[gpu.spec]` var `sym` names on a target that states specialization constants, read in the scope it is written in, none for any other binding or target |
-
 | Functions | |
 | :--- | :--- |
 | [`attaching`](#attaching) | whether the target reads shader attributes |
 | [`storage_class`](#storage_class) | the value of the storage class the spir-v grammar names `name` |
 | [`initialized`](#initialized) | whether a global of the declaration `d` holds the initial value it is written with: the host, the pipeline or the previous stage supplies an interface variable's |
 | [`specialized`](#specialized) | whether the declaration `d` is a `#[gpu.spec]` var on a target that states specialization constants, which defines no global there: each read of it is the constant |
+| [`spec_var`](#spec_var) | the `#[gpu.spec]` var `sym` names on a target that states specialization constants, read in the scope it is written in, none for any other binding or target |
 | [`global_attributes`](#global_attributes) | the attributes of global `gix` its declaration `d` states, read in the scope `d` is written in |
 | [`extern_global_attributes`](#extern_global_attributes) | the attributes of the global `gix` declared here for another module's declaration of `sym`, read in the scope it is written in |
 | [`function_attributes`](#function_attributes) | the entry point function `fix` is: its stage, the bare source name a pipeline finds it by, a fragment stage's depth mode, and a compute stage's workgroup size, one in each dimension it does not state |
 
 ---
 
-## SpecVar
+## Types
+
+### SpecVar
 
 ```mach
 pub rec SpecVar {
@@ -45,15 +44,6 @@ pub rec SpecVar {
 
 a `#[gpu.spec]` var as its specialization constant: the id the host sets it by and the
 default its initializer gives
-
-### spec_var
-
-```mach
-pub fun spec_var(lc: *mach.lower.context.LowerContext, sym: *mach.front.resolve.Symbol) res[opt[SpecVar], mach.base.fail.Fail]
-```
-
-the `#[gpu.spec]` var `sym` names on a target that states specialization constants, read in
-the scope it is written in, none for any other binding or target
 
 ## Functions
 
@@ -90,6 +80,15 @@ pub fun specialized(lc: *mach.lower.context.LowerContext, d: *mach.front.ast.dec
 
 whether the declaration `d` is a `#[gpu.spec]` var on a target that states specialization
 constants, which defines no global there: each read of it is the constant
+
+### spec_var
+
+```mach
+pub fun spec_var(lc: *mach.lower.context.LowerContext, sym: *mach.front.resolve.Symbol) res[opt[SpecVar], mach.base.fail.Fail]
+```
+
+the `#[gpu.spec]` var `sym` names on a target that states specialization constants, read in
+the scope it is written in, none for any other binding or target
 
 ### global_attributes
 

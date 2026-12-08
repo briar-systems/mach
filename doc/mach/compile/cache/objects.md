@@ -20,7 +20,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | :--- | :--- | :--- |
 | [`Store`](#store) | `rec` | the object digests of a cell, indexed by the hash of their paths |
 
-| On `Store` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty store |
 | [`dnit`](#dnit) | release a store's entries and their paths |
@@ -32,7 +32,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 
 ---
 
-## Store
+## Types
+
+### Store
 
 ```mach
 pub rec Store {
@@ -51,6 +53,8 @@ the object digests of a cell, indexed by the hash of their paths
 | `entries` | `Vector[Entry]` | each recorded object's path under `obj/` and digest |
 | `index` | `std.collections.map.Map[u64, u32]` | each recorded path's hash to its entry's position |
 | `dirty` | `bool` | an entry changed since the store was read or stored |
+
+## Functions
 
 ### init
 

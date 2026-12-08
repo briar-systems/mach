@@ -14,7 +14,9 @@ Uses types from [`mach.base.source`](../../base/source.md).
 
 ---
 
-## Module
+## Types
+
+### Module
 
 ```mach
 pub rec Module {

@@ -20,15 +20,7 @@ Uses types from [`mach.base.fail`](../fail.md), [`mach.base.intern`](../intern.m
 | [`Text`](#text) | `rec` | a module's text: borrowed from the provider, or owned by the reader when `owned` |
 | [`Provider`](#provider) | `rec` | the module namespace a load reads: which names are modules, where each is read from, and which package ids it holds |
 
-| On `Origin` | |
-| :--- | :--- |
-| [`origin_dnit`](#origin_dnit) | release an origin's path through `a` |
-
-| On `Text` | |
-| :--- | :--- |
-| [`text_dnit`](#text_dnit) | release a module's text through `a` when the reader owns it, and leave it empty |
-
-| On `Provider` | |
+| Functions | |
 | :--- | :--- |
 | [`module_locate`](#module_locate) | where the module `fqn` names would be read from, as the provider's `locate` answers |
 | [`module_exists`](#module_exists) | whether `fqn` names a module, as the provider's `exists` answers |
@@ -36,10 +28,14 @@ Uses types from [`mach.base.fail`](../fail.md), [`mach.base.intern`](../intern.m
 | [`module_site`](#module_site) | the path `locate` would give for `fqn`, as the provider's `site` answers |
 | [`module_peek`](#module_peek) | the text `read` would give at `path`, as the provider's `peek` answers |
 | [`package_known`](#package_known) | whether a package has the id `id`, as the provider's `package` answers |
+| [`origin_dnit`](#origin_dnit) | release an origin's path through `a` |
+| [`text_dnit`](#text_dnit) | release a module's text through `a` when the reader owns it, and leave it empty |
 
 ---
 
-## Home
+## Types
+
+### Home
 
 ```mach
 pub rec Home {
@@ -61,7 +57,7 @@ the package that owns a module and the file it is read from inside that package
 | `root` | `bool` | the package being built owns it, not one of its dependencies |
 | `warned` | `bool` | the build shows the owning package's warnings |
 
-## Origin
+### Origin
 
 ```mach
 pub rec Origin {
@@ -77,15 +73,7 @@ where a module's text is read from
 | `path` | `str` | how the source map names the module's file, owned by the caller of `module_locate` |
 | `home` | `Home` | the package that owns it |
 
-### origin_dnit
-
-```mach
-pub fun origin_dnit(a: *std.allocator.Allocator, o: *Origin)
-```
-
-release an origin's path through `a`
-
-## Text
+### Text
 
 ```mach
 pub rec Text {
@@ -96,15 +84,7 @@ pub rec Text {
 
 a module's text: borrowed from the provider, or owned by the reader when `owned`
 
-### text_dnit
-
-```mach
-pub fun text_dnit(a: *std.allocator.Allocator, t: *Text)
-```
-
-release a module's text through `a` when the reader owns it, and leave it empty
-
-## Provider
+### Provider
 
 ```mach
 pub rec Provider {
@@ -131,6 +111,8 @@ saying so, never by failing, so a provider can stand in front of another one
 | `site` | `fun(ptr, *std.allocator.Allocator, str) res[opt[str], mach.base.fail.Fail]` | the path `locate` would give for an fqn spelled out, none when no package owns its head segment. it checks nothing and records nothing, so the owner may ask it ahead of a load |
 | `peek` | `fun(ptr, *std.allocator.Allocator, str) opt[Text]` | the text `read` would give at a path, none where `read` would refuse. it reports and records nothing and reads only the file system and what the provider holds unchanged, so it may run on any thread |
 | `package` | `fun(ptr, mach.base.intern.StrId) bool` | whether a package has the id |
+
+## Functions
 
 ### module_locate
 
@@ -179,4 +161,20 @@ pub fun package_known(p: *Provider, id: mach.base.intern.StrId) bool
 ```
 
 whether a package has the id `id`, as the provider's `package` answers
+
+### origin_dnit
+
+```mach
+pub fun origin_dnit(a: *std.allocator.Allocator, o: *Origin)
+```
+
+release an origin's path through `a`
+
+### text_dnit
+
+```mach
+pub fun text_dnit(a: *std.allocator.Allocator, t: *Text)
+```
+
+release a module's text through `a` when the reader owns it, and leave it empty
 

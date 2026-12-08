@@ -15,13 +15,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`State`](#state) | `def` |  |
 | [`Refusal`](#refusal) | `rec` | why a module is refused, if it is |
 
-| On `State` | |
-| :--- | :--- |
-| [`NONE`](#state) | |
-| [`OWN`](#state) | a module-scope `$error` fired in the module |
-| [`IMPORTED`](#state) | a module it imports is refused |
-
-| On `Refusal` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an unrefused module's state, with an empty site list |
 | [`dnit`](#dnit) | free the site list and return the state to NONE |
@@ -31,19 +25,23 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 
 ---
 
-## State
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `State` | `0` |  |
+| `OWN` | `State` | `1` | a module-scope `$error` fired in the module |
+| `IMPORTED` | `State` | `2` | a module it imports is refused |
+
+## Types
+
+### State
 
 ```mach
 pub def State: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `NONE` | `0` |  |
-| `OWN` | `1` | a module-scope `$error` fired in the module |
-| `IMPORTED` | `2` | a module it imports is refused |
-
-## Refusal
+### Refusal
 
 ```mach
 pub rec Refusal {
@@ -58,6 +56,8 @@ why a module is refused, if it is
 | :--- | :--- | :--- |
 | `state` | `State` | NONE, OWN or IMPORTED |
 | `sites` | `std.collections.vector.Vector[u32]` | where each module-scope `$error` that fired begins in the module's file, for OWN |
+
+## Functions
 
 ### init
 

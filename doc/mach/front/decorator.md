@@ -33,43 +33,28 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Id`](#id) | `def` |  |
 | [`Places`](#places) | `def` | where a decorator may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no decorator names |
 | [`Flags`](#flags) | `def` | what a row asks of its decorator beyond its arguments and places |
-| [`Row`](#row-1) | `rec` | one decorator |
+| [`Row`](#row) | `rec` | one decorator |
 | [`Rewrite`](#rewrite) | `rec` | what `mach migrate` writes for the previous spelling at `name` in `source` |
 
-| On `Id` | |
+| Functions | |
 | :--- | :--- |
-| [`NONE`](#id), [`DEPRECATED`](#id), [`SYMBOL`](#id), [`SECTION`](#id), [`INLINE`](#id), [`EXPORT`](#id), [`ALIGN`](#id), [`PACKED`](#id), [`VOLATILE`](#id), [`LIBRARY`](#id), [`CONSTANT_TIME`](#id), [`VECTORIZE`](#id), [`NAKED`](#id), [`EXTENSION`](#id), [`EMBED`](#id), [`GPU_STAGE`](#id), [`GPU_WORKGROUP`](#id), [`GPU_INPUT`](#id), [`GPU_OUTPUT`](#id), [`GPU_BUILTIN`](#id), [`GPU_UNIFORM`](#id), [`GPU_STORAGE`](#id), [`GPU_SAMPLER`](#id), [`GPU_PUSH`](#id), [`GPU_SPEC`](#id), [`GPU_SHARED`](#id), [`INTRINSIC`](#id), [`HANDLE`](#id), [`ABI_TYPE`](#id), [`TESTING`](#id), [`EXPECT`](#id), [`THREAD`](#id), [`AT`](#id), [`WEAK`](#id), [`GPU_ATTACHMENT`](#id), [`NORETURN`](#id), [`GPU_DEPTH`](#id) | |
-| [`row`](#row) | the row of `id`; nil for NONE and any id no row declares |
+| [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
 | [`id_of`](#id_of) | the decorator the name at `name` in `source` spells, NONE when it spells none |
+| [`rewrite_of`](#rewrite_of) | the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name when it is written as this major spells it |
+| [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
+| [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
+| [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
+| [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
 | [`admits`](#admits) | whether `id` may stand on the declaration `d` |
 | [`flagged`](#flagged) | whether `id`'s row carries every one of `flags` |
+| [`mode_admits`](#mode_admits) | whether `value` is one of the `\|`-separated `modes` |
 | [`list_get`](#list_get) | the first decorator `id` among the `len` decorators from `start` |
 | [`list_has`](#list_has) | whether the decorator `id` is among the `len` decorators from `start` |
 | [`get`](#get) | the declaration's decorator `id`, the first when it repeats |
 | [`has`](#has) | whether the declaration carries the decorator `id` |
-
-| On `Places` | |
-| :--- | :--- |
-| [`PLACE_CASE`](#places), [`PLACES_ANY`](#places) | |
-| [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
-
-| On `Flags` | |
-| :--- | :--- |
-| [`FLAG_ROLE`](#flags), [`FLAG_TESTING_EXCLUSIVE`](#flags), [`FLAG_STRINGS_CHECKED`](#flags), [`FLAG_PLACE_CHECKED`](#flags), [`FLAG_DEFINES`](#flags), [`FLAG_LOAD_STRINGS`](#flags) | |
 | [`count_flagged`](#count_flagged) | how many distinct decorators the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
 | [`names_append`](#names_append) | appends the names of the rows that carry every one of `flags` and stand somewhere in `places`, `, `-separated in row order |
-
-| On `Rewrite` | |
-| :--- | :--- |
-| [`rewrite_of`](#rewrite_of) | the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name when it is written as this major spells it |
-
-| Functions | |
-| :--- | :--- |
-| [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
-| [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
-| [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
-| [`mode_admits`](#mode_admits) | whether `value` is one of the `\|`-separated `modes` |
 | [`takes_string`](#takes_string) | whether argument `ord` of `dec` is a string, which the load records where it can |
 | [`string_id`](#string_id) | the string argument `ord` of `dec` evaluated to in the scope `c`, as the load or type checking recorded it; STR_NIL when it is not a constant string |
 | [`string_of`](#string_of) | the text of `string_id` |
@@ -77,51 +62,143 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 ---
 
-## Id
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `Id` | `0` |  |
+| `DEPRECATED` | `Id` | `1` |  |
+| `SYMBOL` | `Id` | `2` |  |
+| `SECTION` | `Id` | `3` |  |
+| `INLINE` | `Id` | `4` |  |
+| `EXPORT` | `Id` | `5` |  |
+| `ALIGN` | `Id` | `6` |  |
+| `PACKED` | `Id` | `7` |  |
+| `VOLATILE` | `Id` | `8` |  |
+| `LIBRARY` | `Id` | `9` |  |
+| `CONSTANT_TIME` | `Id` | `10` |  |
+| `VECTORIZE` | `Id` | `11` |  |
+| `NAKED` | `Id` | `12` |  |
+| `EXTENSION` | `Id` | `13` |  |
+| `EMBED` | `Id` | `14` |  |
+| `GPU_STAGE` | `Id` | `15` |  |
+| `GPU_WORKGROUP` | `Id` | `16` |  |
+| `GPU_INPUT` | `Id` | `17` |  |
+| `GPU_OUTPUT` | `Id` | `18` |  |
+| `GPU_BUILTIN` | `Id` | `19` |  |
+| `GPU_UNIFORM` | `Id` | `20` |  |
+| `GPU_STORAGE` | `Id` | `21` |  |
+| `GPU_SAMPLER` | `Id` | `22` |  |
+| `GPU_PUSH` | `Id` | `23` |  |
+| `GPU_SPEC` | `Id` | `24` |  |
+| `GPU_SHARED` | `Id` | `25` |  |
+| `INTRINSIC` | `Id` | `26` |  |
+| `HANDLE` | `Id` | `27` |  |
+| `ABI_TYPE` | `Id` | `28` |  |
+| `TESTING` | `Id` | `29` |  |
+| `EXPECT` | `Id` | `30` |  |
+| `THREAD` | `Id` | `31` |  |
+| `AT` | `Id` | `32` |  |
+| `WEAK` | `Id` | `33` |  |
+| `GPU_ATTACHMENT` | `Id` | `34` |  |
+| `NORETURN` | `Id` | `35` |  |
+| `GPU_DEPTH` | `Id` | `36` |  |
+| `GPU_COHERENT` | `Id` | `37` |  |
+| `PLACE_CASE` | `Places` | `0x800` |  |
+| `PLACES_ANY` | `Places` | `0x17FF` |  |
+| `FLAG_ROLE` | `Flags` | `0x2` |  |
+| `FLAG_TESTING_EXCLUSIVE` | `Flags` | `0x4` |  |
+| `FLAG_STRINGS_CHECKED` | `Flags` | `0x10` |  |
+| `FLAG_PLACE_CHECKED` | `Flags` | `0x20` |  |
+| `FLAG_DEFINES` | `Flags` | `0x40` |  |
+| `FLAG_LOAD_STRINGS` | `Flags` | `0x80` |  |
+
+## Types
+
+### Id
 
 ```mach
 pub def Id: u8
 ```
 
-| Name | Value | |
+### Places
+
+```mach
+pub def Places: u32
+```
+
+where a decorator may stand: one bit per declaration kind, one for an `ext`
+import, one for a tag case, and one for every declaration no decorator names.
+PLACES_ANY is every declaration; a tag case admits only a row that names it
+
+### Flags
+
+```mach
+pub def Flags: u32
+```
+
+what a row asks of its decorator beyond its arguments and places
+
+| Field | Type | |
 | :--- | :--- | :--- |
-| `NONE` | `0` |  |
-| `DEPRECATED` | `1` |  |
-| `SYMBOL` | `2` |  |
-| `SECTION` | `3` |  |
-| `INLINE` | `4` |  |
-| `EXPORT` | `5` |  |
-| `ALIGN` | `6` |  |
-| `PACKED` | `7` |  |
-| `VOLATILE` | `8` |  |
-| `LIBRARY` | `9` |  |
-| `CONSTANT_TIME` | `10` |  |
-| `VECTORIZE` | `11` |  |
-| `NAKED` | `12` |  |
-| `EXTENSION` | `13` |  |
-| `EMBED` | `14` |  |
-| `GPU_STAGE` | `15` |  |
-| `GPU_WORKGROUP` | `16` |  |
-| `GPU_INPUT` | `17` |  |
-| `GPU_OUTPUT` | `18` |  |
-| `GPU_BUILTIN` | `19` |  |
-| `GPU_UNIFORM` | `20` |  |
-| `GPU_STORAGE` | `21` |  |
-| `GPU_SAMPLER` | `22` |  |
-| `GPU_PUSH` | `23` |  |
-| `GPU_SPEC` | `24` |  |
-| `GPU_SHARED` | `25` |  |
-| `INTRINSIC` | `26` |  |
-| `HANDLE` | `27` |  |
-| `ABI_TYPE` | `28` |  |
-| `TESTING` | `29` |  |
-| `EXPECT` | `30` |  |
-| `THREAD` | `31` |  |
-| `AT` | `32` |  |
-| `WEAK` | `33` |  |
-| `GPU_ATTACHMENT` | `34` |  |
-| `NORETURN` | `35` |  |
-| `GPU_DEPTH` | `36` |  |
+| `FLAG_ROLE` |  | it gives a module binding a shader interface role, and a binding has one |
+| `FLAG_TESTING_EXCLUSIVE` |  | it names a consumer outside Mach source, which `#[testing]` cannot confine |
+| `FLAG_STRINGS_CHECKED` |  | its string arguments are checked by the row, not by the decorator's own rule |
+| `FLAG_PLACE_CHECKED` |  | the decorator refuses a misplacement itself, in a diagnostic of its own kind |
+| `FLAG_DEFINES` |  | it supplies the type of a `def` that states none |
+| `FLAG_LOAD_STRINGS` |  | its strings are read before type checking, or by another module's, so each must be one the load evaluates; any other may be one only type checking evaluates |
+
+### Row
+
+```mach
+pub rec Row {
+    id:            Id;
+    name:          str;
+    places:        Places;
+    args_min:      u32;
+    args_max:      u32;
+    strings_first: u32;
+    strings_count: u32;
+    integers:      u32;
+    words:         u32;
+    modes:         str;
+    flags:         Flags;
+    arity:         str;
+    argument:      str;
+    misplaced:     str;
+    duplicate:     str;
+}
+```
+
+one decorator
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `places` | `Places` | where it stands, `misplaced` the refusal of anywhere else args_min, args_max:           the argument count it takes, `arity` the refusal of any other strings_first, strings_count: the arguments that are strings the load records, none when the count is 0 |
+| `integers` | `u32` | one bit per argument the row checks as an integer constant, `argument` the refusal of a string or integer argument of the wrong kind |
+| `words` | `u32` | one bit per integer argument the row holds to an unsigned 32-bit value, the one literal word its target states it in |
+| `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
+| `duplicate` | `str` | the refusal of a second one, since every decorator stands at most once |
+
+### Rewrite
+
+```mach
+pub rec Rewrite {
+    name:  str;
+    mode:  str;
+    words: bool;
+}
+```
+
+what `mach migrate` writes for the previous spelling at `name` in `source`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `name` | `str` | the name this major gives it |
+| `mode` | `str` | the argument a previous flag stood for, nil for none |
+| `words` | `bool` | its arguments were bare names, which this major writes as strings |
+
+## Functions
 
 ### row
 
@@ -139,6 +216,41 @@ pub fun id_of(source: str, name: mach.base.source.Span) Id
 
 the decorator the name at `name` in `source` spells, NONE when it spells none
 
+### rewrite_of
+
+```mach
+pub fun rewrite_of(source: str, name: mach.base.source.Span, args: u32) Rewrite
+```
+
+the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name
+when it is written as this major spells it
+
+### refusal_of
+
+```mach
+pub fun refusal_of(source: str, name: mach.base.source.Span, args: u32) str
+```
+
+the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when
+it is none
+
+### constant_time_mode
+
+```mach
+pub fun constant_time_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+```
+
+the constant-time mode `d` declares, "soft" or "hard", none when it declares none. every
+reader of the mode asks here, so none disagree
+
+### inline_mode
+
+```mach
+pub fun inline_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+```
+
+the mode `d`'s `#[inline]` names, "always" or "never", or none
+
 ### name_of
 
 ```mach
@@ -146,6 +258,14 @@ pub fun name_of(id: Id) str
 ```
 
 the name of `id`; nil for NONE
+
+### places_of
+
+```mach
+pub fun places_of(d: *mach.front.ast.decl.Decl) Places
+```
+
+where the declaration `d` stands, for a row's `places`
 
 ### admits
 
@@ -162,6 +282,14 @@ pub fun flagged(id: Id, flags: Flags) bool
 ```
 
 whether `id`'s row carries every one of `flags`
+
+### mode_admits
+
+```mach
+pub fun mode_admits(modes: str, value: str) bool
+```
+
+whether `value` is one of the `|`-separated `modes`
 
 ### list_get
 
@@ -195,55 +323,6 @@ pub fun has(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, id: Id) bool
 
 whether the declaration carries the decorator `id`
 
-## Places
-
-```mach
-pub def Places: u32
-```
-
-where a decorator may stand: one bit per declaration kind, one for an `ext`
-import, one for a tag case, and one for every declaration no decorator names.
-PLACES_ANY is every declaration; a tag case admits only a row that names it
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PLACE_CASE` | `0x800` |  |
-| `PLACES_ANY` | `0x17FF` |  |
-
-### places_of
-
-```mach
-pub fun places_of(d: *mach.front.ast.decl.Decl) Places
-```
-
-where the declaration `d` stands, for a row's `places`
-
-## Flags
-
-```mach
-pub def Flags: u32
-```
-
-what a row asks of its decorator beyond its arguments and places
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `FLAG_ROLE` |  | it gives a module binding a shader interface role, and a binding has one |
-| `FLAG_TESTING_EXCLUSIVE` |  | it names a consumer outside Mach source, which `#[testing]` cannot confine |
-| `FLAG_STRINGS_CHECKED` |  | its string arguments are checked by the row, not by the decorator's own rule |
-| `FLAG_PLACE_CHECKED` |  | the decorator refuses a misplacement itself, in a diagnostic of its own kind |
-| `FLAG_DEFINES` |  | it supplies the type of a `def` that states none |
-| `FLAG_LOAD_STRINGS` |  | its strings are read before type checking, or by another module's, so each must be one the load evaluates; any other may be one only type checking evaluates |
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `FLAG_ROLE` | `0x2` |  |
-| `FLAG_TESTING_EXCLUSIVE` | `0x4` |  |
-| `FLAG_STRINGS_CHECKED` | `0x10` |  |
-| `FLAG_PLACE_CHECKED` | `0x20` |  |
-| `FLAG_DEFINES` | `0x40` |  |
-| `FLAG_LOAD_STRINGS` | `0x80` |  |
-
 ### count_flagged
 
 ```mach
@@ -262,101 +341,6 @@ pub fun names_append(b: *mach.base.textbuild.TextBuilder, flags: Flags, places: 
 appends the names of the rows that carry every one of `flags` and stand somewhere
 in `places`, `, `-separated in row order. with a `conjunction` each name is quoted
 in backticks and the conjunction precedes the last, as in "`a`, `b`, and `c`"
-
-## Row
-
-```mach
-pub rec Row {
-    id:            Id;
-    name:          str;
-    places:        Places;
-    args_min:      u32;
-    args_max:      u32;
-    strings_first: u32;
-    strings_count: u32;
-    integers:      u32;
-    words:         u32;
-    modes:         str;
-    flags:         Flags;
-    arity:         str;
-    argument:      str;
-    misplaced:     str;
-    duplicate:     str;
-}
-```
-
-one decorator
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `places` | `Places` | where it stands, `misplaced` the refusal of anywhere else args_min, args_max:           the argument count it takes, `arity` the refusal of any other strings_first, strings_count: the arguments that are strings the load records, none when the count is 0 |
-| `integers` | `u32` | one bit per argument the row checks as an integer constant, `argument` the refusal of a string or integer argument of the wrong kind |
-| `words` | `u32` | one bit per integer argument the row holds to an unsigned 32-bit value, the one literal word its target states it in |
-| `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
-| `duplicate` | `str` | the refusal of a second one, since every decorator stands at most once |
-
-## Rewrite
-
-```mach
-pub rec Rewrite {
-    name:  str;
-    mode:  str;
-    words: bool;
-}
-```
-
-what `mach migrate` writes for the previous spelling at `name` in `source`
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `name` | `str` | the name this major gives it |
-| `mode` | `str` | the argument a previous flag stood for, nil for none |
-| `words` | `bool` | its arguments were bare names, which this major writes as strings |
-
-### rewrite_of
-
-```mach
-pub fun rewrite_of(source: str, name: mach.base.source.Span, args: u32) Rewrite
-```
-
-the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name
-when it is written as this major spells it
-
-## Functions
-
-### refusal_of
-
-```mach
-pub fun refusal_of(source: str, name: mach.base.source.Span, args: u32) str
-```
-
-the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when
-it is none
-
-### constant_time_mode
-
-```mach
-pub fun constant_time_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
-```
-
-the constant-time mode `d` declares, "soft" or "hard", none when it declares none. every
-reader of the mode asks here, so none disagree
-
-### inline_mode
-
-```mach
-pub fun inline_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
-```
-
-the mode `d`'s `#[inline]` names, "always" or "never", or none
-
-### mode_admits
-
-```mach
-pub fun mode_admits(modes: str, value: str) bool
-```
-
-whether `value` is one of the `|`-separated `modes`
 
 ### takes_string
 

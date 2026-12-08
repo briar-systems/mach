@@ -18,21 +18,23 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | [`under`](#under) | `tree` beneath the work directory `work` |
 | [`within`](#within) | `name` within `tree` beneath `work`: a project's objects, a tested artifact's runs, a step's staging or a dependency's artifacts |
 
-| Constants | |
-| :--- | :--- |
-| [`OBJ`](#constants) | each module's objects, one subdirectory per project id |
-| [`IR`](#constants) | `-e ir` output |
-| [`IR_OPT`](#constants) | `-e ir-opt` output |
-| [`ASM`](#constants) | `-e asm` output |
-| [`TEST`](#constants) | a test run's dispatcher and logs, one subdirectory per tested artifact |
-| [`CACHE`](#constants) | compiler-only state: nothing but the compiler reads or writes it |
-| [`STEPS`](#constants) | one fingerprint stamp per build step, under CACHE |
-| [`STAGE`](#constants) | build step scratch space, one subdirectory per step, reset before the step runs |
-| [`DEPENDENCY`](#constants) | a dependency's artifact outputs, one subdirectory per dependency id |
-| [`TREE_COUNT`](#constants) | every tree beneath the work directory a build writes, STEPS within CACHE |
-| [`TREES`](#constants) | |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `OBJ` | `str` | `"obj"` | each module's objects, one subdirectory per project id |
+| `IR` | `str` | `"ir"` | `-e ir` output |
+| `IR_OPT` | `str` | `"ir-opt"` | `-e ir-opt` output |
+| `ASM` | `str` | `"asm"` | `-e asm` output |
+| `TEST` | `str` | `"test"` | a test run's dispatcher and logs, one subdirectory per tested artifact |
+| `CACHE` | `str` | `".cache"` | compiler-only state: nothing but the compiler reads or writes it |
+| `STEPS` | `str` | `".cache/steps"` | one fingerprint stamp per build step, under CACHE |
+| `STAGE` | `str` | `".stage"` | build step scratch space, one subdirectory per step, reset before the step runs |
+| `DEPENDENCY` | `str` | `"dep"` | a dependency's artifact outputs, one subdirectory per dependency id |
+| `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS within CACHE |
+| `TREES` | `[8]str` | `[8]str{OBJ, IR, IR_OPT, ASM, TEST, CACHE, STAGE, DEPENDENCY}` |  |
 
 ## Functions
 
@@ -84,20 +86,4 @@ pub fun within(a: *std.allocator.Allocator, work: str, tree: str, name: str) res
 
 `name` within `tree` beneath `work`: a project's objects, a tested artifact's
 runs, a step's staging or a dependency's artifacts
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `OBJ` | `str` | `"obj"` | each module's objects, one subdirectory per project id |
-| `IR` | `str` | `"ir"` | `-e ir` output |
-| `IR_OPT` | `str` | `"ir-opt"` | `-e ir-opt` output |
-| `ASM` | `str` | `"asm"` | `-e asm` output |
-| `TEST` | `str` | `"test"` | a test run's dispatcher and logs, one subdirectory per tested artifact |
-| `CACHE` | `str` | `".cache"` | compiler-only state: nothing but the compiler reads or writes it |
-| `STEPS` | `str` | `".cache/steps"` | one fingerprint stamp per build step, under CACHE |
-| `STAGE` | `str` | `".stage"` | build step scratch space, one subdirectory per step, reset before the step runs |
-| `DEPENDENCY` | `str` | `"dep"` | a dependency's artifact outputs, one subdirectory per dependency id |
-| `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS within CACHE |
-| `TREES` | `[8]str` | `[8]str{OBJ, IR, IR_OPT, ASM, TEST, CACHE, STAGE, DEPENDENCY}` |  |
 

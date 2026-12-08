@@ -20,46 +20,38 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`DefinedSymbol`](#definedsymbol) | `rec` | a symbol and the definition of the module that declares it |
 | [`SemaDeps`](#semadeps) | `rec` | the imported surfaces are borrowed: the driver owns each one and shares it between every importer in a pass |
 
-| On `SemaResult` | |
+| Functions | |
 | :--- | :--- |
 | [`result_dnit`](#result_dnit) | release a semantic result; a nil result holds nothing |
 | [`result_shed`](#result_shed) | give back what only the module's own lowering reads of a semantic result, once it is lowered: its typing, its bound constants, its instances and its growth |
-
-| On `InstanceResult` | |
-| :--- | :--- |
 | [`instance_dnit`](#instance_dnit) | release a typed instance; a nil one holds nothing |
-
-| On `ModuleSema` | |
-| :--- | :--- |
 | [`module_sema_init`](#module_sema_init) | an empty surface for one module |
 | [`module_sema_dnit`](#module_sema_dnit) | releases the exports, graph and index of `module` |
 | [`module_export_for`](#module_export_for) | the export of `module` keyed (origin, canon), bringing the index up to the current exports |
-
-| On `DefinitionPhase` | |
-| :--- | :--- |
-| [`DEFINITION_PARSED`](#definitionphase), [`DEFINITION_RESOLVED`](#definitionphase), [`DEFINITION_TYPED`](#definitionphase) | |
-
-| On `DefinitionReader` | |
-| :--- | :--- |
 | [`reader_init`](#reader_init) | a reader lives for one computation, which acquires the same current definition once per origin |
 | [`reader_dnit`](#reader_dnit) | release a reader; a nil reader holds nothing |
 | [`acquire_definition`](#acquire_definition) | the definition of module `origin` as far as each phase got: an importer is checked against what a rejected module resolved and typed, since what it refused carries the error type |
 | [`acquire_symbol`](#acquire_symbol) | the current definition of `requested`, which module `origin` defines as this operation numbers it |
-
-| On `SemaDeps` | |
-| :--- | :--- |
 | [`surfaces_set`](#surfaces_set) | hand `deps` the surfaces `entries` holds, an array of `count` allocated from `a` |
 | [`surfaces_dnit`](#surfaces_dnit) | release what surfaces_set handed `deps`: the array, from `a`, and the index; the surfaces are borrowed |
 | [`surface_of_owner`](#surface_of_owner) | the surface of the module `owner` among those `deps` holds, none when it holds none |
 
-| Constants | |
-| :--- | :--- |
-| [`INFERRED_LEN_NONE`](#constants), [`INFERRED_LEN_FAILED`](#constants) | |
-| [`INFERRED_LEN_NEEDS_LITERAL`](#constants) | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
-
 ---
 
-## SemaResult
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` |  |
+| `INFERRED_LEN_FAILED` | `u64` | `0xFFFFFFFFFFFFFFFE` |  |
+| `INFERRED_LEN_NEEDS_LITERAL` | `u64` | `0xFFFFFFFFFFFFFFFD` | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
+| `DEFINITION_PARSED` | `DefinitionPhase` | `0` |  |
+| `DEFINITION_RESOLVED` | `DefinitionPhase` | `1` |  |
+| `DEFINITION_TYPED` | `DefinitionPhase` | `2` |  |
+
+## Types
+
+### SemaResult
 
 ```mach
 pub rec SemaResult {
@@ -112,25 +104,7 @@ what sema produced for one module, owned by the result and released with `result
 | `embed_path_count` | `u32` | how many embed paths are recorded |
 | `embed_path_cap` | `u32` | how many embed paths `embed_paths` has room for |
 
-### result_dnit
-
-```mach
-pub fun result_dnit(r: *SemaResult)
-```
-
-release a semantic result; a nil result holds nothing
-
-### result_shed
-
-```mach
-pub fun result_shed(r: *SemaResult)
-```
-
-give back what only the module's own lowering reads of a semantic result, once it is lowered:
-its typing, its bound constants, its instances and its growth. the interface every importer's
-lowering reads, the field graph, the status and the refusal stay
-
-## InstanceResult
+### InstanceResult
 
 ```mach
 pub rec InstanceResult {
@@ -150,15 +124,7 @@ one instance typed on its own, which every user of it reads
 | `values` | `mach.front.comptime.deep.Store` | the constants its body builds, which answer to comptime_deep.INSTANCE_MODULE |
 | `diags` | `mach.base.diagnostic.DiagnosticStore` | what typing it reported; a report the instance raises where it is asked for is placed nowhere (base_source.FILE_NIL), for the demand of each module reaching it to place |
 
-### instance_dnit
-
-```mach
-pub fun instance_dnit(r: *InstanceResult)
-```
-
-release a typed instance; a nil one holds nothing
-
-## TypeExport
+### TypeExport
 
 ```mach
 pub rec TypeExport {
@@ -172,7 +138,7 @@ pub rec TypeExport {
 a constant an array, record or case literal gives is a value naming a node of the store its
 module's interface publishes
 
-## ModuleSema
+### ModuleSema
 
 ```mach
 pub rec ModuleSema {
@@ -190,6 +156,110 @@ pub rec ModuleSema {
 
 exports are append-only, and `index` maps (origin, canon) to the first export with
 that key over the first `indexed` of them. `stable` names the module whose surface it is
+
+### DefinitionPhase
+
+```mach
+pub def DefinitionPhase: u8
+```
+
+### Definition
+
+```mach
+pub rec Definition {
+    parsed:     mach.front.resolve.ParsedDefinition;
+    origin:     mach.session.module.ModuleId;
+    rr:         *mach.front.resolve.ResolveResult;
+    sr:         *SemaResult;
+    ctx:        *mach.front.comptime.scope.ComptimeCtx;
+    decorators: *mach.front.comptime.scope.ComptimeCtx;
+}
+```
+
+a module's definition as far as a phase acquired it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `*mach.front.comptime.scope.ComptimeCtx` | the scope its constants are read in, once typed |
+| `decorators` | `*mach.front.comptime.scope.ComptimeCtx` | a scope that reads the load's records of its decorators, at every phase |
+
+### DefinitionReader
+
+```mach
+pub rec DefinitionReader {
+    ctx:      ptr;
+    read:     fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail];
+    acquired: std.collections.vector.Vector[AcquiredDefinition];
+}
+```
+
+reads the definitions of other modules, keeping the one acquired for each origin
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | the context passed to `read` |
+| `read` | `fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail]` | acquires a module's definition as far as a phase |
+| `acquired` | `std.collections.vector.Vector[AcquiredDefinition]` | each definition read so far, with the phase it reached |
+
+### DefinedSymbol
+
+```mach
+pub rec DefinedSymbol {
+    definition: Definition;
+    symbol:     mach.front.resolve.Symbol;
+}
+```
+
+a symbol and the definition of the module that declares it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `definition` | `Definition` | the declaring module's definition |
+| `symbol` | `mach.front.resolve.Symbol` | the symbol as that module resolved it |
+
+### SemaDeps
+
+```mach
+pub rec SemaDeps {
+    definitions: DefinitionReader;
+    entries:     **ModuleSema;
+    count:       u32;
+    owners:      std.collections.map.Map[u32, u32];
+}
+```
+
+the imported surfaces are borrowed: the driver owns each one and shares it
+between every importer in a pass. `owners` holds each surface's position by the stable
+index of its module, the first where two are one module's; surfaces_set fills it with
+`entries`, which nothing changes after, and surfaces_dnit releases both
+
+## Functions
+
+### result_dnit
+
+```mach
+pub fun result_dnit(r: *SemaResult)
+```
+
+release a semantic result; a nil result holds nothing
+
+### result_shed
+
+```mach
+pub fun result_shed(r: *SemaResult)
+```
+
+give back what only the module's own lowering reads of a semantic result, once it is lowered:
+its typing, its bound constants, its instances and its growth. the interface every importer's
+lowering reads, the field graph, the status and the refusal stay
+
+### instance_dnit
+
+```mach
+pub fun instance_dnit(r: *InstanceResult)
+```
+
+release a typed instance; a nil one holds nothing
 
 ### module_sema_init
 
@@ -227,56 +297,6 @@ pub fun module_export_for(module: *ModuleSema, origin: mach.session.module.Stabl
 
 the export of `module` keyed (origin, canon), bringing the index up to the current exports
 
-## DefinitionPhase
-
-```mach
-pub def DefinitionPhase: u8
-```
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `DEFINITION_PARSED` | `0` |  |
-| `DEFINITION_RESOLVED` | `1` |  |
-| `DEFINITION_TYPED` | `2` |  |
-
-## Definition
-
-```mach
-pub rec Definition {
-    parsed:     mach.front.resolve.ParsedDefinition;
-    origin:     mach.session.module.ModuleId;
-    rr:         *mach.front.resolve.ResolveResult;
-    sr:         *SemaResult;
-    ctx:        *mach.front.comptime.scope.ComptimeCtx;
-    decorators: *mach.front.comptime.scope.ComptimeCtx;
-}
-```
-
-a module's definition as far as a phase acquired it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `ctx` | `*mach.front.comptime.scope.ComptimeCtx` | the scope its constants are read in, once typed |
-| `decorators` | `*mach.front.comptime.scope.ComptimeCtx` | a scope that reads the load's records of its decorators, at every phase |
-
-## DefinitionReader
-
-```mach
-pub rec DefinitionReader {
-    ctx:      ptr;
-    read:     fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail];
-    acquired: std.collections.vector.Vector[AcquiredDefinition];
-}
-```
-
-reads the definitions of other modules, keeping the one acquired for each origin
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `ctx` | `ptr` | the context passed to `read` |
-| `read` | `fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail]` | acquires a module's definition as far as a phase |
-| `acquired` | `std.collections.vector.Vector[AcquiredDefinition]` | each definition read so far, with the phase it reached |
-
 ### reader_init
 
 ```mach
@@ -312,38 +332,6 @@ pub fun acquire_symbol(reader: *DefinitionReader, requested: *mach.front.resolve
 
 the current definition of `requested`, which module `origin` defines as this operation numbers it
 
-## DefinedSymbol
-
-```mach
-pub rec DefinedSymbol {
-    definition: Definition;
-    symbol:     mach.front.resolve.Symbol;
-}
-```
-
-a symbol and the definition of the module that declares it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `definition` | `Definition` | the declaring module's definition |
-| `symbol` | `mach.front.resolve.Symbol` | the symbol as that module resolved it |
-
-## SemaDeps
-
-```mach
-pub rec SemaDeps {
-    definitions: DefinitionReader;
-    entries:     **ModuleSema;
-    count:       u32;
-    owners:      std.collections.map.Map[u32, u32];
-}
-```
-
-the imported surfaces are borrowed: the driver owns each one and shares it
-between every importer in a pass. `owners` holds each surface's position by the stable
-index of its module, the first where two are one module's; surfaces_set fills it with
-`entries`, which nothing changes after, and surfaces_dnit releases both
-
 ### surfaces_set
 
 ```mach
@@ -367,12 +355,4 @@ pub fun surface_of_owner(deps: *SemaDeps, owner: mach.session.module.StableModul
 ```
 
 the surface of the module `owner` among those `deps` holds, none when it holds none
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` |  |
-| `INFERRED_LEN_FAILED` | `u64` | `0xFFFFFFFFFFFFFFFE` |  |
-| `INFERRED_LEN_NEEDS_LITERAL` | `u64` | `0xFFFFFFFFFFFFFFFD` | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
 

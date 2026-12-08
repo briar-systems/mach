@@ -19,34 +19,31 @@ Uses types from [`mach.base.source`](../source.md).
 | [`Edit`](#edit) | `rec` | one rewrite of a fix: the bytes at `loc` become `replacement` |
 | [`Fix`](#fix) | `rec` | a machine-applicable rewrite of the input, applied whole |
 
-| On `ChildKind` | |
-| :--- | :--- |
-| [`CHILD_NOTE`](#childkind), [`CHILD_HELP`](#childkind) | |
-
-| On `Related` | |
-| :--- | :--- |
-| [`related_dnit`](#related_dnit) | release a related place's label, allocated through `a` |
-
-| On `Fix` | |
+| Functions | |
 | :--- | :--- |
 | [`fix_none`](#fix_none) | a fix carrying no rewrite |
+| [`related_dnit`](#related_dnit) | release a related place's label, allocated through `a` |
 | [`fix_dnit`](#fix_dnit) | release a fix's label, each edit's replacement and the edit storage, allocated through `a` |
 | [`fix_copy`](#fix_copy) | a copy of `src` owning its label, its edits and their replacements through `a`, released with `fix_dnit` |
 
 ---
 
-## ChildKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CHILD_NOTE` | `ChildKind` | `0` |  |
+| `CHILD_HELP` | `ChildKind` | `1` |  |
+
+## Types
+
+### ChildKind
 
 ```mach
 pub def ChildKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `CHILD_NOTE` | `0` |  |
-| `CHILD_HELP` | `1` |  |
-
-## Child
+### Child
 
 ```mach
 pub rec Child {
@@ -62,7 +59,7 @@ a note or a help line attached to a diagnostic
 | `kind` | `ChildKind` | CHILD_NOTE or CHILD_HELP |
 | `text` | `str` | the line, owned by the allocator of the report that holds it |
 
-## Related
+### Related
 
 ```mach
 pub rec Related {
@@ -78,15 +75,7 @@ another place a report concerns: the other edge of a cycle, the other claim of a
 | `loc` | `mach.base.source.Location` | where it is |
 | `label` | `str` | what it is, nil to show the place without one |
 
-### related_dnit
-
-```mach
-pub fun related_dnit(a: *std.allocator.Allocator, r: *Related)
-```
-
-release a related place's label, allocated through `a`
-
-## Edit
+### Edit
 
 ```mach
 pub rec Edit {
@@ -97,7 +86,7 @@ pub rec Edit {
 
 one rewrite of a fix: the bytes at `loc` become `replacement`
 
-## Fix
+### Fix
 
 ```mach
 pub rec Fix {
@@ -113,6 +102,8 @@ a machine-applicable rewrite of the input, applied whole
 | `label` | `str` | what the rewrite does, as a fix line names it; nil is no fix |
 | `edits` | `Vector[Edit]` | the rewrites, none overlapping another |
 
+## Functions
+
 ### fix_none
 
 ```mach
@@ -120,6 +111,14 @@ pub fun fix_none() Fix
 ```
 
 a fix carrying no rewrite
+
+### related_dnit
+
+```mach
+pub fun related_dnit(a: *std.allocator.Allocator, r: *Related)
+```
+
+release a related place's label, allocated through `a`
 
 ### fix_dnit
 

@@ -23,7 +23,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | [`Digests`](#digests) | `rec` | what a source text digests to (compile/surface): its bytes, its text without any function or test body, and its template text without positions and with the positions of what it omits |
 | [`Memo`](#memo) | `rec` | the digest memo of one compiler identity |
 
-| On `Memo` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty memo of a compiler |
 | [`dnit`](#dnit) | release a memo's entries and index |
@@ -36,7 +36,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 
 ---
 
-## Digests
+## Types
+
+### Digests
 
 ```mach
 pub rec Digests {
@@ -50,7 +52,7 @@ pub rec Digests {
 what a source text digests to (compile/surface): its bytes, its text without any function or test
 body, and its template text without positions and with the positions of what it omits
 
-## Memo
+### Memo
 
 ```mach
 pub rec Memo {
@@ -71,6 +73,8 @@ the digest memo of one compiler identity
 | `entries` | `Vector[Entry]` | the remembered digests in the order they were added |
 | `index` | `std.collections.map.Map[u64, u32]` | each entry's index key to its position |
 | `dirty` | `bool` | an entry was added since the memo was read or stored |
+
+## Functions
 
 ### init
 

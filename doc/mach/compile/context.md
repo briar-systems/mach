@@ -17,11 +17,13 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | [`freeze`](#freeze) | freeze the build context: what every computation reads of the cell, the request and the target is captured once, set as the TARGET input every product that reads it depends on, and fingerprinted from the same bytes, so a later change to it is refused rather than read |
 | [`unchanged`](#unchanged) | refused when the context a frozen build reads no longer captures to the bytes it was frozen at |
 
-| Constants | |
-| :--- | :--- |
-| [`TARGET`](#constants) | the build context of the last frozen build, keyed 0 |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TARGET` | `mach.session.query.Kind` | `query.Kind{name: "build context", role: query.INPUT, owner: query.KEY_UNOWNED}` | the build context of the last frozen build, keyed 0 |
 
 ## Functions
 
@@ -65,10 +67,4 @@ pub fun unchanged(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
 refused when the context a frozen build reads no longer captures to the bytes it was frozen at
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TARGET` | `mach.session.query.Kind` | `query.Kind{name: "build context", role: query.INPUT, owner: query.KEY_UNOWNED}` | the build context of the last frozen build, keyed 0 |
 

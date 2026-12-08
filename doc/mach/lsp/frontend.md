@@ -14,12 +14,6 @@ compiler's own size costs nothing until the frontend actually uses it.
 
 Source: [`src/lsp/frontend.mach`](../../../src/lsp/frontend.mach)
 
-| Constants | |
-| :--- | :--- |
-| [`STACK_RESERVE`](#constants) | the stack reserve of every thread that runs the linked frontend, in bytes |
-
----
-
 ## Constants
 
 | Name | Type | Value | |

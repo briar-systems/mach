@@ -20,12 +20,14 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 | :--- | :--- |
 | [`run`](#run) | `mach init`: scaffold a project |
 
-| Constants | |
-| :--- | :--- |
-| [`COMMAND`](#constants) | `mach init` |
-| [`POLICY`](#constants) | what mach holds `mach init` to beyond the parse |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COMMAND` | `std.args.Command` | `std_args.Command{name: "init", aliases: args.NO_WORDS, help: "create a project", usage: "<dir>", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach init` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach init` to beyond the parse |
 
 ## Functions
 
@@ -48,11 +50,4 @@ from the network. in git mode the project is made a repository unless it stands 
 | :--- | :--- |
 | `cx` | the call |
 | **returns** | exit.OK, or the failure: a user one for an invalid id or a refused overwrite, otherwise the class of the failure that resolving, initializing git or checking out met |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "init", aliases: args.NO_WORDS, help: "create a project", usage: "<dir>", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach init` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach init` to beyond the parse |
 

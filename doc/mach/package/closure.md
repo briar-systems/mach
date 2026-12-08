@@ -33,42 +33,40 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`Overridden`](#overridden) | `rec` | a requirement a root declaration replaced: `chain` asked for `asked` |
 | [`Walk`](#walk) | `rec` | how a closure walk reads a fixed git dependency: at the revision its selector picks, fetching one its checkout lacks unless `offline` |
 
-| On `Operation` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | open an operation on the project at `root`, which need not exist yet, released with `dnit` |
 | [`dnit`](#dnit) | release the operation; err names the releases table's scratch it could not remove, once the rest is released |
 | [`ended`](#ended) | `outcome` of the work an operation held, then the operation released: a failure to release it is the outcome when the work succeeded, and is reported beside it otherwise |
 | [`releases`](#releases) | the releases table of the operation, opened by its first resolution as `walk` reads: offline or not, and announcing each url it reads from the network unless quiet |
+| [`selects_release`](#selects_release) | a release-selected git dependency: its requirements are the chosen release's |
 | [`realize`](#realize) | walk and realize the closure into `reqs`, the root's manifest read from `candidate` when it is not nil and otherwise from the project; `verify_only` realizes nothing and refuses a directory under dep/ outside the closure, where a realizing walk notes and retains it |
+| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's --no-deps hint both name it |
+| [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a version-selected dependency with no pin and no checkout yet |
 | [`sync_path`](#sync_path) | sync the copy of the path dependency `id` with its source `src`, saying what the sync did unless quiet |
 | [`acquire`](#acquire) | acquire a git dependency's slot through the source and report what changed; `accept` is add taking an existing checkout, and `pinned_only` a range with no selector, which only a pin or an existing checkout realizes |
-| [`preflight`](#preflight) | a fixed git dependency's manifest, and the pins it commits for its ranges, are read at the revision its selector picks, never from whatever its checkout holds |
-| [`effects`](#effects) | a note for each change made before a failure, which the caller shows after it |
-| [`root_manifest`](#root_manifest) | the root project's manifest, held to every check the manifest makes before a dependency command acts on it: it is the user's own, so unlike a dependency's it is never read past a refusal |
-
-| On `Request` | |
-| :--- | :--- |
-| [`selects_release`](#selects_release) | a release-selected git dependency: its requirements are the chosen release's |
 | [`index`](#index) | the position of an identity among the requests |
 | [`requests_dnit`](#requests_dnit) | free every request and then the vector itself |
 | [`declared`](#declared) | the root's own declarations in its manifest `doc`, appended to `reqs` |
 | [`conflict_text`](#conflict_text) | the example table is valid TOML as printed: values are escaped as the manifest writer would write them |
-
-| Functions | |
-| :--- | :--- |
-| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's --no-deps hint both name it |
-| [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a version-selected dependency with no pin and no checkout yet |
+| [`preflight`](#preflight) | a fixed git dependency's manifest, and the pins it commits for its ranges, are read at the revision its selector picks, never from whatever its checkout holds |
+| [`effects`](#effects) | a note for each change made before a failure, which the caller shows after it |
 | [`root_id_of`](#root_id_of) | the id a root manifest that passed its schema check declares, which the schema requires, so every chain a dependency command names starts with it |
 | [`key_text`](#key_text) | a string key as the dependency commands read it: absent reads as empty |
+| [`root_manifest`](#root_manifest) | the root project's manifest, held to every check the manifest makes before a dependency command acts on it: it is the user's own, so unlike a dependency's it is never read past a refusal |
 | [`parse_file`](#parse_file) | read and parse a manifest file, naming the file when it is not valid TOML |
-
-| Constants | |
-| :--- | :--- |
-| [`COPY_NONE`](#constants) | |
 
 ---
 
-## Operation
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COPY_NONE` | `u8` | `0` |  |
+
+## Types
+
+### Operation
 
 ```mach
 pub rec Operation {
@@ -90,6 +88,87 @@ is the one table every resolution of the operation reads a url's releases from, 
 listed and its manifests fetched once however many times the operation resolves; it is
 opened by the first resolution, and `releases_open` says whether it has been. `synced` is
 the id of the path dependency whose copy the operation has already synced, nil before one
+
+### RangeDecl
+
+```mach
+pub rec RangeDecl {
+    range:    str;
+    admits:   mach.manifest.version.Range;
+    requirer: str;
+}
+```
+
+a further range declared for the identity of a request by another requirer: the closure
+keeps one request per identity, and every range on it takes part in resolution
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `range` | `str` | the range as written |
+| `admits` | `mach.manifest.version.Range` | `range` parsed, borrowing from it |
+| `requirer` | `str` | who declares it |
+
+### Request
+
+```mach
+pub rec Request {
+    id:          str;
+    url:         str;
+    src_path:    str;
+    ref:         str;
+    version:     str;
+    chain:       str;
+    requirer:    str;
+    root_decl:   bool;
+    is_git:      bool;
+    via_release: bool;
+    seed:        str;
+    effect:      str;
+    range:       opt[mach.manifest.version.Range];
+    also:        Vector[RangeDecl];
+    decl:        str;
+    overrode:    Vector[Overridden];
+    copied:      u8;
+}
+```
+
+one declared dependency of the closure. `via_release` marks a declaration read from a
+manifest reached through a release-selected edge, whose requirements the resolver reads
+itself from the chosen release; every other declaration is the closure's own. `seed` is the
+revision the declaring dependency's own pin holds for a range it declares, nil when it has
+none. `decl` is the request's selector as its manifest line spells it; `overrode` holds, on
+a root declaration by `ref` or `path`, every differing requirement of the same identity it
+replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
+package_path's copy outcomes
+
+### Overridden
+
+```mach
+pub rec Overridden {
+    chain: str;
+    asked: str;
+}
+```
+
+a requirement a root declaration replaced: `chain` asked for `asked`
+
+### Walk
+
+```mach
+pub rec Walk {
+    offline: bool;
+    all:     bool;
+    name:    str;
+    quiet:   bool;
+}
+```
+
+how a closure walk reads a fixed git dependency: at the revision its selector picks,
+fetching one its checkout lacks unless `offline`. a branch is read at its pin, or at its
+fetched tip when the walk is an update that moves it: every one under `all`, or the
+identity `name` names. a walk that reads releases from the network says so first unless `quiet`
+
+## Functions
 
 ### init
 
@@ -127,6 +206,14 @@ the releases table of the operation, opened by its first resolution as `walk` re
 or not, and announcing each url it reads from the network unless quiet. every later
 resolution of the operation reads the same table
 
+### selects_release
+
+```mach
+pub fun selects_release(r: *Request) bool
+```
+
+a release-selected git dependency: its requirements are the chosen release's
+
 ### realize
 
 ```mach
@@ -149,6 +236,31 @@ directory under dep/ outside the closure, where a realizing walk notes and retai
 | `candidate` | the root manifest, or nil to read it from the project |
 | `picks` | the releases resolution chose, or nil |
 | **returns** | err naming the first failure |
+
+### pin_command
+
+```mach
+pub fun pin_command(a: *std.allocator.Allocator, root: str, id: str) res[str, mach.base.fail.Fail]
+```
+
+the command that pins and realizes a version-selected dependency with no checkout yet;
+pull's refusal and init's --no-deps hint both name it
+
+### unpinned_refusal
+
+```mach
+pub fun unpinned_refusal(a: *std.allocator.Allocator, root: str, id: str, version: str) res[str, mach.base.fail.Fail]
+```
+
+the refusal text for a version-selected dependency with no pin and no checkout yet
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the text, which the caller owns |
+| `root` | the project root, as the command names it |
+| `id` | the dependency identity |
+| `version` | the range it declares |
+| **returns** | the text naming the command that pins it, err when it cannot be formatted |
 
 ### sync_path
 
@@ -173,98 +285,6 @@ pub fun acquire(op: *Operation, r: *Request, mode: u8, accept: bool, quiet: bool
 acquire a git dependency's slot through the source and report what changed; `accept` is
 add taking an existing checkout, and `pinned_only` a range with no selector, which only a
 pin or an existing checkout realizes
-
-### preflight
-
-```mach
-pub fun preflight(op: *Operation, doc: *mach.manifest.load.Doc, reqs: *Vector[Request], inspect_git: bool, walk: *Walk) err[mach.base.fail.Fail]
-```
-
-a fixed git dependency's manifest, and the pins it commits for its ranges, are read at the
-revision its selector picks, never from whatever its checkout holds
-
-### effects
-
-```mach
-pub fun effects(op: *Operation, reqs: *Vector[Request])
-```
-
-a note for each change made before a failure, which the caller shows after it
-
-### root_manifest
-
-```mach
-pub fun root_manifest(op: *Operation) res[mach.manifest.load.Doc, mach.base.fail.Fail]
-```
-
-the root project's manifest, held to every check the manifest makes before a dependency
-command acts on it: it is the user's own, so unlike a dependency's it is never read past a
-refusal
-
-| Parameter | |
-| :--- | :--- |
-| `op` | the operation, on the project root |
-| **returns** | the document, which the caller frees with doc_dnit; err when it cannot be read or is refused |
-
-## RangeDecl
-
-```mach
-pub rec RangeDecl {
-    range:    str;
-    admits:   mach.manifest.version.Range;
-    requirer: str;
-}
-```
-
-a further range declared for the identity of a request by another requirer: the closure
-keeps one request per identity, and every range on it takes part in resolution
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `range` | `str` | the range as written |
-| `admits` | `mach.manifest.version.Range` | `range` parsed, borrowing from it |
-| `requirer` | `str` | who declares it |
-
-## Request
-
-```mach
-pub rec Request {
-    id:          str;
-    url:         str;
-    src_path:    str;
-    ref:         str;
-    version:     str;
-    chain:       str;
-    requirer:    str;
-    root_decl:   bool;
-    is_git:      bool;
-    via_release: bool;
-    seed:        str;
-    effect:      str;
-    range:       opt[mach.manifest.version.Range];
-    also:        Vector[RangeDecl];
-    decl:        str;
-    overrode:    Vector[Overridden];
-    copied:      u8;
-}
-```
-
-one declared dependency of the closure. `via_release` marks a declaration read from a
-manifest reached through a release-selected edge, whose requirements the resolver reads
-itself from the chosen release; every other declaration is the closure's own. `seed` is the
-revision the declaring dependency's own pin holds for a range it declares, nil when it has
-none. `decl` is the request's selector as its manifest line spells it; `overrode` holds, on
-a root declaration by `ref` or `path`, every differing requirement of the same identity it
-replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
-package_path's copy outcomes
-
-### selects_release
-
-```mach
-pub fun selects_release(r: *Request) bool
-```
-
-a release-selected git dependency: its requirements are the chosen release's
 
 ### index
 
@@ -310,59 +330,22 @@ pub fun conflict_text(a: *std.allocator.Allocator, subject: *Request, x: *Reques
 the example table is valid TOML as printed: values are escaped as the
 manifest writer would write them
 
-## Overridden
+### preflight
 
 ```mach
-pub rec Overridden {
-    chain: str;
-    asked: str;
-}
+pub fun preflight(op: *Operation, doc: *mach.manifest.load.Doc, reqs: *Vector[Request], inspect_git: bool, walk: *Walk) err[mach.base.fail.Fail]
 ```
 
-a requirement a root declaration replaced: `chain` asked for `asked`
+a fixed git dependency's manifest, and the pins it commits for its ranges, are read at the
+revision its selector picks, never from whatever its checkout holds
 
-## Walk
+### effects
 
 ```mach
-pub rec Walk {
-    offline: bool;
-    all:     bool;
-    name:    str;
-    quiet:   bool;
-}
+pub fun effects(op: *Operation, reqs: *Vector[Request])
 ```
 
-how a closure walk reads a fixed git dependency: at the revision its selector picks,
-fetching one its checkout lacks unless `offline`. a branch is read at its pin, or at its
-fetched tip when the walk is an update that moves it: every one under `all`, or the
-identity `name` names. a walk that reads releases from the network says so first unless `quiet`
-
-## Functions
-
-### pin_command
-
-```mach
-pub fun pin_command(a: *std.allocator.Allocator, root: str, id: str) res[str, mach.base.fail.Fail]
-```
-
-the command that pins and realizes a version-selected dependency with no checkout yet;
-pull's refusal and init's --no-deps hint both name it
-
-### unpinned_refusal
-
-```mach
-pub fun unpinned_refusal(a: *std.allocator.Allocator, root: str, id: str, version: str) res[str, mach.base.fail.Fail]
-```
-
-the refusal text for a version-selected dependency with no pin and no checkout yet
-
-| Parameter | |
-| :--- | :--- |
-| `a` | allocates the text, which the caller owns |
-| `root` | the project root, as the command names it |
-| `id` | the dependency identity |
-| `version` | the range it declares |
-| **returns** | the text naming the command that pins it, err when it cannot be formatted |
+a note for each change made before a failure, which the caller shows after it
 
 ### root_id_of
 
@@ -381,6 +364,21 @@ pub fun key_text(t: *toml.value.Table, key: str) str
 
 a string key as the dependency commands read it: absent reads as empty
 
+### root_manifest
+
+```mach
+pub fun root_manifest(op: *Operation) res[mach.manifest.load.Doc, mach.base.fail.Fail]
+```
+
+the root project's manifest, held to every check the manifest makes before a dependency
+command acts on it: it is the user's own, so unlike a dependency's it is never read past a
+refusal
+
+| Parameter | |
+| :--- | :--- |
+| `op` | the operation, on the project root |
+| **returns** | the document, which the caller frees with doc_dnit; err when it cannot be read or is refused |
+
 ### parse_file
 
 ```mach
@@ -395,10 +393,4 @@ read and parse a manifest file, naming the file when it is not valid TOML
 | `sources` | the source map the file is registered in |
 | `p` | the manifest path |
 | **returns** | the document, err when it cannot be read or parsed |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COPY_NONE` | `u8` | `0` |  |
 

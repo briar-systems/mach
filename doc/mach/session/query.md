@@ -64,19 +64,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Reads`](#reads) | `rec` | how one computation reads products |
 | [`Views`](#views) | `rec` | products a reading may read, each validated in this operation, ready and not given back |
 
-| On `KeyOwner` | |
-| :--- | :--- |
-| [`KEY_UNOWNED`](#keyowner), [`KEY_MODULE`](#keyowner), [`KEY_FILE`](#keyowner) | |
-
-| On `Role` | |
-| :--- | :--- |
-| [`INPUT`](#role), [`DERIVED`](#role) | |
-
-| On `Presentation` | |
-| :--- | :--- |
-| [`presentation_dnit`](#presentation_dnit) | release a presentation, its store and its failure text; nil is a no-op |
-
-| On `QueryDb` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a database over a caller-owned allocator, holding no kind until a row is first used; torn down with dnit, which runs every owned product's finalizer |
 | [`failure_dnit`](#failure_dnit) | release the text and the places of the last failure the database holds |
@@ -91,9 +79,16 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`discard`](#discard) | release a pending presentation without collecting it: the attempts, the failure and its message are dropped and the db accepts the next begin |
 | [`take_failure`](#take_failure) | take ownership of the ended operation's failure before discarding it: its text and places are owned through the db's allocator and the caller frees them, and what borrowed them stays valid |
 | [`collect`](#collect) | collect the ended operation's presentation: the diagnostics of every product reachable from the roots through recorded dependencies, each once, plus the operation's failure, then discard the pending state |
+| [`presentation_dnit`](#presentation_dnit) | release a presentation, its store and its failure text; nil is a no-op |
 | [`set_input`](#set_input) | set an input product's bytes, copied into the database |
+| [`discard_retirement`](#discard_retirement) | release a retirement that was prepared and not committed; one already committed or discarded owns nothing |
 | [`prepare_retirement`](#prepare_retirement) | a retirement rooted at the given products and every product that depends on them |
 | [`prepare_owned_retirement`](#prepare_owned_retirement) | a retirement rooted at every product whose key a released module or file owns, with its dependents |
+| [`validate_retirement`](#validate_retirement) | whether a prepared retirement still matches its database |
+| [`commit_retirement`](#commit_retirement) | remove every selected product, its finalizer run on its bytes, and release the retirement a retirement that removes anything takes a new revision |
+| [`get`](#get) | the current value of a product, computing or revalidating it inside the open operation and recording it as a dependency of the product being computed, if any |
+| [`reusable`](#reusable) | validation may refresh dependencies but never computes the requested product |
+| [`prepare`](#prepare) | compute a derived product the caller finishes outside the computation (a worker thread), published by complete_prepared or dropped by cancel_prepared before the operation ends |
 | [`prepared_held`](#prepared_held) | whether the prepared query's compute failed, its failure held for complete_prepared to record |
 | [`preparing`](#preparing) | whether the computation on top of the stack is the prepare of the product `kind` keys under `key`, at any depth, which a compute reads to tell a prepare that finishes it outside the computation from a read that does not |
 | [`prepared_view`](#prepared_view) | a view of a prepared product's bytes, before they are published |
@@ -102,42 +97,36 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`complete_prepared`](#complete_prepared) | publish a prepared product, or record its failure: the one its compute raised, held until now, else `result`, the failure of the work finished outside the computation |
 | [`prepared_enter`](#prepared_enter) | the pending prepared product put back on the stack over its parent's frame, or outside every computation, so what the owner reads for it now (a read log replayed, a `get`) records onto it after what its computation read, and a failure raised meanwhile is its own |
 | [`prepared_leave`](#prepared_leave) | the prepared product prepared_enter put back taken off the stack, the attempt that held failures before it holding them again |
+| [`revision`](#revision-1) | the revision a product last changed at, read as `get` reads it |
+| [`depend`](#depend) | record a dependency on a product without reading its bytes, validating or computing it as `get` does |
 | [`walk_products`](#walk_products) | visit a product and every product it was computed from that the filter enters, each once and its dependencies first, as presentation walks them |
 | [`peek_revision`](#peek_revision) | the revision a product last changed at, without validating it; 0 when it has none |
 | [`published`](#published) | a product as its last successful computation published it, read between operations by the host that ran them |
 | [`value_dnit`](#value_dnit) | give back the value of a derived product no reader of the build reads again: its finalizer runs and its bytes go, while the entry stays current, so a product computed from it still validates against its revision |
-| [`views_add`](#views_add) | every product of `kind` validated in this operation added to `v` |
-| [`views_add_deps`](#views_add_deps) | every product of `kind` the product `of` keyed `key` read, validated in this operation, added to `v` |
-| [`replay`](#replay) | the reads `log` holds past `done` replayed onto the computing frame, as `get` records a read of a validated product: the edge, then its revisions |
-
-| On `QueryRuntime` | |
-| :--- | :--- |
-| [`get`](#get) | the current value of a product, computing or revalidating it inside the open operation and recording it as a dependency of the product being computed, if any |
-| [`reusable`](#reusable) | validation may refresh dependencies but never computes the requested product |
-| [`prepare`](#prepare) | compute a derived product the caller finishes outside the computation (a worker thread), published by complete_prepared or dropped by cancel_prepared before the operation ends |
-| [`revision`](#revision-1) | the revision a product last changed at, read as `get` reads it |
-| [`depend`](#depend) | record a dependency on a product without reading its bytes, validating or computing it as `get` does |
-
-| On `PreparedRetirement` | |
-| :--- | :--- |
-| [`discard_retirement`](#discard_retirement) | release a retirement that was prepared and not committed; one already committed or discarded owns nothing |
-| [`validate_retirement`](#validate_retirement) | whether a prepared retirement still matches its database |
-| [`commit_retirement`](#commit_retirement) | remove every selected product, its finalizer run on its bytes, and release the retirement a retirement that removes anything takes a new revision |
-
-| On `ReadLog` | |
-| :--- | :--- |
 | [`log_init`](#log_init) | an empty read log |
 | [`log_dnit`](#log_dnit) | release a read log |
-
-| On `Views` | |
-| :--- | :--- |
 | [`views_init`](#views_init) | an empty view set |
 | [`views_dnit`](#views_dnit) | release a view set, leaving its base alone |
+| [`views_add`](#views_add) | every product of `kind` validated in this operation added to `v` |
+| [`views_add_deps`](#views_add_deps) | every product of `kind` the product `of` keyed `key` read, validated in this operation, added to `v` |
 | [`view_read`](#view_read) | the product `kind` keys under `key` read through `v` and logged, or none when `v` does not hold it |
+| [`replay`](#replay) | the reads `log` holds past `done` replayed onto the computing frame, as `get` records a read of a validated product: the edge, then its revisions |
 
 ---
 
-## KeyOwner
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `KEY_UNOWNED` | `KeyOwner` | `1` |  |
+| `KEY_MODULE` | `KeyOwner` | `2` |  |
+| `KEY_FILE` | `KeyOwner` | `3` |  |
+| `INPUT` | `Role` | `1` |  |
+| `DERIVED` | `Role` | `2` |  |
+
+## Types
+
+### KeyOwner
 
 ```mach
 pub def KeyOwner: u8
@@ -147,19 +136,13 @@ what a kind's keys name, so a session can release every product a module or file
 a kind keyed by a module carries its stable module id in the key's low 32 bits, whatever the
 higher bits add (a test build), and a kind keyed by a file is keyed by its file id alone. a row left at KEY_UNDECLARED is refused on its first use, so a kind cannot leak by omission
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `KEY_UNOWNED` | `1` |  |
-| `KEY_MODULE` | `2` |  |
-| `KEY_FILE` | `3` |  |
-
-## Revision
+### Revision
 
 ```mach
 pub def Revision: u64
 ```
 
-## Role
+### Role
 
 ```mach
 pub def Role: u8
@@ -168,12 +151,7 @@ pub def Role: u8
 how a kind's products come to be: set by the host or computed
 reached through Kind.role
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `INPUT` | `1` |  |
-| `DERIVED` | `2` |  |
-
-## FinalizeFn
+### FinalizeFn
 
 ```mach
 pub def FinalizeFn: fun(*u8, u32, *std.allocator.Allocator)
@@ -182,7 +160,7 @@ pub def FinalizeFn: fun(*u8, u32, *std.allocator.Allocator)
 releases what an owned product's bytes hold
 reached through Kind.finalize
 
-## EqualFn
+### EqualFn
 
 ```mach
 pub def EqualFn: fun(*u8, u32, *u8, u32) bool
@@ -191,7 +169,7 @@ pub def EqualFn: fun(*u8, u32, *u8, u32) bool
 whether two owned products are the same
 reached through Kind.equal
 
-## ComputeFn
+### ComputeFn
 
 ```mach
 pub def ComputeFn: fun(ptr, *Kind, u64, *std.allocator.Allocator, *mach.base.diagnostic.DiagnosticStore) res[QueryOutput, mach.base.fail.Fail]
@@ -201,7 +179,7 @@ a derived product's computation: the context the operation's runtime carries, th
 computes, the key, the allocator its bytes come from and the store it reports into
 reached through Kind.compute
 
-## Kind
+### Kind
 
 ```mach
 pub rec Kind {
@@ -230,7 +208,7 @@ the row on its first use; a row's address is its identity, so two rows never sha
 | `equal` | `EqualFn` | whether two owned products are the same, so an equal recomputation keeps the revision; requires finalize |
 | `replay` | `bool` | the product lowers or generates a module's object, so a restored object replays its warnings even when the module's front end ran again and reported its own |
 
-## QueryKey
+### QueryKey
 
 ```mach
 pub rec QueryKey {
@@ -241,7 +219,7 @@ pub rec QueryKey {
 
 a product's address: the row of its kind and its key
 
-## Operation
+### Operation
 
 ```mach
 pub rec Operation {
@@ -259,7 +237,7 @@ presentation; every entry point that takes one refuses a stale or foreign handle
 | `owner` | `ptr` | the QueryDb that issued it |
 | `sequence` | `u64` | the operation number, unique within the db |
 
-## PreparedQuery
+### PreparedQuery
 
 ```mach
 pub rec PreparedQuery {
@@ -275,7 +253,7 @@ a handle on a product prepare computed, which complete_prepared publishes or can
 | `operation` | `Operation` | the operation it was prepared in |
 | `key` | `Slot` | the product's address in the database |
 
-## Presentation
+### Presentation
 
 ```mach
 pub rec Presentation {
@@ -298,15 +276,7 @@ operation's failure if it had one. released with presentation_dnit, exactly once
 | `failure` | `opt[mach.base.fail.Fail]` | the operation's failure, owning its text and places through `failure_alloc`; absent when every product computed |
 | `origin` | `mach.base.diagnostic.Origin` | the origin of the product whose computation raised the failure, ORIGIN_NONE for one the operation raised outside every computation |
 
-### presentation_dnit
-
-```mach
-pub fun presentation_dnit(p: *Presentation)
-```
-
-release a presentation, its store and its failure text; nil is a no-op
-
-## QueryOutput
+### QueryOutput
 
 ```mach
 pub rec QueryOutput {
@@ -322,7 +292,7 @@ the bytes a derived product's computation publishes, allocated from the allocato
 | `bytes` | `*u8` | the product's bytes, nil exactly when `len` is 0 |
 | `len` | `u32` | their length |
 
-## QueryView
+### QueryView
 
 ```mach
 pub rec QueryView {
@@ -342,7 +312,7 @@ the caller never frees it
 | `value_len` | `u32` | their length |
 | `last_changed` | `Revision` | the revision the bytes last changed at |
 
-## QueryDb
+### QueryDb
 
 ```mach
 pub rec QueryDb {
@@ -403,6 +373,128 @@ the query database: one shard per kind, the open operation's state and the failu
 | `attempts` | `Vector[Attempt]` | each product the open operation tried, with its prepare and failure state |
 | `attempt_index` | `Map[Slot, usize]` | each tried product's index in `attempts` |
 | `validated` | `Map[Slot, Revision]` | each product the open operation read and the revision it read, 0 while it computes |
+
+### QueryRuntime
+
+```mach
+pub rec QueryRuntime[T] {
+    db: *QueryDb;
+}
+```
+
+the database as an operation's computations see it: each product is computed with the
+runtime's context, a `T` the computations of every kind read through
+
+### PreparedRetirement
+
+```mach
+pub rec PreparedRetirement {
+    owner:     *QueryDb;
+    operation: u64;
+    revision:  Revision;
+    keys:      Vector[Slot];
+    selected:  Map[Slot, usize];
+}
+```
+
+the products a retirement removes, valid while the database stays as it was prepared against
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `owner` | `*QueryDb` | the database, nil once committed or discarded |
+| `operation` | `u64` | the database's operation number when prepared |
+| `revision` | `Revision` | the database's revision when prepared |
+| `keys` | `Vector[Slot]` | the selected products, each before the products it read |
+| `selected` | `Map[Slot, usize]` | every selected product |
+
+### ProductFilter
+
+```mach
+pub def ProductFilter: fun(ptr, QueryKey) bool
+```
+
+whether a product walk enters a product, visiting it and walking what it was computed from
+reached through walk_products
+
+### ProductVisit
+
+```mach
+pub def ProductVisit: fun(ptr, QueryKey, *mach.base.diagnostic.DiagnosticStore)
+```
+
+what a product walk is shown of each product: its address and the store it reported into,
+nil when it reported nothing
+reached through walk_products
+
+### Read
+
+```mach
+pub rec Read {
+    kind:                KindIndex;
+    key:                 u64;
+    last_changed:        Revision;
+    diagnostics_changed: Revision;
+}
+```
+
+a computation that reads off the stack. it reads only products validated in this operation before
+it started, through views the owner gathered, and logs each read. the owner replays the log onto
+the computing frame in log order, so the edges are those the same reads made through `get` would
+have recorded, at the same place in the list. views and the log touch no map or shard of the
+database, and no view is added once the reading starts, so the reading may run on another thread
+while the owner works on. a read the views do not hold is a miss, which the reader answers on the
+owner (replay what was logged, then `get`) or by giving the reading up
+
+### ReadLog
+
+```mach
+pub rec ReadLog {
+    reads: Vector[Read];
+    done:  usize;
+}
+```
+
+the reads of one computation in the order it made them, those before `done` replayed
+
+### ReadFn
+
+```mach
+pub def ReadFn: fun(ptr, *Kind, u64) res[QueryView, mach.base.fail.Fail]
+```
+
+how a computation reads a product: through `get` on the owner, or through views it logs
+reached through Reads.read
+
+### Reads
+
+```mach
+pub rec Reads {
+    ctx:  ptr;
+    read: ReadFn;
+}
+```
+
+how one computation reads products
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | passed to `read` |
+| `read` | `ReadFn` | reads one product |
+
+### Views
+
+```mach
+pub rec Views {
+    base:    *Views;
+    rows:    Vector[ViewRow];
+    entries: Map[Slot, *QueryEntry];
+}
+```
+
+products a reading may read, each validated in this operation, ready and not given back. a view
+set may sit over a `base` set, which it is read through after its own
+
+## Functions
 
 ### init
 
@@ -573,6 +665,14 @@ failure nothing was released and the presentation is still pending
 | `a` | owns the returned presentation |
 | **returns** | the presentation, released with presentation_dnit, or the copy failure |
 
+### presentation_dnit
+
+```mach
+pub fun presentation_dnit(p: *Presentation)
+```
+
+release a presentation, its store and its failure text; nil is a no-op
+
 ### set_input
 
 ```mach
@@ -586,6 +686,15 @@ value; one it has read is refused
 | Parameter | |
 | :--- | :--- |
 | `kind` | an INPUT row |
+
+### discard_retirement
+
+```mach
+pub fun discard_retirement(prepared: *PreparedRetirement)
+```
+
+release a retirement that was prepared and not committed; one already committed or
+discarded owns nothing
 
 ### prepare_retirement
 
@@ -617,6 +726,72 @@ a retirement rooted at every product whose key a released module or file owns, w
 | `owned` | whether a key's owner is released |
 | `ctx` | owned's context |
 | **returns** | the prepared retirement, committed or discarded by the caller |
+
+### validate_retirement
+
+```mach
+pub fun validate_retirement(prepared: *PreparedRetirement) err[mach.base.fail.Fail]
+```
+
+whether a prepared retirement still matches its database
+
+| Parameter | |
+| :--- | :--- |
+| `prepared` | the prepared retirement |
+| **returns** | ok, or a failure when it was committed or discarded, an operation is active or pending, or the database ran an operation or changed revision since it was prepared |
+
+### commit_retirement
+
+```mach
+pub fun commit_retirement(prepared: *PreparedRetirement) err[mach.base.fail.Fail]
+```
+
+remove every selected product, its finalizer run on its bytes, and release the retirement
+a retirement that removes anything takes a new revision
+
+| Parameter | |
+| :--- | :--- |
+| `prepared` | the prepared retirement, released on success |
+| **returns** | ok, or the failure validate_retirement reports, leaving the retirement prepared |
+
+### get
+
+```mach
+pub fun get[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[QueryView, mach.base.fail.Fail]
+```
+
+the current value of a product, computing or revalidating it inside the open operation
+and recording it as a dependency of the product being computed, if any
+
+| Parameter | |
+| :--- | :--- |
+| `rt` | the runtime of the open operation |
+| `ctx` | the context every row's computation reads through |
+| `kind` | the product's row |
+| `key` | the product's key within the kind |
+| **returns** | a borrowed view (QueryView's lifetime), or the product's failure |
+
+### reusable
+
+```mach
+pub fun reusable[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[bool, mach.base.fail.Fail]
+```
+
+validation may refresh dependencies but never computes the requested product. asked inside a prepared
+product's computation it records no edge, so the computation reads or prepares the product next
+
+### prepare
+
+```mach
+pub fun prepare[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[PreparedQuery, mach.base.fail.Fail]
+```
+
+compute a derived product the caller finishes outside the computation (a worker thread),
+published by complete_prepared or dropped by cancel_prepared before the operation ends. a
+failure raised while it computes is the prepared product's: it is held, and recorded by
+complete_prepared or left unrecorded by cancel_prepared, so a product prepared ahead never
+fails the operation before the products the caller completes ahead of it. prepared inside
+a prepared product's computation it is that product's child (see the header)
 
 ### prepared_held
 
@@ -718,6 +893,39 @@ holding them again
 | `prepared` | the handle prepared_enter entered |
 | **returns** | ok, or a failure when the product is no longer owned or is not the computation on top of the stack |
 
+### revision
+
+```mach
+pub fun revision[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[Revision, mach.base.fail.Fail]
+```
+
+the revision a product last changed at, read as `get` reads it
+
+| Parameter | |
+| :--- | :--- |
+| `rt` | the runtime of the open operation |
+| `ctx` | the context every row's computation reads through |
+| `kind` | the product's row |
+| `key` | the product's key within the kind |
+| **returns** | the revision, or the product's failure |
+
+### depend
+
+```mach
+pub fun depend[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) err[mach.base.fail.Fail]
+```
+
+record a dependency on a product without reading its bytes, validating or computing it as
+`get` does
+
+| Parameter | |
+| :--- | :--- |
+| `rt` | the runtime of the open operation |
+| `ctx` | the context every row's computation reads through |
+| `kind` | the product's row |
+| `key` | the product's key within the kind |
+| **returns** | ok, or the product's failure |
+
 ### walk_products
 
 ```mach
@@ -781,221 +989,6 @@ what it read moves, serves a new value
 | `key` | the product's key within the kind |
 | **returns** | ok, also when the product was never computed or is released already |
 
-### views_add
-
-```mach
-pub fun views_add(db: *QueryDb, v: *Views, kind: *Kind) err[mach.base.fail.Fail]
-```
-
-every product of `kind` validated in this operation added to `v`
-
-### views_add_deps
-
-```mach
-pub fun views_add_deps(db: *QueryDb, v: *Views, of: *Kind, key: u64, kind: *Kind) err[mach.base.fail.Fail]
-```
-
-every product of `kind` the product `of` keyed `key` read, validated in this operation, added to `v`
-
-### replay
-
-```mach
-pub fun replay(db: *QueryDb, log: *ReadLog) err[mach.base.fail.Fail]
-```
-
-the reads `log` holds past `done` replayed onto the computing frame, as `get` records a read of a
-validated product: the edge, then its revisions. a product changed since its read is a defect
-
-## QueryRuntime
-
-```mach
-pub rec QueryRuntime[T] {
-    db: *QueryDb;
-}
-```
-
-the database as an operation's computations see it: each product is computed with the
-runtime's context, a `T` the computations of every kind read through
-
-### get
-
-```mach
-pub fun get[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[QueryView, mach.base.fail.Fail]
-```
-
-the current value of a product, computing or revalidating it inside the open operation
-and recording it as a dependency of the product being computed, if any
-
-| Parameter | |
-| :--- | :--- |
-| `rt` | the runtime of the open operation |
-| `ctx` | the context every row's computation reads through |
-| `kind` | the product's row |
-| `key` | the product's key within the kind |
-| **returns** | a borrowed view (QueryView's lifetime), or the product's failure |
-
-### reusable
-
-```mach
-pub fun reusable[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[bool, mach.base.fail.Fail]
-```
-
-validation may refresh dependencies but never computes the requested product. asked inside a prepared
-product's computation it records no edge, so the computation reads or prepares the product next
-
-### prepare
-
-```mach
-pub fun prepare[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[PreparedQuery, mach.base.fail.Fail]
-```
-
-compute a derived product the caller finishes outside the computation (a worker thread),
-published by complete_prepared or dropped by cancel_prepared before the operation ends. a
-failure raised while it computes is the prepared product's: it is held, and recorded by
-complete_prepared or left unrecorded by cancel_prepared, so a product prepared ahead never
-fails the operation before the products the caller completes ahead of it. prepared inside
-a prepared product's computation it is that product's child (see the header)
-
-### revision
-
-```mach
-pub fun revision[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) res[Revision, mach.base.fail.Fail]
-```
-
-the revision a product last changed at, read as `get` reads it
-
-| Parameter | |
-| :--- | :--- |
-| `rt` | the runtime of the open operation |
-| `ctx` | the context every row's computation reads through |
-| `kind` | the product's row |
-| `key` | the product's key within the kind |
-| **returns** | the revision, or the product's failure |
-
-### depend
-
-```mach
-pub fun depend[T](rt: *QueryRuntime[T], ctx: *T, kind: *Kind, key: u64) err[mach.base.fail.Fail]
-```
-
-record a dependency on a product without reading its bytes, validating or computing it as
-`get` does
-
-| Parameter | |
-| :--- | :--- |
-| `rt` | the runtime of the open operation |
-| `ctx` | the context every row's computation reads through |
-| `kind` | the product's row |
-| `key` | the product's key within the kind |
-| **returns** | ok, or the product's failure |
-
-## PreparedRetirement
-
-```mach
-pub rec PreparedRetirement {
-    owner:     *QueryDb;
-    operation: u64;
-    revision:  Revision;
-    keys:      Vector[Slot];
-    selected:  Map[Slot, usize];
-}
-```
-
-the products a retirement removes, valid while the database stays as it was prepared against
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `owner` | `*QueryDb` | the database, nil once committed or discarded |
-| `operation` | `u64` | the database's operation number when prepared |
-| `revision` | `Revision` | the database's revision when prepared |
-| `keys` | `Vector[Slot]` | the selected products, each before the products it read |
-| `selected` | `Map[Slot, usize]` | every selected product |
-
-### discard_retirement
-
-```mach
-pub fun discard_retirement(prepared: *PreparedRetirement)
-```
-
-release a retirement that was prepared and not committed; one already committed or
-discarded owns nothing
-
-### validate_retirement
-
-```mach
-pub fun validate_retirement(prepared: *PreparedRetirement) err[mach.base.fail.Fail]
-```
-
-whether a prepared retirement still matches its database
-
-| Parameter | |
-| :--- | :--- |
-| `prepared` | the prepared retirement |
-| **returns** | ok, or a failure when it was committed or discarded, an operation is active or pending, or the database ran an operation or changed revision since it was prepared |
-
-### commit_retirement
-
-```mach
-pub fun commit_retirement(prepared: *PreparedRetirement) err[mach.base.fail.Fail]
-```
-
-remove every selected product, its finalizer run on its bytes, and release the retirement
-a retirement that removes anything takes a new revision
-
-| Parameter | |
-| :--- | :--- |
-| `prepared` | the prepared retirement, released on success |
-| **returns** | ok, or the failure validate_retirement reports, leaving the retirement prepared |
-
-## ProductFilter
-
-```mach
-pub def ProductFilter: fun(ptr, QueryKey) bool
-```
-
-whether a product walk enters a product, visiting it and walking what it was computed from
-reached through walk_products
-
-## ProductVisit
-
-```mach
-pub def ProductVisit: fun(ptr, QueryKey, *mach.base.diagnostic.DiagnosticStore)
-```
-
-what a product walk is shown of each product: its address and the store it reported into,
-nil when it reported nothing
-reached through walk_products
-
-## Read
-
-```mach
-pub rec Read {
-    kind:                KindIndex;
-    key:                 u64;
-    last_changed:        Revision;
-    diagnostics_changed: Revision;
-}
-```
-
-a computation that reads off the stack. it reads only products validated in this operation before
-it started, through views the owner gathered, and logs each read. the owner replays the log onto
-the computing frame in log order, so the edges are those the same reads made through `get` would
-have recorded, at the same place in the list. views and the log touch no map or shard of the
-database, and no view is added once the reading starts, so the reading may run on another thread
-while the owner works on. a read the views do not hold is a miss, which the reader answers on the
-owner (replay what was logged, then `get`) or by giving the reading up
-
-## ReadLog
-
-```mach
-pub rec ReadLog {
-    reads: Vector[Read];
-    done:  usize;
-}
-```
-
-the reads of one computation in the order it made them, those before `done` replayed
-
 ### log_init
 
 ```mach
@@ -1016,44 +1009,6 @@ pub fun log_dnit(log: *ReadLog)
 ```
 
 release a read log
-
-## ReadFn
-
-```mach
-pub def ReadFn: fun(ptr, *Kind, u64) res[QueryView, mach.base.fail.Fail]
-```
-
-how a computation reads a product: through `get` on the owner, or through views it logs
-reached through Reads.read
-
-## Reads
-
-```mach
-pub rec Reads {
-    ctx:  ptr;
-    read: ReadFn;
-}
-```
-
-how one computation reads products
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `ctx` | `ptr` | passed to `read` |
-| `read` | `ReadFn` | reads one product |
-
-## Views
-
-```mach
-pub rec Views {
-    base:    *Views;
-    rows:    Vector[ViewRow];
-    entries: Map[Slot, *QueryEntry];
-}
-```
-
-products a reading may read, each validated in this operation, ready and not given back. a view
-set may sit over a `base` set, which it is read through after its own
 
 ### views_init
 
@@ -1077,6 +1032,22 @@ pub fun views_dnit(v: *Views)
 
 release a view set, leaving its base alone
 
+### views_add
+
+```mach
+pub fun views_add(db: *QueryDb, v: *Views, kind: *Kind) err[mach.base.fail.Fail]
+```
+
+every product of `kind` validated in this operation added to `v`
+
+### views_add_deps
+
+```mach
+pub fun views_add_deps(db: *QueryDb, v: *Views, of: *Kind, key: u64, kind: *Kind) err[mach.base.fail.Fail]
+```
+
+every product of `kind` the product `of` keyed `key` read, validated in this operation, added to `v`
+
 ### view_read
 
 ```mach
@@ -1084,4 +1055,13 @@ pub fun view_read(v: *Views, log: *ReadLog, kind: *Kind, key: u64) res[opt[Query
 ```
 
 the product `kind` keys under `key` read through `v` and logged, or none when `v` does not hold it
+
+### replay
+
+```mach
+pub fun replay(db: *QueryDb, log: *ReadLog) err[mach.base.fail.Fail]
+```
+
+the reads `log` holds past `done` replayed onto the computing frame, as `get` records a read of a
+validated product: the edge, then its revisions. a product changed since its read is a defect
 

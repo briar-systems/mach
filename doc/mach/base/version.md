@@ -9,12 +9,6 @@ mach versions is checked against.
 
 Source: [`src/base/version.mach`](../../../src/base/version.mach)
 
-| Constants | |
-| :--- | :--- |
-| [`MACH_VERSION`](#constants) | |
-
----
-
 ## Constants
 
 | Name | Type | Value | |

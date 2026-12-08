@@ -17,7 +17,7 @@ Uses types from [`mach.base.fail`](../../fail.md), [`mach.base.intern`](../../in
 | [`Package`](#package) | `rec` | a package whose modules are files under a directory: the head segment of a module's fqn is the package id, and the rest is the module's path under `src` |
 | [`Disk`](#disk) | `rec` | the provider of modules read from the filesystem |
 
-| On `Disk` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a disk provider with no packages, naming paths in `itn`, released with dnit |
 | [`dnit`](#dnit) | release the provider's package list |
@@ -27,7 +27,9 @@ Uses types from [`mach.base.fail`](../../fail.md), [`mach.base.intern`](../../in
 
 ---
 
-## Package
+## Types
+
+### Package
 
 ```mach
 pub rec Package {
@@ -52,7 +54,7 @@ the package id, and the rest is the module's path under `src`
 | `root` | `bool` | it is the package being built |
 | `warned` | `bool` | the build shows its warnings |
 
-## Disk
+### Disk
 
 ```mach
 pub rec Disk {
@@ -64,6 +66,8 @@ pub rec Disk {
 the provider of modules read from the filesystem. a module exists only when every segment of
 its path is spelled as its directory entry, so a case-insensitive filesystem resolves a name
 as linux does. the root package is matched first, then the dependencies in the order added
+
+## Functions
 
 ### init
 

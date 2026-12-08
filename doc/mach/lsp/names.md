@@ -24,27 +24,29 @@ Uses types from [`mach.base.source`](../base/source.md).
 | :--- | :--- | :--- |
 | [`Spans`](#spans) | `rec` | the spans one file's rename rewrites, in the order they were found |
 
-| On `Spans` | |
+| Functions | |
 | :--- | :--- |
 | [`spans_init`](#spans_init), [`spans_dnit`](#spans_dnit) | |
 | [`spans_clear`](#spans_clear) | forget the spans, keeping the storage |
 | [`spans_push`](#spans_push) | ret: false when memory ran out |
-| [`apply`](#apply) | `text` with every span replaced by `name`, owned, or nil when memory ran out |
-
-| Functions | |
-| :--- | :--- |
 | [`identifier`](#identifier) | whether `name` is exactly one identifier token |
+| [`apply`](#apply) | `text` with every span replaced by `name`, owned, or nil when memory ran out |
 | [`applied_free`](#applied_free) | release a string from `apply` |
 | [`shape`](#shape) | whether `after` parses to the same tree as `before`, node for node, with no more errors |
 
-| Constants | |
-| :--- | :--- |
-| [`SHAPE_SAME`](#constants) | what re-parsing an edited file found |
-| [`SHAPE_CHANGED`](#constants), [`SHAPE_UNCHECKED`](#constants) | |
-
 ---
 
-## Spans
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `SHAPE_SAME` | `u8` | `0` | what re-parsing an edited file found |
+| `SHAPE_CHANGED` | `u8` | `1` |  |
+| `SHAPE_UNCHECKED` | `u8` | `2` |  |
+
+## Types
+
+### Spans
 
 ```mach
 pub rec Spans {
@@ -56,6 +58,8 @@ pub rec Spans {
 ```
 
 the spans one file's rename rewrites, in the order they were found
+
+## Functions
 
 ### spans_init
 
@@ -85,6 +89,14 @@ pub fun spans_push(s: *Spans, span: mach.base.source.Span) bool
 
 ret: false when memory ran out
 
+### identifier
+
+```mach
+pub fun identifier(alloc: *Allocator, name: str) bool
+```
+
+whether `name` is exactly one identifier token
+
 ### apply
 
 ```mach
@@ -94,16 +106,6 @@ pub fun apply(alloc: *Allocator, text: str, spans: *Spans, name: str) str
 `text` with every span replaced by `name`, owned, or nil when memory ran out.
 the spans are sorted and a repeated span is applied once. release with
 `applied_free`
-
-## Functions
-
-### identifier
-
-```mach
-pub fun identifier(alloc: *Allocator, name: str) bool
-```
-
-whether `name` is exactly one identifier token
 
 ### applied_free
 
@@ -121,12 +123,4 @@ pub fun shape(alloc: *Allocator, before: str, after: str) u8
 
 whether `after` parses to the same tree as `before`, node for node, with no
 more errors. a file whose parse is not accepted before cannot be checked
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `SHAPE_SAME` | `u8` | `0` | what re-parsing an edited file found |
-| `SHAPE_CHANGED` | `u8` | `1` |  |
-| `SHAPE_UNCHECKED` | `u8` | `2` |  |
 

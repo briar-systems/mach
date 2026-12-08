@@ -20,7 +20,7 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 | [`Op`](#op) | `rec` | an operation the machine was asked to carry out, as a refusal of it names it: `cannot <verb>[ <role>][ '<path>'][ <link> '<other>'] (<cause>)` |
 | [`Cause`](#cause) | `tag` | what refused an operation, as the std operation reported it; `text` is a cause its own module renders (a subprocess, a contained removal) |
 
-| On `Fail` | |
+| Functions | |
 | :--- | :--- |
 | [`reported`](#reported) | a failure the diagnostics already say, carrying no text of its own |
 | [`message`](#message) | an internal failure: a compiler defect, reported as `compiler.internal` |
@@ -56,6 +56,13 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 | [`without_places`](#without_places) | the same failure pointing nowhere, naming no related place and carrying no note or fix, for a holder whose places were released or never copied |
 | [`same_places`](#same_places) | whether two failures hold the same places: the same location and the same related and fix storage, as a holder that copied them once sees its own copy |
 | [`unit`](#unit) | the unit outcome of an operation whose value is not needed |
+| [`refusal`](#refusal) | the failure of `op`, refused by `cause`, reported under `k` with the text `op` names, allocated in `a`, which the failure borrows |
+| [`refusal_text`](#refusal_text) | the text `refusal` names `op` with, allocated in `a`, or the failure that stands in its place, carrying a static text: an allocation refusal behind `cause`, or a refusal to format the text |
+| [`charged`](#charged) | the failure under `k` carrying `text`, which it borrows, for a refusal of `cause` that a module words itself because its text names more than one operation does (a contained walk names the path, the component and the policy): charged as `refusal` charges it, `given` saying whether the user named the path |
+| [`cause_text`](#cause_text) | the text of what refused an operation, for a note or a report line that is not itself a failure; a failure goes through `refusal`, which names the operation |
+| [`str_text`](#str_text) | the text of a string operation's refusal |
+| [`format_text`](#format_text) | the text of a format's refusal |
+| [`toml_text`](#toml_text) | the text of a TOML document's refusal |
 | [`prefixed`](#prefixed) | `cause` with `context` in front of its text, which follows in parentheses, joined into `a`, which owns the new text; the class, the kind and the places are kept |
 | [`formatted`](#formatted) | an internal failure whose text is `fmt` formatted with `va` into `a`, which the failure owns; a refusal to format is the failure instead |
 | [`formatted_user`](#formatted_user) | a user failure under `k` whose text is `fmt` formatted with `va` into `a`, which the failure owns; a refusal to format is the failure instead |
@@ -68,25 +75,11 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 | [`source_refused`](#source_refused) | a refusal of the source map: the allocator's refusal as `refused` gives it, any other internal |
 | [`toml_refused`](#toml_refused) | a document that does not parse is the user's, pointing at the byte the parser refused; one the allocator refused is the environment's |
 
-| On `Op` | |
-| :--- | :--- |
-| [`refusal`](#refusal) | the failure of `op`, refused by `cause`, reported under `k` with the text `op` names, allocated in `a`, which the failure borrows |
-| [`refusal_text`](#refusal_text) | the text `refusal` names `op` with, allocated in `a`, or the failure that stands in its place, carrying a static text: an allocation refusal behind `cause`, or a refusal to format the text |
-
-| On `Cause` | |
-| :--- | :--- |
-| [`charged`](#charged) | the failure under `k` carrying `text`, which it borrows, for a refusal of `cause` that a module words itself because its text names more than one operation does (a contained walk names the path, the component and the policy): charged as `refusal` charges it, `given` saying whether the user named the path |
-| [`cause_text`](#cause_text) | the text of what refused an operation, for a note or a report line that is not itself a failure; a failure goes through `refusal`, which names the operation |
-
-| Functions | |
-| :--- | :--- |
-| [`str_text`](#str_text) | the text of a string operation's refusal |
-| [`format_text`](#format_text) | the text of a format's refusal |
-| [`toml_text`](#toml_text) | the text of a TOML document's refusal |
-
 ---
 
-## Fail
+## Types
+
+### Fail
 
 ```mach
 pub tag Fail: u8 {
@@ -120,6 +113,56 @@ through the allocator `dnit` is given and is released there, borrowed text
 failure that names related places, notes or a fix records whether it owns
 their storage in the same way, all of it or none: `places_retain`, `retain`,
 `with_related`, `with_note` and `with_fix` own it
+
+### Op
+
+```mach
+pub rec Op {
+    verb:  str;
+    role:  str;
+    path:  str;
+    link:  str;
+    other: str;
+    given: bool;
+}
+```
+
+an operation the machine was asked to carry out, as a refusal of it names it:
+`cannot <verb>[ <role>][ '<path>'][ <link> '<other>'] (<cause>)`. a path the
+user never typed (a temporary, a cache entry, a scratch directory) carries the
+role it plays, so the failure says what it is for and not only where it is; a
+move or a copy names its second path after `link` ("to"); a spawned process
+names its command as the path and its working directory as the other, linked
+by "in". of two paths the one the user asked about comes first, and a path the
+compiler derived (a temporary, a staged copy) is the other; a subject with no path (an environment variable, a stream) is named
+by its role alone, and a variable's name is its path
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `verb` | `str` | what was being done, without "cannot" |
+| `role` | `str` | what the path is for, nil when the path speaks for itself |
+| `path` | `str` | the path the operation acted on, nil when the subject has none |
+| `link` | `str` | how `other` relates to `path`, nil when there is no second path |
+| `other` | `str` | the second path |
+| `given` | `bool` | whether the user named `path`, so a path that is not there, is not the kind of entry the operation needs, or is too long, is the user's input and not the machine's refusal |
+
+### Cause
+
+```mach
+pub tag Cause: u8 {
+    io:     std.io.error.Error;
+    fs:     std.filesystem.FsError;
+    native: i64;
+    env:    std.process.env.EnvError;
+    write:  std.io.writer.WriteError;
+    text:   str;
+}
+```
+
+what refused an operation, as the std operation reported it; `text` is a cause
+its own module renders (a subprocess, a contained removal)
+
+## Functions
 
 ### reported
 
@@ -448,6 +491,75 @@ pub fun unit[V](r: res[V, Fail]) err[Fail]
 
 the unit outcome of an operation whose value is not needed
 
+### refusal
+
+```mach
+pub fun refusal(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, op: Op, cause: Cause) Fail
+```
+
+the failure of `op`, refused by `cause`, reported under `k` with the text `op`
+names, allocated in `a`, which the failure borrows. an allocation refusal is
+the environment's `memory.refused` whatever the operation; a path the user
+named that is missing or the wrong kind of entry is the user's; every other
+refusal is the environment's. this is the one way a refusal of the machine
+becomes a failure
+
+### refusal_text
+
+```mach
+pub fun refusal_text(a: *std.allocator.Allocator, op: Op, cause: Cause) res[str, Fail]
+```
+
+the text `refusal` names `op` with, allocated in `a`, or the failure that
+stands in its place, carrying a static text: an allocation refusal behind
+`cause`, or a refusal to format the text
+
+### charged
+
+```mach
+pub fun charged(k: mach.base.diagnostic.kind.Kind, given: bool, cause: Cause, text: str) Fail
+```
+
+the failure under `k` carrying `text`, which it borrows, for a refusal of
+`cause` that a module words itself because its text names more than one
+operation does (a contained walk names the path, the component and the
+policy): charged as `refusal` charges it, `given` saying whether the user
+named the path. a failure of a path goes through `refusal` unless its wording
+needs this
+
+### cause_text
+
+```mach
+pub fun cause_text(c: Cause) str
+```
+
+the text of what refused an operation, for a note or a report line that is not
+itself a failure; a failure goes through `refusal`, which names the operation
+
+### str_text
+
+```mach
+pub fun str_text(e: StrError) str
+```
+
+the text of a string operation's refusal
+
+### format_text
+
+```mach
+pub fun format_text(e: std.format.FormatError) str
+```
+
+the text of a format's refusal
+
+### toml_text
+
+```mach
+pub fun toml_text(e: toml.error.TomlError) str
+```
+
+the text of a TOML document's refusal
+
 ### prefixed
 
 ```mach
@@ -551,123 +663,4 @@ pub fun toml_refused(e: toml.error.TomlError) Fail
 
 a document that does not parse is the user's, pointing at the byte the parser
 refused; one the allocator refused is the environment's
-
-## Op
-
-```mach
-pub rec Op {
-    verb:  str;
-    role:  str;
-    path:  str;
-    link:  str;
-    other: str;
-    given: bool;
-}
-```
-
-an operation the machine was asked to carry out, as a refusal of it names it:
-`cannot <verb>[ <role>][ '<path>'][ <link> '<other>'] (<cause>)`. a path the
-user never typed (a temporary, a cache entry, a scratch directory) carries the
-role it plays, so the failure says what it is for and not only where it is; a
-move or a copy names its second path after `link` ("to"); a spawned process
-names its command as the path and its working directory as the other, linked
-by "in". of two paths the one the user asked about comes first, and a path the
-compiler derived (a temporary, a staged copy) is the other; a subject with no path (an environment variable, a stream) is named
-by its role alone, and a variable's name is its path
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `verb` | `str` | what was being done, without "cannot" |
-| `role` | `str` | what the path is for, nil when the path speaks for itself |
-| `path` | `str` | the path the operation acted on, nil when the subject has none |
-| `link` | `str` | how `other` relates to `path`, nil when there is no second path |
-| `other` | `str` | the second path |
-| `given` | `bool` | whether the user named `path`, so a path that is not there, is not the kind of entry the operation needs, or is too long, is the user's input and not the machine's refusal |
-
-### refusal
-
-```mach
-pub fun refusal(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, op: Op, cause: Cause) Fail
-```
-
-the failure of `op`, refused by `cause`, reported under `k` with the text `op`
-names, allocated in `a`, which the failure borrows. an allocation refusal is
-the environment's `memory.refused` whatever the operation; a path the user
-named that is missing or the wrong kind of entry is the user's; every other
-refusal is the environment's. this is the one way a refusal of the machine
-becomes a failure
-
-### refusal_text
-
-```mach
-pub fun refusal_text(a: *std.allocator.Allocator, op: Op, cause: Cause) res[str, Fail]
-```
-
-the text `refusal` names `op` with, allocated in `a`, or the failure that
-stands in its place, carrying a static text: an allocation refusal behind
-`cause`, or a refusal to format the text
-
-## Cause
-
-```mach
-pub tag Cause: u8 {
-    io:     std.io.error.Error;
-    fs:     std.filesystem.FsError;
-    native: i64;
-    env:    std.process.env.EnvError;
-    write:  std.io.writer.WriteError;
-    text:   str;
-}
-```
-
-what refused an operation, as the std operation reported it; `text` is a cause
-its own module renders (a subprocess, a contained removal)
-
-### charged
-
-```mach
-pub fun charged(k: mach.base.diagnostic.kind.Kind, given: bool, cause: Cause, text: str) Fail
-```
-
-the failure under `k` carrying `text`, which it borrows, for a refusal of
-`cause` that a module words itself because its text names more than one
-operation does (a contained walk names the path, the component and the
-policy): charged as `refusal` charges it, `given` saying whether the user
-named the path. a failure of a path goes through `refusal` unless its wording
-needs this
-
-### cause_text
-
-```mach
-pub fun cause_text(c: Cause) str
-```
-
-the text of what refused an operation, for a note or a report line that is not
-itself a failure; a failure goes through `refusal`, which names the operation
-
-## Functions
-
-### str_text
-
-```mach
-pub fun str_text(e: StrError) str
-```
-
-the text of a string operation's refusal
-
-### format_text
-
-```mach
-pub fun format_text(e: std.format.FormatError) str
-```
-
-the text of a format's refusal
-
-### toml_text
-
-```mach
-pub fun toml_text(e: toml.error.TomlError) str
-```
-
-the text of a TOML document's refusal
 

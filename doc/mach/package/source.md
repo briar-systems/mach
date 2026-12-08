@@ -28,20 +28,28 @@ Uses types from [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.v
 | [`Acquisition`](#acquisition) | `rec` | one acquisition of dep/\<id>: bring it to `selector` from `url` and record its pin as the project records pins (`mode`, a pin.mach mode) |
 | [`Checkouts`](#checkouts) | `rec` | a member of the checkouts half of the source contract |
 
-| On `Release` | |
+| Functions | |
 | :--- | :--- |
 | [`release_free`](#release_free) | free the strings a release owns |
 | [`releases_dnit`](#releases_dnit) | free every release in a list and then the list itself |
 
-| Constants | |
-| :--- | :--- |
-| [`REALIZED_NOTHING`](#constants) | what acquiring dep/\<id> changed |
-| [`REALIZED_INITIALIZED`](#constants), [`REALIZED_PINNED`](#constants), [`REALIZED_REGISTERED`](#constants), [`REALIZED_ADOPTED`](#constants), [`REALIZED_CLONED`](#constants) | |
-| [`REALIZED_UNPINNED`](#constants) | nothing pins the dependency and nothing holds it, so a selection by range alone has nothing to realize |
-
 ---
 
-## Release
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `REALIZED_NOTHING` | `u8` | `0` | what acquiring dep/\<id> changed |
+| `REALIZED_INITIALIZED` | `u8` | `1` |  |
+| `REALIZED_PINNED` | `u8` | `2` |  |
+| `REALIZED_REGISTERED` | `u8` | `3` |  |
+| `REALIZED_ADOPTED` | `u8` | `4` |  |
+| `REALIZED_CLONED` | `u8` | `5` |  |
+| `REALIZED_UNPINNED` | `u8` | `6` | nothing pins the dependency and nothing holds it, so a selection by range alone has nothing to realize |
+
+## Types
+
+### Release
 
 ```mach
 pub rec Release {
@@ -55,28 +63,7 @@ pub rec Release {
 one release: its version (whose pre-release text borrows from `text`), the tag that
 names it and the commit it points at, all owned by the list's allocator
 
-### release_free
-
-```mach
-pub fun release_free(a: *std.allocator.Allocator, r: *Release)
-```
-
-free the strings a release owns
-
-### releases_dnit
-
-```mach
-pub fun releases_dnit(a: *std.allocator.Allocator, list: *Vector[Release])
-```
-
-free every release in a list and then the list itself
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the allocator that owns the releases' strings |
-| `list` | the list to release |
-
-## Shipped
+### Shipped
 
 ```mach
 pub rec Shipped {
@@ -97,7 +84,7 @@ the release may predate: resolution refuses the release by it, and `manifest` is
 `mach_range` is that range parsed, none when the running compiler is not outside one. the
 manifest is owned by the caller
 
-## Releases
+### Releases
 
 ```mach
 pub rec Releases {
@@ -121,7 +108,7 @@ a member of the releases half of the source contract
 | `remember` | `RememberFn` | records a realized copy of a url for offline listing |
 | `close` | `ReleasesCloseFn` | releases the member |
 
-## Acquisition
+### Acquisition
 
 ```mach
 pub rec Acquisition {
@@ -143,7 +130,7 @@ dependency, as `mach dep add` does; `pinned_only` is a selection by range alone,
 acquires only what a pin or an existing checkout already names. `chain` names the projects
 from the root that require it, the root first and `id` last
 
-## Checkouts
+### Checkouts
 
 ```mach
 pub rec Checkouts {
@@ -183,15 +170,26 @@ a member of the checkouts half of the source contract
 | `satisfies` | `SatisfiesFn` | checks a requirer's selector against realized content |
 | `close` | `CloseFn` | releases the member |
 
-## Constants
+## Functions
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `REALIZED_NOTHING` | `u8` | `0` | what acquiring dep/\<id> changed |
-| `REALIZED_INITIALIZED` | `u8` | `1` |  |
-| `REALIZED_PINNED` | `u8` | `2` |  |
-| `REALIZED_REGISTERED` | `u8` | `3` |  |
-| `REALIZED_ADOPTED` | `u8` | `4` |  |
-| `REALIZED_CLONED` | `u8` | `5` |  |
-| `REALIZED_UNPINNED` | `u8` | `6` | nothing pins the dependency and nothing holds it, so a selection by range alone has nothing to realize |
+### release_free
+
+```mach
+pub fun release_free(a: *std.allocator.Allocator, r: *Release)
+```
+
+free the strings a release owns
+
+### releases_dnit
+
+```mach
+pub fun releases_dnit(a: *std.allocator.Allocator, list: *Vector[Release])
+```
+
+free every release in a list and then the list itself
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator that owns the releases' strings |
+| `list` | the list to release |
 

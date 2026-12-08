@@ -29,7 +29,7 @@ Source: [`src/lsp/jobs.mach`](../../../src/lsp/jobs.mach)
 | [`Queue`](#queue) | `rec` | the queue and the worker thread draining it |
 | [`Cancels`](#cancels) | `rec` | ids of requests the client has withdrawn |
 
-| On `Queue` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | construct an empty queue over `alloc` |
 | [`start`](#start) | spawn the worker thread draining `q` into `f` |
@@ -39,24 +39,26 @@ Source: [`src/lsp/jobs.mach`](../../../src/lsp/jobs.mach)
 | [`join`](#join) | close the queue and wait for the worker to finish the jobs already queued |
 | [`dnit`](#dnit) | release the ring and any body still queued |
 | [`depth`](#depth) | how many messages are waiting |
-
-| On `Cancels` | |
-| :--- | :--- |
 | [`cancels_init`](#cancels_init), [`cancels_dnit`](#cancels_dnit) | |
 | [`cancel_add`](#cancel_add) | remember that `id_token` has been withdrawn |
 | [`cancel_has`](#cancel_has) | whether `id_token` was cancelled, leaving the record for `cancel_take` |
 | [`cancel_take`](#cancel_take) | whether `id_token` was cancelled, removing it if so |
 
-| Constants | |
-| :--- | :--- |
-| [`CAPACITY`](#constants) | how many messages may wait before a push is refused |
-| [`TAKE_JOB`](#constants) | what `pop_blocking` handed back |
-| [`TAKE_SIGNAL`](#constants), [`TAKE_CLOSED`](#constants) | |
-| [`CANCEL_CAP`](#constants) | how many outstanding cancellations are remembered |
-
 ---
 
-## JobFn
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CAPACITY` | `usize` | `256` | how many messages may wait before a push is refused |
+| `TAKE_JOB` | `u8` | `0` | what `pop_blocking` handed back |
+| `TAKE_SIGNAL` | `u8` | `1` |  |
+| `TAKE_CLOSED` | `u8` | `2` |  |
+| `CANCEL_CAP` | `usize` | `64` | how many outstanding cancellations are remembered |
+
+## Types
+
+### JobFn
 
 ```mach
 pub def JobFn: fun(ptr, str, usize)
@@ -67,7 +69,7 @@ what the worker does with one dequeued body
 ctx is the opaque pointer handed to `start`; body is owned by the callback
 for the duration of the call and released by the queue afterwards.
 
-## SignalFn
+### SignalFn
 
 ```mach
 pub def SignalFn: fun(ptr)
@@ -80,7 +82,7 @@ The analysis thread has exactly one wait point, so work that completes off it
 at all. A signal carries no payload: it says only that the analysis thread
 should look at state it already owns.
 
-## Queue
+### Queue
 
 ```mach
 pub rec Queue {
@@ -117,6 +119,31 @@ waiter can compare against a value it sampled before locking.
 | `woken` | `bool` | a signal is pending; collapses, since it carries no payload |
 | `th` | `std.sync.thread.Thread` | the worker thread handle |
 | `live` | `bool` | whether `th` was spawned and still needs joining |
+
+### Cancels
+
+```mach
+pub rec Cancels {
+    lock:  std.sync.mutex.Mutex;
+    ids:   *Job;
+    cap:   usize;
+    count: usize;
+    alloc: *Allocator;
+}
+```
+
+ids of requests the client has withdrawn
+
+The reading thread records a cancellation the moment it arrives; the worker
+consults this before starting queued work. That ordering is the entire point:
+a cancellation handled in queue order would be dequeued after the request it
+withdraws had already run, which is no cancellation at all.
+
+Ids are stored as their wire token text, so a string id and the number that
+spells the same digits stay distinct. The set is small and short-lived - an
+id is removed when it is answered - so a linear scan is the right structure.
+
+## Functions
 
 ### init
 
@@ -217,29 +244,6 @@ how many messages are waiting
 
 A sample, not a reservation: the worker may pop between the read and its use.
 
-## Cancels
-
-```mach
-pub rec Cancels {
-    lock:  std.sync.mutex.Mutex;
-    ids:   *Job;
-    cap:   usize;
-    count: usize;
-    alloc: *Allocator;
-}
-```
-
-ids of requests the client has withdrawn
-
-The reading thread records a cancellation the moment it arrives; the worker
-consults this before starting queued work. That ordering is the entire point:
-a cancellation handled in queue order would be dequeued after the request it
-withdraws had already run, which is no cancellation at all.
-
-Ids are stored as their wire token text, so a string id and the number that
-spells the same digits stay distinct. The set is small and short-lived - an
-id is removed when it is answered - so a linear scan is the right structure.
-
 ### cancels_init
 
 ```mach
@@ -284,14 +288,4 @@ whether `id_token` was cancelled, removing it if so
 
 Consuming the entry keeps the set bounded and means a later request that
 happens to reuse the id is not cancelled by a stale entry.
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `CAPACITY` | `usize` | `256` | how many messages may wait before a push is refused |
-| `TAKE_JOB` | `u8` | `0` | what `pop_blocking` handed back |
-| `TAKE_SIGNAL` | `u8` | `1` |  |
-| `TAKE_CLOSED` | `u8` | `2` |  |
-| `CANCEL_CAP` | `usize` | `64` | how many outstanding cancellations are remembered |
 

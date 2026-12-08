@@ -23,7 +23,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 ---
 
-## Dependency
+## Types
+
+### Dependency
 
 ```mach
 pub rec Dependency {

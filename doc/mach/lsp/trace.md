@@ -38,13 +38,16 @@ Source: [`src/lsp/trace.mach`](../../../src/lsp/trace.mach)
 | [`now_ns`](#now_ns) | monotonic nanoseconds, for span timing |
 | [`logf`](#logf) | append one formatted line to the trace; a no-op when the trace is off |
 
-| Constants | |
-| :--- | :--- |
-| [`LEVEL_OFF`](#constants) | how much a trace records: nothing, what each message is, or its body too |
-| [`LEVEL_MESSAGES`](#constants), [`LEVEL_BODIES`](#constants) | |
-| [`MAX_PATH`](#constants) | the longest trace file path, with its terminator |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `LEVEL_OFF` | `u8` | `0` | how much a trace records: nothing, what each message is, or its body too |
+| `LEVEL_MESSAGES` | `u8` | `1` |  |
+| `LEVEL_BODIES` | `u8` | `2` |  |
+| `MAX_PATH` | `usize` | `512` | the longest trace file path, with its terminator |
 
 ## Functions
 
@@ -160,13 +163,4 @@ append one formatted line to the trace; a no-op when the trace is off
 | :--- | :--- |
 | `fmt` | std.format hole syntax |
 | `va` | comptime variadic argument pack |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `LEVEL_OFF` | `u8` | `0` | how much a trace records: nothing, what each message is, or its body too |
-| `LEVEL_MESSAGES` | `u8` | `1` |  |
-| `LEVEL_BODIES` | `u8` | `2` |  |
-| `MAX_PATH` | `usize` | `512` | the longest trace file path, with its terminator |
 

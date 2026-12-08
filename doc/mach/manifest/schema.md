@@ -23,29 +23,16 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Leftover`](#leftover) | `rec` | a removed key a manifest writes that no rewrite migrates, which the check refuses until its author decides what replaces it |
 | [`StrArr`](#strarr) | `rec` | a decoded array of strings, each interned |
 
-| On `Setting` | |
-| :--- | :--- |
-| [`setting`](#setting-1) | a `--set` key and value checked against the row of the key: the key is one a row marks `set`, and the value has the row's shape |
-
-| On `Fix` | |
-| :--- | :--- |
-| [`rewrites`](#rewrites) | every rewrite the schema's rows call for in a parsed manifest document, as fixes of its text: each removed key's rewrite and each retired value's, in every table the schema holds |
-
-| On `Leftover` | |
-| :--- | :--- |
-| [`leftovers`](#leftovers) | every removed key a parsed manifest document writes that no rewrite migrates, in every table the schema holds |
-
-| On `StrArr` | |
-| :--- | :--- |
-| [`ids_of`](#ids_of) | intern every element of an array of strings the schema check has admitted |
-
 | Functions | |
 | :--- | :--- |
 | [`row_of`](#row_of) | the row of `key` among `rows`, nil when no row names it |
 | [`check`](#check) | check a parsed manifest document against the schema: every key it writes is a row of its table, every value has its row's shape, every required key is written and no removed one is |
+| [`setting`](#setting-1) | a `--set` key and value checked against the row of the key: the key is one a row marks `set`, and the value has the row's shape |
 | [`toml_string`](#toml_string) | `text` as a TOML basic string: a quote and a backslash escaped by a backslash, and a control byte, which a basic string cannot hold, as its `\u00XX` escape |
 | [`section_check`](#section_check) | check one section of the document root, as `check` holds it, for a reader that needs only that section |
 | [`removed_note`](#removed_note) | what replaces the removed key `v` of `tab` as written: its rewrite's word where the value decides it, else the row's note |
+| [`rewrites`](#rewrites) | every rewrite the schema's rows call for in a parsed manifest document, as fixes of its text: each removed key's rewrite and each retired value's, in every table the schema holds |
+| [`leftovers`](#leftovers) | every removed key a parsed manifest document writes that no rewrite migrates, in every table the schema holds |
 | [`key_text`](#key_text) | a string key as the manifest reads it: absent and empty are the same err (`is missing required key`), so both read as the empty string |
 | [`flag`](#flag) | a boolean key's value, false when it is not written; the schema check has refused any other shape |
 | [`written_value`](#written_value) | the value of a key the schema check has seen written with its row's shape, nil when it is not written |
@@ -62,16 +49,21 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`dep_name_refused`](#dep_name_refused) | the refusal of a dependency name that is no project id: a dependency is named by the project id it declares, which a `use` path spells |
 | [`is_project_path`](#is_project_path) | whether `value` is a canonical strict descendant of the project root: non-empty, '/'-separated, no '\\', not absolute, no drive letter, no empty component, no '.' or '..' component |
 | [`check_path`](#check_path) | refuse a path that `is_project_path` does not admit, naming it as `field` and pointing at `sp`, the value as written |
-
-| Constants | |
-| :--- | :--- |
-| [`SET_PATH`](#constants) | the path a refusal of a `--set` value is placed in |
-| [`PROJECT_ID_RULE`](#constants) | what a project id may hold, as a refusal of one says it |
-| [`OUTPUT_CONSTRAINT`](#constants) | the rule `-o` keeps wherever it names an output, which the cli prints and build refuses by |
+| [`ids_of`](#ids_of) | intern every element of an array of strings the schema check has admitted |
 
 ---
 
-## Shape
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `SET_PATH` | `str` | `"--set"` | the path a refusal of a `--set` value is placed in |
+| `PROJECT_ID_RULE` | `str` | `` "a project id must start with a letter or '_' and hold only letters, digits and '_', so that a `use` path can name it" `` | what a project id may hold, as a refusal of one says it |
+| `OUTPUT_CONSTRAINT` | `str` | `"-o must name a canonical path inside the project root, relative, with no . or .. component"` | the rule `-o` keeps wherever it names an output, which the cli prints and build refuses by |
+
+## Types
+
+### Shape
 
 ```mach
 pub def Shape: u8
@@ -80,7 +72,7 @@ pub def Shape: u8
 the TOML shape a manifest key's value must have; a value of any other shape is
 refused where it is written
 
-## Rule
+### Rule
 
 ```mach
 pub def Rule: u8
@@ -90,7 +82,7 @@ whether a manifest must write a key. a key may be left out only when leaving it
 out safely means that it does not apply, and one rule holds in every manifest,
 whoever reads it
 
-## Rewrite
+### Rewrite
 
 ```mach
 pub rec Rewrite {
@@ -114,7 +106,7 @@ the mechanical rewrite of a key as a previous major wrote it
 | `why` | `str` | for a key this major still reads, why the key as written is refused. for a removed key, what replaces the key as written, where that depends on its value; nil where the row's note says it |
 | `listed` | `bool` | the value, one string as written, is written as an array of it |
 
-## Setting
+### Setting
 
 ```mach
 pub rec Setting {
@@ -133,25 +125,7 @@ a `--set` key and value, read as the manifest reads the key
 | `doc` | `toml.value.Table` | the document `<key> = <value>`, released with toml_tree.dnit |
 | `text` | `str` | the document's text, which a refusal of the value points into |
 
-### setting
-
-```mach
-pub fun setting(alloc: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, key: str, value: str) res[Setting, mach.base.fail.Fail]
-```
-
-a `--set` key and value checked against the row of the key: the key is one a row marks `set`,
-and the value has the row's shape. a string-shaped key takes the value as written, any other
-reads it as a TOML value
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the setting and a refusal's text |
-| `sources` | receives the setting's text, a file of its own, which a refusal points into |
-| `key` | the key, as a manifest writes it |
-| `value` | the value, as written |
-| **returns** | the setting; a user failure naming the key when no row names it, when its row is not one `--set` writes, or when the value does not have its row's shape |
-
-## Fix
+### Fix
 
 ```mach
 pub rec Fix {
@@ -165,25 +139,7 @@ pub rec Fix {
 one replacement of the bytes `at` to `at + len` of a manifest's text by
 `text` and `pad` spaces after it
 
-### rewrites
-
-```mach
-pub fun rewrites(alloc: *std.allocator.Allocator, doc: *toml.value.Table, out: *Vector[Fix]) err[std.allocator.Error]
-```
-
-every rewrite the schema's rows call for in a parsed manifest document, as
-fixes of its text: each removed key's rewrite and each retired value's, in
-every table the schema holds. a key no row names or of the wrong shape adds
-none, since the check refuses it as it stands
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the fixes' storage |
-| `doc` | the document root |
-| `out` | receives the fixes, in no order |
-| **returns** | ok, or the allocator's refusal |
-
-## Leftover
+### Leftover
 
 ```mach
 pub rec Leftover {
@@ -206,22 +162,7 @@ author decides what replaces it
 | `note` | `str` | what replaces it, as its refusal says |
 | `at` | `toml.value.Span` | the key token as written |
 
-### leftovers
-
-```mach
-pub fun leftovers(doc: *toml.value.Table, out: *Vector[Leftover]) err[std.allocator.Error]
-```
-
-every removed key a parsed manifest document writes that no rewrite migrates, in every table
-the schema holds
-
-| Parameter | |
-| :--- | :--- |
-| `doc` | the document root |
-| `out` | receives the keys, in document order; its strings are borrowed from `doc` and the rows |
-| **returns** | ok, or the allocator's refusal |
-
-## StrArr
+### StrArr
 
 ```mach
 pub rec StrArr {
@@ -238,23 +179,6 @@ a decoded array of strings, each interned
 | `items` | `*mach.base.intern.StrId` | the ids, nil when the array is absent or empty |
 | `count` | `u32` | how many |
 | `present` | `bool` | the key is written |
-
-### ids_of
-
-```mach
-pub fun ids_of(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, arr: *toml.value.Array, label: str, key: str) res[StrArr, mach.base.fail.Fail]
-```
-
-intern every element of an array of strings the schema check has admitted
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the id array, freed with `model.free_strarr` |
-| `itn` | receives the strings |
-| `arr` | the array, nil when the key is absent |
-| `label` | the table, as a refusal names it |
-| `key` | the key the array is written under |
-| **returns** | the ids; err for an array too long to count, or a refused allocation |
 
 ## Functions
 
@@ -283,6 +207,24 @@ concerns, or at the table a missing key belongs to
 | `alloc` | owns the refusal's text |
 | `doc` | the document root |
 | **returns** | ok when the document has the schema's shape |
+
+### setting
+
+```mach
+pub fun setting(alloc: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, key: str, value: str) res[Setting, mach.base.fail.Fail]
+```
+
+a `--set` key and value checked against the row of the key: the key is one a row marks `set`,
+and the value has the row's shape. a string-shaped key takes the value as written, any other
+reads it as a TOML value
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the setting and a refusal's text |
+| `sources` | receives the setting's text, a file of its own, which a refusal points into |
+| `key` | the key, as a manifest writes it |
+| `value` | the value, as written |
+| **returns** | the setting; a user failure naming the key when no row names it, when its row is not one `--set` writes, or when the value does not have its row's shape |
 
 ### toml_string
 
@@ -317,6 +259,39 @@ pub fun removed_note(row: *KeyRow, tab: *toml.value.Table, v: *toml.value.Value)
 
 what replaces the removed key `v` of `tab` as written: its rewrite's word where the value
 decides it, else the row's note
+
+### rewrites
+
+```mach
+pub fun rewrites(alloc: *std.allocator.Allocator, doc: *toml.value.Table, out: *Vector[Fix]) err[std.allocator.Error]
+```
+
+every rewrite the schema's rows call for in a parsed manifest document, as
+fixes of its text: each removed key's rewrite and each retired value's, in
+every table the schema holds. a key no row names or of the wrong shape adds
+none, since the check refuses it as it stands
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the fixes' storage |
+| `doc` | the document root |
+| `out` | receives the fixes, in no order |
+| **returns** | ok, or the allocator's refusal |
+
+### leftovers
+
+```mach
+pub fun leftovers(doc: *toml.value.Table, out: *Vector[Leftover]) err[std.allocator.Error]
+```
+
+every removed key a parsed manifest document writes that no rewrite migrates, in every table
+the schema holds
+
+| Parameter | |
+| :--- | :--- |
+| `doc` | the document root |
+| `out` | receives the keys, in document order; its strings are borrowed from `doc` and the rows |
+| **returns** | ok, or the allocator's refusal |
 
 ### key_text
 
@@ -484,11 +459,20 @@ pub fun check_path(alloc: *std.allocator.Allocator, value: str, field: str, sp: 
 refuse a path that `is_project_path` does not admit, naming it as `field`
 and pointing at `sp`, the value as written
 
-## Constants
+### ids_of
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `SET_PATH` | `str` | `"--set"` | the path a refusal of a `--set` value is placed in |
-| `PROJECT_ID_RULE` | `str` | `` "a project id must start with a letter or '_' and hold only letters, digits and '_', so that a `use` path can name it" `` | what a project id may hold, as a refusal of one says it |
-| `OUTPUT_CONSTRAINT` | `str` | `"-o must name a canonical path inside the project root, relative, with no . or .. component"` | the rule `-o` keeps wherever it names an output, which the cli prints and build refuses by |
+```mach
+pub fun ids_of(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, arr: *toml.value.Array, label: str, key: str) res[StrArr, mach.base.fail.Fail]
+```
+
+intern every element of an array of strings the schema check has admitted
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the id array, freed with `model.free_strarr` |
+| `itn` | receives the strings |
+| `arr` | the array, nil when the key is absent |
+| `label` | the table, as a refusal names it |
+| `key` | the key the array is written under |
+| **returns** | the ids; err for an array too long to count, or a refused allocation |
 

@@ -17,10 +17,6 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | :--- | :--- | :--- |
 | [`ReadStatus`](#readstatus) | `def` |  |
 
-| On `ReadStatus` | |
-| :--- | :--- |
-| [`READ_OK`](#readstatus) | |
-
 | Functions | |
 | :--- | :--- |
 | [`declares_abi_type`](#declares_abi_type) | whether `d` is a bodyless `def` marked `#[abi_type]` |
@@ -33,15 +29,19 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 
 ---
 
-## ReadStatus
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `READ_OK` | `ReadStatus` | `0` |  |
+
+## Types
+
+### ReadStatus
 
 ```mach
 pub def ReadStatus: u8
 ```
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `READ_OK` | `0` |  |
 
 ## Functions
 

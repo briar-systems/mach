@@ -17,18 +17,14 @@ Uses types from [`mach.base.fail`](fail.md), [`mach.base.intern`](intern.md), [`
 | :--- | :--- | :--- |
 | [`Domain`](#domain) | `def` |  |
 
-| On `Domain` | |
-| :--- | :--- |
-| [`DOMAIN_BUILD_GOAL`](#domain), [`DOMAIN_ARCH`](#domain), [`DOMAIN_ABI`](#domain), [`DOMAIN_OS`](#domain), [`DOMAIN_BUILD_STEP`](#domain), [`DOMAIN_OF`](#domain), [`DOMAIN_IMAGE`](#domain) | |
-| [`put_domain_u8`](#put_domain_u8) | a u8 after its domain and schema version |
-| [`put_domain_u64`](#put_domain_u64) | a u64 after its domain and schema version |
-| [`put_domain_bytes`](#put_domain_bytes) | the `len` bytes at `p`, as their u32 length then the bytes, after their domain and schema version |
-| [`put_domain_str`](#put_domain_str) | a text, as its u32 length then its bytes, after its domain and schema version |
-
 | Functions | |
 | :--- | :--- |
 | [`file_sha256`](#file_sha256) | the sha-256 of the file at `path` into `digest`, or what refused it, which the caller names with the path |
 | [`held_file_sha256`](#held_file_sha256) | borrows the file and exclusive seek/read access, rewinds first and leaves it at eof failure does not publish a digest, the caller retains close ownership and names the file |
+| [`put_domain_u8`](#put_domain_u8) | a u8 after its domain and schema version |
+| [`put_domain_u64`](#put_domain_u64) | a u64 after its domain and schema version |
+| [`put_domain_bytes`](#put_domain_bytes) | the `len` bytes at `p`, as their u32 length then the bytes, after their domain and schema version |
+| [`put_domain_str`](#put_domain_str) | a text, as its u32 length then its bytes, after its domain and schema version |
 | [`put_text`](#put_text) | a text as its u32 length then its bytes; nil and empty both put the length 0 |
 | [`put_name`](#put_name) | an interned name by its spelling, so fingerprints agree across interners: a u8 1 then its text, or a u8 0 for no name |
 | [`put_content`](#put_content) | bytes by their sha-256 digest, a u32 32 then the digest, or the u32 0 when there are none |
@@ -36,21 +32,45 @@ Uses types from [`mach.base.fail`](fail.md), [`mach.base.intern`](intern.md), [`
 
 ---
 
-## Domain
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `DOMAIN_BUILD_GOAL` | `Domain` | `2` |  |
+| `DOMAIN_ARCH` | `Domain` | `3` |  |
+| `DOMAIN_ABI` | `Domain` | `4` |  |
+| `DOMAIN_OS` | `Domain` | `5` |  |
+| `DOMAIN_BUILD_STEP` | `Domain` | `6` |  |
+| `DOMAIN_OF` | `Domain` | `7` |  |
+| `DOMAIN_IMAGE` | `Domain` | `11` |  |
+
+## Types
+
+### Domain
 
 ```mach
 pub def Domain: u16
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `DOMAIN_BUILD_GOAL` | `2` |  |
-| `DOMAIN_ARCH` | `3` |  |
-| `DOMAIN_ABI` | `4` |  |
-| `DOMAIN_OS` | `5` |  |
-| `DOMAIN_BUILD_STEP` | `6` |  |
-| `DOMAIN_OF` | `7` |  |
-| `DOMAIN_IMAGE` | `11` |  |
+## Functions
+
+### file_sha256
+
+```mach
+pub fun file_sha256(path: str, digest: *u8) err[mach.base.fail.Cause]
+```
+
+the sha-256 of the file at `path` into `digest`, or what refused it, which the
+caller names with the path
+
+### held_file_sha256
+
+```mach
+pub fun held_file_sha256(f: std.filesystem.File, digest: *u8) err[mach.base.fail.Cause]
+```
+
+borrows the file and exclusive seek/read access, rewinds first and leaves it at eof
+failure does not publish a digest, the caller retains close ownership and names the file
 
 ### put_domain_u8
 
@@ -83,26 +103,6 @@ pub fun put_domain_str(s: *mach.base.wire.Sink, domain: Domain, schema_version: 
 ```
 
 a text, as its u32 length then its bytes, after its domain and schema version
-
-## Functions
-
-### file_sha256
-
-```mach
-pub fun file_sha256(path: str, digest: *u8) err[mach.base.fail.Cause]
-```
-
-the sha-256 of the file at `path` into `digest`, or what refused it, which the
-caller names with the path
-
-### held_file_sha256
-
-```mach
-pub fun held_file_sha256(f: std.filesystem.File, digest: *u8) err[mach.base.fail.Cause]
-```
-
-borrows the file and exclusive seek/read access, rewinds first and leaves it at eof
-failure does not publish a digest, the caller retains close ownership and names the file
 
 ### put_text
 

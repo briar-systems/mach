@@ -18,15 +18,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`ParseFail`](#parsefail) | `rec` | why a parse ended without a tree |
 | [`Parser`](#parser) | `rec` | names: the interner every name the tree holds an id of is interned in |
 
-| On `ParseFailKind` | |
-| :--- | :--- |
-| [`PARSE_FAIL_OOM`](#parsefailkind), [`PARSE_FAIL_ICE`](#parsefailkind), [`PARSE_FAIL_DIAG`](#parsefailkind), [`PARSE_FAIL_DEPTH`](#parsefailkind) | |
-
-| On `ParseFail` | |
-| :--- | :--- |
-| [`failure`](#failure) | the failure a parse failure stands for in the caller's terms |
-
-| On `Parser` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a parser at the first token, its status already rejected when the stream holds lex errors |
 | [`current`](#current) | the token at the cursor |
@@ -42,6 +34,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`expect`](#expect) | take a token of `kind`, or report `message` at the current token as an expected token error |
 | [`previous`](#previous) | the token just before the cursor |
 | [`expect_end`](#expect_end) | take a closing token of `kind` as `expect` does, for the end of a node's span |
+| [`failure`](#failure) | the failure a parse failure stands for in the caller's terms |
 | [`diag_mark`](#diag_mark) | a mark in the buffer of pending diagnostics, for `diag_discard` or `diag_flush` |
 | [`diag_discard`](#diag_discard) | drop every pending diagnostic recorded since the mark, because the reading that recorded them lost |
 | [`diag_flush`](#diag_flush) | the reading that recorded these is the parse, so they are real |
@@ -64,6 +57,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`sync_to`](#sync_to) | skip tokens up to one of the three kinds or the end of input, and leave panic |
 | [`sync_to_body`](#sync_to_body) | skip tokens up to one of the three kinds outside any bracket opened on the way, or the end of input, and leave panic |
 | [`sync_to_decl`](#sync_to_decl) | skip at least one token, then up to the next token that can open a declaration or the end of input, and leave panic |
+| [`span_of`](#span_of) | the span from the start of one span to the end of another |
 | [`push_expr`](#push_expr) | add an expression to the tree |
 | [`push_stmt`](#push_stmt) | add a statement to the tree |
 | [`push_decl`](#push_decl) | add a declaration to the tree |
@@ -74,30 +68,27 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`list_dnit`](#list_dnit) | free a gathered list, ending the parse as an internal error when the free is refused |
 | [`list_flush`](#list_flush) | appends the gathered list to `table`, frees it, and answers where it starts in the table, with its length in `out_len` |
 
-| Functions | |
-| :--- | :--- |
-| [`span_of`](#span_of) | the span from the start of one span to the end of another |
-
-| Constants | |
-| :--- | :--- |
-| [`MAX_NEST_DEPTH`](#constants) | the deepest nesting the parser will descend into, a sanity limit |
-
 ---
 
-## ParseFailKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PARSE_FAIL_OOM` | `ParseFailKind` | `0` |  |
+| `PARSE_FAIL_ICE` | `ParseFailKind` | `1` |  |
+| `PARSE_FAIL_DIAG` | `ParseFailKind` | `2` |  |
+| `PARSE_FAIL_DEPTH` | `ParseFailKind` | `3` |  |
+| `MAX_NEST_DEPTH` | `usize` | `2048` | the deepest nesting the parser will descend into, a sanity limit |
+
+## Types
+
+### ParseFailKind
 
 ```mach
 pub def ParseFailKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PARSE_FAIL_OOM` | `0` |  |
-| `PARSE_FAIL_ICE` | `1` |  |
-| `PARSE_FAIL_DIAG` | `2` |  |
-| `PARSE_FAIL_DEPTH` | `3` |  |
-
-## ParseFail
+### ParseFail
 
 ```mach
 pub rec ParseFail {
@@ -113,20 +104,7 @@ why a parse ended without a tree
 | `kind` | `ParseFailKind` | what ended the parse: PARSE_FAIL_OOM, PARSE_FAIL_ICE, PARSE_FAIL_DIAG or PARSE_FAIL_DEPTH |
 | `failure` | `mach.base.fail.Fail` | why, placed at the token it stopped at, reported for an input that nests too deep |
 
-### failure
-
-```mach
-pub fun failure(f: ParseFail) mach.base.fail.Fail
-```
-
-the failure a parse failure stands for in the caller's terms
-
-| Parameter | |
-| :--- | :--- |
-| `f` | the parse failure |
-| **returns** | an already reported failure for a nesting limit, a failure carrying the message otherwise |
-
-## Parser
+### Parser
 
 ```mach
 pub rec Parser {
@@ -155,6 +133,8 @@ pub rec Parser {
 
 names: the interner every name the tree holds an id of is interned in. it outlives the tree
        and never takes a string back, so each id stays the name's for as long as the tree lives
+
+## Functions
 
 ### init
 
@@ -344,6 +324,19 @@ take a closing token of `kind` as `expect` does, for the end of a node's span
 | `kind` | the kind required |
 | `message` | the error text when it is missing |
 | **returns** | the token taken, or the previous token when it is missing |
+
+### failure
+
+```mach
+pub fun failure(f: ParseFail) mach.base.fail.Fail
+```
+
+the failure a parse failure stands for in the caller's terms
+
+| Parameter | |
+| :--- | :--- |
+| `f` | the parse failure |
+| **returns** | an already reported failure for a nesting limit, a failure carrying the message otherwise |
 
 ### diag_mark
 
@@ -629,6 +622,20 @@ skip at least one token, then up to the next token that can open a declaration o
 | :--- | :--- |
 | `p` | the parser |
 
+### span_of
+
+```mach
+pub fun span_of(start: mach.base.source.Span, end: mach.base.source.Span) mach.base.source.Span
+```
+
+the span from the start of one span to the end of another
+
+| Parameter | |
+| :--- | :--- |
+| `start` | the first span |
+| `end` | the last span, at or after `start` |
+| **returns** | the span covering both |
+
 ### push_expr
 
 ```mach
@@ -744,26 +751,4 @@ pub fun list_flush[T](p: *Parser, b: *Vector[T], table: *Vector[T], out_len: *u3
 
 appends the gathered list to `table`, frees it, and answers where it starts in the
 table, with its length in `out_len`
-
-## Functions
-
-### span_of
-
-```mach
-pub fun span_of(start: mach.base.source.Span, end: mach.base.source.Span) mach.base.source.Span
-```
-
-the span from the start of one span to the end of another
-
-| Parameter | |
-| :--- | :--- |
-| `start` | the first span |
-| `end` | the last span, at or after `start` |
-| **returns** | the span covering both |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MAX_NEST_DEPTH` | `usize` | `2048` | the deepest nesting the parser will descend into, a sanity limit |
 

@@ -13,7 +13,7 @@ Source: [`src/compile/workers/pooled.mach`](../../../../src/compile/workers/pool
 | :--- | :--- | :--- |
 | [`Crew`](#crew) | `rec` | the pool, its storage and the channel of finished indices, all drawn from `a` |
 
-| On `Crew` | |
+| Functions | |
 | :--- | :--- |
 | [`open`](#open) | a crew of `n` threads for at most `units` tasks, its queue holding `queued` waiting tasks, or false when one cannot be had (storage, or a thread the host refused), the crew then holding nothing |
 | [`submit`](#submit) | `run(ctx)` handed to a thread as task `index`, below `units`, which no other open task holds |
@@ -24,7 +24,9 @@ Source: [`src/compile/workers/pooled.mach`](../../../../src/compile/workers/pool
 
 ---
 
-## Crew
+## Types
+
+### Crew
 
 ```mach
 pub rec Crew {
@@ -49,6 +51,8 @@ the pool, its storage and the channel of finished indices, all drawn from `a`
 | :--- | :--- | :--- |
 | `units` | `usize` | the most tasks it is handed, one per index below it |
 | `started` | `u32` | the threads the pool runs, which a readout summed over them names |
+
+## Functions
 
 ### open
 

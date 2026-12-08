@@ -27,36 +27,13 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Project`](#project) | `rec` | one project compiled for one build cell: its request, configuration and target, its module table with each module's products and objects, the object cache's state and the link job |
 | [`LinkJob`](#linkjob) | `rec` | the link a build asks of its link stage: the artifact it writes and the action that writes it from the stage's current objects |
 
-| On `RootSet` | |
-| :--- | :--- |
-| [`ROOT_ARTIFACT`](#rootset), [`ROOT_UNION`](#rootset) | |
-
-| On `TargetEntry` | |
+| Functions | |
 | :--- | :--- |
 | [`target_entry_of`](#target_entry_of) | the target entry a selected build unit describes: the one place a TargetEntry is built, so every field is carried wherever an entry is made |
-
-| On `DepEntry` | |
-| :--- | :--- |
-| [`dep_entries_dnit`](#dep_entries_dnit) | release `count` dependency entries and their array of `capacity`; a nil array owns nothing |
-
-| On `Closure` | |
-| :--- | :--- |
 | [`closure_init`](#closure_init) | a closure that holds no dependency |
 | [`closure_dnit`](#closure_dnit) | free every entry of a closure, leaving it empty |
-
-| On `ModuleEntry` | |
-| :--- | :--- |
-| [`recorded_dnit`](#recorded_dnit) | give back the front end's warnings a module's record held |
-| [`lower_scope_dnit`](#lower_scope_dnit) | release the scope lowering bound a module's constants in |
-| [`dep_count`](#dep_count) | how many modules a loaded module imports |
-
-| On `Offer` | |
-| :--- | :--- |
-| [`offer_dnit`](#offer_dnit) | give back an offer's bytes, leaving it empty |
-
-| On `Project` | |
-| :--- | :--- |
 | [`kind_name`](#kind_name) | the manifest's spelling of artifact kind `k`, interned: `bin` for an executable, else its output kind's |
+| [`offer_dnit`](#offer_dnit) | give back an offer's bytes, leaving it empty |
 | [`record_dnit`](#record_dnit) | give back a record's bytes |
 | [`unit_count`](#unit_count) | the units the build compiles its emitted modules in, one object each: one per module, or one for them all where the family that compiles the build takes an artifact whole |
 | [`unit_module`](#unit_module) | the module whose entry holds unit `u`'s object, mirl text and listing: the module itself, or for an artifact taken whole the last module emitted, which no other emitted module imports |
@@ -65,9 +42,12 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`staged_test_dnit`](#staged_test_dnit) | a staged test object is the project's until a query takes it, and the test `object` is borrowed |
 | [`all_staged_dnit`](#all_staged_dnit) | give back every module's staged object and staged test object |
 | [`fresh_staged_dnit`](#fresh_staged_dnit) | a restored product stays staged across operations: it is keyed by the key it was read under and the next load discards it if that changed |
+| [`recorded_dnit`](#recorded_dnit) | give back the front end's warnings a module's record held |
+| [`lower_scope_dnit`](#lower_scope_dnit) | release the scope lowering bound a module's constants in |
 | [`dnit_project`](#dnit_project) | release a project and everything it owns; a nil project holds nothing |
 | [`set_origin`](#set_origin) | attribute what the project's phases report directly, outside a query, to the phase now running: both the project's store and the session's |
 | [`init_project`](#init_project) | make `p` an empty project of session `s`, resetting the session's diagnostics and presentation |
+| [`dep_entries_dnit`](#dep_entries_dnit) | release `count` dependency entries and their array of `capacity`; a nil array owns nothing |
 | [`module_named`](#module_named) | the module loaded under `fqn`, nil when none is |
 | [`module_count`](#module_count) | the loaded module count; the next ModuleId to be issued |
 | [`module_at`](#module_at) | the entry behind a ModuleId the project has issued |
@@ -76,24 +56,29 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`link_entry_loading`](#link_entry_loading) | the link entry whose loader name is `lib` when no entry is keyed `lib`, nil otherwise |
 | [`module_reserve`](#module_reserve) | make room for one more entry so the next module_append cannot fail |
 | [`module_append`](#module_append) | publish an entry under the next ModuleId into the slot module_reserve made |
+| [`dep_count`](#dep_count) | how many modules a loaded module imports |
 | [`dep_at`](#dep_at) | the module a loaded module imports at `i`, as its load record names it |
 | [`module_by_fqn`](#module_by_fqn) | the entry loaded under a fully qualified name |
 | [`module_by_file`](#module_by_file) | the loaded module a source file backs, by a scan of the module table: editor edits arrive as file ids and the table is small beside the work a refresh saves |
 
 ---
 
-## RootSet
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `ROOT_ARTIFACT` | `RootSet` | `0` |  |
+| `ROOT_UNION` | `RootSet` | `1` |  |
+
+## Types
+
+### RootSet
 
 ```mach
 pub def RootSet: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `ROOT_ARTIFACT` | `0` |  |
-| `ROOT_UNION` | `1` |  |
-
-## TargetEntry
+### TargetEntry
 
 ```mach
 pub rec TargetEntry {
@@ -138,16 +123,7 @@ the target a configured cell builds for and the artifact it builds, as target_en
 | `libs` | `*mach.manifest.link.LinkRequirement` | the cell's own link requirements |
 | `lib_count` | `u32` | length of `libs` |
 
-### target_entry_of
-
-```mach
-pub fun target_entry_of(bu: *mach.manifest.plan.BuildUnit) TargetEntry
-```
-
-the target entry a selected build unit describes: the one place a TargetEntry is
-built, so every field is carried wherever an entry is made
-
-## DepEntry
+### DepEntry
 
 ```mach
 pub rec DepEntry {
@@ -181,16 +157,7 @@ one dependency of a located closure
 | `root_declared` | `bool` | the root manifest declares it itself |
 | `manifest` | `mach.manifest.model.Manifest` | its manifest, read once |
 
-### dep_entries_dnit
-
-```mach
-pub fun dep_entries_dnit(alloc: *std.allocator.Allocator, deps: *DepEntry, count: u32, capacity: usize)
-```
-
-release `count` dependency entries and their array of `capacity`; a nil array owns
-nothing
-
-## Closure
+### Closure
 
 ```mach
 pub rec Closure {
@@ -209,27 +176,7 @@ and owns its own
 | :--- | :--- | :--- |
 | `alloc` | `*std.allocator.Allocator` | owns the entries, their manifests and their edges |
 
-### closure_init
-
-```mach
-pub fun closure_init(alloc: *std.allocator.Allocator) Closure
-```
-
-a closure that holds no dependency
-
-### closure_dnit
-
-```mach
-pub fun closure_dnit(c: *Closure)
-```
-
-free every entry of a closure, leaving it empty
-
-| Parameter | |
-| :--- | :--- |
-| `c` | closure to free, through its own allocator |
-
-## ProjectConfig
+### ProjectConfig
 
 ```mach
 pub rec ProjectConfig {
@@ -284,7 +231,7 @@ what a configured build cell compiles and where it writes
 | `art_reqs` | `*mach.manifest.template.Requirement` | the requirements of the cell's artifact, in its declaring manifest |
 | `req_scopes` | `*mach.manifest.template.Requirements` | one requirement scope per project the cell compiles, the declaring project's first |
 
-## ArtifactEntry
+### ArtifactEntry
 
 ```mach
 pub rec ArtifactEntry {
@@ -298,7 +245,7 @@ pub rec ArtifactEntry {
 an artifact entry the union walk loads: the entry module, the artifact it is of, its kind and
 where the artifact's `entry` is written in the manifest
 
-## ModuleEntry
+### ModuleEntry
 
 ```mach
 pub rec ModuleEntry {
@@ -357,31 +304,7 @@ a module the project loaded: its identity, what the load decided for it, and the
 staging of its objects. its front-end products are the query engine's, keyed by its file and
 its stable id, and read through mach.compile.frontend
 
-### recorded_dnit
-
-```mach
-pub fun recorded_dnit(m: *ModuleEntry)
-```
-
-give back the front end's warnings a module's record held
-
-### lower_scope_dnit
-
-```mach
-pub fun lower_scope_dnit(m: *ModuleEntry)
-```
-
-release the scope lowering bound a module's constants in
-
-### dep_count
-
-```mach
-pub fun dep_count(m: *ModuleEntry) u32
-```
-
-how many modules a loaded module imports
-
-## Offer
+### Offer
 
 ```mach
 pub rec Offer {
@@ -405,15 +328,7 @@ unit's run reads them as views
 | `names` | `*u8` | its names list |
 | `names_len` | `u32` | their length |
 
-### offer_dnit
-
-```mach
-pub fun offer_dnit(o: *Offer)
-```
-
-give back an offer's bytes, leaving it empty
-
-## Record
+### Record
 
 ```mach
 pub rec Record {
@@ -424,7 +339,7 @@ pub rec Record {
 
 the cache record a compiled object carries into `obj/`, nil until the cache publishes one
 
-## TestObject
+### TestObject
 
 ```mach
 pub rec TestObject {
@@ -445,7 +360,7 @@ a module's test object, beside its normal object and never changing it: the
 module's tests and what they reach that the normal object does not define. the
 fields mirror the normal object's on ModuleEntry
 
-## Project
+### Project
 
 ```mach
 pub rec Project {
@@ -570,6 +485,56 @@ table with each module's products and objects, the object cache's state and the 
 | `context_digest` | `[32]u8` | the fingerprint of the build context, once frozen |
 | `context_frozen` | `bool` | the build context is frozen, so a change to it is refused |
 
+### LinkJob
+
+```mach
+pub rec LinkJob {
+    artifact: str;
+    ctx:      ptr;
+    run:      fun(ptr, *Project, *mach.base.diagnostic.DiagnosticStore) res[mach.compile.backend.LinkRead, mach.base.fail.Fail];
+}
+```
+
+the link a build asks of its link stage: the artifact it writes and the action that writes it
+from the stage's current objects. the stage decides whether it runs
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `artifact` | `str` | the path the action writes, whose bytes the stage records |
+| `ctx` | `ptr` | the build's state the action reads |
+| `run` | `fun(ptr, *Project, *mach.base.diagnostic.DiagnosticStore) res[mach.compile.backend.LinkRead, mach.base.fail.Fail]` | writes `artifact`, reporting what the link tells of itself to the store it is given, answering what the link read |
+
+## Functions
+
+### target_entry_of
+
+```mach
+pub fun target_entry_of(bu: *mach.manifest.plan.BuildUnit) TargetEntry
+```
+
+the target entry a selected build unit describes: the one place a TargetEntry is
+built, so every field is carried wherever an entry is made
+
+### closure_init
+
+```mach
+pub fun closure_init(alloc: *std.allocator.Allocator) Closure
+```
+
+a closure that holds no dependency
+
+### closure_dnit
+
+```mach
+pub fun closure_dnit(c: *Closure)
+```
+
+free every entry of a closure, leaving it empty
+
+| Parameter | |
+| :--- | :--- |
+| `c` | closure to free, through its own allocator |
+
 ### kind_name
 
 ```mach
@@ -577,6 +542,14 @@ pub fun kind_name(p: *Project, k: Spelled) res[mach.base.intern.StrId, mach.base
 ```
 
 the manifest's spelling of artifact kind `k`, interned: `bin` for an executable, else its output kind's
+
+### offer_dnit
+
+```mach
+pub fun offer_dnit(o: *Offer)
+```
+
+give back an offer's bytes, leaving it empty
 
 ### record_dnit
 
@@ -648,6 +621,22 @@ it was read under and the next load discards it if that changed. a freshly
 generated image staged by a codegen worker belongs to the operation that
 generated it and leaves with it
 
+### recorded_dnit
+
+```mach
+pub fun recorded_dnit(m: *ModuleEntry)
+```
+
+give back the front end's warnings a module's record held
+
+### lower_scope_dnit
+
+```mach
+pub fun lower_scope_dnit(m: *ModuleEntry)
+```
+
+release the scope lowering bound a module's constants in
+
 ### dnit_project
 
 ```mach
@@ -677,6 +666,15 @@ make `p` an empty project of session `s`, resetting the session's diagnostics an
 | :--- | :--- |
 | `p` | the project to initialize, which allocates in the session's build allocator |
 | `s` | the session the project builds in |
+
+### dep_entries_dnit
+
+```mach
+pub fun dep_entries_dnit(alloc: *std.allocator.Allocator, deps: *DepEntry, count: u32, capacity: usize)
+```
+
+release `count` dependency entries and their array of `capacity`; a nil array owns
+nothing
 
 ### module_named
 
@@ -750,6 +748,14 @@ pub fun module_append(p: *Project, m: ModuleEntry) mach.session.module.ModuleId
 publish an entry under the next ModuleId into the slot module_reserve made.
 total: a caller that reserved nothing first stops the compiler
 
+### dep_count
+
+```mach
+pub fun dep_count(m: *ModuleEntry) u32
+```
+
+how many modules a loaded module imports
+
 ### dep_at
 
 ```mach
@@ -784,23 +790,4 @@ arrive as file ids and the table is small beside the work a refresh saves
 | `p` | the project |
 | `fid` | the file |
 | **returns** | the module's id, or none when no loaded module reads that file |
-
-## LinkJob
-
-```mach
-pub rec LinkJob {
-    artifact: str;
-    ctx:      ptr;
-    run:      fun(ptr, *Project, *mach.base.diagnostic.DiagnosticStore) res[mach.compile.backend.LinkRead, mach.base.fail.Fail];
-}
-```
-
-the link a build asks of its link stage: the artifact it writes and the action that writes it
-from the stage's current objects. the stage decides whether it runs
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `artifact` | `str` | the path the action writes, whose bytes the stage records |
-| `ctx` | `ptr` | the build's state the action reads |
-| `run` | `fun(ptr, *Project, *mach.base.diagnostic.DiagnosticStore) res[mach.compile.backend.LinkRead, mach.base.fail.Fail]` | writes `artifact`, reporting what the link tells of itself to the store it is given, answering what the link read |
 

@@ -27,7 +27,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`Taken`](#taken) | `rec` | a parse the walk took, which the parse query merges |
 | [`ReadAhead`](#readahead) | `rec` | a:       owns the jobs and their paths; spans: what each job's heap draws from sources: the walk's sources, which locate on the owner and read on any thread crew:    the threads; slots: free task indices, each in-flight job holding one (slot_job) pending: proposed jobs not yet handed to a thread, newest last and handed first: the walk goes          depth first, so it takes the first file a module names itself while the threads read          on past it |
 
-| On `ReadAhead` | |
+| Functions | |
 | :--- | :--- |
 | [`open`](#open) | a read-ahead on `threads` threads for session `s` over the walk's `sources`, or false when it cannot be had (one thread, a session with no span pool, storage, or a thread the host refused), holding nothing then |
 | [`close`](#close) | stop the threads, dropping what is still queued, and give back every job the walk left |
@@ -38,7 +38,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 
 ---
 
-## Taken
+## Types
+
+### Taken
 
 ```mach
 pub rec Taken {
@@ -53,7 +55,7 @@ pub rec Taken {
 
 a parse the walk took, which the parse query merges
 
-## ReadAhead
+### ReadAhead
 
 ```mach
 pub rec ReadAhead {
@@ -76,6 +78,8 @@ crew:    the threads; slots: free task indices, each in-flight job holding one (
 pending: proposed jobs not yet handed to a thread, newest last and handed first: the walk goes
          depth first, so it takes the first file a module names itself while the threads read
          on past it
+
+## Functions
 
 ### open
 

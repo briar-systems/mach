@@ -15,13 +15,11 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | [`NoCapabilityContext`](#nocapabilitycontext) | `rec` | the context of an evaluation that holds no phase capability |
 | [`PhaseCapabilities`](#phasecapabilities) | `rec` | the questions one phase answers for a comptime evaluation, each a function over the phase's context `T`, nil for a question the phase cannot answer |
 
-| On `NameKind` | |
-| :--- | :--- |
-| [`NAME_NONE`](#namekind), [`NAME_RUNTIME`](#namekind), [`NAME_LOCAL`](#namekind), [`NAME_DECLARED`](#namekind) | |
-
-| On `PhaseCapabilities` | |
+| Functions | |
 | :--- | :--- |
 | [`capabilities_make`](#capabilities_make) | a capability set of phase `kind` that answers only from the parsed tree, every other question nil |
+| [`parsed_expression`](#parsed_expression) | an expression node as the parse made it |
+| [`parsed_head`](#parsed_head) | a type node as the parse made it |
 | [`read_head`](#read_head) | a type node as the active phase reads it |
 | [`read_expression`](#read_expression) | an expression node as the active phase reads it |
 | [`no_capabilities`](#no_capabilities) | no phase capability: an expression reads literals and the constants its context binds |
@@ -39,18 +37,39 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | [`capabilities_cast`](#capabilities_cast) | whether the phase converts cast operands |
 | [`field_of`](#field_of) | what a field descriptor answers about field `index` of `owner`, `pick` naming the member asked; every answer but the offset reads the type store, and the offset is the phase's |
 
-| Functions | |
-| :--- | :--- |
-| [`parsed_expression`](#parsed_expression) | an expression node as the parse made it |
-| [`parsed_head`](#parsed_head) | a type node as the parse made it |
-
-| Constants | |
-| :--- | :--- |
-| [`FIELD_SEL_NAME`](#constants), [`FIELD_SEL_TYPE`](#constants), [`FIELD_SEL_OFFSET`](#constants), [`FIELD_SEL_HAS_PAYLOAD`](#constants), [`FIELD_SEL_CODE`](#constants), [`FIELD_SEL_TYPE_BY_NAME`](#constants), [`COMPTIME_CASE_NO_PAYLOAD_MSG`](#constants), [`TYPE_QUERY_IS_RECORD`](#constants), [`TYPE_QUERY_IS_UNION`](#constants), [`TYPE_QUERY_IS_POINTER`](#constants), [`TYPE_QUERY_NAME`](#constants), [`TYPE_QUERY_IS_SECRET`](#constants), [`TYPE_QUERY_IS_TAG`](#constants), [`TYPE_QUERY_IS_INTEGER`](#constants), [`TYPE_QUERY_IS_FLOAT`](#constants), [`TYPE_QUERY_HOLDS_SECRET`](#constants), [`PHASE_CAP_NONE`](#constants), [`PHASE_CAP_LOADING`](#constants), [`PHASE_CAP_RESOLUTION`](#constants) | |
-
 ---
 
-## NameKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FIELD_SEL_NAME` | `u8` | `0` |  |
+| `FIELD_SEL_TYPE` | `u8` | `1` |  |
+| `FIELD_SEL_OFFSET` | `u8` | `2` |  |
+| `FIELD_SEL_HAS_PAYLOAD` | `u8` | `4` |  |
+| `FIELD_SEL_CODE` | `u8` | `5` |  |
+| `FIELD_SEL_TYPE_BY_NAME` | `u8` | `6` |  |
+| `COMPTIME_CASE_NO_PAYLOAD_MSG` | `str` | `` "this case has no payload, so it has no `.type` or `.offset`. gate on `.has_payload` first" `` |  |
+| `TYPE_QUERY_IS_RECORD` | `u8` | `0` |  |
+| `TYPE_QUERY_IS_UNION` | `u8` | `1` |  |
+| `TYPE_QUERY_IS_POINTER` | `u8` | `2` |  |
+| `TYPE_QUERY_NAME` | `u8` | `3` |  |
+| `TYPE_QUERY_IS_SECRET` | `u8` | `4` |  |
+| `TYPE_QUERY_IS_TAG` | `u8` | `5` |  |
+| `TYPE_QUERY_IS_INTEGER` | `u8` | `6` |  |
+| `TYPE_QUERY_IS_FLOAT` | `u8` | `7` |  |
+| `TYPE_QUERY_HOLDS_SECRET` | `u8` | `8` |  |
+| `NAME_NONE` | `NameKind` | `0` |  |
+| `NAME_RUNTIME` | `NameKind` | `1` |  |
+| `NAME_LOCAL` | `NameKind` | `2` |  |
+| `NAME_DECLARED` | `NameKind` | `3` |  |
+| `PHASE_CAP_NONE` | `PhaseCapabilityKind` | `0` |  |
+| `PHASE_CAP_LOADING` | `PhaseCapabilityKind` | `1` |  |
+| `PHASE_CAP_RESOLUTION` | `PhaseCapabilityKind` | `2` |  |
+
+## Types
+
+### NameKind
 
 ```mach
 pub def NameKind: u8
@@ -59,14 +78,7 @@ pub def NameKind: u8
 what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime
 parameter or `$each` loop variable, which a frame binds, or a declaration
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `NAME_NONE` | `0` |  |
-| `NAME_RUNTIME` | `1` |  |
-| `NAME_LOCAL` | `2` |  |
-| `NAME_DECLARED` | `3` |  |
-
-## NoCapabilityContext
+### NoCapabilityContext
 
 ```mach
 pub rec NoCapabilityContext {}
@@ -74,7 +86,7 @@ pub rec NoCapabilityContext {}
 
 the context of an evaluation that holds no phase capability
 
-## PhaseCapabilities
+### PhaseCapabilities
 
 ```mach
 pub rec PhaseCapabilities[T] {
@@ -123,6 +135,8 @@ only the set each kind publishes is complete
 | `cast` | `fun(*T, mach.front.ast.id.ExprId, mach.front.comptime.value.CTValue) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]` | a value converted by the cast expression it is the operand of |
 | `scalar` | `fun(*T, mach.front.ast.id.ExprId, mach.front.comptime.value.CTValue) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]` | a value fit to the scalar type the phase gave an expression |
 
+## Functions
+
 ### capabilities_make
 
 ```mach
@@ -135,6 +149,36 @@ a capability set of phase `kind` that answers only from the parsed tree, every o
 | :--- | :--- |
 | `kind` | the phase |
 | **returns** | the set, which a publisher fills in and checks |
+
+### parsed_expression
+
+```mach
+pub fun parsed_expression[T](ctx: *T, a: *mach.front.ast.Ast, eid: mach.front.ast.id.ExprId) res[mach.front.ast.expr.Expr, mach.front.comptime.failure.EvalFail]
+```
+
+an expression node as the parse made it
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the phase context, unused |
+| `a` | the tree |
+| `eid` | the expression |
+| **returns** | a copy of the node, or an internal failure when the tree is nil or the id out of range |
+
+### parsed_head
+
+```mach
+pub fun parsed_head[T](ctx: *T, a: *mach.front.ast.Ast, tid: mach.front.ast.id.TypeId) res[mach.front.ast.type.Type, mach.front.comptime.failure.EvalFail]
+```
+
+a type node as the parse made it
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the phase context, unused |
+| `a` | the tree |
+| `tid` | the type node |
+| **returns** | a copy of the node, or an internal failure when the tree is nil or the id out of range |
 
 ### read_head
 
@@ -372,60 +416,4 @@ pub fun field_of[T](ctx: *T, caps: PhaseCapabilities[T], owner: u32, index: u32,
 
 what a field descriptor answers about field `index` of `owner`, `pick` naming the member
 asked; every answer but the offset reads the type store, and the offset is the phase's
-
-## Functions
-
-### parsed_expression
-
-```mach
-pub fun parsed_expression[T](ctx: *T, a: *mach.front.ast.Ast, eid: mach.front.ast.id.ExprId) res[mach.front.ast.expr.Expr, mach.front.comptime.failure.EvalFail]
-```
-
-an expression node as the parse made it
-
-| Parameter | |
-| :--- | :--- |
-| `ctx` | the phase context, unused |
-| `a` | the tree |
-| `eid` | the expression |
-| **returns** | a copy of the node, or an internal failure when the tree is nil or the id out of range |
-
-### parsed_head
-
-```mach
-pub fun parsed_head[T](ctx: *T, a: *mach.front.ast.Ast, tid: mach.front.ast.id.TypeId) res[mach.front.ast.type.Type, mach.front.comptime.failure.EvalFail]
-```
-
-a type node as the parse made it
-
-| Parameter | |
-| :--- | :--- |
-| `ctx` | the phase context, unused |
-| `a` | the tree |
-| `tid` | the type node |
-| **returns** | a copy of the node, or an internal failure when the tree is nil or the id out of range |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FIELD_SEL_NAME` | `u8` | `0` |  |
-| `FIELD_SEL_TYPE` | `u8` | `1` |  |
-| `FIELD_SEL_OFFSET` | `u8` | `2` |  |
-| `FIELD_SEL_HAS_PAYLOAD` | `u8` | `4` |  |
-| `FIELD_SEL_CODE` | `u8` | `5` |  |
-| `FIELD_SEL_TYPE_BY_NAME` | `u8` | `6` |  |
-| `COMPTIME_CASE_NO_PAYLOAD_MSG` | `str` | `` "this case has no payload, so it has no `.type` or `.offset`. gate on `.has_payload` first" `` |  |
-| `TYPE_QUERY_IS_RECORD` | `u8` | `0` |  |
-| `TYPE_QUERY_IS_UNION` | `u8` | `1` |  |
-| `TYPE_QUERY_IS_POINTER` | `u8` | `2` |  |
-| `TYPE_QUERY_NAME` | `u8` | `3` |  |
-| `TYPE_QUERY_IS_SECRET` | `u8` | `4` |  |
-| `TYPE_QUERY_IS_TAG` | `u8` | `5` |  |
-| `TYPE_QUERY_IS_INTEGER` | `u8` | `6` |  |
-| `TYPE_QUERY_IS_FLOAT` | `u8` | `7` |  |
-| `TYPE_QUERY_HOLDS_SECRET` | `u8` | `8` |  |
-| `PHASE_CAP_NONE` | `PhaseCapabilityKind` | `0` |  |
-| `PHASE_CAP_LOADING` | `PhaseCapabilityKind` | `1` |  |
-| `PHASE_CAP_RESOLUTION` | `PhaseCapabilityKind` | `2` |  |
 

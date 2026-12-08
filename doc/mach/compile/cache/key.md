@@ -12,7 +12,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- | :--- |
 | [`Builder`](#builder) | `rec` | a cache key: the sha-256 of a domain then each input, every number a u64 and every byte run its length then its bytes |
 
-| On `Builder` | |
+| Functions | |
 | :--- | :--- |
 | [`begin`](#begin) | start a key in a domain, the domain hashed as the first input |
 | [`number`](#number) | add a u64 input to the key |
@@ -20,16 +20,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`text`](#text) | add a string to the key, nil and present text hashed apart by a leading 0 or 1 |
 | [`name`](#name) | add an interned name to the key as its text, a nil id hashed as nil text a name missing from the interner marks the builder failed, reported by finish |
 | [`finish`](#finish) | finish the key into its 32-byte digest |
-
-| Functions | |
-| :--- | :--- |
 | [`equal`](#equal) | compare two 32-byte keys |
 | [`object`](#object) | the key of a module's object: the module's key and its name |
 | [`test_object`](#test_object) | the key of a module's test object: the key of the normal object it is lowered against, which covers the module's whole source, tests included |
 
 ---
 
-## Builder
+## Types
+
+### Builder
 
 ```mach
 pub rec Builder {
@@ -39,6 +38,8 @@ pub rec Builder {
 
 a cache key: the sha-256 of a domain then each input, every number a u64
 and every byte run its length then its bytes
+
+## Functions
 
 ### begin
 
@@ -122,8 +123,6 @@ finish the key into its 32-byte digest
 | `b` | the key being built |
 | `digest` | where the digest is written |
 | **returns** | the builder's first refusal or a missing destination as an error, digest untouched |
-
-## Functions
 
 ### equal
 

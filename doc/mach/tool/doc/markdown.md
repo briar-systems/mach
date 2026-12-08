@@ -21,13 +21,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.tool.doc.model`](
 | :--- | :--- | :--- |
 | [`Page`](#page) | `rec` | one page: its path below the reference's directory and its text |
 
-| On `Page` | |
+| Functions | |
 | :--- | :--- |
 | [`render`](#render) | every page of `m` |
 
 ---
 
-## Page
+## Types
+
+### Page
 
 ```mach
 pub rec Page {
@@ -37,6 +39,8 @@ pub rec Page {
 ```
 
 one page: its path below the reference's directory and its text
+
+## Functions
 
 ### render
 

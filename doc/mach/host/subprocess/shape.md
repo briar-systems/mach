@@ -15,22 +15,26 @@ Source: [`src/host/subprocess/shape.mach`](../../../../src/host/subprocess/shape
 | [`CaptureIoResult`](#captureioresult) | `rec` | what happened to a capture file |
 | [`SpawnOptions`](#spawnoptions) | `rec` | how spawn starts a child, spawn_options giving the defaults |
 
-| On `SubprocessState` | |
-| :--- | :--- |
-| [`STATE_UNSTARTED`](#subprocessstate) | fresh from init, nothing spawned |
-| [`STATE_SPAWN_FAILURE`](#subprocessstate) | the one spawn attempt started no child |
-| [`STATE_RUNNING`](#subprocessstate) | a child is running and not yet reaped |
-| [`STATE_EXITED`](#subprocessstate) | the child exited with a code, and as a terminal kind, ended that way |
-| [`STATE_SIGNALED`](#subprocessstate) | the child was ended by a signal, and as a terminal kind, ended that way |
-| [`STATE_REAPED`](#subprocessstate) | the terminal was observed and the child reaped, so the owner is done |
-
-| On `SpawnOptions` | |
+| Functions | |
 | :--- | :--- |
 | [`spawn_options`](#spawn_options) | the options of a plain spawn: this process's directory, its streams and its group, with nothing captured |
 
 ---
 
-## SubprocessState
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `STATE_UNSTARTED` | `SubprocessState` | `0` | fresh from init, nothing spawned |
+| `STATE_SPAWN_FAILURE` | `SubprocessState` | `1` | the one spawn attempt started no child |
+| `STATE_RUNNING` | `SubprocessState` | `2` | a child is running and not yet reaped |
+| `STATE_EXITED` | `SubprocessState` | `3` | the child exited with a code, and as a terminal kind, ended that way |
+| `STATE_SIGNALED` | `SubprocessState` | `4` | the child was ended by a signal, and as a terminal kind, ended that way |
+| `STATE_REAPED` | `SubprocessState` | `7` | the terminal was observed and the child reaped, so the owner is done |
+
+## Types
+
+### SubprocessState
 
 ```mach
 pub def SubprocessState: u8
@@ -38,16 +42,7 @@ pub def SubprocessState: u8
 
 where an owner is in its lifecycle
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `STATE_UNSTARTED` | `0` | fresh from init, nothing spawned |
-| `STATE_SPAWN_FAILURE` | `1` | the one spawn attempt started no child |
-| `STATE_RUNNING` | `2` | a child is running and not yet reaped |
-| `STATE_EXITED` | `3` | the child exited with a code, and as a terminal kind, ended that way |
-| `STATE_SIGNALED` | `4` | the child was ended by a signal, and as a terminal kind, ended that way |
-| `STATE_REAPED` | `7` | the terminal was observed and the child reaped, so the owner is done |
-
-## SubprocessTerminal
+### SubprocessTerminal
 
 ```mach
 pub rec SubprocessTerminal {
@@ -63,7 +58,7 @@ how a child ended
 | `kind` | `SubprocessState` | STATE_EXITED or STATE_SIGNALED once observed, else the owner's state |
 | `code` | `i32` | the exit code, or the signal number |
 
-## CaptureIoResult
+### CaptureIoResult
 
 ```mach
 pub rec CaptureIoResult {
@@ -91,7 +86,7 @@ what happened to a capture file
 | `closed` | `bool` | the capture file is closed |
 | `owned` | `bool` | the owner still holds the captured bytes |
 
-## SpawnOptions
+### SpawnOptions
 
 ```mach
 pub rec SpawnOptions {
@@ -114,6 +109,8 @@ how spawn starts a child, spawn_options giving the defaults
 | `capture` | `str` | path of a file, created or truncated, that receives the child's stdout, or empty to inherit stdout |
 | `capture_stderr` | `bool` | send the child's stderr to the capture file too |
 | `capture_limit` | `usize` | the most captured bytes finish_capture keeps, and wait_any cancels a child whose capture grows past it |
+
+## Functions
 
 ### spawn_options
 

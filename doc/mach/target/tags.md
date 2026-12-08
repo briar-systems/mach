@@ -27,11 +27,13 @@ Source: [`src/target/tags.mach`](../../../src/target/tags.mach)
 | [`arch_named_view`](#arch_named_view) | the id of the architecture spelled by `name`, as `arch_named` |
 | [`abi_named_view`](#abi_named_view) | the id of the convention spelled by `name`, as `abi_named` |
 
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants) | the id of no tag |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `u32` | `0` | the id of no tag |
 
 ## Functions
 
@@ -124,10 +126,4 @@ pub fun abi_named_view(name: View) u32
 ```
 
 the id of the convention spelled by `name`, as `abi_named`
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0` | the id of no tag |
 

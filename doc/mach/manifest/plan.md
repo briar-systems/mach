@@ -17,32 +17,28 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`BuildUnit`](#buildunit) | `rec` | one resolved build cell: a target, a profile, and an artifact with every path expanded |
 | [`Scope`](#scope) | `rec` | the manifest that declares a build cell, and the root project the cell is built for |
 
-| On `BuildUnit` | |
-| :--- | :--- |
-| [`resolve_build_unit`](#resolve_build_unit) | resolve one cell into a `BuildUnit` |
-
-| On `Scope` | |
+| Functions | |
 | :--- | :--- |
 | [`root_scope`](#root_scope) | the scope of the root project's own cells, `m` both root and owner and `dir` both directories |
 | [`dependency_scope`](#dependency_scope) | the scope of a cell `owner` declares, built for the project `root` |
 | [`scope_is_dependency`](#scope_is_dependency) | whether the scope's cells belong to a dependency rather than the root |
-| [`resolve_artifact_reqs`](#resolve_artifact_reqs) | list the artifacts a consumer requires, each with its output path when that path is unique, for `{artifact.<id>.out}` expansion |
-| [`resolve_export_reqs`](#resolve_export_reqs) | list the artifacts a dependency's export library requires, the scope `{artifact.<id>.out}` resolves in for that dependency's modules |
-| [`resolve_scoped_whole_unit`](#resolve_scoped_whole_unit) | the unit of a cell of no artifact, a target and a profile alone, for an analysis over every artifact: it has no entry, links nothing and delivers no file |
-| [`resolve_scoped_build_unit`](#resolve_scoped_build_unit) | `resolve_build_unit` for a cell of `s`: target, artifact and links resolve in `s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in the artifact output names the scope's artifact root |
-
-| Functions | |
-| :--- | :--- |
 | [`local_path_demanded`](#local_path_demanded) | whether the build makes a path for target `t`: some build step's output, or the output of an artifact built for `t`, as a shared library an executable of the project links |
 | [`required_artifact_uses_target`](#required_artifact_uses_target) | whether a required artifact is built for a target when its consumer builds for `consumer_target`: only that target when `req` supports it, otherwise every target `req` supports |
 | [`export_requires`](#export_requires) | whether the export library selects `ra` in its `need`: the requirements a dependency's export library carries to every consumer |
+| [`resolve_artifact_reqs`](#resolve_artifact_reqs) | list the artifacts a consumer requires, each with its output path when that path is unique, for `{artifact.<id>.out}` expansion |
+| [`resolve_export_reqs`](#resolve_export_reqs) | list the artifacts a dependency's export library requires, the scope `{artifact.<id>.out}` resolves in for that dependency's modules |
 | [`plan_steps`](#plan_steps) | order the build steps the named artifacts demand: a step producing a local link path that matches the target, every step a `need` names (globs match step names), and transitively each step's own `need`, dependencies first |
 | [`plan_export_steps`](#plan_export_steps) | order the build steps that produce an exported local link path matching the target and the steps the export library's `need` names, with their transitive step `need`s; the steps a consumer of this manifest must run |
+| [`resolve_build_unit`](#resolve_build_unit) | resolve one cell into a `BuildUnit` |
+| [`resolve_scoped_whole_unit`](#resolve_scoped_whole_unit) | the unit of a cell of no artifact, a target and a profile alone, for an analysis over every artifact: it has no entry, links nothing and delivers no file |
+| [`resolve_scoped_build_unit`](#resolve_scoped_build_unit) | `resolve_build_unit` for a cell of `s`: target, artifact and links resolve in `s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in the artifact output names the scope's artifact root |
 | [`check_collisions`](#check_collisions) | reject two artifacts whose `out` expands to the same path under one set of template values |
 
 ---
 
-## BuildUnit
+## Types
+
+### BuildUnit
 
 ```mach
 pub rec BuildUnit {
@@ -79,29 +75,7 @@ expanded. produced by `resolve_build_unit`; `libs` is owned by the unit
 | `libs` | `*LinkRequirement` | the artifact's `link` entries that match the target, resolved in `link` order and sized exactly; a `link` name matching no `[link.*]` table is skipped |
 | `lib_count` | `u32` | length of `libs` |
 
-### resolve_build_unit
-
-```mach
-pub fun resolve_build_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, dir: str, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
-```
-
-resolve one cell into a `BuildUnit`. the cell names its artifact; with no
-target named, an artifact that supports exactly one declared target, or exactly
-one host-matching target, pins it, except that a sole hosted target the host
-cannot run is refused as `native` refuses it; otherwise `native` resolution
-applies. the profile comes from `resolve_profile`, and every path is expanded
-through the template engine
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns `libs` and temporary strings |
-| `itn` | interns the expanded paths |
-| `m` | the manifest |
-| `dir` | the project's directory |
-| `c` | the cell, as `resolve_cells` resolves it or as `cell_of` names it |
-| **returns** | the unit; err from target or profile resolution, for an artifact the manifest does not declare, when the artifact does not support the target (naming the artifact's targets when none was selected), or from path expansion |
-
-## Scope
+### Scope
 
 ```mach
 pub rec Scope {
@@ -125,6 +99,8 @@ so identically named artifacts of two dependencies never share a path
 | `owner` | `*Manifest` | the manifest declaring the cell's artifact; `root` for the root's own |
 | `root_dir` | `str` | the root project's directory, which a local link path naming `{project.work}` lies under |
 | `owner_dir` | `str` | the owner's directory, which its other local link paths lie under |
+
+## Functions
 
 ### root_scope
 
@@ -163,88 +139,6 @@ pub fun scope_is_dependency(s: *Scope) bool
 ```
 
 whether the scope's cells belong to a dependency rather than the root
-
-### resolve_artifact_reqs
-
-```mach
-pub fun resolve_artifact_reqs(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope,
-    consumer: *ArtifactDef, consumer_target: mach.base.intern.StrId, profile: str,
-    whole_project: bool,
-    out_items: **mach.manifest.template.Requirement, out_count: *u32) err[mach.base.fail.Fail]
-```
-
-list the artifacts a consumer requires, each with its output path when that
-path is unique, for `{artifact.<id>.out}` expansion
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the returned array and each non-empty `out` string |
-| `itn` | resolves names |
-| `s` | the scope; the requirements are declared by `s.owner` |
-| `consumer` | the requiring artifact; nil with `whole_project` false yields nothing |
-| `consumer_target` | the consumer's target name |
-| `profile` | the profile name the outputs expand with |
-| `whole_project` | select every artifact some artifact needs instead of `consumer`'s |
-| `out_items` | receives the array, or nil when nothing is required |
-| `out_count` | receives its length |
-| **returns** | ok; err from the output path expansion, with the array freed |
-
-### resolve_export_reqs
-
-```mach
-pub fun resolve_export_reqs(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, profile: str, out_items: **mach.manifest.template.Requirement, out_count: *u32) err[mach.base.fail.Fail]
-```
-
-list the artifacts a dependency's export library requires, the scope
-`{artifact.<id>.out}` resolves in for that dependency's modules. each requirement
-builds for every target it names in the dependency's manifest
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the returned array and each non-empty `out` string |
-| `itn` | resolves names |
-| `s` | a dependency scope |
-| `profile` | the root's profile name the outputs expand with |
-| `out_items` | receives the array, or nil when nothing is required |
-| `out_count` | receives its length |
-| **returns** | ok; err from the output path expansion, with the array freed |
-
-### resolve_scoped_whole_unit
-
-```mach
-pub fun resolve_scoped_whole_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
-```
-
-the unit of a cell of no artifact, a target and a profile alone, for an analysis over
-every artifact: it has no entry, links nothing and delivers no file
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns temporary strings |
-| `itn` | interns the expanded paths |
-| `s` | the scope |
-| `c` | the cell, naming a target of `s.owner` and a profile of `s.root` |
-| **returns** | the unit, its `artifact` nil; err from target or profile resolution or path expansion |
-
-### resolve_scoped_build_unit
-
-```mach
-pub fun resolve_scoped_build_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
-```
-
-`resolve_build_unit` for a cell of `s`: target, artifact and links resolve in
-`s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in
-the artifact output names the scope's artifact root
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns `libs` and temporary strings |
-| `itn` | interns the expanded paths |
-| `s` | the scope |
-| `c` | the cell, naming a target and an artifact of `s.owner` and a profile of `s.root` |
-| **returns** | as `resolve_build_unit` |
-
-## Functions
 
 ### local_path_demanded
 
@@ -290,6 +184,51 @@ dependency's export library carries to every consumer
 | `m` | the manifest |
 | `ra` | the candidate requirement |
 | **returns** | true when the artifact marked `export = true` needs it |
+
+### resolve_artifact_reqs
+
+```mach
+pub fun resolve_artifact_reqs(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope,
+    consumer: *ArtifactDef, consumer_target: mach.base.intern.StrId, profile: str,
+    whole_project: bool,
+    out_items: **mach.manifest.template.Requirement, out_count: *u32) err[mach.base.fail.Fail]
+```
+
+list the artifacts a consumer requires, each with its output path when that
+path is unique, for `{artifact.<id>.out}` expansion
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the returned array and each non-empty `out` string |
+| `itn` | resolves names |
+| `s` | the scope; the requirements are declared by `s.owner` |
+| `consumer` | the requiring artifact; nil with `whole_project` false yields nothing |
+| `consumer_target` | the consumer's target name |
+| `profile` | the profile name the outputs expand with |
+| `whole_project` | select every artifact some artifact needs instead of `consumer`'s |
+| `out_items` | receives the array, or nil when nothing is required |
+| `out_count` | receives its length |
+| **returns** | ok; err from the output path expansion, with the array freed |
+
+### resolve_export_reqs
+
+```mach
+pub fun resolve_export_reqs(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, profile: str, out_items: **mach.manifest.template.Requirement, out_count: *u32) err[mach.base.fail.Fail]
+```
+
+list the artifacts a dependency's export library requires, the scope
+`{artifact.<id>.out}` resolves in for that dependency's modules. each requirement
+builds for every target it names in the dependency's manifest
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the returned array and each non-empty `out` string |
+| `itn` | resolves names |
+| `s` | a dependency scope |
+| `profile` | the root's profile name the outputs expand with |
+| `out_items` | receives the array, or nil when nothing is required |
+| `out_count` | receives its length |
+| **returns** | ok; err from the output path expansion, with the array freed |
 
 ### plan_steps
 
@@ -341,6 +280,63 @@ transitive step `need`s; the steps a consumer of this manifest must run
 | `out_order` | receives the step indices in run order, sized exactly; nil when none |
 | `out_count` | receives the length |
 | **returns** | ok; the `plan_steps` errors |
+
+### resolve_build_unit
+
+```mach
+pub fun resolve_build_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, dir: str, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
+```
+
+resolve one cell into a `BuildUnit`. the cell names its artifact; with no
+target named, an artifact that supports exactly one declared target, or exactly
+one host-matching target, pins it, except that a sole hosted target the host
+cannot run is refused as `native` refuses it; otherwise `native` resolution
+applies. the profile comes from `resolve_profile`, and every path is expanded
+through the template engine
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns `libs` and temporary strings |
+| `itn` | interns the expanded paths |
+| `m` | the manifest |
+| `dir` | the project's directory |
+| `c` | the cell, as `resolve_cells` resolves it or as `cell_of` names it |
+| **returns** | the unit; err from target or profile resolution, for an artifact the manifest does not declare, when the artifact does not support the target (naming the artifact's targets when none was selected), or from path expansion |
+
+### resolve_scoped_whole_unit
+
+```mach
+pub fun resolve_scoped_whole_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
+```
+
+the unit of a cell of no artifact, a target and a profile alone, for an analysis over
+every artifact: it has no entry, links nothing and delivers no file
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns temporary strings |
+| `itn` | interns the expanded paths |
+| `s` | the scope |
+| `c` | the cell, naming a target of `s.owner` and a profile of `s.root` |
+| **returns** | the unit, its `artifact` nil; err from target or profile resolution or path expansion |
+
+### resolve_scoped_build_unit
+
+```mach
+pub fun resolve_scoped_build_unit(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, c: *Cell) res[BuildUnit, mach.base.fail.Fail]
+```
+
+`resolve_build_unit` for a cell of `s`: target, artifact and links resolve in
+`s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in
+the artifact output names the scope's artifact root
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns `libs` and temporary strings |
+| `itn` | interns the expanded paths |
+| `s` | the scope |
+| `c` | the cell, naming a target and an artifact of `s.owner` and a profile of `s.root` |
+| **returns** | as `resolve_build_unit` |
 
 ### check_collisions
 

@@ -19,10 +19,6 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | :--- | :--- | :--- |
 | [`ReadStatus`](#readstatus) | `def` |  |
 
-| On `ReadStatus` | |
-| :--- | :--- |
-| [`READ_OK`](#readstatus) | |
-
 | Functions | |
 | :--- | :--- |
 | [`arg_is_type`](#arg_is_type) | whether a handle operand names a type, which is read as one and never as a value |
@@ -39,21 +35,22 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | [`check_handle_decl`](#check_handle_decl) | holds a module binding to the rules of handle storage: a handle stands only as itself, is bound with `gpu.sampler` or `gpu.storage`, and `gpu.sampler` and `gpu.attachment` bind nothing else |
 | [`check_annotation_handles`](#check_annotation_handles) | a generic record, union or tag instantiated so that a field or payload holds a handle, directly or through a pointer, array or secret: the instance is the declaration its arguments spell, and the same declaration written out is refused for that field |
 
-| Constants | |
-| :--- | :--- |
-| [`MAX_COMPOSE_DEPTH`](#constants) | |
-
 ---
 
-## ReadStatus
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `READ_OK` | `ReadStatus` | `0` |  |
+| `MAX_COMPOSE_DEPTH` | `u32` | `8` |  |
+
+## Types
+
+### ReadStatus
 
 ```mach
 pub def ReadStatus: u8
 ```
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `READ_OK` | `0` |  |
 
 ## Functions
 
@@ -220,10 +217,4 @@ directly or through a pointer, array or secret: the instance is the declaration 
 arguments spell, and the same declaration written out is refused for that field. a
 pointer to a pointer to a handle is refused at the annotation that spells or forms it. the
 check of one annotation, whose walk skips the types `walked` holds and adds those it walks
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MAX_COMPOSE_DEPTH` | `u32` | `8` |  |
 

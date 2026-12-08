@@ -16,19 +16,18 @@ Source: [`src/manifest/version.mach`](../../../src/manifest/version.mach)
 | [`Range`](#range) | `rec` | every clause narrows one interval, so a range is an interval plus the releases whose pre-releases it names |
 | [`RangeError`](#rangeerror) | `rec` | why a range does not parse |
 
-| On `Version` | |
+| Functions | |
 | :--- | :--- |
 | [`parse_version`](#parse_version) | a full version, as a tag or a manifest names one; build metadata is ignored |
 | [`compare`](#compare) | the semver precedence of `a` against `b`: below zero, zero or above zero |
-
-| On `Range` | |
-| :--- | :--- |
 | [`parse_range`](#parse_range) | clause is 1-based in an error; a missing component of a partial version is 0 |
 | [`satisfies`](#satisfies) | a pre-release satisfies a range only when a clause names a pre-release of that release |
 
 ---
 
-## Version
+## Types
+
+### Version
 
 ```mach
 pub rec Version {
@@ -50,6 +49,39 @@ a semver version
 | `pre` | `*u8` | the pre-release identifiers after the `-`, borrowed from the parsed text, nil for a release |
 | `pre_len` | `usize` | the bytes of `pre`, 0 for a release |
 
+### Range
+
+```mach
+pub rec Range {
+    lower:     Bound;
+    upper:     Bound;
+    empty:     bool;
+    pre_named: [MAX_RANGE_CLAUSES]Version;
+    pre_count: u32;
+}
+```
+
+every clause narrows one interval, so a range is an interval plus the
+releases whose pre-releases it names
+
+### RangeError
+
+```mach
+pub rec RangeError {
+    reason: str;
+    clause: u32;
+}
+```
+
+why a range does not parse
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `reason` | `str` | what is wrong, a static string |
+| `clause` | `u32` | the 1-based clause it concerns |
+
+## Functions
+
 ### parse_version
 
 ```mach
@@ -66,21 +98,6 @@ pub fun compare(a: *Version, b: *Version) i32
 
 the semver precedence of `a` against `b`: below zero, zero or above zero
 
-## Range
-
-```mach
-pub rec Range {
-    lower:     Bound;
-    upper:     Bound;
-    empty:     bool;
-    pre_named: [MAX_RANGE_CLAUSES]Version;
-    pre_count: u32;
-}
-```
-
-every clause narrows one interval, so a range is an interval plus the
-releases whose pre-releases it names
-
 ### parse_range
 
 ```mach
@@ -96,20 +113,4 @@ pub fun satisfies(r: *Range, v: *Version) bool
 ```
 
 a pre-release satisfies a range only when a clause names a pre-release of that release
-
-## RangeError
-
-```mach
-pub rec RangeError {
-    reason: str;
-    clause: u32;
-}
-```
-
-why a range does not parse
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `reason` | `str` | what is wrong, a static string |
-| `clause` | `u32` | the 1-based clause it concerns |
 

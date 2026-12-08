@@ -24,36 +24,36 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 | [`StmtComptimeDirective`](#stmtcomptimedirective) | `rec` | a comptime directive statement such as `$error(...)` |
 | [`Stmt`](#stmt) | `rec` | one statement node |
 
-| On `StmtKind` | |
-| :--- | :--- |
-| [`STMT_KIND_EXPR`](#stmtkind), [`STMT_KIND_BLOCK`](#stmtkind), [`STMT_KIND_IF`](#stmtkind), [`STMT_KIND_FOR`](#stmtkind), [`STMT_KIND_RET`](#stmtkind), [`STMT_KIND_BRK`](#stmtkind), [`STMT_KIND_CNT`](#stmtkind), [`STMT_KIND_FIN`](#stmtkind), [`STMT_KIND_DECL`](#stmtkind), [`STMT_KIND_ASM`](#stmtkind), [`STMT_KIND_COMPTIME_IF`](#stmtkind), [`STMT_KIND_COMPTIME_EACH`](#stmtkind), [`STMT_KIND_COMPTIME_DIRECTIVE`](#stmtkind), [`STMT_KIND_ERROR`](#stmtkind) | |
-
 ---
 
-## StmtKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `STMT_KIND_EXPR` | `StmtKind` | `0` |  |
+| `STMT_KIND_BLOCK` | `StmtKind` | `1` |  |
+| `STMT_KIND_IF` | `StmtKind` | `2` |  |
+| `STMT_KIND_FOR` | `StmtKind` | `3` |  |
+| `STMT_KIND_RET` | `StmtKind` | `4` |  |
+| `STMT_KIND_BRK` | `StmtKind` | `5` |  |
+| `STMT_KIND_CNT` | `StmtKind` | `6` |  |
+| `STMT_KIND_FIN` | `StmtKind` | `7` |  |
+| `STMT_KIND_DECL` | `StmtKind` | `8` |  |
+| `STMT_KIND_ASM` | `StmtKind` | `9` |  |
+| `STMT_KIND_COMPTIME_IF` | `StmtKind` | `10` |  |
+| `STMT_KIND_COMPTIME_EACH` | `StmtKind` | `11` |  |
+| `STMT_KIND_COMPTIME_DIRECTIVE` | `StmtKind` | `12` |  |
+| `STMT_KIND_ERROR` | `StmtKind` | `255` |  |
+
+## Types
+
+### StmtKind
 
 ```mach
 pub def StmtKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `STMT_KIND_EXPR` | `0` |  |
-| `STMT_KIND_BLOCK` | `1` |  |
-| `STMT_KIND_IF` | `2` |  |
-| `STMT_KIND_FOR` | `3` |  |
-| `STMT_KIND_RET` | `4` |  |
-| `STMT_KIND_BRK` | `5` |  |
-| `STMT_KIND_CNT` | `6` |  |
-| `STMT_KIND_FIN` | `7` |  |
-| `STMT_KIND_DECL` | `8` |  |
-| `STMT_KIND_ASM` | `9` |  |
-| `STMT_KIND_COMPTIME_IF` | `10` |  |
-| `STMT_KIND_COMPTIME_EACH` | `11` |  |
-| `STMT_KIND_COMPTIME_DIRECTIVE` | `12` |  |
-| `STMT_KIND_ERROR` | `255` |  |
-
-## StmtExpr
+### StmtExpr
 
 ```mach
 pub rec StmtExpr {
@@ -67,7 +67,7 @@ an expression statement
 | :--- | :--- | :--- |
 | `expr` | `mach.front.ast.id.ExprId` | the expression |
 
-## StmtBlock
+### StmtBlock
 
 ```mach
 pub rec StmtBlock {
@@ -83,7 +83,7 @@ a braced block
 | `stmts_start` | `u32` | first statement in the statement id table |
 | `stmts_len` | `u32` | how many statements |
 
-## StmtIf
+### StmtIf
 
 ```mach
 pub rec StmtIf {
@@ -101,7 +101,7 @@ an `if` or an `or (cond)` arm
 | `then_block` | `mach.front.ast.id.StmtId` | the arm's block, STMT_NIL when the parse found none |
 | `else_block` | `mach.front.ast.id.StmtId` | the next `or (cond)` arm as an if statement, a block for a bare `or`, STMT_NIL when the chain ends |
 
-## StmtFor
+### StmtFor
 
 ```mach
 pub rec StmtFor {
@@ -117,7 +117,7 @@ a `for` loop
 | `cond` | `mach.front.ast.id.ExprId` | the condition, EXPR_NIL for a bare `for` |
 | `body` | `mach.front.ast.id.StmtId` | the body block |
 
-## StmtRet
+### StmtRet
 
 ```mach
 pub rec StmtRet {
@@ -131,7 +131,7 @@ a `ret` statement
 | :--- | :--- | :--- |
 | `value` | `mach.front.ast.id.ExprId` | the returned value, EXPR_NIL for a bare `ret` |
 
-## StmtFin
+### StmtFin
 
 ```mach
 pub rec StmtFin {
@@ -145,7 +145,7 @@ a `fin` cleanup
 | :--- | :--- | :--- |
 | `body` | `mach.front.ast.id.StmtId` | the cleanup block |
 
-## StmtDecl
+### StmtDecl
 
 ```mach
 pub rec StmtDecl {
@@ -159,7 +159,7 @@ a local `val` or `var`
 | :--- | :--- | :--- |
 | `decl` | `mach.front.ast.id.DeclId` | the declaration node of the binding |
 
-## StmtAsm
+### StmtAsm
 
 ```mach
 pub rec StmtAsm {
@@ -172,7 +172,7 @@ pub rec StmtAsm {
 head:     the text between `asm` and the body's `{`, masc's selection handed over unchanged
 noreturn: the block is marked `#[noreturn]`, so control never passes it
 
-## StmtComptimeIf
+### StmtComptimeIf
 
 ```mach
 pub rec StmtComptimeIf {
@@ -188,7 +188,7 @@ a `$if` chain inside a function body
 | `branches_start` | `u32` | first arm in the comptime branch table |
 | `branches_len` | `u32` | how many arms |
 
-## StmtComptimeEach
+### StmtComptimeEach
 
 ```mach
 pub rec StmtComptimeEach {
@@ -208,7 +208,7 @@ a `$each` loop
 | `body_start` | `u32` | first body statement in the statement id table |
 | `body_len` | `u32` | how many body statements |
 
-## StmtComptimeDirective
+### StmtComptimeDirective
 
 ```mach
 pub rec StmtComptimeDirective {
@@ -222,7 +222,7 @@ a comptime directive statement such as `$error(...)`
 | :--- | :--- | :--- |
 | `target` | `mach.front.ast.id.ExprId` | the directive expression |
 
-## Stmt
+### Stmt
 
 ```mach
 pub rec Stmt {

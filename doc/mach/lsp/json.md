@@ -29,7 +29,7 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 | [`Message`](#message) | `rec` | one parsed JSON-RPC message and the arena its tree lives in |
 | [`Reader`](#reader) | `rec` | a reusable per-message parse arena |
 
-| On `Buf` | |
+| Functions | |
 | :--- | :--- |
 | [`buf_init`](#buf_init) | construct an empty buffer over `alloc`; no allocation until the first push |
 | [`buf_dnit`](#buf_dnit) | release a buffer's storage; safe on an already-released or failed buffer |
@@ -42,19 +42,11 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 | [`buf_len`](#buf_len) | bytes written so far, as a mark for `buf_rewind` |
 | [`buf_rewind`](#buf_rewind) | discard everything written after `mark` |
 | [`buf_str`](#buf_str) | the buffer's contents as a nul-terminated string BORROWED from the buffer - invalidated by any later push and freed by `buf_dnit` |
-| [`buf_push_id`](#buf_push_id) | append a JSON-RPC id verbatim, preserving its wire type |
-| [`buf_push_range`](#buf_push_range) | append the bytes of `s` in `[from, to)` |
-
-| On `Reader` | |
-| :--- | :--- |
 | [`reader_init`](#reader_init) | construct a message reader over `backing` |
 | [`reader_dnit`](#reader_dnit) | release the reader's arena |
 | [`reader_alloc`](#reader_alloc) | the reader's arena as an Allocator, for values that live as long as the message |
 | [`read`](#read) | parse one message body into the reader's arena |
 | [`release`](#release) | roll the arena back, retiring every tree parsed since the last release |
-
-| Functions | |
-| :--- | :--- |
 | [`member`](#member) | the object member `key` of `v`, or nil when absent or `v` is not an object |
 | [`member2`](#member2) | the member `key` of the member `outer` of `v`, or nil at any miss |
 | [`element`](#element) | the `index`-th element of array `v`, or nil when out of range |
@@ -64,16 +56,20 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 | [`number`](#number) | the integer value of number `v`, or `fallback` when absent or not a number |
 | [`boolean`](#boolean) | the boolean value of `v`, or `fallback` when absent or not a boolean |
 | [`text_equals`](#text_equals) | whether string value `v` equals `s` after decoding |
+| [`buf_push_id`](#buf_push_id) | append a JSON-RPC id verbatim, preserving its wire type |
 | [`free_str`](#free_str) | release a string returned by `text` |
 | [`quote`](#quote) | `s` as an owned, quoted, escaped JSON string literal |
 | [`format_usize`](#format_usize) | `value` rendered in base 10 as an owned string |
 | [`format_i64`](#format_i64) | `value` rendered in base 10 as an owned string, with a sign for negatives |
 | [`id_text`](#id_text) | a request id rendered as its JSON token text, owned by `alloc` |
+| [`buf_push_range`](#buf_push_range) | append the bytes of `s` in `[from, to)` |
 | [`dup`](#dup) | an owned copy of `s` |
 
 ---
 
-## Buf
+## Types
+
+### Buf
 
 ```mach
 pub rec Buf {
@@ -103,6 +99,46 @@ check once at the end rather than at every push).
 | `len` | `usize` | bytes written |
 | `cap` | `usize` | allocated bytes in `data` |
 | `failed` | `bool` | an allocation failed; the contents are incomplete and `buf_str` is nil |
+
+### Message
+
+```mach
+pub rec Message {
+    root:  json.value.Value;
+    valid: bool;
+}
+```
+
+one parsed JSON-RPC message and the arena its tree lives in
+
+`root` borrows string bytes from the body the caller still owns, so the body
+must outlive the Message. `arena_reset` releases the tree.
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `root` | `json.value.Value` | parsed root value; an object for any well-formed message |
+| `valid` | `bool` | whether the body parsed at all |
+
+### Reader
+
+```mach
+pub rec Reader {
+    ar:    std.allocator.arena.Arena;
+    ready: bool;
+}
+```
+
+a reusable per-message parse arena
+
+one server owns one Reader. `read` parses a body into it, `release` rolls the
+arena back so the next message reuses the same chunks instead of allocating.
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ar` | `std.allocator.arena.Arena` | the arena backing every parsed tree |
+| `ready` | `bool` | whether `ar` was initialized |
+
+## Functions
 
 ### buf_init
 
@@ -228,72 +264,6 @@ to allocate, so one check here covers every push
 | `b` | the buffer |
 | **returns** | a borrowed nul-terminated view, or nil when the buffer failed |
 
-### buf_push_id
-
-```mach
-pub fun buf_push_id(b: *Buf, id: *json.value.Value)
-```
-
-append a JSON-RPC id verbatim, preserving its wire type
-
-an id is a string, an integer, or null, and the response MUST echo the type
-the request used. a parsed string's bytes are already wire-escaped, so they
-are re-emitted as-is rather than decoded and re-escaped.
-
-| Parameter | |
-| :--- | :--- |
-| `b` | buffer to append to |
-| `id` | the request's id value, or nil for a message that carried none |
-
-### buf_push_range
-
-```mach
-pub fun buf_push_range(b: *Buf, s: str, from: usize, to: usize)
-```
-
-append the bytes of `s` in `[from, to)`
-
-Splicing a document for an incremental edit needs a substring append; going
-through a temporary owned copy would allocate the whole prefix twice.
-
-## Message
-
-```mach
-pub rec Message {
-    root:  json.value.Value;
-    valid: bool;
-}
-```
-
-one parsed JSON-RPC message and the arena its tree lives in
-
-`root` borrows string bytes from the body the caller still owns, so the body
-must outlive the Message. `arena_reset` releases the tree.
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `root` | `json.value.Value` | parsed root value; an object for any well-formed message |
-| `valid` | `bool` | whether the body parsed at all |
-
-## Reader
-
-```mach
-pub rec Reader {
-    ar:    std.allocator.arena.Arena;
-    ready: bool;
-}
-```
-
-a reusable per-message parse arena
-
-one server owns one Reader. `read` parses a body into it, `release` rolls the
-arena back so the next message reuses the same chunks instead of allocating.
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `ar` | `std.allocator.arena.Arena` | the arena backing every parsed tree |
-| `ready` | `bool` | whether `ar` was initialized |
-
 ### reader_init
 
 ```mach
@@ -355,8 +325,6 @@ pub fun release(rd: *Reader)
 ```
 
 roll the arena back, retiring every tree parsed since the last release
-
-## Functions
 
 ### member
 
@@ -462,6 +430,23 @@ a method name still matches.
 | `alloc` | scratch allocator for the decode |
 | **returns** | true when `v` is a string equal to `s` |
 
+### buf_push_id
+
+```mach
+pub fun buf_push_id(b: *Buf, id: *json.value.Value)
+```
+
+append a JSON-RPC id verbatim, preserving its wire type
+
+an id is a string, an integer, or null, and the response MUST echo the type
+the request used. a parsed string's bytes are already wire-escaped, so they
+are re-emitted as-is rather than decoded and re-escaped.
+
+| Parameter | |
+| :--- | :--- |
+| `b` | buffer to append to |
+| `id` | the request's id value, or nil for a message that carried none |
+
 ### free_str
 
 ```mach
@@ -525,6 +510,17 @@ no id, which marks a notification the server owes no response.
 | `id` | the request's id value, or nil |
 | `alloc` | allocator backing the result |
 | **returns** | owned token text (`"abc"`, `7`, `null`), or nil when there is no id |
+
+### buf_push_range
+
+```mach
+pub fun buf_push_range(b: *Buf, s: str, from: usize, to: usize)
+```
+
+append the bytes of `s` in `[from, to)`
+
+Splicing a document for an incremental edit needs a substring append; going
+through a temporary owned copy would allocate the whole prefix twice.
 
 ### dup
 

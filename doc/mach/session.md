@@ -18,7 +18,7 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | :--- | :--- | :--- |
 | [`Session`](#session) | `rec` | the compiler's state across builds: the stores the phases read and write, each owned and worked by its own module, and the generation of the views borrowed from them |
 
-| On `Session` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a session holding its own source map |
 | [`init_in`](#init_in) | a session whose texts go to `sources`, a map that outlives it, so a location it hands out still names its file once the session is released |
@@ -29,13 +29,17 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`next_parse_incarnation`](#next_parse_incarnation) | the next number naming one parse of a source, counting up from 1 |
 | [`load_source`](#load_source) | load a file's text into the source map and set it as the file's input in the query database a text that differs from the one already loaded expires every borrowed view |
 
-| Constants | |
-| :--- | :--- |
-| [`FILE_TEXT`](#constants) | a file's text as the session loaded it, keyed by the file's index |
-
 ---
 
-## Session
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FILE_TEXT` | `mach.session.query.Kind` | `query.Kind{name: "file text", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file's text as the session loaded it, keyed by the file's index |
+
+## Types
+
+### Session
 
 ```mach
 pub rec Session {
@@ -83,6 +87,8 @@ pub rec Session {
 
 the compiler's state across builds: the stores the phases read and write, each owned and
 worked by its own module, and the generation of the views borrowed from them
+
+## Functions
 
 ### init
 
@@ -171,10 +177,4 @@ a text that differs from the one already loaded expires every borrowed view
 | `path` | the file's path, cleaned before it keys the source map |
 | `text` | the file's text, which the query database copies as the input |
 | **returns** | the file's id, or a failure when the path cannot be cleaned, the text is longer than 0xFFFFFFFF bytes, or the source map or query database refuses it |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FILE_TEXT` | `mach.session.query.Kind` | `query.Kind{name: "file text", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file's text as the session loaded it, keyed by the file's index |
 

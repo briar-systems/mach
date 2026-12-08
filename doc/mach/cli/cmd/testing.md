@@ -17,12 +17,14 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 | :--- | :--- |
 | [`run`](#run) | `mach test`: build the project's test dispatcher and run the collected tests |
 
-| Constants | |
-| :--- | :--- |
-| [`COMMAND`](#constants) | `mach test` |
-| [`POLICY`](#constants) | what mach holds `mach test` to beyond the parse |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COMMAND` | `std.args.Command` | `std_args.Command{name: "test", aliases: args.NO_WORDS, help: "build and run project tests", usage: "<path> [inputs...]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: false}` | `mach test` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: Slice[*std_args.Flag]{data: ?REFUSED[0], size: REFUSED_N}, refusal: "test always builds its internal test dispatcher", conflicts: args.NO_CONFLICTS}` | what mach holds `mach test` to beyond the parse |
 
 ## Functions
 
@@ -43,11 +45,4 @@ root, so runs in one tree with different `-o` do not collide
 | :--- | :--- |
 | `cx` | the call |
 | **returns** | exit.OK when every test passed, exit.USER for at least one failed test, exit.INTERNAL for an infrastructure failure, otherwise the code `exit.of` maps the reported failure to |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "test", aliases: args.NO_WORDS, help: "build and run project tests", usage: "<path> [inputs...]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: false}` | `mach test` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: Slice[*std_args.Flag]{data: ?REFUSED[0], size: REFUSED_N}, refusal: "test always builds its internal test dispatcher", conflicts: args.NO_CONFLICTS}` | what mach holds `mach test` to beyond the parse |
 

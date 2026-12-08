@@ -15,12 +15,6 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | :--- | :--- | :--- |
 | [`Sites`](#sites) | `rec` | the places a refusal names, gathered in order: it points at the first and names the rest as related |
 
-| On `Sites` | |
-| :--- | :--- |
-| [`sites_init`](#sites_init) | an empty gathering of places, its list grown through `alloc` |
-| [`sites_add`](#sites_add) | gather `p`, skipping a nil place, and nothing once an allocation was refused |
-| [`sites_fail`](#sites_fail) | `f` pointing at the first place gathered, naming the others as related; the gathered places are released |
-
 | Functions | |
 | :--- | :--- |
 | [`sfmt`](#sfmt) | `fmt` formatted with `va` into `alloc`, which owns the text |
@@ -30,12 +24,17 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`fail_at`](#fail_at) | a failure pointing at `sp`, as `point_at` places it |
 | [`span_site`](#span_site) | where `sp` is written in the manifest being parsed, as a range whose file `parse` names once the manifest parses; the zero place for a value the parser did not write |
 | [`element_sites`](#element_sites) | where each element of `arr` is written, in order, as `span_site` places it; nil for an empty array |
+| [`sites_init`](#sites_init) | an empty gathering of places, its list grown through `alloc` |
+| [`sites_add`](#sites_add) | gather `p`, skipping a nil place, and nothing once an allocation was refused |
+| [`sites_fail`](#sites_fail) | `f` pointing at the first place gathered, naming the others as related; the gathered places are released |
 | [`at_sites`](#at_sites) | `f` pointing at the first spanned place of the `n` at `sites`, naming the spanned ones after it as related |
 | [`range_at`](#range_at) | `text`, the value of the manifest key `label`, read as a version range: every place a manifest's range enters the compiler reads it through here, so a range that does not parse is refused at its key in the same words whichever reader met it first |
 
 ---
 
-## Sites
+## Types
+
+### Sites
 
 ```mach
 pub rec Sites {
@@ -51,31 +50,6 @@ names the rest as related
 | :--- | :--- | :--- |
 | `list` | `Vector[mach.base.source.Location]` | the places, an unspanned one skipped |
 | `refused` | `opt[std.allocator.Error]` | the allocator refused to hold one, which the refusal becomes |
-
-### sites_init
-
-```mach
-pub fun sites_init(alloc: *std.allocator.Allocator) Sites
-```
-
-an empty gathering of places, its list grown through `alloc`
-
-### sites_add
-
-```mach
-pub fun sites_add(s: *Sites, p: mach.base.source.Location)
-```
-
-gather `p`, skipping a nil place, and nothing once an allocation was refused
-
-### sites_fail
-
-```mach
-pub fun sites_fail(alloc: *std.allocator.Allocator, s: *Sites, f: mach.base.fail.Fail) mach.base.fail.Fail
-```
-
-`f` pointing at the first place gathered, naming the others as related; the
-gathered places are released
 
 ## Functions
 
@@ -144,6 +118,31 @@ pub fun element_sites(alloc: *std.allocator.Allocator, arr: *toml.value.Array) r
 
 where each element of `arr` is written, in order, as `span_site` places it;
 nil for an empty array. freed with `model.sites_free`
+
+### sites_init
+
+```mach
+pub fun sites_init(alloc: *std.allocator.Allocator) Sites
+```
+
+an empty gathering of places, its list grown through `alloc`
+
+### sites_add
+
+```mach
+pub fun sites_add(s: *Sites, p: mach.base.source.Location)
+```
+
+gather `p`, skipping a nil place, and nothing once an allocation was refused
+
+### sites_fail
+
+```mach
+pub fun sites_fail(alloc: *std.allocator.Allocator, s: *Sites, f: mach.base.fail.Fail) mach.base.fail.Fail
+```
+
+`f` pointing at the first place gathered, naming the others as related; the
+gathered places are released
 
 ### at_sites
 

@@ -27,34 +27,17 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`Member`](#member) | `rec` | a member of an aggregate value |
 | [`Store`](#store) | `rec` | the shapes and payloads of one module's constant values |
 | [`Projection`](#projection) | `rec` | what projecting a member out of a node found |
-| [`Element`](#element-1) | `rec` | what indexing an array node found |
+| [`Element`](#element) | `rec` | what indexing an array node found |
 
-| On `NodeKind` | |
+| Functions | |
 | :--- | :--- |
-| [`NODE_SCALAR`](#nodekind) | a value the evaluator holds whole |
-| [`NODE_ARRAY`](#nodekind) | an array literal: its elements, in order |
-| [`NODE_LITERAL`](#nodekind) | a record or case literal: the case its head selects, STR_NIL for a record, then its named fields as written and its positional elements |
-| [`NODE_REFUSED`](#nodekind) | a leaf that has no compile-time value, with the refusal reading it gives |
-| [`NODE_ADDRESS`](#nodekind) | the address of `symbol`, then of the place its members step to: a field, named, or an element, unnamed, each a scalar holding its ordinal at the type it steps into |
-| [`NODE_LINKED`](#nodekind) | an integer the link fixes: its members the address added, a scalar holding the constant added as an i64's bits, and where it has a third the address taken away |
-
-| On `Refusal` | |
-| :--- | :--- |
-| [`refusal_of`](#refusal_of) | the evaluation failure a refused leaf gives |
-
-| On `Node` | |
-| :--- | :--- |
-| [`NONE`](#node) | the node of no value |
 | [`is_none`](#is_none) | whether a node is the node of no value |
 | [`same`](#same) | whether two nodes name the same value of one store |
-| [`node_ref`](#node_ref) | the value a value names: node `node` of the store of the module with stable id `module`, read at type `ty` |
-| [`node_of`](#node_of) | the node a value of kind CT_KIND_NODE names |
-
-| On `Store` | |
-| :--- | :--- |
 | [`init`](#init) | an empty store, every table drawn from `alloc` |
 | [`dnit`](#dnit) | release a deep store; a nil store holds nothing |
 | [`shape_at`](#shape_at) | the shape of a node |
+| [`node_ref`](#node_ref) | the value a value names: node `node` of the store of the module with stable id `module`, read at type `ty` |
+| [`node_of`](#node_of) | the node a value of kind CT_KIND_NODE names |
 | [`hint_member`](#hint_member) | the shape member `ord`, named `name`, of a value of shape `hint` has: what a builder expects of the same member of the next value it builds of that form |
 | [`scalar_add`](#scalar_add) | the scalar `v` of type `ty`; `hint` is the shape the builder expects it to have, which a column of a table shares from row to row, so it is taken without a lookup when it fits |
 | [`refused_add`](#refused_add) | a leaf of type `ty` with no compile-time value, which gives `r` when read |
@@ -64,47 +47,50 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`member`](#member-1) | member `ord` of the aggregate or address `n`, which holds more than `ord` members |
 | [`member_at`](#member_at) | member `ord` of an array or literal node, checked |
 | [`scalar`](#scalar) | the value of the scalar `n` |
+| [`refusal_of`](#refusal_of) | the evaluation failure a refused leaf gives |
 | [`value`](#value) | the value a scalar node holds, or the refusal a refused one gives; an aggregate has no value of its own, and an address or an integer of addresses has none until the program is linked |
 | [`read`](#read) | what reading node `node` of module `module`'s store gives: a scalar's value, a refused leaf's or an address's refusal, or the aggregate itself as a value naming it |
 | [`project`](#project) | member `name` of a record or case literal: a record's field, or a case literal's payload when `name` is the case it holds |
-| [`element`](#element) | element `index` of an array node |
+| [`element`](#element-1) | element `index` of an array node |
 | [`refused_within`](#refused_within) | the first leaf under `node` that has no compile-time value, none when every leaf has one |
 | [`clone`](#clone) | node `node` of `from` with everything under it, added to `to`, which is another store: its shape and those under it, and its payload |
-| [`zero_node`](#zero_node) | the zero of `ty` in `s`, which a member a literal leaves out holds: a record, union or array with no members, a scalar zero, or a tag's first declared case over the zero of its payload |
-
-| Functions | |
-| :--- | :--- |
 | [`zero_defined`](#zero_defined) | whether `ty` has a zero: every type the type store holds does, an unresolved or error type does not |
-
-| Constants | |
-| :--- | :--- |
-| [`NO_SHAPE`](#constants) | no shape a builder expects of a value |
-| [`PROJECT_MEMBER`](#constants) | |
-| [`PROJECT_UNSELECTED`](#constants) | a case literal holding another case, `head` |
-| [`PROJECT_NO_PAYLOAD`](#constants) | a case literal holding the case but no payload for it |
-| [`PROJECT_OMITTED`](#constants) | a record literal that leaves the field out, which holds its zero |
-| [`ELEMENT_MEMBER`](#constants), [`ELEMENT_PAST_END`](#constants), [`INDEX_PAST_END_MSG`](#constants), [`ZERO_UNKNOWN_MSG`](#constants) | |
-| [`SCRATCH_MODULE`](#constants) | the module index a scratch store of zeros answers to when a node of it is read as a value |
-| [`INSTANCE_MODULE`](#constants) | the module index the store of the instance being typed or lowered answers to: the values its body builds belong to the instance, not to any module |
+| [`zero_node`](#zero_node) | the zero of `ty` in `s`, which a member a literal leaves out holds: a record, union or array with no members, a scalar zero, or a tag's first declared case over the zero of its payload |
 
 ---
 
-## NodeKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NODE_SCALAR` | `NodeKind` | `0` | a value the evaluator holds whole |
+| `NODE_ARRAY` | `NodeKind` | `1` | an array literal: its elements, in order |
+| `NODE_LITERAL` | `NodeKind` | `2` | a record or case literal: the case its head selects, STR_NIL for a record, then its named fields as written and its positional elements |
+| `NODE_REFUSED` | `NodeKind` | `3` | a leaf that has no compile-time value, with the refusal reading it gives |
+| `NODE_ADDRESS` | `NodeKind` | `4` | the address of `symbol`, then of the place its members step to: a field, named, or an element, unnamed, each a scalar holding its ordinal at the type it steps into |
+| `NODE_LINKED` | `NodeKind` | `5` | an integer the link fixes: its members the address added, a scalar holding the constant added as an i64's bits, and where it has a third the address taken away |
+| `NONE` | `Node` | `Node{shape: 0xFFFFFFFF, at: 0}` | the node of no value |
+| `NO_SHAPE` | `u32` | `0xFFFFFFFF` | no shape a builder expects of a value |
+| `PROJECT_MEMBER` | `ProjectionKind` | `1` |  |
+| `PROJECT_UNSELECTED` | `ProjectionKind` | `2` | a case literal holding another case, `head` |
+| `PROJECT_NO_PAYLOAD` | `ProjectionKind` | `3` | a case literal holding the case but no payload for it |
+| `PROJECT_OMITTED` | `ProjectionKind` | `4` | a record literal that leaves the field out, which holds its zero |
+| `ELEMENT_MEMBER` | `ElementKind` | `1` |  |
+| `ELEMENT_PAST_END` | `ElementKind` | `3` |  |
+| `INDEX_PAST_END_MSG` | `str` | `"this index is past the end of the constant it reads"` |  |
+| `ZERO_UNKNOWN_MSG` | `str` | `"the zero of this field's type is not known"` |  |
+| `SCRATCH_MODULE` | `u32` | `0xFFFFFFFF` | the module index a scratch store of zeros answers to when a node of it is read as a value |
+| `INSTANCE_MODULE` | `u32` | `0xFFFFFFFE` | the module index the store of the instance being typed or lowered answers to: the values its body builds belong to the instance, not to any module |
+
+## Types
+
+### NodeKind
 
 ```mach
 pub def NodeKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `NODE_SCALAR` | `0` | a value the evaluator holds whole |
-| `NODE_ARRAY` | `1` | an array literal: its elements, in order |
-| `NODE_LITERAL` | `2` | a record or case literal: the case its head selects, STR_NIL for a record, then its named fields as written and its positional elements |
-| `NODE_REFUSED` | `3` | a leaf that has no compile-time value, with the refusal reading it gives |
-| `NODE_ADDRESS` | `4` | the address of `symbol`, then of the place its members step to: a field, named, or an element, unnamed, each a scalar holding its ordinal at the type it steps into |
-| `NODE_LINKED` | `5` | an integer the link fixes: its members the address added, a scalar holding the constant added as an i64's bits, and where it has a third the address taken away |
-
-## Refusal
+### Refusal
 
 ```mach
 pub rec Refusal {
@@ -117,21 +103,7 @@ pub rec Refusal {
 
 what reading a leaf with no compile-time value gives, and where that leaf is
 
-### refusal_of
-
-```mach
-pub fun refusal_of(itn: *mach.base.intern.Interner, r: Refusal) mach.front.comptime.failure.EvalFail
-```
-
-the evaluation failure a refused leaf gives
-
-| Parameter | |
-| :--- | :--- |
-| `itn` | the interner the refusal's message is an id in |
-| `r` | the refusal |
-| **returns** | the failure, its message borrowed from the interner |
-
-## Symbol
+### Symbol
 
 ```mach
 pub rec Symbol {
@@ -147,7 +119,7 @@ the module-level function, `val` or `var` an address points into: its declaratio
 the module with stable id `module`, which name it in every module that reads it, and the type
 `ty` it is declared with, which its declaration in a module that reads it states
 
-## Node
+### Node
 
 ```mach
 pub rec Node {
@@ -158,55 +130,7 @@ pub rec Node {
 
 a value of a store: its shape, and the offset of its payload in the store's bytes
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `NONE` | `Node{shape: 0xFFFFFFFF, at: 0}` | the node of no value |
-
-### is_none
-
-```mach
-pub fun is_none(n: Node) bool
-```
-
-whether a node is the node of no value
-
-| Parameter | |
-| :--- | :--- |
-| `n` | the node |
-| **returns** | true for NONE |
-
-### same
-
-```mach
-pub fun same(l: Node, r: Node) bool
-```
-
-whether two nodes name the same value of one store
-
-| Parameter | |
-| :--- | :--- |
-| `l` | first node |
-| `r` | second node |
-| **returns** | true when their shapes and payload offsets are equal |
-
-### node_ref
-
-```mach
-pub fun node_ref(module: u32, node: Node, ty: u32) mach.front.comptime.value.CTValue
-```
-
-the value a value names: node `node` of the store of the module with stable id `module`, read
-at type `ty`
-
-### node_of
-
-```mach
-pub fun node_of(v: mach.front.comptime.value.CTValue) Node
-```
-
-the node a value of kind CT_KIND_NODE names
-
-## Shape
+### Shape
 
 ```mach
 pub rec Shape {
@@ -239,7 +163,7 @@ the form of a value apart from its scalar data
 | `size` | `u32` | the bytes of its payload |
 | `value` | `mach.front.comptime.value.CTValue` | a scalar's value with its data zero |
 
-## Member
+### Member
 
 ```mach
 pub rec Member {
@@ -250,7 +174,7 @@ pub rec Member {
 
 a member of an aggregate value
 
-## Store
+### Store
 
 ```mach
 pub rec Store {
@@ -271,6 +195,69 @@ the shapes and payloads of one module's constant values
 | `shapes` | `std.collections.vector.Vector[Shape]` | every distinct shape, a node's `shape` indexing it |
 | `slots` | `std.collections.vector.Vector[Slot]` | the members of every aggregate shape that is not uniform |
 | `bytes` | `std.collections.vector.Vector[u8]` | the payloads, a node's `at` indexing it |
+
+### Projection
+
+```mach
+pub rec Projection {
+    kind: ProjectionKind;
+    node: Node;
+    head: mach.base.intern.StrId;
+}
+```
+
+what projecting a member out of a node found
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `kind` | `ProjectionKind` | which PROJECT_ case it is |
+| `node` | `Node` | the member's node, set only for PROJECT_MEMBER |
+| `head` | `mach.base.intern.StrId` | the case a case literal holds, STR_NIL for a record |
+
+### Element
+
+```mach
+pub rec Element {
+    kind: ElementKind;
+    node: Node;
+}
+```
+
+what indexing an array node found
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `kind` | `ElementKind` | which ELEMENT_ case it is |
+| `node` | `Node` | the element's node, set only for ELEMENT_MEMBER |
+
+## Functions
+
+### is_none
+
+```mach
+pub fun is_none(n: Node) bool
+```
+
+whether a node is the node of no value
+
+| Parameter | |
+| :--- | :--- |
+| `n` | the node |
+| **returns** | true for NONE |
+
+### same
+
+```mach
+pub fun same(l: Node, r: Node) bool
+```
+
+whether two nodes name the same value of one store
+
+| Parameter | |
+| :--- | :--- |
+| `l` | first node |
+| `r` | second node |
+| **returns** | true when their shapes and payload offsets are equal |
 
 ### init
 
@@ -306,6 +293,23 @@ the shape of a node
 | `s` | the store that holds the node |
 | `n` | the node, which must not be NONE |
 | **returns** | a pointer into the store's shapes, valid until the store next grows |
+
+### node_ref
+
+```mach
+pub fun node_ref(module: u32, node: Node, ty: u32) mach.front.comptime.value.CTValue
+```
+
+the value a value names: node `node` of the store of the module with stable id `module`, read
+at type `ty`
+
+### node_of
+
+```mach
+pub fun node_of(v: mach.front.comptime.value.CTValue) Node
+```
+
+the node a value of kind CT_KIND_NODE names
 
 ### hint_member
 
@@ -392,6 +396,20 @@ pub fun scalar(s: *Store, n: Node) mach.front.comptime.value.CTValue
 
 the value of the scalar `n`
 
+### refusal_of
+
+```mach
+pub fun refusal_of(itn: *mach.base.intern.Interner, r: Refusal) mach.front.comptime.failure.EvalFail
+```
+
+the evaluation failure a refused leaf gives
+
+| Parameter | |
+| :--- | :--- |
+| `itn` | the interner the refusal's message is an id in |
+| `r` | the refusal |
+| **returns** | the failure, its message borrowed from the interner |
+
 ### value
 
 ```mach
@@ -446,6 +464,14 @@ shape and those under it, and its payload. the copy recurses as deep as the shap
 asks for stack before it descends and refuses a value nested deeper (`nesting`), which the node
 that asked reports. a failure leaves `to` as it was
 
+### zero_defined
+
+```mach
+pub fun zero_defined(types: *mach.type.TypeInterner, ty: mach.type.kind.TypeId) bool
+```
+
+whether `ty` has a zero: every type the type store holds does, an unresolved or error type does not
+
 ### zero_node
 
 ```mach
@@ -457,64 +483,4 @@ with no members, a scalar zero, or a tag's first declared case over the zero of 
 It is built the first time it is asked for and shared by every later reader, so `s` holds at
 most one per distinct type. The tag's field table must be ready, and a tag with no cases is
 an internal failure. A failure leaves `s` as it was.
-
-## Projection
-
-```mach
-pub rec Projection {
-    kind: ProjectionKind;
-    node: Node;
-    head: mach.base.intern.StrId;
-}
-```
-
-what projecting a member out of a node found
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `kind` | `ProjectionKind` | which PROJECT_ case it is |
-| `node` | `Node` | the member's node, set only for PROJECT_MEMBER |
-| `head` | `mach.base.intern.StrId` | the case a case literal holds, STR_NIL for a record |
-
-## Element
-
-```mach
-pub rec Element {
-    kind: ElementKind;
-    node: Node;
-}
-```
-
-what indexing an array node found
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `kind` | `ElementKind` | which ELEMENT_ case it is |
-| `node` | `Node` | the element's node, set only for ELEMENT_MEMBER |
-
-## Functions
-
-### zero_defined
-
-```mach
-pub fun zero_defined(types: *mach.type.TypeInterner, ty: mach.type.kind.TypeId) bool
-```
-
-whether `ty` has a zero: every type the type store holds does, an unresolved or error type does not
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NO_SHAPE` | `u32` | `0xFFFFFFFF` | no shape a builder expects of a value |
-| `PROJECT_MEMBER` | `ProjectionKind` | `1` |  |
-| `PROJECT_UNSELECTED` | `ProjectionKind` | `2` | a case literal holding another case, `head` |
-| `PROJECT_NO_PAYLOAD` | `ProjectionKind` | `3` | a case literal holding the case but no payload for it |
-| `PROJECT_OMITTED` | `ProjectionKind` | `4` | a record literal that leaves the field out, which holds its zero |
-| `ELEMENT_MEMBER` | `ElementKind` | `1` |  |
-| `ELEMENT_PAST_END` | `ElementKind` | `3` |  |
-| `INDEX_PAST_END_MSG` | `str` | `"this index is past the end of the constant it reads"` |  |
-| `ZERO_UNKNOWN_MSG` | `str` | `"the zero of this field's type is not known"` |  |
-| `SCRATCH_MODULE` | `u32` | `0xFFFFFFFF` | the module index a scratch store of zeros answers to when a node of it is read as a value |
-| `INSTANCE_MODULE` | `u32` | `0xFFFFFFFE` | the module index the store of the instance being typed or lowered answers to: the values its body builds belong to the instance, not to any module |
 

@@ -17,12 +17,6 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.manifest.load`](.
 | :--- | :--- | :--- |
 | [`Slot`](#slot) | `rec` | a git dependency's slot: what dep/\<id> holds, and its record in the enclosing repository |
 
-| On `Slot` | |
-| :--- | :--- |
-| [`slot_dnit`](#slot_dnit) | free what an observed slot owns and leave it empty |
-| [`observe_slot`](#observe_slot) | observe dep/\<id>: what the directory holds and, when the project records pins, its registration in .gitmodules, its module store and its committed gitlink |
-| [`realize_slot`](#realize_slot) | bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks |
-
 | Functions | |
 | :--- | :--- |
 | [`own_work_tree`](#own_work_tree) | whether `dep_full` is a checkout of its own, holding its own `.git` |
@@ -35,13 +29,18 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.manifest.load`](.
 | [`fetch_selection_tags`](#fetch_selection_tags) | fetch the tags of dep/\<id>'s checkout when it lacks the one its selection reads: the tag a `tag/` ref names, or a release tag naming the pin of a version range; whether it fetched |
 | [`pinned_at_release`](#pinned_at_release) | whether dep/\<id> is pinned at the release `version` and its checkout is at that pin; a checkout drifted from its gitlink is not, whatever release it holds, and a directory that is no checkout of its own is not |
 | [`release_at`](#release_at) | the release the commit `rev` of the repository at `dir` is tagged with, read from its local refs, none when no `v`-prefixed semver tag points at it |
+| [`slot_dnit`](#slot_dnit) | free what an observed slot owns and leave it empty |
+| [`observe_slot`](#observe_slot) | observe dep/\<id>: what the directory holds and, when the project records pins, its registration in .gitmodules, its module store and its committed gitlink |
+| [`realize_slot`](#realize_slot) | bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks |
 | [`acquire`](#acquire) | bring dep/\<id> to an acquisition: its slot is observed, refused where realizing it would replace or record work mach did not make, and realized |
 | [`fetch_and_checkout`](#fetch_and_checkout) | check dep/\<id>'s checkout out at the selector `ref` after fetching every ref; `offline` fetches nothing, so a selector the checkout does not hold is refused |
 | [`gitlink_recorded`](#gitlink_recorded) | whether a moved checkout of dep/\<id> is to be staged: always in a repository root, where the gitlink is the pin, and in a subproject exactly when the enclosing repository already records a gitlink for it |
 
 ---
 
-## Slot
+## Types
+
+### Slot
 
 ```mach
 pub rec Slot {
@@ -61,48 +60,6 @@ repository root, and the project's prefix ahead of it when the project is a
 subdirectory of a repository, so a committed gitlink under a subproject is
 its pin exactly as the root's is. `top` is empty when the root is in no work
 tree, and then there is no record to read
-
-### slot_dnit
-
-```mach
-pub fun slot_dnit(alloc: *std.allocator.Allocator, slot: *Slot)
-```
-
-free what an observed slot owns and leave it empty
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | the allocator that owns the slot's strings |
-| `slot` | the slot to release |
-
-### observe_slot
-
-```mach
-pub fun observe_slot(s: *mach.session.Session, root: str, id: str, mode: u8) res[Slot, mach.base.fail.Fail]
-```
-
-observe dep/\<id>: what the directory holds and, when the project records pins, its
-registration in .gitmodules, its module store and its committed gitlink
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session, whose allocator owns the slot's strings |
-| `root` | the project root |
-| `id` | the dependency identity |
-| `mode` | how the project records pins, a pin.mach mode |
-| **returns** | the slot, freed with slot_dnit, err when the directory or the repository cannot be read |
-
-### realize_slot
-
-```mach
-pub fun realize_slot(s: *mach.session.Session, root: str, id: str, chain: str, url: str, ref: str, mode: u8,
-    slot: *Slot, offline: bool, rep: *mach.package.report.Report) res[u8, mach.base.fail.Fail]
-```
-
-bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks. a pin its
-checkout does not hold is fetched, or refused when `offline`. offline, an uninitialized gitlink
-is initialized only from a module store that holds its pin, a subproject's dependency is never
-cloned, and a dependency with no gitlink is added only over a checkout or store holding its selector
 
 ## Functions
 
@@ -204,6 +161,48 @@ pub fun release_at(a: *std.allocator.Allocator, gi: *mach.package.git.Inspector,
 the release the commit `rev` of the repository at `dir` is tagged with, read from its local
 refs, none when no `v`-prefixed semver tag points at it. the highest wins, and the caller
 frees it with `package_source.release_free`
+
+### slot_dnit
+
+```mach
+pub fun slot_dnit(alloc: *std.allocator.Allocator, slot: *Slot)
+```
+
+free what an observed slot owns and leave it empty
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | the allocator that owns the slot's strings |
+| `slot` | the slot to release |
+
+### observe_slot
+
+```mach
+pub fun observe_slot(s: *mach.session.Session, root: str, id: str, mode: u8) res[Slot, mach.base.fail.Fail]
+```
+
+observe dep/\<id>: what the directory holds and, when the project records pins, its
+registration in .gitmodules, its module store and its committed gitlink
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session, whose allocator owns the slot's strings |
+| `root` | the project root |
+| `id` | the dependency identity |
+| `mode` | how the project records pins, a pin.mach mode |
+| **returns** | the slot, freed with slot_dnit, err when the directory or the repository cannot be read |
+
+### realize_slot
+
+```mach
+pub fun realize_slot(s: *mach.session.Session, root: str, id: str, chain: str, url: str, ref: str, mode: u8,
+    slot: *Slot, offline: bool, rep: *mach.package.report.Report) res[u8, mach.base.fail.Fail]
+```
+
+bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks. a pin its
+checkout does not hold is fetched, or refused when `offline`. offline, an uninitialized gitlink
+is initialized only from a module store that holds its pin, a subproject's dependency is never
+cloned, and a dependency with no gitlink is added only over a checkout or store holding its selector
 
 ### acquire
 

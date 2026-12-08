@@ -16,13 +16,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.manifest.runner`]
 | [`Config`](#config) | `rec` | how a run executes its tests |
 | [`Counts`](#counts) | `rec` | what a finished run decides: how many tests did not pass, and how many of those the run's own machinery failed rather than the test |
 
-| On `Config` | |
+| Functions | |
 | :--- | :--- |
 | [`run`](#run) | run one set of tests, each reported to sink as it finishes, and close the run with its summary |
 
 ---
 
-## Config
+## Types
+
+### Config
 
 ```mach
 pub rec Config {
@@ -44,6 +46,25 @@ how a run executes its tests
 | `level` | `u8` | the readout level; a passing test's output is kept only at the items level |
 | `bytes` | `bool` | whether a test's captured output is kept for the renderer |
 
+### Counts
+
+```mach
+pub rec Counts {
+    failed:         u32;
+    infrastructure: u32;
+}
+```
+
+what a finished run decides: how many tests did not pass, and how many of
+those the run's own machinery failed rather than the test
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `failed` | `u32` | the tests whose result is neither a pass nor a skip |
+| `infrastructure` | `u32` | of those, the ones whose result is an infrastructure failure |
+
+## Functions
+
 ### run
 
 ```mach
@@ -61,21 +82,4 @@ with its summary
 | `n` | how many there are |
 | `config` | how they run |
 | **returns** | the run's counts; err when the run could not start, before any test ran |
-
-## Counts
-
-```mach
-pub rec Counts {
-    failed:         u32;
-    infrastructure: u32;
-}
-```
-
-what a finished run decides: how many tests did not pass, and how many of
-those the run's own machinery failed rather than the test
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `failed` | `u32` | the tests whose result is neither a pass nor a skip |
-| `infrastructure` | `u32` | of those, the ones whose result is an infrastructure failure |
 

@@ -28,28 +28,24 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`Named`](#named) | `tag` | what the selected target's catalog holds of the instruction an `#[intrinsic]` names |
 | [`LastOf`](#lastof) | `rec` | a literal operand whose value a row's typing relates to a record, and the operand the record is, or points to |
 
-| On `Named` | |
-| :--- | :--- |
-| [`named`](#named-1) | what the selected target's catalog holds of instruction `name` of set `set` |
-
-| On `LastOf` | |
-| :--- | :--- |
-| [`last_of`](#last_of) | the literal a call's row indexes the last member of a record with, as OpArrayLength's Array member indexes the run-time array that ends the record its Structure points to |
-| [`last_held`](#last_held) | a call's literal held to the record it indexes the last member of, the literal's argument folding to `value` |
-
 | Functions | |
 | :--- | :--- |
+| [`named`](#named-1) | what the selected target's catalog holds of instruction `name` of set `set` |
 | [`declared`](#declared) | the `#[intrinsic]` declaration `op` of the selected target, of function type `fn`, held to its row where it is declared, at `span` |
 | [`withdrawn`](#withdrawn) | a call of row `r`, named `name` at `span`, refused where masc's typing states that no environment admits the row, as GLSL.std.450 removed IMix |
 | [`admitted`](#admitted) | a call of row `r`, named `name` at `span`, refused with `spirv.capability` where the selection the calling function compiles under, the build's widened by the function's own extensions, does not hold what the row requires, as SPIR-V 1.0 holds no subgroup operation |
 | [`ends`](#ends) | whether row `r` ends its block, nothing falling through after it, as OpKill and OpTerminateInvocation |
 | [`result_class`](#result_class) | the storage class a call's pointer result points into where its row's typing states it: the Image class where it relates the result to the texel of an image, as OpImageTexelPointer's result points into (spir-v 1.6, OpImageTexelPointer), PhysicalStorageBuffer where the result is a physical pointer, as OpConvertUToPtr makes |
 | [`chain_base`](#chain_base) | the row operand a call's pointer result is chained from where its row's typing relates the result to an index chain, as OpInBoundsAccessChain's to its Base, the result pointing into the storage class that operand points into |
+| [`last_of`](#last_of) | the literal a call's row indexes the last member of a record with, as OpArrayLength's Array member indexes the run-time array that ends the record its Structure points to |
+| [`last_held`](#last_held) | a call's literal held to the record it indexes the last member of, the literal's argument folding to `value` |
 | [`chained`](#chained) | the pointer result of a chained row held to what its indexes reach: from what parameter `base` points to, each parameter after it steps into an array's element, a vector's component, or the member of a record its constant names, and the return type points to what the last step reaches |
 
 ---
 
-## Found
+## Types
+
+### Found
 
 ```mach
 pub rec Found {
@@ -67,7 +63,7 @@ the instruction an `#[intrinsic]` names in the selected target's catalog
 | `row` | `*masc.core.row.Row` | its row |
 | `lead` | `u32` | the row operands its result, result type or set's import take |
 
-## Named
+### Named
 
 ```mach
 pub tag Named: u8 {
@@ -89,15 +85,7 @@ what the selected target's catalog holds of the instruction an `#[intrinsic]` na
 | `no_row` |  | the set holds no instruction of the name |
 | `found` | `Found` | the instruction |
 
-### named
-
-```mach
-pub fun named(ctx: *mach.lower.context.LowerContext, set: str, name: str) Named
-```
-
-what the selected target's catalog holds of instruction `name` of set `set`
-
-## LastOf
+### LastOf
 
 ```mach
 pub rec LastOf {
@@ -113,25 +101,15 @@ a literal operand whose value a row's typing relates to a record, and the operan
 | `literal` | `u8` | the row operand of the literal |
 | `record` | `u8` | the row operand whose record the literal indexes the last member of |
 
-### last_of
-
-```mach
-pub fun last_of(ctx: *mach.lower.context.LowerContext, r: *masc.core.row.Row) opt[LastOf]
-```
-
-the literal a call's row indexes the last member of a record with, as OpArrayLength's Array member indexes the run-time
-array that ends the record its Structure points to. none for any other row
-
-### last_held
-
-```mach
-pub fun last_held(ctx: *mach.lower.context.LowerContext, span: mach.base.source.Span, name: str, fn: mach.type.kind.TypeId, lead: u32, at: LastOf, value: u64) err[mach.base.fail.Fail]
-```
-
-a call's literal held to the record it indexes the last member of, the literal's argument folding to `value`. the
-declaration holds the record's shape, so a declaration refused there or one whose operand is no record is left to it
-
 ## Functions
+
+### named
+
+```mach
+pub fun named(ctx: *mach.lower.context.LowerContext, set: str, name: str) Named
+```
+
+what the selected target's catalog holds of instruction `name` of set `set`
 
 ### declared
 
@@ -193,6 +171,24 @@ pub fun chain_base(ctx: *mach.lower.context.LowerContext, r: *masc.core.row.Row)
 the row operand a call's pointer result is chained from where its row's typing relates the result to an index chain,
 as OpInBoundsAccessChain's to its Base, the result pointing into the storage class that operand points into. none for
 any other row
+
+### last_of
+
+```mach
+pub fun last_of(ctx: *mach.lower.context.LowerContext, r: *masc.core.row.Row) opt[LastOf]
+```
+
+the literal a call's row indexes the last member of a record with, as OpArrayLength's Array member indexes the run-time
+array that ends the record its Structure points to. none for any other row
+
+### last_held
+
+```mach
+pub fun last_held(ctx: *mach.lower.context.LowerContext, span: mach.base.source.Span, name: str, fn: mach.type.kind.TypeId, lead: u32, at: LastOf, value: u64) err[mach.base.fail.Fail]
+```
+
+a call's literal held to the record it indexes the last member of, the literal's argument folding to `value`. the
+declaration holds the record's shape, so a declaration refused there or one whose operand is no record is left to it
 
 ### chained
 

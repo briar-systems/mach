@@ -21,13 +21,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.version`](.
 | [`Problem`](#problem) | `rec` | fixed ids are identities the root, or a dependency it reaches by ref or path, selects by ref or path: that selection overrides them, so no requirement on them takes part in resolution |
 | [`Choice`](#choice) | `rec` | the release resolution selected for one identity, its texts owned by the caller's allocator |
 
-| On `Problem` | |
+| Functions | |
 | :--- | :--- |
 | [`resolve`](#resolve) | the selected release of every identity the root reaches, allocated in `a`; the solver's scratch arena grows from `a` and returns to it |
 
 ---
 
-## Need
+## Types
+
+### Need
 
 ```mach
 pub rec Need {
@@ -44,7 +46,7 @@ pub rec Need {
 range, since every requirer's range takes part in the root's problem. `range` is the range
 as written and `admits` it parsed where it entered, borrowing from it
 
-## ReleaseNeeds
+### ReleaseNeeds
 
 ```mach
 pub rec ReleaseNeeds {
@@ -64,7 +66,7 @@ release is set aside and the reason explains a failure it takes part in, while a
 read the release at all is the NeedsFn's err and stops resolution. `detail` is what the
 manifest's load said, or nil
 
-## Lock
+### Lock
 
 ```mach
 pub rec Lock {
@@ -75,7 +77,7 @@ pub rec Lock {
 
 a preferred version, kept while it still satisfies every requirement (`update <name>`)
 
-## Problem
+### Problem
 
 ```mach
 pub rec Problem {
@@ -94,17 +96,7 @@ pub rec Problem {
 fixed ids are identities the root, or a dependency it reaches by ref or path, selects by ref
 or path: that selection overrides them, so no requirement on them takes part in resolution
 
-### resolve
-
-```mach
-pub fun resolve(a: *std.allocator.Allocator, src: *mach.package.source.Releases, needs: NeedsFn, needs_ctx: ptr,
-    problem: *Problem) res[Vector[Choice], mach.base.fail.Fail]
-```
-
-the selected release of every identity the root reaches, allocated in `a`;
-the solver's scratch arena grows from `a` and returns to it
-
-## Choice
+### Choice
 
 ```mach
 pub rec Choice {
@@ -127,4 +119,16 @@ the release resolution selected for one identity, its texts owned by the caller'
 | `commit` | `str` | the commit the tag points at |
 | `version` | `str` | the release's version text |
 | `chain` | `str` | the projects from the root that require it, the root first and the identity last |
+
+## Functions
+
+### resolve
+
+```mach
+pub fun resolve(a: *std.allocator.Allocator, src: *mach.package.source.Releases, needs: NeedsFn, needs_ctx: ptr,
+    problem: *Problem) res[Vector[Choice], mach.base.fail.Fail]
+```
+
+the selected release of every identity the root reaches, allocated in `a`;
+the solver's scratch arena grows from `a` and returns to it
 

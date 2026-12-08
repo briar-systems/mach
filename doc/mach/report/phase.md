@@ -16,7 +16,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`PhaseKind`](#phasekind) | `tag` | phase status is independent of diagnostic storage and rendering: accepted, rejected through recorded diagnostics, or failed with the first failure that is not the input's, a defect or the machine's refusal, which borrows its text and keeps where it points |
 | [`PhaseStatus`](#phasestatus) | `rec` | the status of one phase and how many rejections it recorded |
 
-| On `PhaseStatus` | |
+| Functions | |
 | :--- | :--- |
 | [`accepted`](#accepted) | a status that is accepted with no rejections |
 | [`reject`](#reject) | count one rejection, turning an accepted status rejected and leaving an internal failure as it is |
@@ -28,7 +28,9 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 
 ---
 
-## PhaseKind
+## Types
+
+### PhaseKind
 
 ```mach
 pub tag PhaseKind: u8 {
@@ -43,7 +45,7 @@ rejected through recorded diagnostics, or failed with the first failure that
 is not the input's, a defect or the machine's refusal, which borrows its text
 and keeps where it points
 
-## PhaseStatus
+### PhaseStatus
 
 ```mach
 pub rec PhaseStatus {
@@ -58,6 +60,8 @@ the status of one phase and how many rejections it recorded
 | :--- | :--- | :--- |
 | `kind` | `PhaseKind` | accepted, rejected or failed internally |
 | `rejections` | `u64` | the number of rejections recorded against the phase |
+
+## Functions
 
 ### accepted
 

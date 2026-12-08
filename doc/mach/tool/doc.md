@@ -22,13 +22,15 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Outcome`](#outcome) | `rec` | what a run did |
 
-| On `Outcome` | |
+| Functions | |
 | :--- | :--- |
 | [`generate`](#generate) | parse every source file of the project at `root` and write its reference under `<root>/<leaf>/<project id>` |
 
 ---
 
-## Outcome
+## Types
+
+### Outcome
 
 ```mach
 pub rec Outcome {
@@ -57,6 +59,8 @@ what a run did
 | `loading` | `std.chrono.duration.Duration` | the time the sources took to list and parse |
 | `building` | `std.chrono.duration.Duration` | the time the reference took to build from them |
 | `writing` | `std.chrono.duration.Duration` | the time its pages took to render, write and prune |
+
+## Functions
 
 ### generate
 

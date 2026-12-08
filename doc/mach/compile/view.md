@@ -16,31 +16,29 @@ Source: [`src/compile/view.mach`](../../../src/compile/view.mach)
 | [`Set`](#set) | `def` | a set of views, bit `i` for the view at VIEWS[i] |
 | [`Streams`](#streams) | `rec` | the texts mirl writes as it compiles a unit, each where a view of it asks: the module after the pass schedule and masc's listing of the object |
 
-| On `Set` | |
-| :--- | :--- |
-| [`NONE`](#set) | the empty set |
-| [`only`](#only) | the set holding the view at VIEWS[i] alone |
-| [`has`](#has) | whether `s` holds the view at VIEWS[i] |
-
-| On `Streams` | |
-| :--- | :--- |
-| [`UNSTREAMED`](#streams) | no text written as mirl compiles |
-| [`streams`](#streams-1) | the texts `writers` name, one a view in the order of VIEWS, as mirl's options take them |
-
 | Functions | |
 | :--- | :--- |
 | [`unwritten`](#unwritten) | a path for each view, none of them written |
 | [`named`](#named) | the view `name` names, none for none |
+| [`only`](#only) | the set holding the view at VIEWS[i] alone |
+| [`has`](#has) | whether `s` holds the view at VIEWS[i] |
 | [`streamed`](#streamed) | whether mirl writes the view at VIEWS[i] as it compiles, rather than mach before it |
-
-| Constants | |
-| :--- | :--- |
-| [`COUNT`](#constants) | the views a build can write |
-| [`VIEWS`](#constants) | every view, in the order `--emit` lists them |
+| [`streams`](#streams-1) | the texts `writers` name, one a view in the order of VIEWS, as mirl's options take them |
 
 ---
 
-## Source
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `Set` | `0` | the empty set |
+| `COUNT` | `usize` | `3` | the views a build can write |
+| `VIEWS` | `[COUNT]View` | `[COUNT]View{ View{name: "ir", tree: layout.IR, ext: "ir", source: Source.lowered{}}, View{name: "ir-opt", tree: layout.IR_OPT, ext: "ir", source: Source.scheduled{}}, View{name: "asm", tree: layout.ASM, ext: "s", source: Source.listing{}}, }` | every view, in the order `--emit` lists them |
+| `UNSTREAMED` | `Streams` | `Streams{scheduled: opt[*io_writer.Writer].none{}, listing: opt[*io_writer.Writer].none{}}` | no text written as mirl compiles |
+
+## Types
+
+### Source
 
 ```mach
 pub tag Source: u8 {
@@ -58,7 +56,7 @@ where a view's text is taken from
 | `scheduled` |  | the module as mirl's pass schedule left it, which mirl prints before its back end |
 | `listing` |  | masc's listing of the object, which mirl writes as its back end makes it |
 
-## View
+### View
 
 ```mach
 pub rec View {
@@ -78,7 +76,7 @@ one view of a unit
 | `ext` | `str` | the extension of each file |
 | `source` | `Source` | where its text is taken from |
 
-## Set
+### Set
 
 ```mach
 pub def Set: u8
@@ -86,27 +84,7 @@ pub def Set: u8
 
 a set of views, bit `i` for the view at VIEWS[i]
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `NONE` | `0` | the empty set |
-
-### only
-
-```mach
-pub fun only(i: usize) Set
-```
-
-the set holding the view at VIEWS[i] alone
-
-### has
-
-```mach
-pub fun has(s: Set, i: usize) bool
-```
-
-whether `s` holds the view at VIEWS[i]
-
-## Streams
+### Streams
 
 ```mach
 pub rec Streams {
@@ -117,18 +95,6 @@ pub rec Streams {
 
 the texts mirl writes as it compiles a unit, each where a view of it asks: the module after the
 pass schedule and masc's listing of the object
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `UNSTREAMED` | `Streams{scheduled: opt[*io_writer.Writer].none{}, listing: opt[*io_writer.Writer].none{}}` | no text written as mirl compiles |
-
-### streams
-
-```mach
-pub fun streams(writers: [COUNT]opt[*std.io.writer.Writer]) Streams
-```
-
-the texts `writers` name, one a view in the order of VIEWS, as mirl's options take them
 
 ## Functions
 
@@ -148,6 +114,22 @@ pub fun named(name: str) opt[usize]
 
 the view `name` names, none for none
 
+### only
+
+```mach
+pub fun only(i: usize) Set
+```
+
+the set holding the view at VIEWS[i] alone
+
+### has
+
+```mach
+pub fun has(s: Set, i: usize) bool
+```
+
+whether `s` holds the view at VIEWS[i]
+
 ### streamed
 
 ```mach
@@ -156,10 +138,11 @@ pub fun streamed(i: usize) bool
 
 whether mirl writes the view at VIEWS[i] as it compiles, rather than mach before it
 
-## Constants
+### streams
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COUNT` | `usize` | `3` | the views a build can write |
-| `VIEWS` | `[COUNT]View` | `[COUNT]View{ View{name: "ir", tree: layout.IR, ext: "ir", source: Source.lowered{}}, View{name: "ir-opt", tree: layout.IR_OPT, ext: "ir", source: Source.scheduled{}}, View{name: "asm", tree: layout.ASM, ext: "s", source: Source.listing{}}, }` | every view, in the order `--emit` lists them |
+```mach
+pub fun streams(writers: [COUNT]opt[*std.io.writer.Writer]) Streams
+```
+
+the texts `writers` name, one a view in the order of VIEWS, as mirl's options take them
 

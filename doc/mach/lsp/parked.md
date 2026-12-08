@@ -20,20 +20,19 @@ Source: [`src/lsp/parked.mach`](../../../src/lsp/parked.mach)
 | [`Entry`](#entry) | `rec` | one held request |
 | [`Queue`](#queue) | `rec` | the held requests, oldest first |
 
-| On `Entry` | |
-| :--- | :--- |
-| [`entry_free`](#entry_free) | release one entry's owned strings |
-| [`names`](#names) | whether `e` names `uri` |
-
-| On `Queue` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init), [`dnit`](#dnit) | |
 | [`push`](#push) | hold a request, copying everything it needs |
 | [`take`](#take) | move every held request out, leaving `q` empty |
+| [`entry_free`](#entry_free) | release one entry's owned strings |
+| [`names`](#names) | whether `e` names `uri` |
 
 ---
 
-## Entry
+## Types
+
+### Entry
 
 ```mach
 pub rec Entry {
@@ -53,23 +52,7 @@ one held request
 | `uri` | `str` | the document the request names, owned, or nil |
 | `id` | `str` | the request id token as it appeared on the wire, owned |
 
-### entry_free
-
-```mach
-pub fun entry_free(alloc: *Allocator, e: *Entry)
-```
-
-release one entry's owned strings
-
-### names
-
-```mach
-pub fun names(e: *Entry, uri: str) bool
-```
-
-whether `e` names `uri`
-
-## Queue
+### Queue
 
 ```mach
 pub rec Queue {
@@ -81,6 +64,8 @@ pub rec Queue {
 ```
 
 the held requests, oldest first
+
+## Functions
 
 ### init
 
@@ -118,4 +103,20 @@ pub fun take(q: *Queue) Queue
 ```
 
 move every held request out, leaving `q` empty
+
+### entry_free
+
+```mach
+pub fun entry_free(alloc: *Allocator, e: *Entry)
+```
+
+release one entry's owned strings
+
+### names
+
+```mach
+pub fun names(e: *Entry, uri: str) bool
+```
+
+whether `e` names `uri`
 

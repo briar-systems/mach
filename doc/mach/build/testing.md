@@ -16,7 +16,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`TestScope`](#testscope) | `rec` | the tests a test build collected and the ones its run selects |
 
-| On `TestScope` | |
+| Functions | |
 | :--- | :--- |
 | [`collect_scope`](#collect_scope) | col is the unit's test declarations in module order; the scope owns it from here |
 | [`scope_dnit`](#scope_dnit) | release what the scope holds and leave it empty, which a scope already empty survives |
@@ -26,7 +26,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 ---
 
-## TestScope
+## Types
+
+### TestScope
 
 ```mach
 pub rec TestScope {
@@ -45,6 +47,8 @@ the tests a test build collected and the ones its run selects
 | `have` | `bool` | whether `col` is held and must be released |
 | `pick` | `*mach.lower.testrunner.Test` | the selected tests, copied out of `col`, an array of `col.count` slots, nil for none |
 | `sel_len` | `u32` | how many of `pick` are selected |
+
+## Functions
 
 ### collect_scope
 

@@ -25,35 +25,16 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`ProjectRequest`](#projectrequest) | `rec` | what one project_init call asks for; every string and the buffer array are borrowed only during the call |
 | [`ProjectSnapshot`](#projectsnapshot) | `rec` | the whole project at a root analyzed for a tool, every artifact's closure with the open buffers' modules beside it |
 
-| On `EditorSession` | |
-| :--- | :--- |
-| [`analyze`](#analyze) | run the frontend over an open buffer to the requested phase |
-| [`init`](#init) | an editor facade over a caller-owned Session, borrowed for serial use; neither may move while the other holds its address, and there is no concurrent request support |
-| [`open`](#open) | register a buffer's text under a path and return its FileId the text is loaded into the session SourceMap and set as the overlay for path, so a project load reads the buffer instead of the file on disk |
-| [`update`](#update) | replace an open buffer's text and drop its cached analysis |
-| [`dnit`](#dnit) | retire every editor-owned input together and free the editor's structural state |
-| [`fail_dnit`](#fail_dnit) | release an operational failure returned by analyze |
-
-| On `AnalysisRequest` | |
+| Functions | |
 | :--- | :--- |
 | [`analysis_request`](#analysis_request) | a request for one buffer at one phase on mach's own selection |
-
-| On `AnalysisResult` | |
-| :--- | :--- |
 | [`analysis_dnit`](#analysis_dnit) | release an analysis result and everything it owns; a zero result is a no-op |
 | [`ast_of`](#ast_of) | the AST of the analyzed buffer |
 | [`resolve_of`](#resolve_of) | the resolve product, under ast_of's view rules; the phase must be at least compile.FRONTEND_RESOLVE |
 | [`sema_of`](#sema_of) | the sema product, under ast_of's view rules; the phase must be compile.FRONTEND_SEMA |
-| [`parse_text`](#parse_text) | parse a text on its own, with no buffer, project or session: the text is copied into the result as its source under FILE_NIL, and lexical and syntax errors become the result's diagnostics |
-| [`same_shape`](#same_shape) | whether two results' trees have the same shape, as ast.same_shape compares them |
-
-| On `ProjectRequest` | |
-| :--- | :--- |
+| [`analyze`](#analyze) | run the frontend over an open buffer to the requested phase |
 | [`project_request`](#project_request) | a request for the project at `root` to `phase`, on mach's own selection and with no buffers |
 | [`project_init`](#project_init) | analyze the project at a root on the target and profile mach selects for it, over the union of its artifacts, with each open buffer's text read in place of its file |
-
-| On `ProjectSnapshot` | |
-| :--- | :--- |
 | [`project_dnit`](#project_dnit) | release a snapshot: its project, the overlays it set on its Session and everything it owns |
 | [`project_module_count`](#project_module_count) | how many modules the snapshot loaded; module indices run from 0 below it |
 | [`project_module_by_path`](#project_module_by_path) | the module the snapshot loaded from the file at `path`, none when it loaded none |
@@ -64,14 +45,20 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`project_resolve_of`](#project_resolve_of) | a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution |
 | [`project_sema_of`](#project_sema_of) | a module's sema product, under sema_of's rules; nil when the module was not type checked |
 | [`project_module_is_root`](#project_module_is_root) | whether a module belongs to the project the snapshot was opened for, not to one of its dependencies |
-
-| Functions | |
-| :--- | :--- |
+| [`init`](#init) | an editor facade over a caller-owned Session, borrowed for serial use; neither may move while the other holds its address, and there is no concurrent request support |
+| [`open`](#open) | register a buffer's text under a path and return its FileId the text is loaded into the session SourceMap and set as the overlay for path, so a project load reads the buffer instead of the file on disk |
+| [`update`](#update) | replace an open buffer's text and drop its cached analysis |
+| [`dnit`](#dnit) | retire every editor-owned input together and free the editor's structural state |
+| [`parse_text`](#parse_text) | parse a text on its own, with no buffer, project or session: the text is copied into the result as its source under FILE_NIL, and lexical and syntax errors become the result's diagnostics |
+| [`same_shape`](#same_shape) | whether two results' trees have the same shape, as ast.same_shape compares them |
 | [`is_identifier`](#is_identifier) | whether a text is exactly one identifier token, as the lexer reads it standalone |
+| [`fail_dnit`](#fail_dnit) | release an operational failure returned by analyze |
 
 ---
 
-## EditorSession
+## Types
+
+### EditorSession
 
 ```mach
 pub rec EditorSession {
@@ -104,101 +91,7 @@ pub rec EditorSession {
 
 one serial facade over a borrowed session, with compact open-buffer slots
 
-### analyze
-
-```mach
-pub fun analyze(es: *EditorSession, req: *AnalysisRequest) res[AnalysisResult, mach.base.fail.Fail]
-```
-
-run the frontend over an open buffer to the requested phase. ok means the owned envelope
-was produced; read result.status for the phase's standing and result.failure for an
-operational project failure. the diagnostics own their source versions; the raw
-products borrow this serial session view. request strings and vectors are borrowed only
-during the call. an envelope that cannot be allocated is an operational failure owned
-by the editor session, released with fail_dnit
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the editor session |
-| `req` | the request; its file must be open and its phase at most compile.FRONTEND_SEMA |
-| **returns** | the owned result, released with analysis_dnit, or the operational failure |
-
-### init
-
-```mach
-pub fun init(s: *mach.session.Session) EditorSession
-```
-
-an editor facade over a caller-owned Session, borrowed for serial use; neither may move
-while the other holds its address, and there is no concurrent request support. tear
-down with dnit before the Session
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the Session and its allocator, both owned by the caller |
-
-### open
-
-```mach
-pub fun open(es: *EditorSession, path: str, text: str) res[mach.base.source.FileId, mach.base.fail.Fail]
-```
-
-register a buffer's text under a path and return its FileId
-the text is loaded into the session SourceMap and set as the overlay for path, so a
-project load reads the buffer instead of the file on disk. a newly opened buffer marks the
-project dirty, and a changed text of an open one queues its module for an in-place refresh
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the editor session |
-| `path` | the buffer's path; used to find the enclosing project and as the overlay key |
-| `text` | the buffer's full text |
-| **returns** | the FileId every other entry takes, or the SourceMap, slot, or overlay error |
-
-### update
-
-```mach
-pub fun update(es: *EditorSession, fid: mach.base.source.FileId, text: str) res[bool, mach.base.fail.Fail]
-```
-
-replace an open buffer's text and drop its cached analysis
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the editor session |
-| `fid` | the buffer's FileId from open |
-| `text` | the new full text |
-| **returns** | ok(true) when the text changed; ok(false) when the buffer is not open or the text is identical, in which case nothing is dropped; or the SourceMap or overlay error |
-
-### dnit
-
-```mach
-pub fun dnit(es: *EditorSession) err[mach.base.fail.Fail]
-```
-
-retire every editor-owned input together and free the editor's structural state.
-check the result: a failure leaves the editor and the Session intact for a retry, and
-success leaves unrelated Session cache entries and stable source identities in place.
-destroy the Session only after this succeeds; there is no separate close-all
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the editor session; nil is a no-op |
-
-### fail_dnit
-
-```mach
-pub fun fail_dnit(es: *EditorSession, f: *mach.base.fail.Fail)
-```
-
-release an operational failure returned by analyze
-
-| Parameter | |
-| :--- | :--- |
-| `es` | the editor session that returned the Fail |
-| `f` | the Fail; nil is a no-op, and borrowed text (the out-of-memory message) is left alone |
-
-## AnalysisRequest
+### AnalysisRequest
 
 ```mach
 pub rec AnalysisRequest {
@@ -220,15 +113,7 @@ what one analyze call asks for
 | `standalone_target` | `*mach.target.resolved.Target` | for a file under no manifest, a borrowed resolved target; nil selects the host target. a project's target selection is never replaced by it |
 | `standalone_build` | `mach.compile.request.BuildRequest` | for a file under no manifest, the options it is analyzed with, since no profile composes them; a project's are never taken from it |
 
-### analysis_request
-
-```mach
-pub fun analysis_request(file: mach.base.source.FileId, phase: mach.compile.FrontendPhase) AnalysisRequest
-```
-
-a request for one buffer at one phase on mach's own selection
-
-## AnalysisResult
+### AnalysisResult
 
 ```mach
 pub rec AnalysisResult {
@@ -273,6 +158,109 @@ taken in. release exactly once with analysis_dnit, never copy it as a second own
 | `sources` | `Vector[AnalysisSource]` | the owned source versions every diagnostic location refers to; analysis_source finds one by FileId |
 | `tree` | `*mach.front.ast.Ast` | the owned tree of a parse_text result; nil for an analysis of a buffer |
 | `names` | `*mach.base.intern.Interner` | the owned interner the names of a parse_text result's tree are ids in; nil for an analysis of a buffer, whose tree's names are its session's |
+
+### ProjectSelection
+
+```mach
+pub rec ProjectSelection {
+    target:  str;
+    profile: str;
+}
+```
+
+the build selection a project snapshot is analyzed under, over mach's own for the root; an
+empty field takes mach's choice for its axis, as the command line does when it names none.
+it names no artifact: the analysis is over every artifact's closure, so none is selected
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `target` | `str` | the declared target name, or "" |
+| `profile` | `str` | the declared profile name, or "" |
+
+### ProjectBuffer
+
+```mach
+pub rec ProjectBuffer {
+    path: str;
+    text: str;
+}
+```
+
+an open buffer's text, which a snapshot reads in place of the file at `path`
+
+### ProjectRequest
+
+```mach
+pub rec ProjectRequest {
+    root:         str;
+    phase:        mach.compile.FrontendPhase;
+    selection:    ProjectSelection;
+    buffers:      *ProjectBuffer;
+    buffer_count: u32;
+}
+```
+
+what one project_init call asks for; every string and the buffer array are borrowed only
+during the call
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `root` | `str` | the project's directory, the one holding its mach.toml |
+| `phase` | `mach.compile.FrontendPhase` | how far the frontend runs, compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA |
+| `selection` | `ProjectSelection` | the overrides of mach's selection, empty for none |
+| `buffers` | `*ProjectBuffer` | the open buffers, nil with buffer_count 0 |
+| `buffer_count` | `u32` | how many buffers |
+
+### ProjectSnapshot
+
+```mach
+pub rec ProjectSnapshot {
+    alloc:           *std.allocator.Allocator;
+    session:         *mach.session.Session;
+    phase:           mach.compile.FrontendPhase;
+    loaded:          bool;
+    project:         mach.compile.project.Project;
+    overlays:        Vector[str];
+    query_operation: u64;
+    query_revision:  mach.session.query.Revision;
+    status:          mach.report.phase.PhaseStatus;
+    failure:         opt[mach.base.fail.Fail];
+    message:         str;
+    diagnostics:     *mach.base.diagnostic.DiagnosticStore;
+    sources:         Vector[AnalysisSource];
+    root:            str;
+    key:             ProjKey;
+}
+```
+
+the whole project at a root analyzed for a tool, every artifact's closure with the open
+buffers' modules beside it. the envelope fields are owned as AnalysisResult's are; the module
+products borrow the Session the snapshot was opened in and expire with its next query
+operation. release exactly once with project_dnit, never copy it as a second owner
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `alloc` | `*std.allocator.Allocator` | the Session's allocator, which owns every field below |
+| `session` | `*mach.session.Session` | the Session the snapshot was opened in and whose overlays it holds |
+| `phase` | `mach.compile.FrontendPhase` | the phase it was opened to |
+| `loaded` | `bool` | whether `project` holds a project; false when the project could not be loaded |
+| `status` | `mach.report.phase.PhaseStatus` | the frontend's standing over every module, accepted, rejected or internal |
+| `failure` | `opt[mach.base.fail.Fail]` | the operational failure that kept the project from loading, absent when it loaded |
+| `message` | `str` | the failure's text, or the internal standing's, "" for neither |
+| `diagnostics` | `*mach.base.diagnostic.DiagnosticStore` | the owned store, with related locations, fix edits and lost-diagnostic evidence |
+| `sources` | `Vector[AnalysisSource]` | the owned source versions every diagnostic location refers to |
+| `root` | `str` | the owned copy of the request's root, which the loaded project's request borrows |
+| `key` | `ProjKey` | the owned copies of the request's selection strings, which the loaded project borrows |
+
+## Functions
+
+### analysis_request
+
+```mach
+pub fun analysis_request(file: mach.base.source.FileId, phase: mach.compile.FrontendPhase) AnalysisRequest
+```
+
+a request for one buffer at one phase on mach's own selection
 
 ### analysis_dnit
 
@@ -330,88 +318,24 @@ the sema product, under ast_of's view rules; the phase must be compile.FRONTEND_
 | :--- | :--- |
 | **returns** | the borrowed product, or the expiry or phase failure |
 
-### parse_text
+### analyze
 
 ```mach
-pub fun parse_text(alloc: *std.allocator.Allocator, text: str) res[AnalysisResult, mach.base.fail.Fail]
+pub fun analyze(es: *EditorSession, req: *AnalysisRequest) res[AnalysisResult, mach.base.fail.Fail]
 ```
 
-parse a text on its own, with no buffer, project or session: the text is copied into the
-result as its source under FILE_NIL, and lexical and syntax errors become the result's
-diagnostics. ok means the owned envelope was produced; read result.status for the parse's
-standing and result.failure for a fatal parse, whose tree is left empty. the tree is
-read with ast_of and lives until analysis_dnit, which releases the result exactly once.
-resolve_of and sema_of answer a phase failure
+run the frontend over an open buffer to the requested phase. ok means the owned envelope
+was produced; read result.status for the phase's standing and result.failure for an
+operational project failure. the diagnostics own their source versions; the raw
+products borrow this serial session view. request strings and vectors are borrowed only
+during the call. an envelope that cannot be allocated is an operational failure owned
+by the editor session, released with fail_dnit
 
 | Parameter | |
 | :--- | :--- |
-| `alloc` | owns the result; must outlive it |
-| `text` | the source, borrowed only during the call |
-| **returns** | the owned result, or the allocation failure |
-
-### same_shape
-
-```mach
-pub fun same_shape(x: *AnalysisResult, y: *AnalysisResult) res[bool, mach.base.fail.Fail]
-```
-
-whether two results' trees have the same shape, as ast.same_shape compares them
-
-| Parameter | |
-| :--- | :--- |
-| **returns** | whether the shapes match, or either tree's expiry failure |
-
-## ProjectSelection
-
-```mach
-pub rec ProjectSelection {
-    target:  str;
-    profile: str;
-}
-```
-
-the build selection a project snapshot is analyzed under, over mach's own for the root; an
-empty field takes mach's choice for its axis, as the command line does when it names none.
-it names no artifact: the analysis is over every artifact's closure, so none is selected
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `target` | `str` | the declared target name, or "" |
-| `profile` | `str` | the declared profile name, or "" |
-
-## ProjectBuffer
-
-```mach
-pub rec ProjectBuffer {
-    path: str;
-    text: str;
-}
-```
-
-an open buffer's text, which a snapshot reads in place of the file at `path`
-
-## ProjectRequest
-
-```mach
-pub rec ProjectRequest {
-    root:         str;
-    phase:        mach.compile.FrontendPhase;
-    selection:    ProjectSelection;
-    buffers:      *ProjectBuffer;
-    buffer_count: u32;
-}
-```
-
-what one project_init call asks for; every string and the buffer array are borrowed only
-during the call
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `root` | `str` | the project's directory, the one holding its mach.toml |
-| `phase` | `mach.compile.FrontendPhase` | how far the frontend runs, compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA |
-| `selection` | `ProjectSelection` | the overrides of mach's selection, empty for none |
-| `buffers` | `*ProjectBuffer` | the open buffers, nil with buffer_count 0 |
-| `buffer_count` | `u32` | how many buffers |
+| `es` | the editor session |
+| `req` | the request; its file must be open and its phase at most compile.FRONTEND_SEMA |
+| **returns** | the owned result, released with analysis_dnit, or the operational failure |
 
 ### project_request
 
@@ -440,47 +364,6 @@ load. the buffers' overlays stay set on the Session until project_dnit
 | `s` | the Session; it must outlive the snapshot |
 | `req` | the request |
 | **returns** | the snapshot, released with project_dnit, or the operational failure, owned through the Session's allocator and released with fail.dnit |
-
-## ProjectSnapshot
-
-```mach
-pub rec ProjectSnapshot {
-    alloc:           *std.allocator.Allocator;
-    session:         *mach.session.Session;
-    phase:           mach.compile.FrontendPhase;
-    loaded:          bool;
-    project:         mach.compile.project.Project;
-    overlays:        Vector[str];
-    query_operation: u64;
-    query_revision:  mach.session.query.Revision;
-    status:          mach.report.phase.PhaseStatus;
-    failure:         opt[mach.base.fail.Fail];
-    message:         str;
-    diagnostics:     *mach.base.diagnostic.DiagnosticStore;
-    sources:         Vector[AnalysisSource];
-    root:            str;
-    key:             ProjKey;
-}
-```
-
-the whole project at a root analyzed for a tool, every artifact's closure with the open
-buffers' modules beside it. the envelope fields are owned as AnalysisResult's are; the module
-products borrow the Session the snapshot was opened in and expire with its next query
-operation. release exactly once with project_dnit, never copy it as a second owner
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `alloc` | `*std.allocator.Allocator` | the Session's allocator, which owns every field below |
-| `session` | `*mach.session.Session` | the Session the snapshot was opened in and whose overlays it holds |
-| `phase` | `mach.compile.FrontendPhase` | the phase it was opened to |
-| `loaded` | `bool` | whether `project` holds a project; false when the project could not be loaded |
-| `status` | `mach.report.phase.PhaseStatus` | the frontend's standing over every module, accepted, rejected or internal |
-| `failure` | `opt[mach.base.fail.Fail]` | the operational failure that kept the project from loading, absent when it loaded |
-| `message` | `str` | the failure's text, or the internal standing's, "" for neither |
-| `diagnostics` | `*mach.base.diagnostic.DiagnosticStore` | the owned store, with related locations, fix edits and lost-diagnostic evidence |
-| `sources` | `Vector[AnalysisSource]` | the owned source versions every diagnostic location refers to |
-| `root` | `str` | the owned copy of the request's root, which the loaded project's request borrows |
-| `key` | `ProjKey` | the owned copies of the request's selection strings, which the loaded project borrows |
 
 ### project_dnit
 
@@ -567,7 +450,98 @@ pub fun project_module_is_root(snap: *ProjectSnapshot, index: u32) res[bool, mac
 
 whether a module belongs to the project the snapshot was opened for, not to one of its dependencies
 
-## Functions
+### init
+
+```mach
+pub fun init(s: *mach.session.Session) EditorSession
+```
+
+an editor facade over a caller-owned Session, borrowed for serial use; neither may move
+while the other holds its address, and there is no concurrent request support. tear
+down with dnit before the Session
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the Session and its allocator, both owned by the caller |
+
+### open
+
+```mach
+pub fun open(es: *EditorSession, path: str, text: str) res[mach.base.source.FileId, mach.base.fail.Fail]
+```
+
+register a buffer's text under a path and return its FileId
+the text is loaded into the session SourceMap and set as the overlay for path, so a
+project load reads the buffer instead of the file on disk. a newly opened buffer marks the
+project dirty, and a changed text of an open one queues its module for an in-place refresh
+
+| Parameter | |
+| :--- | :--- |
+| `es` | the editor session |
+| `path` | the buffer's path; used to find the enclosing project and as the overlay key |
+| `text` | the buffer's full text |
+| **returns** | the FileId every other entry takes, or the SourceMap, slot, or overlay error |
+
+### update
+
+```mach
+pub fun update(es: *EditorSession, fid: mach.base.source.FileId, text: str) res[bool, mach.base.fail.Fail]
+```
+
+replace an open buffer's text and drop its cached analysis
+
+| Parameter | |
+| :--- | :--- |
+| `es` | the editor session |
+| `fid` | the buffer's FileId from open |
+| `text` | the new full text |
+| **returns** | ok(true) when the text changed; ok(false) when the buffer is not open or the text is identical, in which case nothing is dropped; or the SourceMap or overlay error |
+
+### dnit
+
+```mach
+pub fun dnit(es: *EditorSession) err[mach.base.fail.Fail]
+```
+
+retire every editor-owned input together and free the editor's structural state.
+check the result: a failure leaves the editor and the Session intact for a retry, and
+success leaves unrelated Session cache entries and stable source identities in place.
+destroy the Session only after this succeeds; there is no separate close-all
+
+| Parameter | |
+| :--- | :--- |
+| `es` | the editor session; nil is a no-op |
+
+### parse_text
+
+```mach
+pub fun parse_text(alloc: *std.allocator.Allocator, text: str) res[AnalysisResult, mach.base.fail.Fail]
+```
+
+parse a text on its own, with no buffer, project or session: the text is copied into the
+result as its source under FILE_NIL, and lexical and syntax errors become the result's
+diagnostics. ok means the owned envelope was produced; read result.status for the parse's
+standing and result.failure for a fatal parse, whose tree is left empty. the tree is
+read with ast_of and lives until analysis_dnit, which releases the result exactly once.
+resolve_of and sema_of answer a phase failure
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the result; must outlive it |
+| `text` | the source, borrowed only during the call |
+| **returns** | the owned result, or the allocation failure |
+
+### same_shape
+
+```mach
+pub fun same_shape(x: *AnalysisResult, y: *AnalysisResult) res[bool, mach.base.fail.Fail]
+```
+
+whether two results' trees have the same shape, as ast.same_shape compares them
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | whether the shapes match, or either tree's expiry failure |
 
 ### is_identifier
 
@@ -582,4 +556,17 @@ whether a text is exactly one identifier token, as the lexer reads it standalone
 | `alloc` | scratch for the lex, freed before return |
 | `text` | the candidate, borrowed only during the call |
 | **returns** | whether it is one identifier token, or the failure that stopped the lex |
+
+### fail_dnit
+
+```mach
+pub fun fail_dnit(es: *EditorSession, f: *mach.base.fail.Fail)
+```
+
+release an operational failure returned by analyze
+
+| Parameter | |
+| :--- | :--- |
+| `es` | the editor session that returned the Fail |
+| `f` | the Fail; nil is a no-op, and borrowed text (the out-of-memory message) is left alone |
 
