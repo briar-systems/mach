@@ -27,25 +27,26 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Cycle`](#cycle) | `rec` | a growing cycle: the templates on it, and whether it is refused, at the growing call of its ungated part and the templates that call joins |
 | [`Analysis`](#analysis) | `rec` | nested: the walk met a body nested deeper than the stack lets it descend, at nested_at, and left the rest of that body unwalked |
 
-| On `Analysis` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty analysis, with no cycles |
 | [`dnit`](#dnit) | release an analysis; a nil one, or one never made, holds nothing |
 | [`cycle_of`](#cycle_of) | the growing cycle declaration `decl` lies on, if any |
 | [`cycle_at`](#cycle_at) | the growing cycle `id`, as `cycle_of` names it |
-| [`analyze`](#analyze) | the growing cycles of module `own`, parsed as `a` and resolved as `rr` |
-
-| Functions | |
-| :--- | :--- |
 | [`fun_is_template`](#fun_is_template) | a generic, a function with a comptime value parameter, or one with a pack: emitted only as its instances |
-
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants) | |
+| [`analyze`](#analyze) | the growing cycles of module `own`, parsed as `a` and resolved as `rr` |
 
 ---
 
-## Cycle
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `u32` | `0xFFFFFFFF` |  |
+
+## Types
+
+### Cycle
 
 ```mach
 pub rec Cycle {
@@ -60,7 +61,7 @@ pub rec Cycle {
 a growing cycle: the templates on it, and whether it is refused, at the growing call of
 its ungated part and the templates that call joins
 
-## Analysis
+### Analysis
 
 ```mach
 pub rec Analysis {
@@ -75,6 +76,8 @@ pub rec Analysis {
 
 nested: the walk met a body nested deeper than the stack lets it descend, at nested_at,
 and left the rest of that body unwalked
+
+## Functions
 
 ### init
 
@@ -119,17 +122,6 @@ the growing cycle `id`, as `cycle_of` names it
 | `id` | the cycle's index, which must be one `cycle_of` gave |
 | **returns** | the cycle, owned by the analysis |
 
-### analyze
-
-```mach
-pub fun analyze(s: *mach.session.Session, a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, source: str, own: mach.session.module.ModuleId,
-    alloc: *std.allocator.Allocator) res[Analysis, mach.base.fail.Fail]
-```
-
-the growing cycles of module `own`, parsed as `a` and resolved as `rr`
-
-## Functions
-
 ### fun_is_template
 
 ```mach
@@ -139,9 +131,12 @@ pub fun fun_is_template(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) bo
 a generic, a function with a comptime value parameter, or one with a pack: emitted only
 as its instances
 
-## Constants
+### analyze
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0xFFFFFFFF` |  |
+```mach
+pub fun analyze(s: *mach.session.Session, a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, source: str, own: mach.session.module.ModuleId,
+    alloc: *std.allocator.Allocator) res[Analysis, mach.base.fail.Fail]
+```
+
+the growing cycles of module `own`, parsed as `a` and resolved as `rr`
 

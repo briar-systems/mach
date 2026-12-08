@@ -28,19 +28,18 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Copy`](#copy) | `rec` | an instance the object holds a copy of: its symbol, its key (compile/cache, instance_key) and the modules it reads, the `count` names of `copy_reads` from `first`, its declaring module first |
 | [`Record`](#record) | `rec` | an object's cache record |
 
-| On `Facts` | |
+| Functions | |
 | :--- | :--- |
 | [`facts_dnit`](#facts_dnit) | release recorded facts; nil facts hold nothing |
-| [`encode`](#encode) | the record for an object built under `key` whose module lowered to `facts`; the caller owns the bytes, allocated in alloc |
-
-| On `Record` | |
-| :--- | :--- |
 | [`record_dnit`](#record_dnit) | release a record; a nil record holds nothing |
+| [`encode`](#encode) | the record for an object built under `key` whose module lowered to `facts`; the caller owns the bytes, allocated in alloc |
 | [`decode`](#decode) | the record in `bytes`, or none when it is missing, truncated or malformed: an object whose record cannot be read is not reused |
 
 ---
 
-## TestFact
+## Types
+
+### TestFact
 
 ```mach
 pub rec TestFact {
@@ -56,7 +55,7 @@ a test the module declares, as its object's record keeps it
 | `name` | `mach.base.intern.StrId` | the test's qualified name |
 | `line` | `u32` | the line the test is declared on |
 
-## Facts
+### Facts
 
 ```mach
 pub rec Facts {
@@ -98,25 +97,7 @@ that decoded or built them and released with facts_dnit
 | `tests` | `*TestFact` | the module's tests, test_count of them |
 | `copy_reads` | `*mach.base.intern.StrId` | the modules the copies read, reads_count names, each copy a run of them |
 
-### facts_dnit
-
-```mach
-pub fun facts_dnit(alloc: *std.allocator.Allocator, f: *Facts)
-```
-
-release recorded facts; nil facts hold nothing
-
-### encode
-
-```mach
-pub fun encode(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, key: *[32]u8, facts: *Facts,
-    out_bytes: **u8, out_len: *u32) err[mach.base.fail.Fail]
-```
-
-the record for an object built under `key` whose module lowered to `facts`;
-the caller owns the bytes, allocated in alloc
-
-## Copy
+### Copy
 
 ```mach
 pub rec Copy {
@@ -130,7 +111,7 @@ pub rec Copy {
 an instance the object holds a copy of: its symbol, its key (compile/cache, instance_key) and the
 modules it reads, the `count` names of `copy_reads` from `first`, its declaring module first
 
-## Record
+### Record
 
 ```mach
 pub rec Record {
@@ -146,6 +127,16 @@ an object's cache record
 | `key` | `[32]u8` | the key the object was built under |
 | `facts` | `Facts` | what the module lowered to besides its object |
 
+## Functions
+
+### facts_dnit
+
+```mach
+pub fun facts_dnit(alloc: *std.allocator.Allocator, f: *Facts)
+```
+
+release recorded facts; nil facts hold nothing
+
 ### record_dnit
 
 ```mach
@@ -153,6 +144,16 @@ pub fun record_dnit(alloc: *std.allocator.Allocator, r: *Record)
 ```
 
 release a record; a nil record holds nothing
+
+### encode
+
+```mach
+pub fun encode(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, key: *[32]u8, facts: *Facts,
+    out_bytes: **u8, out_len: *u32) err[mach.base.fail.Fail]
+```
+
+the record for an object built under `key` whose module lowered to `facts`;
+the caller owns the bytes, allocated in alloc
 
 ### decode
 

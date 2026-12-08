@@ -10,7 +10,7 @@ Source: [`src/compile/wake/threaded.mach`](../../../../src/compile/wake/threaded
 | :--- | :--- | :--- |
 | [`Wake`](#wake) | `rec` |  |
 
-| On `Wake` | |
+| Functions | |
 | :--- | :--- |
 | [`make`](#make) | |
 | [`all`](#all) | wake every thread waiting on `w` |
@@ -18,13 +18,17 @@ Source: [`src/compile/wake/threaded.mach`](../../../../src/compile/wake/threaded
 
 ---
 
-## Wake
+## Types
+
+### Wake
 
 ```mach
 pub rec Wake {
     woken: std.sync.condition.Condition;
 }
 ```
+
+## Functions
 
 ### make
 

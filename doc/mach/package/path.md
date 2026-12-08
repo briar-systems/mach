@@ -16,12 +16,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`verify`](#verify) | what `mach dep verify` checks of a path dependency's copy: no repository metadata and no symlink anywhere in it |
 | [`realize`](#realize) | sync dep/\<id> with a path dependency's source, `chain` the projects from the root that require it |
 
-| Constants | |
-| :--- | :--- |
-| [`COPY_REFRESHED`](#constants) | what syncing a path dependency's copy did: made it where none existed, refreshed what differed from its source, or reused it as it stood |
-| [`COPY_REUSED`](#constants), [`COPY_MADE`](#constants) | |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COPY_REFRESHED` | `u8` | `1` | what syncing a path dependency's copy did: made it where none existed, refreshed what differed from its source, or reused it as it stood |
+| `COPY_REUSED` | `u8` | `2` |  |
+| `COPY_MADE` | `u8` | `3` |  |
 
 ## Functions
 
@@ -49,12 +52,4 @@ sync dep/\<id> with a path dependency's source, `chain` the projects from the ro
 | Parameter | |
 | :--- | :--- |
 | **returns** | COPY_MADE, COPY_REFRESHED or COPY_REUSED, what the sync did to the copy |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COPY_REFRESHED` | `u8` | `1` | what syncing a path dependency's copy did: made it where none existed, refreshed what differed from its source, or reused it as it stood |
-| `COPY_REUSED` | `u8` | `2` |  |
-| `COPY_MADE` | `u8` | `3` |  |
 

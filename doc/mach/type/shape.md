@@ -23,32 +23,28 @@ Uses types from [`mach.type`](../type.md), [`mach.type.kind`](kind.md), [`mach.t
 | [`Carried`](#carried) | `rec` | where a tag holds the payload of a case |
 | [`Placement`](#placement) | `rec` | how a tag's cases share bytes: two cases share an area only where they agree on the secrecy of every byte both cover, which mach.type.query.areas decides for the target |
 
-| On `Unshaped` | |
-| :--- | :--- |
-| [`integer`](#integer) | a signless integer of `bits`, rounded up to a width mirl holds |
-| [`scalar`](#scalar) | an integer or float primitive |
-| [`opaque`](#opaque) | an opaque type of `size` bytes at the alignment `align` |
-
-| On `Reach` | |
-| :--- | :--- |
-| [`of`](#of) | the shape of the source type `tid`, its secrecy and its substitution already the caller's |
-
-| On `Placement` | |
-| :--- | :--- |
-| [`carried`](#carried-1) | where case `i` holds its payload, none for a case with no payload |
-
 | Functions | |
 | :--- | :--- |
+| [`integer`](#integer) | a signless integer of `bits`, rounded up to a width mirl holds |
 | [`format`](#format) | the format of a float of `bits`, none for a width mirl has no format for |
-
-| Constants | |
-| :--- | :--- |
-| [`TAG_DISCRIMINANT`](#constants) | the member of a tag's structure that holds its discriminator |
-| [`TAG_AREA`](#constants), [`NO_AREA`](#constants) | |
+| [`scalar`](#scalar) | an integer or float primitive |
+| [`opaque`](#opaque) | an opaque type of `size` bytes at the alignment `align` |
+| [`of`](#of) | the shape of the source type `tid`, its secrecy and its substitution already the caller's |
+| [`carried`](#carried-1) | where case `i` holds its payload, none for a case with no payload |
 
 ---
 
-## Unshaped
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TAG_DISCRIMINANT` | `u32` | `0` | the member of a tag's structure that holds its discriminator |
+| `TAG_AREA` | `u32` | `1` |  |
+| `NO_AREA` | `u32` | `0` |  |
+
+## Types
+
+### Unshaped
 
 ```mach
 pub tag Unshaped: u8 {
@@ -74,31 +70,7 @@ why a source type has no shape
 | `alloc` | `std.allocator.Error` | no storage for a member list |
 | `placement` |  | placing a tag's cases was refused, the caller's reason held by its context |
 
-### integer
-
-```mach
-pub fun integer(t: *mirl.ir.type.table.Table, bits: u32) res[Type, Unshaped]
-```
-
-a signless integer of `bits`, rounded up to a width mirl holds
-
-### scalar
-
-```mach
-pub fun scalar(t: *mirl.ir.type.table.Table, d: mach.type.prim.PrimDesc) res[Type, Unshaped]
-```
-
-an integer or float primitive
-
-### opaque
-
-```mach
-pub fun opaque(t: *mirl.ir.type.table.Table, size: u32, align: u32) res[Type, Unshaped]
-```
-
-an opaque type of `size` bytes at the alignment `align`
-
-## Reach
+### Reach
 
 ```mach
 pub rec Reach[T] {
@@ -120,16 +92,7 @@ how a caller reaches what the shape of a type is made of
 | `place` | `fun(*T, mach.type.kind.TypeId) opt[Placement]` | the placement of a tag's cases, none when the caller refuses it with a reason it holds |
 | `pointer` | `Type` | the type a pointer is held in |
 
-### of
-
-```mach
-pub fun of[T](t: *mirl.ir.type.table.Table, ti: *mach.type.TypeInterner, tid: mach.type.kind.TypeId, r: *Reach[T]) res[Type, Unshaped]
-```
-
-the shape of the source type `tid`, its secrecy and its substitution already the caller's.
-a nil type is an empty structure
-
-## Carried
+### Carried
 
 ```mach
 pub rec Carried {
@@ -145,7 +108,7 @@ where a tag holds the payload of a case
 | `area` | `u32` | the member of the tag's structure that is the union of the payloads it shares, NO_AREA for a case with no payload |
 | `member` | `u32` | the member of that union the payload is laid out as |
 
-## Placement
+### Placement
 
 ```mach
 pub rec Placement {
@@ -162,15 +125,15 @@ secrecy of every byte both cover, which mach.type.query.areas decides for the ta
 | `cases` | `Slice[Carried]` | where each case's payload is held, in case order |
 | `areas` | `u32` | the count of areas |
 
-### carried
+## Functions
+
+### integer
 
 ```mach
-pub fun carried(p: Placement, i: u32) opt[Carried]
+pub fun integer(t: *mirl.ir.type.table.Table, bits: u32) res[Type, Unshaped]
 ```
 
-where case `i` holds its payload, none for a case with no payload
-
-## Functions
+a signless integer of `bits`, rounded up to a width mirl holds
 
 ### format
 
@@ -180,11 +143,36 @@ pub fun format(bits: u32) opt[mirl.ir.type.format.Format]
 
 the format of a float of `bits`, none for a width mirl has no format for
 
-## Constants
+### scalar
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TAG_DISCRIMINANT` | `u32` | `0` | the member of a tag's structure that holds its discriminator |
-| `TAG_AREA` | `u32` | `1` |  |
-| `NO_AREA` | `u32` | `0` |  |
+```mach
+pub fun scalar(t: *mirl.ir.type.table.Table, d: mach.type.prim.PrimDesc) res[Type, Unshaped]
+```
+
+an integer or float primitive
+
+### opaque
+
+```mach
+pub fun opaque(t: *mirl.ir.type.table.Table, size: u32, align: u32) res[Type, Unshaped]
+```
+
+an opaque type of `size` bytes at the alignment `align`
+
+### of
+
+```mach
+pub fun of[T](t: *mirl.ir.type.table.Table, ti: *mach.type.TypeInterner, tid: mach.type.kind.TypeId, r: *Reach[T]) res[Type, Unshaped]
+```
+
+the shape of the source type `tid`, its secrecy and its substitution already the caller's.
+a nil type is an empty structure
+
+### carried
+
+```mach
+pub fun carried(p: Placement, i: u32) opt[Carried]
+```
+
+where case `i` holds its payload, none for a case with no payload
 

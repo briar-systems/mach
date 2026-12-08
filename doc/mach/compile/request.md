@@ -19,49 +19,43 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`LinkToken`](#linktoken) | `rec` | a `-l` value or path operand the build plan links |
 | [`BuildRequest`](#buildrequest) | `rec` | owner: "" for a cell of the root manifest, or the id of the closure dependency        whose export library requires the cell; `target` and        `artifact` then name that dependency's declarations |
 
-| On `Lever` | |
-| :--- | :--- |
-| [`LEVER_PROFILE`](#lever) | neither `--key` nor `--no-key` was given: the profile decides |
-| [`LEVER_ON`](#lever) | `--key` |
-| [`LEVER_OFF`](#lever) | `--no-key` |
-
-| On `Overrides` | |
+| Functions | |
 | :--- | :--- |
 | [`overrides_init`](#overrides_init) | no override: the profile decides everything, with empty name lists and link inputs growable through `a` |
-| [`compose`](#compose) | the request for a build of `m`: the selected profile's levers with the command line's over them |
-
-| On `BuildGoal` | |
-| :--- | :--- |
-| [`GOAL_ARTIFACT`](#buildgoal) | the finished artifact of the unit's kind: an executable, a static archive or a shared library |
-| [`GOAL_OBJECTS`](#buildgoal), [`GOAL_TESTS`](#buildgoal), [`GOAL_TEST_LIST`](#buildgoal) | |
-| [`GOAL_CHECK`](#buildgoal) | `mach check`: load, resolve and check the selected artifacts' reachable source through the frontend and stop; no step runs and no product is written |
+| [`defaults`](#defaults) | a request with every field at its built-in default: an unoptimized artifact build of no cell |
 | [`test_goal`](#test_goal) | whether a goal compiles the tests, to run them or to list them |
 | [`goal_name`](#goal_name) | the name a catalogued goal is displayed by |
 | [`goal_verb`](#goal_verb) | the verb a catalogued goal's unit is announced with |
-
-| On `BuildRequest` | |
-| :--- | :--- |
-| [`defaults`](#defaults) | a request with every field at its built-in default: an unoptimized artifact build of no cell |
 | [`validate`](#validate) | refuse a request whose goal or simd mode is outside its catalog |
 | [`shows_warnings`](#shows_warnings) | whether a build shows the warnings of a package, the project being built where `root` holds and a dependency otherwise: its own always, a dependency's only under `--dep-warnings` |
 | [`is_release`](#is_release) | whether the request optimizes |
+| [`compose`](#compose) | the request for a build of `m`: the selected profile's levers with the command line's over them |
 | [`target_checks`](#target_checks) | the run-time checks of request `r` on the target whose facts are `f`: those the build states, and where it states none exactly when it does not optimise and the target can trap |
-| [`for_cell`](#for_cell) | a copy of `base` aimed at one build cell |
-| [`semantic_hash`](#semantic_hash) | the sha-256 of the request fields that decide what the build produces |
-
-| Functions | |
-| :--- | :--- |
 | [`work_apply`](#work_apply) | `work`, a `-w` value, in place of the root manifest `m`'s `[project].work`: a canonical path inside the project root, taken as written |
+| [`for_cell`](#for_cell) | a copy of `base` aimed at one build cell |
 | [`workers`](#workers) | the workers a run uses: the `--threads` count, or the host's processor count when none was given |
-
-| Constants | |
-| :--- | :--- |
-| [`PARALLEL`](#constants) | whether a run can have more than one worker: the host has threads to give them |
-| [`HASH_SIZE`](#constants) | |
+| [`semantic_hash`](#semantic_hash) | the sha-256 of the request fields that decide what the build produces |
 
 ---
 
-## Lever
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `LEVER_PROFILE` | `Lever` | `0` | neither `--key` nor `--no-key` was given: the profile decides |
+| `LEVER_ON` | `Lever` | `1` | `--key` |
+| `LEVER_OFF` | `Lever` | `2` | `--no-key` |
+| `GOAL_ARTIFACT` | `BuildGoal` | `0` | the finished artifact of the unit's kind: an executable, a static archive or a shared library |
+| `GOAL_OBJECTS` | `BuildGoal` | `1` |  |
+| `GOAL_TESTS` | `BuildGoal` | `2` |  |
+| `GOAL_TEST_LIST` | `BuildGoal` | `3` |  |
+| `GOAL_CHECK` | `BuildGoal` | `4` | `mach check`: load, resolve and check the selected artifacts' reachable source through the frontend and stop; no step runs and no product is written |
+| `PARALLEL` | `bool` | `capability.HAS_THREADS` | whether a run can have more than one worker: the host has threads to give them |
+| `HASH_SIZE` | `usize` | `32` |  |
+
+## Types
+
+### Lever
 
 ```mach
 pub def Lever: u8
@@ -69,13 +63,7 @@ pub def Lever: u8
 
 a binary profile lever as the command line sets it
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `LEVER_PROFILE` | `0` | neither `--key` nor `--no-key` was given: the profile decides |
-| `LEVER_ON` | `1` | `--key` |
-| `LEVER_OFF` | `2` | `--no-key` |
-
-## Overrides
+### Overrides
 
 ```mach
 pub rec Overrides {
@@ -111,79 +99,13 @@ a lever or value left unset leaves the profile's
 | `checks` | `Lever` | whether the run-time checks are on, or LEVER_PROFILE |
 | `threads` | `u32` | the worker count, 0 for the host's |
 
-### overrides_init
-
-```mach
-pub fun overrides_init(a: *std.allocator.Allocator) Overrides
-```
-
-no override: the profile decides everything, with empty name lists and link
-inputs growable through `a`
-
-### compose
-
-```mach
-pub fun compose(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *mach.manifest.model.Manifest,
-    o: *Overrides, root: str, goal: BuildGoal, profile: str) res[BuildRequest, mach.base.fail.Fail]
-```
-
-the request for a build of `m`: the selected profile's levers with the command line's over them
-
-| Parameter | |
-| :--- | :--- |
-| `a` | allocator for refusals and the request's link token and library directory lists |
-| `itn` | interner holding the manifest's names |
-| `m` | the root manifest, every profile of which is checked |
-| `o` | what the command line sets over the profile |
-| `root` | the project root |
-| `goal` | what the build is asked to produce |
-| `profile` | the profile to select, "" for the manifest's default |
-| **returns** | the request, its lists owned through `a` and its strings borrowed from `o`, or the refusal of the goal, the profile, a profile's `relax` list or an allocation |
-
-## BuildGoal
+### BuildGoal
 
 ```mach
 pub def BuildGoal: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `GOAL_ARTIFACT` | `0` | the finished artifact of the unit's kind: an executable, a static archive or a shared library |
-| `GOAL_OBJECTS` | `1` |  |
-| `GOAL_TESTS` | `2` |  |
-| `GOAL_TEST_LIST` | `3` |  |
-| `GOAL_CHECK` | `4` | `mach check`: load, resolve and check the selected artifacts' reachable source through the frontend and stop; no step runs and no product is written |
-
-### test_goal
-
-```mach
-pub fun test_goal(g: BuildGoal) bool
-```
-
-whether a goal compiles the tests, to run them or to list them
-
-| Parameter | |
-| :--- | :--- |
-| `g` | the goal |
-| **returns** | true for GOAL_TESTS and GOAL_TEST_LIST |
-
-### goal_name
-
-```mach
-pub fun goal_name(goal: BuildGoal) str
-```
-
-the name a catalogued goal is displayed by
-
-### goal_verb
-
-```mach
-pub fun goal_verb(goal: BuildGoal) str
-```
-
-the verb a catalogued goal's unit is announced with
-
-## LinkToken
+### LinkToken
 
 ```mach
 pub rec LinkToken {
@@ -193,7 +115,7 @@ pub rec LinkToken {
 
 a `-l` value or path operand the build plan links
 
-## BuildRequest
+### BuildRequest
 
 ```mach
 pub rec BuildRequest {
@@ -270,6 +192,17 @@ owner: "" for a cell of the root manifest, or the id of the closure dependency
        whose export library requires the cell; `target` and
        `artifact` then name that dependency's declarations
 
+## Functions
+
+### overrides_init
+
+```mach
+pub fun overrides_init(a: *std.allocator.Allocator) Overrides
+```
+
+no override: the profile decides everything, with empty name lists and link
+inputs growable through `a`
+
 ### defaults
 
 ```mach
@@ -281,6 +214,35 @@ a request with every field at its built-in default: an unoptimized artifact buil
 | Parameter | |
 | :--- | :--- |
 | **returns** | the request, its link token and library directory lists empty with no allocator |
+
+### test_goal
+
+```mach
+pub fun test_goal(g: BuildGoal) bool
+```
+
+whether a goal compiles the tests, to run them or to list them
+
+| Parameter | |
+| :--- | :--- |
+| `g` | the goal |
+| **returns** | true for GOAL_TESTS and GOAL_TEST_LIST |
+
+### goal_name
+
+```mach
+pub fun goal_name(goal: BuildGoal) str
+```
+
+the name a catalogued goal is displayed by
+
+### goal_verb
+
+```mach
+pub fun goal_verb(goal: BuildGoal) str
+```
+
+the verb a catalogued goal's unit is announced with
 
 ### validate
 
@@ -320,6 +282,26 @@ whether the request optimizes
 | `r` | the request |
 | **returns** | true when its optimisation setting is on |
 
+### compose
+
+```mach
+pub fun compose(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *mach.manifest.model.Manifest,
+    o: *Overrides, root: str, goal: BuildGoal, profile: str) res[BuildRequest, mach.base.fail.Fail]
+```
+
+the request for a build of `m`: the selected profile's levers with the command line's over them
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocator for refusals and the request's link token and library directory lists |
+| `itn` | interner holding the manifest's names |
+| `m` | the root manifest, every profile of which is checked |
+| `o` | what the command line sets over the profile |
+| `root` | the project root |
+| `goal` | what the build is asked to produce |
+| `profile` | the profile to select, "" for the manifest's default |
+| **returns** | the request, its lists owned through `a` and its strings borrowed from `o`, or the refusal of the goal, the profile, a profile's `relax` list or an allocation |
+
 ### target_checks
 
 ```mach
@@ -337,6 +319,15 @@ none, and a build stating them for it is refused where it states them
 | `r` | the request, whose `checks` is set |
 | `f` | the selected target's facts |
 | **returns** | ok, or the refusal of checks stated for a target that cannot trap |
+
+### work_apply
+
+```mach
+pub fun work_apply(itn: *mach.base.intern.Interner, work: str, m: *mach.manifest.model.Manifest) err[mach.base.fail.Fail]
+```
+
+`work`, a `-w` value, in place of the root manifest `m`'s `[project].work`: a
+canonical path inside the project root, taken as written
 
 ### for_cell
 
@@ -357,32 +348,6 @@ a copy of `base` aimed at one build cell
 | `goal` | the cell's goal |
 | **returns** | the copy, sharing every list and string with `base` |
 
-### semantic_hash
-
-```mach
-pub fun semantic_hash(a: *std.allocator.Allocator, r: *BuildRequest, digest: *u8) err[mach.base.fail.Fail]
-```
-
-the sha-256 of the request fields that decide what the build produces
-
-| Parameter | |
-| :--- | :--- |
-| `a` | allocator for the hashed bytes and any refusal |
-| `r` | the request, validated first |
-| `digest` | where the HASH_SIZE bytes of the digest go |
-| **returns** | ok, or the refusal of validation or of writing the fields |
-
-## Functions
-
-### work_apply
-
-```mach
-pub fun work_apply(itn: *mach.base.intern.Interner, work: str, m: *mach.manifest.model.Manifest) err[mach.base.fail.Fail]
-```
-
-`work`, a `-w` value, in place of the root manifest `m`'s `[project].work`: a
-canonical path inside the project root, taken as written
-
 ### workers
 
 ```mach
@@ -397,10 +362,18 @@ a host with no threads runs one, and a count above one is refused there where it
 | `asked` | the count, 0 when none was given |
 | **returns** | at least 1 |
 
-## Constants
+### semantic_hash
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `PARALLEL` | `bool` | `capability.HAS_THREADS` | whether a run can have more than one worker: the host has threads to give them |
-| `HASH_SIZE` | `usize` | `32` |  |
+```mach
+pub fun semantic_hash(a: *std.allocator.Allocator, r: *BuildRequest, digest: *u8) err[mach.base.fail.Fail]
+```
+
+the sha-256 of the request fields that decide what the build produces
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocator for the hashed bytes and any refusal |
+| `r` | the request, validated first |
+| `digest` | where the HASH_SIZE bytes of the digest go |
+| **returns** | ok, or the refusal of validation or of writing the fields |
 

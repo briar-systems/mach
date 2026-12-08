@@ -29,7 +29,7 @@ Source: [`src/lsp/build.mach`](../../../src/lsp/build.mach)
 | [`WakeFn`](#wakefn) | `def` | how the worker tells the analysis thread a result is waiting |
 | [`Builder`](#builder) | `rec` | the worker thread and the one input/result slot it serves |
 
-| On `Builder` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | construct an idle builder |
 | [`start`](#start) | spawn the worker thread |
@@ -42,7 +42,9 @@ Source: [`src/lsp/build.mach`](../../../src/lsp/build.mach)
 
 ---
 
-## RunFn
+## Types
+
+### RunFn
 
 ```mach
 pub def RunFn: fun(ptr) ptr
@@ -54,7 +56,7 @@ Takes ownership of the submitted input and returns an owned result, or nil
 when it could not produce one. It runs with no lock held and must reach no
 state the analysis thread can also reach.
 
-## WakeFn
+### WakeFn
 
 ```mach
 pub def WakeFn: fun(ptr)
@@ -65,7 +67,7 @@ how the worker tells the analysis thread a result is waiting
 Called on the worker thread with no lock held, so it must do nothing but
 wake: the analysis thread is what actually looks at the result.
 
-## Builder
+### Builder
 
 ```mach
 pub rec Builder {
@@ -102,6 +104,8 @@ waiter can compare against a value sampled before locking.
 | `wake_ctx` | `ptr` | opaque context handed to `wake` |
 | `th` | `std.sync.thread.Thread` | the worker thread handle |
 | `live` | `bool` | whether `th` was spawned and still needs joining |
+
+## Functions
 
 ### init
 

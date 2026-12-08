@@ -16,15 +16,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- | :--- |
 | [`DroppedExt`](#droppedext) | `rec` | a retired spir-v device feature name a target's `ext` lists that names no capability, which the rewrite removes |
 
-| On `DroppedExt` | |
-| :--- | :--- |
-| [`dropped_extensions`](#dropped_extensions) | every retired spir-v device feature name a manifest of either major lists in a target's `ext` that names no capability, which `mach migrate` removes with nothing in its place |
-
 | Functions | |
 | :--- | :--- |
 | [`host_tuple`](#host_tuple) | the host as `mach info` names it, by `tuple_of` |
 | [`tuple_of`](#tuple_of) | the one spelling of a (sys, arch) pair, "\<sys>-\<arch>", e.g. "linux-x86_64" |
 | [`parse_targets`](#parse_targets) | decode every `[target.<name>]` table of `t` into `m.targets`, nothing when there is none |
+| [`dropped_extensions`](#dropped_extensions) | every retired spir-v device feature name a manifest of either major lists in a target's `ext` that names no capability, which `mach migrate` removes with nothing in its place |
 | [`rewrites`](#rewrites) | every rewrite of a target spelling the previous major wrote, as fixes of the manifest's text, which `mach migrate` applies: each retired spelling and each `arch` written as an instruction set, as the refusals above fix them, and the previous major's `isa` written as an instruction set where the table writes no `arch`, which names the architecture that enters it beside it |
 | [`target_set`](#target_set) | every key `--set` writes over a target that the table `sub` holds, decoded over `d` with where it was written; a key `sub` does not hold leaves `d` as it is |
 | [`find_target_by_name`](#find_target_by_name) | the target `m` declares under `name`, nil when none is |
@@ -35,7 +32,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 ---
 
-## DroppedExt
+## Types
+
+### DroppedExt
 
 ```mach
 pub rec DroppedExt {
@@ -53,21 +52,6 @@ the rewrite removes
 | `target` | `str` | the target's name |
 | `name` | `str` | the retired name |
 | `at` | `toml.value.Span` | the name as written |
-
-### dropped_extensions
-
-```mach
-pub fun dropped_extensions(doc: *toml.value.Table, out: *Vector[DroppedExt]) err[std.allocator.Error]
-```
-
-every retired spir-v device feature name a manifest of either major lists in a target's `ext`
-that names no capability, which `mach migrate` removes with nothing in its place
-
-| Parameter | |
-| :--- | :--- |
-| `doc` | the document root |
-| `out` | receives the names, in document order; its strings are borrowed from `doc` |
-| **returns** | ok, or the allocator's refusal |
 
 ## Functions
 
@@ -114,6 +98,21 @@ decode every `[target.<name>]` table of `t` into `m.targets`, nothing when there
 | `t` | the manifest's root table |
 | `m` | the manifest the targets are set on |
 | **returns** | ok, or the refusal of a table named `native`, of a retired spelling, or of the first target that does not decode |
+
+### dropped_extensions
+
+```mach
+pub fun dropped_extensions(doc: *toml.value.Table, out: *Vector[DroppedExt]) err[std.allocator.Error]
+```
+
+every retired spir-v device feature name a manifest of either major lists in a target's `ext`
+that names no capability, which `mach migrate` removes with nothing in its place
+
+| Parameter | |
+| :--- | :--- |
+| `doc` | the document root |
+| `out` | receives the names, in document order; its strings are borrowed from `doc` |
+| **returns** | ok, or the allocator's refusal |
 
 ### rewrites
 

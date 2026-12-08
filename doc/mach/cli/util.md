@@ -12,13 +12,15 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | :--- | :--- | :--- |
 | [`ProjectLocation`](#projectlocation) | `rec` | a resolved project operand; both strings come from the allocator resolve_project_location was given, which every command passes as its arena (`args.Call.a`), so they live as long as the command |
 
-| On `ProjectLocation` | |
+| Functions | |
 | :--- | :--- |
 | [`resolve_project_location`](#resolve_project_location) | turn a project operand into a root directory and a manifest path a directory operand must contain mach.toml; a file operand must itself be named mach.toml, and its parent becomes the root |
 
 ---
 
-## ProjectLocation
+## Types
+
+### ProjectLocation
 
 ```mach
 pub rec ProjectLocation {
@@ -34,6 +36,8 @@ given, which every command passes as its arena (`args.Call.a`), so they live as 
 | :--- | :--- | :--- |
 | `root` | `Path` | the project directory |
 | `manifest` | `Path` | the path of its mach.toml |
+
+## Functions
 
 ### resolve_project_location
 

@@ -15,23 +15,22 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- | :--- |
 | [`LinkRequirement`](#linkrequirement) | `rec` | a `[link.<name>]` entry resolved for one target, as the linker consumes it |
 
-| On `LinkRequirement` | |
-| :--- | :--- |
-| [`link_claims_dnit`](#link_claims_dnit) | free the symbol arrays of `count` requirements and nil them |
-| [`finish_link_requirements`](#finish_link_requirements) | turn a partially filled requirement buffer into an exactly sized result, taking ownership of the buffer |
-| [`merge_link_claims`](#merge_link_claims) | add every symbol of `src` that `dst` lacks to `dst`, keeping `dst` order first and the new entries in `src` order |
-| [`link_requirement`](#link_requirement) | resolve a link entry for one target into a `LinkRequirement` |
-
 | Functions | |
 | :--- | :--- |
 | [`parse_links`](#parse_links) | decode every `[link.<name>]` table of `t` into `m.links`, nothing when there is none |
+| [`link_claims_dnit`](#link_claims_dnit) | free the symbol arrays of `count` requirements and nil them |
+| [`finish_link_requirements`](#finish_link_requirements) | turn a partially filled requirement buffer into an exactly sized result, taking ownership of the buffer |
+| [`merge_link_claims`](#merge_link_claims) | add every symbol of `src` that `dst` lacks to `dst`, keeping `dst` order first and the new entries in `src` order |
 | [`link_matches_target`](#link_matches_target) | whether a link's `sys`, `arch` and `abi` filters all admit a target |
+| [`link_requirement`](#link_requirement) | resolve a link entry for one target into a `LinkRequirement` |
 | [`expand_local_path`](#expand_local_path) | expand a local link's `path` with `v`; a refusal points at the `path` value |
 | [`find_link_by_name`](#find_link_by_name) | the link `m` declares under the interned `name`, nil when none is |
 
 ---
 
-## LinkRequirement
+## Types
+
+### LinkRequirement
 
 ```mach
 pub rec LinkRequirement {
@@ -64,6 +63,24 @@ the symbol array is owned; release it with `link_claims_dnit`
 | `include_referenced` | `bool` | copied from the link |
 | `kind` | `mach.target.input.Kind` | copied from the link |
 | `versions` | `LinkVersions` | copied from the link |
+
+## Functions
+
+### parse_links
+
+```mach
+pub fun parse_links(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, t: *toml.value.Table, m: *Manifest) err[mach.base.fail.Fail]
+```
+
+decode every `[link.<name>]` table of `t` into `m.links`, nothing when there is none
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the link array, its entries and a refusal's text |
+| `itn` | interns the names, paths and filter values |
+| `t` | the manifest's root table |
+| `m` | the manifest the links are set on |
+| **returns** | ok, or the refusal of the first link that does not decode |
 
 ### link_claims_dnit
 
@@ -119,6 +136,22 @@ and the new entries in `src` order. `src` is not modified
 | `src` | the requirement whose symbols are added |
 | **returns** | ok, without allocating, when nothing is new; err on a symbol count overflow or allocation failure, leaving `dst` unchanged |
 
+### link_matches_target
+
+```mach
+pub fun link_matches_target(itn: *mach.base.intern.Interner, l: *LinkDef, t: *TargetDef) bool
+```
+
+whether a link's `sys`, `arch` and `abi` filters all admit a target. an empty
+axis admits nothing, "*" everything
+
+| Parameter | |
+| :--- | :--- |
+| `itn` | resolves the filter values |
+| `l` | the link |
+| `t` | the target |
+| **returns** | true when all three axes admit `t` |
+
 ### link_requirement
 
 ```mach
@@ -143,40 +176,6 @@ whose manifest states the entry
 | `declared` | the directory of the project whose manifest states `l` |
 | `home` | the root project's directory |
 | **returns** | the requirement; on error nothing is left allocated |
-
-## Functions
-
-### parse_links
-
-```mach
-pub fun parse_links(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, t: *toml.value.Table, m: *Manifest) err[mach.base.fail.Fail]
-```
-
-decode every `[link.<name>]` table of `t` into `m.links`, nothing when there is none
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the link array, its entries and a refusal's text |
-| `itn` | interns the names, paths and filter values |
-| `t` | the manifest's root table |
-| `m` | the manifest the links are set on |
-| **returns** | ok, or the refusal of the first link that does not decode |
-
-### link_matches_target
-
-```mach
-pub fun link_matches_target(itn: *mach.base.intern.Interner, l: *LinkDef, t: *TargetDef) bool
-```
-
-whether a link's `sys`, `arch` and `abi` filters all admit a target. an empty
-axis admits nothing, "*" everything
-
-| Parameter | |
-| :--- | :--- |
-| `itn` | resolves the filter values |
-| `l` | the link |
-| `t` | the target |
-| **returns** | true when all three axes admit `t` |
 
 ### expand_local_path
 

@@ -14,19 +14,18 @@ Uses types from [`mach.base.textbuild`](../../base/textbuild.md), [`mach.type`](
 | :--- | :--- | :--- |
 | [`Builtin`](#builtin) | `rec` | one built-in |
 
-| On `Builtin` | |
+| Functions | |
 | :--- | :--- |
 | [`of`](#of) | the built-in `name` names |
+| [`names_append`](#names_append) | every name `#[gpu.builtin]` takes, quoted, as `"position", ..., or "num_subgroups"` |
 | [`binds`](#binds) | whether `ty` is the type the pipeline binds `b` at |
 | [`required`](#required) | the type the pipeline binds `b` at, as a diagnostic spells it |
 
-| Functions | |
-| :--- | :--- |
-| [`names_append`](#names_append) | every name `#[gpu.builtin]` takes, quoted, as `"position", ..., or "num_subgroups"` |
-
 ---
 
-## Builtin
+## Types
+
+### Builtin
 
 ```mach
 pub rec Builtin {
@@ -48,6 +47,8 @@ one built-in
 | `lanes` | `u32` | the lanes of the type it is bound at, 1 for a scalar, each lane 32 bits wide |
 | `float` | `bool` | whether those lanes are floats; an integer one is either sign, since spir-v's type is sign-less and the vulkan environment asks only for its width |
 
+## Functions
+
 ### of
 
 ```mach
@@ -55,6 +56,15 @@ pub fun of(name: str) opt[*Builtin]
 ```
 
 the built-in `name` names
+
+### names_append
+
+```mach
+pub fun names_append(b: *mach.base.textbuild.TextBuilder)
+```
+
+every name `#[gpu.builtin]` takes, quoted, as `"position", ..., or "num_subgroups"`. a
+failed append is held by the builder
 
 ### binds
 
@@ -71,15 +81,4 @@ pub fun required(b: *Builtin) str
 ```
 
 the type the pipeline binds `b` at, as a diagnostic spells it
-
-## Functions
-
-### names_append
-
-```mach
-pub fun names_append(b: *mach.base.textbuild.TextBuilder)
-```
-
-every name `#[gpu.builtin]` takes, quoted, as `"position", ..., or "num_subgroups"`. a
-failed append is held by the builder
 

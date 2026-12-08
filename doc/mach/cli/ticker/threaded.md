@@ -11,14 +11,16 @@ Source: [`src/cli/ticker/threaded.mach`](../../../../src/cli/ticker/threaded.mac
 | :--- | :--- | :--- |
 | [`Ticker`](#ticker) | `rec` | a running ticker, which must not move while it runs |
 
-| On `Ticker` | |
+| Functions | |
 | :--- | :--- |
 | [`start`](#start) | start `tick(ctx)` every `period` under `lock`, which the caller does not hold |
 | [`stop`](#stop) | stop a started ticker, returning once its thread has ended |
 
 ---
 
-## Ticker
+## Types
+
+### Ticker
 
 ```mach
 pub rec Ticker {
@@ -43,6 +45,8 @@ a running ticker, which must not move while it runs
 | `stop` | `bool` | the ticker was told to stop, guarded by `lock` |
 | `wake` | `std.sync.condition.Condition` | signalled to end the wait between ticks early |
 | `thread` | `std.sync.thread.Thread` | the thread it runs on |
+
+## Functions
 
 ### start
 

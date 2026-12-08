@@ -15,14 +15,16 @@ Source: [`src/lsp/image.mach`](../../../src/lsp/image.mach)
 | :--- | :--- | :--- |
 | [`Image`](#image) | `rec` | a nul-terminated image path in native units |
 
-| On `Image` | |
+| Functions | |
 | :--- | :--- |
 | [`resolve`](#resolve) | this process's image |
 | [`dnit`](#dnit) | release what resolve gave, leaving the image empty |
 
 ---
 
-## Image
+## Types
+
+### Image
 
 ```mach
 pub rec Image {
@@ -38,23 +40,9 @@ a nul-terminated image path in native units
 | `path` | `*Unit` | the path |
 | `units` | `usize` | the units allocated for it, 0 when it is not owned |
 
+## Functions
+
 ### resolve
-
-Declared by the first of these arms whose condition holds.
-
-Where `$mach.build.sys == $mach.sys.linux`:
-
-```mach
-pub fun resolve(alloc: *Allocator, out: *Image) bool
-```
-
-Where `$mach.build.sys == $mach.sys.darwin`:
-
-```mach
-pub fun resolve(alloc: *Allocator, out: *Image) bool
-```
-
-Where `$mach.build.sys == $mach.sys.windows`:
 
 ```mach
 pub fun resolve(alloc: *Allocator, out: *Image) bool

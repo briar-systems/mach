@@ -45,12 +45,14 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.front.ast.decl`]
 | [`reply_error`](#reply_error) | reply with a JSON-RPC error |
 | [`reply_empty_edit`](#reply_empty_edit) | reply with a WorkspaceEdit that changes nothing |
 
-| Constants | |
-| :--- | :--- |
-| [`CONTENT_MODIFIED`](#constants) | LSP ContentModified: the document changed in a way that invalidates the result, and the client should ask again |
-| [`REQUEST_FAILED`](#constants) | LSP RequestFailed: the request was valid, but what it asks cannot be done |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CONTENT_MODIFIED` | `i64` | `-32801` | LSP ContentModified: the document changed in a way that invalidates the result, and the client should ask again |
+| `REQUEST_FAILED` | `i64` | `-32803` | LSP RequestFailed: the request was valid, but what it asks cannot be done |
 
 ## Functions
 
@@ -252,11 +254,4 @@ reply with a WorkspaceEdit that changes nothing
 
 An empty `changes` map rather than null: a rename that finds nothing to
 rewrite has succeeded at renaming nothing, and null would read as an error.
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `CONTENT_MODIFIED` | `i64` | `-32801` | LSP ContentModified: the document changed in a way that invalidates the result, and the client should ask again |
-| `REQUEST_FAILED` | `i64` | `-32803` | LSP RequestFailed: the request was valid, but what it asks cannot be done |
 

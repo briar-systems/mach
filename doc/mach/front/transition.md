@@ -14,57 +14,38 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Type | | |
 | :--- | :--- | :--- |
 | [`Form`](#form) | `def` |  |
-| [`Row`](#row-1) | `rec` | one form |
+| [`Row`](#row) | `rec` | one form |
 | [`Head`](#head) | `rec` | a head a previous major wrote and the selection of masc's that stands for it: the architecture's first level, which adds nothing to a target of it |
 | [`Flag`](#flag) | `rec` | an option of mach's a previous major spelled otherwise |
 | [`Alias`](#alias) | `rec` | a `def` a previous major spelled over a width this major has a truth value for |
 
-| On `Form` | |
+| Functions | |
 | :--- | :--- |
-| [`CONDITION_U8`](#form) | a condition of type u8 |
-| [`U1_AS_U8`](#form) | a u1 under arithmetic, a shift, or a bitwise operator beside a wider operand |
-| [`ASM_HEAD`](#form) | an `asm` block headed by a previous major's identifier |
-| [`row`](#row) | the row of `form` |
-
-| On `Head` | |
-| :--- | :--- |
+| [`row`](#row-1) | the row of `form` |
 | [`head_of`](#head_of) | the row of the head `span` of `source` writes, nil when no previous major wrote it |
-
-| On `Flag` | |
-| :--- | :--- |
 | [`flag_at`](#flag_at) | the row of renamed option `i` |
-
-| On `Alias` | |
-| :--- | :--- |
 | [`alias_of`](#alias_of) | the row of a `def` of the name at `name` over the type at `over`, nil for any other |
-
-| Constants | |
-| :--- | :--- |
-| [`FLAG_COUNT`](#constants) | |
 
 ---
 
-## Form
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CONDITION_U8` | `Form` | `0` | a condition of type u8 |
+| `U1_AS_U8` | `Form` | `1` | a u1 under arithmetic, a shift, or a bitwise operator beside a wider operand |
+| `ASM_HEAD` | `Form` | `2` | an `asm` block headed by a previous major's identifier |
+| `FLAG_COUNT` | `usize` | `1` |  |
+
+## Types
+
+### Form
 
 ```mach
 pub def Form: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `CONDITION_U8` | `0` | a condition of type u8 |
-| `U1_AS_U8` | `1` | a u1 under arithmetic, a shift, or a bitwise operator beside a wider operand |
-| `ASM_HEAD` | `2` | an `asm` block headed by a previous major's identifier |
-
-### row
-
-```mach
-pub fun row(form: Form) *Row
-```
-
-the row of `form`
-
-## Row
+### Row
 
 ```mach
 pub rec Row {
@@ -82,7 +63,7 @@ one form
 | `message` | `str` | what the diagnostic says |
 | `note` | `str` | the replacement it names |
 
-## Head
+### Head
 
 ```mach
 pub rec Head {
@@ -94,15 +75,7 @@ pub rec Head {
 a head a previous major wrote and the selection of masc's that stands for it: the
 architecture's first level, which adds nothing to a target of it
 
-### head_of
-
-```mach
-pub fun head_of(source: str, span: mach.base.source.Span) *Head
-```
-
-the row of the head `span` of `source` writes, nil when no previous major wrote it
-
-## Flag
+### Flag
 
 ```mach
 pub rec Flag {
@@ -113,15 +86,7 @@ pub rec Flag {
 
 an option of mach's a previous major spelled otherwise
 
-### flag_at
-
-```mach
-pub fun flag_at(i: usize) *Flag
-```
-
-the row of renamed option `i`
-
-## Alias
+### Alias
 
 ```mach
 pub rec Alias {
@@ -133,6 +98,32 @@ pub rec Alias {
 
 a `def` a previous major spelled over a width this major has a truth value for
 
+## Functions
+
+### row
+
+```mach
+pub fun row(form: Form) *Row
+```
+
+the row of `form`
+
+### head_of
+
+```mach
+pub fun head_of(source: str, span: mach.base.source.Span) *Head
+```
+
+the row of the head `span` of `source` writes, nil when no previous major wrote it
+
+### flag_at
+
+```mach
+pub fun flag_at(i: usize) *Flag
+```
+
+the row of renamed option `i`
+
 ### alias_of
 
 ```mach
@@ -140,10 +131,4 @@ pub fun alias_of(source: str, name: mach.base.source.Span, over: mach.base.sourc
 ```
 
 the row of a `def` of the name at `name` over the type at `over`, nil for any other
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `FLAG_COUNT` | `usize` | `1` |  |
 

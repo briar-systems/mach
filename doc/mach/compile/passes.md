@@ -36,18 +36,20 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`prepare_object_cache`](#prepare_object_cache) | key the loaded modules and read `obj/` under their keys (compile/cache), reported as the cache phase carved out of resolve, which it precedes |
 | [`module_in_current_project`](#module_in_current_project) | whether a module's path starts with the configured project's id |
 
-| Constants | |
-| :--- | :--- |
-| [`LOWER`](#constants) | a module's code lowered into a mirl module on a heap of its own, with the facts its lowering kept, keyed by its back-half key |
-| [`DEFINED`](#constants) | the symbols a module's lowered code defines under a binding other objects see, keyed by its back-half key: each one's session id, a little-endian u32, and none for a module that declares no tests |
-| [`CODEGEN`](#constants) | a module's object, mink's, and the facts its lowering kept, keyed by its back-half key: its lowered module compiled, prepared and completed by the pass (run_units), or the object the object cache staged |
-| [`INSTANCE_SEMA`](#constants) | one instance typed on its own (sema_product.InstanceResult), keyed by the session's id of its symbol, which is its identity: it reads its declaring module's typed definition and the typed surfaces instance_deps names, never a module that asks for it, so it is typed once per build however many modules reach it |
-| [`INSTANCES`](#constants) | every instance a module's code asks for, closed through what each instance's body asks for (compile/demand), each typed, keyed by the module's stable id |
-| [`LINK`](#constants) | the build's artifact, written by the link job from the current objects |
-| [`LINK_CONFIG`](#constants) | what the link is configured with beyond the build context, set by the build |
-| [`LINK_ARTIFACT`](#constants) | moves whenever the artifact on disk is not the one the link last wrote, so a missing or overwritten artifact is linked again |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `LOWER` | `mach.session.query.Kind` | `query.Kind{ name: "lower", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: lower_compute, finalize: lowered_finalize, replay: true }` | a module's code lowered into a mirl module on a heap of its own, with the facts its lowering kept, keyed by its back-half key |
+| `DEFINED` | `mach.session.query.Kind` | `query.Kind{name: "defined", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: defined_compute}` | the symbols a module's lowered code defines under a binding other objects see, keyed by its back-half key: each one's session id, a little-endian u32, and none for a module that declares no tests |
+| `CODEGEN` | `mach.session.query.Kind` | `query.Kind{ name: "codegen", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_CODEGEN, compute: codegen_compute, finalize: codegen_finalize, replay: true }` | a module's object, mink's, and the facts its lowering kept, keyed by its back-half key: its lowered module compiled, prepared and completed by the pass (run_units), or the object the object cache staged |
+| `INSTANCE_SEMA` | `mach.session.query.Kind` | `query.Kind{ name: "instance sema", role: query.DERIVED, owner: query.KEY_UNOWNED, origin: diagnostic.ORIGIN_SEMA, compute: instance_sema_compute, finalize: instance_sema_finalize }` | one instance typed on its own (sema_product.InstanceResult), keyed by the session's id of its symbol, which is its identity: it reads its declaring module's typed definition and the typed surfaces instance_deps names, never a module that asks for it, so it is typed once per build however many modules reach it |
+| `INSTANCES` | `mach.session.query.Kind` | `query.Kind{ name: "instances", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: instances_compute, replay: true }` | every instance a module's code asks for, closed through what each instance's body asks for (compile/demand), each typed, keyed by the module's stable id |
+| `LINK` | `mach.session.query.Kind` | `query.Kind{name: "link", role: query.DERIVED, owner: query.KEY_UNOWNED, origin: diagnostic.ORIGIN_LINK, compute: link_compute}` | the build's artifact, written by the link job from the current objects |
+| `LINK_CONFIG` | `mach.session.query.Kind` | `query.Kind{name: "link config", role: query.INPUT, owner: query.KEY_UNOWNED}` | what the link is configured with beyond the build context, set by the build |
+| `LINK_ARTIFACT` | `mach.session.query.Kind` | `query.Kind{name: "link artifact", role: query.INPUT, owner: query.KEY_UNOWNED}` | moves whenever the artifact on disk is not the one the link last wrote, so a missing or overwritten artifact is linked again |
 
 ## Functions
 
@@ -263,17 +265,4 @@ whether a module's path starts with the configured project's id
 | `p` | the project |
 | `fqn` | the module's fully qualified name |
 | **returns** | true when the path's first segment is the project id |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `LOWER` | `mach.session.query.Kind` | `query.Kind{ name: "lower", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: lower_compute, finalize: lowered_finalize, replay: true }` | a module's code lowered into a mirl module on a heap of its own, with the facts its lowering kept, keyed by its back-half key |
-| `DEFINED` | `mach.session.query.Kind` | `query.Kind{name: "defined", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: defined_compute}` | the symbols a module's lowered code defines under a binding other objects see, keyed by its back-half key: each one's session id, a little-endian u32, and none for a module that declares no tests |
-| `CODEGEN` | `mach.session.query.Kind` | `query.Kind{ name: "codegen", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_CODEGEN, compute: codegen_compute, finalize: codegen_finalize, replay: true }` | a module's object, mink's, and the facts its lowering kept, keyed by its back-half key: its lowered module compiled, prepared and completed by the pass (run_units), or the object the object cache staged |
-| `INSTANCE_SEMA` | `mach.session.query.Kind` | `query.Kind{ name: "instance sema", role: query.DERIVED, owner: query.KEY_UNOWNED, origin: diagnostic.ORIGIN_SEMA, compute: instance_sema_compute, finalize: instance_sema_finalize }` | one instance typed on its own (sema_product.InstanceResult), keyed by the session's id of its symbol, which is its identity: it reads its declaring module's typed definition and the typed surfaces instance_deps names, never a module that asks for it, so it is typed once per build however many modules reach it |
-| `INSTANCES` | `mach.session.query.Kind` | `query.Kind{ name: "instances", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: instances_compute, replay: true }` | every instance a module's code asks for, closed through what each instance's body asks for (compile/demand), each typed, keyed by the module's stable id |
-| `LINK` | `mach.session.query.Kind` | `query.Kind{name: "link", role: query.DERIVED, owner: query.KEY_UNOWNED, origin: diagnostic.ORIGIN_LINK, compute: link_compute}` | the build's artifact, written by the link job from the current objects |
-| `LINK_CONFIG` | `mach.session.query.Kind` | `query.Kind{name: "link config", role: query.INPUT, owner: query.KEY_UNOWNED}` | what the link is configured with beyond the build context, set by the build |
-| `LINK_ARTIFACT` | `mach.session.query.Kind` | `query.Kind{name: "link artifact", role: query.INPUT, owner: query.KEY_UNOWNED}` | moves whenever the artifact on disk is not the one the link last wrote, so a missing or overwritten artifact is linked again |
 

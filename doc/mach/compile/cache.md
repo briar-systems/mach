@@ -29,10 +29,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`ObjectWrite`](#objectwrite) | `rec` | an object to write, with the record it carries, nil for none |
 
-| On `ObjectWrite` | |
-| :--- | :--- |
-| [`object_write`](#object_write) | the object's bytes, its record in the section the target carries it in, fill `t`, and the digest of what reached `obj/` is noted |
-
 | Functions | |
 | :--- | :--- |
 | [`configuration`](#configuration) | what every module's key shares: the compiler identity, the configuration bytes the driver captured (target, platform, project identity), the request, the realized dependency closure and the link requirements |
@@ -52,6 +48,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`store_written`](#store_written) | store the digests of the objects this build wrote, once they are in place |
 | [`object_written`](#object_written) | a completed unit's object reaches its `obj/` file through a sibling temporary, carrying its record, since the object cache reads it back, and the build holds no form of it after: a link reads it back from there (objects_back) |
 | [`test_object_written`](#test_object_written) | the same for the module's test object, read out as `<module path>#tests` |
+| [`object_write`](#object_write) | the object's bytes, its record in the section the target carries it in, fill `t`, and the digest of what reached `obj/` is noted |
 | [`objects_back`](#objects_back) | the objects of the units in the link's order, each read back from the file it was written to when its unit completed into the slot it left, as the cache restores one, so a link reads the one form whether the object was made now or restored |
 | [`test_objects_back`](#test_objects_back) | the same for the test objects of the emitted modules, in their order |
 | [`object_reread`](#object_reread) | `o` replaced by the object the file `from` holds, which the build wrote from it |
@@ -67,14 +64,18 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`link_stands`](#link_stands) | the link that would write `artifact` need not run: this build compiled nothing, the link reads no input found by name and its last run read no file a search found, its key and the files that run read beyond its keyed inputs key it as the record of the artifact's path does, and the file there hashes to the digest that record holds |
 | [`note_link`](#note_link) | the link that wrote `artifact` as the bytes `digest` names, having read `read`, is recorded under its key and the files it read, so a later build that compiles nothing, keys its link the same and finds those files holding the same bytes leaves the artifact as it is |
 
-| Constants | |
-| :--- | :--- |
-| [`TEST_KEY_BIT`](#constants) | a module's test object is keyed in the query database by its stable id and this bit |
-| [`OBJECT_KEY`](#constants) | the key a module's reused object was built under, keyed by its stable id and the test bit |
-
 ---
 
-## ObjectWrite
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TEST_KEY_BIT` | `u64` | `0x100000000` | a module's test object is keyed in the query database by its stable id and this bit |
+| `OBJECT_KEY` | `mach.session.query.Kind` | `query.Kind{name: "object key", role: query.INPUT, owner: query.KEY_MODULE}` | the key a module's reused object was built under, keyed by its stable id and the test bit |
+
+## Types
+
+### ObjectWrite
 
 ```mach
 pub rec ObjectWrite {
@@ -85,15 +86,6 @@ pub rec ObjectWrite {
 ```
 
 an object to write, with the record it carries, nil for none
-
-### object_write
-
-```mach
-pub fun object_write(w: *ObjectWrite, t: *mach.host.output.Temporary) err[mach.base.fail.Fail]
-```
-
-the object's bytes, its record in the section the target carries it in, fill `t`, and the
-digest of what reached `obj/` is noted
 
 ## Functions
 
@@ -246,6 +238,15 @@ pub fun test_object_written(p: *mach.compile.project.Project, m: *mach.compile.p
 
 the same for the module's test object, read out as `<module path>#tests`
 
+### object_write
+
+```mach
+pub fun object_write(w: *ObjectWrite, t: *mach.host.output.Temporary) err[mach.base.fail.Fail]
+```
+
+the object's bytes, its record in the section the target carries it in, fill `t`, and the
+digest of what reached `obj/` is noted
+
 ### objects_back
 
 ```mach
@@ -380,11 +381,4 @@ the link that wrote `artifact` as the bytes `digest` names, having read `read`, 
 its key and the files it read, so a later build that compiles nothing, keys its link the same and
 finds those files holding the same bytes leaves the artifact as it is. a link that read a file a
 search found is recorded as one that always runs
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TEST_KEY_BIT` | `u64` | `0x100000000` | a module's test object is keyed in the query database by its stable id and this bit |
-| `OBJECT_KEY` | `mach.session.query.Kind` | `query.Kind{name: "object key", role: query.INPUT, owner: query.KEY_MODULE}` | the key a module's reused object was built under, keyed by its stable id and the test bit |
 

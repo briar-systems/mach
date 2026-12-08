@@ -25,7 +25,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | [`Written`](#written) | `rec` | what wrote the output at a path: the link's key, the digest of the bytes it wrote, whether it read a file a search found, the optional entry symbol it left absent, nil for none, and the files beyond its keyed inputs it read, which a record owns and a caller's lends |
 | [`Store`](#store) | `rec` | the link records of a cell, indexed by the hash of their paths |
 
-| On `Store` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty store |
 | [`dnit`](#dnit) | release a store's records, their paths and their files |
@@ -37,7 +37,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 
 ---
 
-## Written
+## Types
+
+### Written
 
 ```mach
 pub rec Written {
@@ -53,7 +55,7 @@ what wrote the output at a path: the link's key, the digest of the bytes it wrot
 read a file a search found, the optional entry symbol it left absent, nil for none, and the files
 beyond its keyed inputs it read, which a record owns and a caller's lends
 
-## Store
+### Store
 
 ```mach
 pub rec Store {
@@ -70,6 +72,8 @@ the link records of a cell, indexed by the hash of their paths
 | `alloc` | `*std.allocator.Allocator` | the allocator owning every record's path and files |
 | `records` | `Vector[Record]` | the records in the order they were put |
 | `index` | `std.collections.map.Map[u64, u32]` | each recorded path's hash to its record's position |
+
+## Functions
 
 ### init
 

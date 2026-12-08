@@ -17,26 +17,31 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`Sets`](#sets) | `rec` | the visited sets of every scan over the type table, one per nesting level, reused from scan to scan by bumping the level's epoch |
 | [`Scan`](#scan) | `rec` | a scan over types, open from begin to end |
 | [`Pair`](#pair) | `rec` | a scan over pairs of types, open from pair_begin to pair_end |
-| [`Mark`](#mark-1) | `def` |  |
+| [`Mark`](#mark) | `def` |  |
 
-| On `Sets` | |
+| Functions | |
 | :--- | :--- |
 | [`sets_init`](#sets_init) | empty visited sets |
 | [`sets_dnit`](#sets_dnit) | release every visited set |
 | [`begin`](#begin) | open a scan at the next nesting level, with nothing marked |
 | [`end`](#end) | close a scan and every scan opened inside it, a closed scan left as it is |
-| [`mark`](#mark) | mark a type seen in an open scan |
+| [`mark`](#mark-1) | mark a type seen in an open scan |
 | [`pair_begin`](#pair_begin) | open a pair scan at the next nesting level, with nothing marked |
 | [`pair_end`](#pair_end) | close a pair scan and every pair scan opened inside it, a closed scan left as it is |
 | [`pair_mark`](#pair_mark) | mark an ordered pair of types seen in an open pair scan |
 
-| On `Mark` | |
-| :--- | :--- |
-| [`VISIT_FRESH`](#mark-1), [`VISIT_SEEN`](#mark-1) | |
-
 ---
 
-## Sets
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `VISIT_FRESH` | `Mark` | `0` |  |
+| `VISIT_SEEN` | `Mark` | `1` |  |
+
+## Types
+
+### Sets
 
 ```mach
 pub rec Sets {
@@ -54,6 +59,34 @@ pub rec Sets {
 
 the visited sets of every scan over the type table, one per nesting level,
 reused from scan to scan by bumping the level's epoch
+
+### Scan
+
+```mach
+pub rec Scan {
+    level: u32;
+}
+```
+
+a scan over types, open from begin to end
+
+### Pair
+
+```mach
+pub rec Pair {
+    level: u32;
+}
+```
+
+a scan over pairs of types, open from pair_begin to pair_end
+
+### Mark
+
+```mach
+pub def Mark: u8
+```
+
+## Functions
 
 ### sets_init
 
@@ -164,35 +197,4 @@ mark an ordered pair of types seen in an open pair scan
 | `a` | the first type |
 | `b` | the second type |
 | **returns** | VISIT_FRESH the first time, VISIT_SEEN after, or a failure for a closed scan or a set that cannot grow |
-
-## Scan
-
-```mach
-pub rec Scan {
-    level: u32;
-}
-```
-
-a scan over types, open from begin to end
-
-## Pair
-
-```mach
-pub rec Pair {
-    level: u32;
-}
-```
-
-a scan over pairs of types, open from pair_begin to pair_end
-
-## Mark
-
-```mach
-pub def Mark: u8
-```
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `VISIT_FRESH` | `0` |  |
-| `VISIT_SEEN` | `1` |  |
 

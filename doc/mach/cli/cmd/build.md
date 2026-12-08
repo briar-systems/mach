@@ -17,26 +17,27 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 | :--- | :--- | :--- |
 | [`Planned`](#planned) | `rec` | a command's selection, planned: the cells the selectors resolved to, and one plan per selected profile in the order the cells name them |
 
-| On `Planned` | |
+| Functions | |
 | :--- | :--- |
 | [`plan_invocation`](#plan_invocation) | initialise a session, load the manifest, resolve the selectors and plan a build of every resolved cell, one plan per profile |
 | [`plan_selection`](#plan_selection) | resolve the selectors against a loaded manifest and plan every resolved cell, one plan per profile |
-
-| Functions | |
-| :--- | :--- |
 | [`run`](#run) | `mach build`: plan and execute a build of the project operand, rendering diagnostics to stderr as each unit reports them |
 | [`check`](#check) | `mach check`: plan the same cells `mach build` would and run each through the frontend only, load, resolve and sema, reporting the same diagnostics with the same classification |
 
-| Constants | |
-| :--- | :--- |
-| [`COMMAND`](#constants) | `mach build` |
-| [`POLICY`](#constants) | what mach holds `mach build` to beyond the parse |
-| [`CHECK`](#constants) | `mach check` |
-| [`CHECK_POLICY`](#constants) | what mach holds `mach check` to beyond the parse |
-
 ---
 
-## Planned
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `COMMAND` | `std.args.Command` | `std_args.Command{name: "build", aliases: args.NO_WORDS, help: "compile a project or one entry file", usage: "<path\|entry.mach> [inputs...]", flags: Slice[*std_args.Flag]{data: ?BUILD_FLAGS[0], size: BUILD_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: false}` | `mach build` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: Slice[args.Conflict]{data: ?BUILD_CONFLICTS[0], size: BUILD_CONFLICTS_N}}` | what mach holds `mach build` to beyond the parse |
+| `CHECK` | `std.args.Command` | `std_args.Command{name: "check", aliases: args.NO_WORDS, help: "check project source without building", usage: "<path>", flags: Slice[*std_args.Flag]{data: ?CHECK_FLAGS[0], size: CHECK_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach check` |
+| `CHECK_POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach check` to beyond the parse |
+
+## Types
+
+### Planned
 
 ```mach
 pub rec Planned {
@@ -54,6 +55,8 @@ plan per selected profile in the order the cells name them
 | `manifest` | `*mach.manifest.model.Manifest` | the root manifest the plans were made from, in the planning session |
 | `cells` | `Vector[mach.manifest.select.Cell]` | the resolved (artifact, target, profile) cells |
 | `plans` | `Vector[mach.build.plan.BuildPlan]` | one plan per profile; each plans that profile's cells |
+
+## Functions
 
 ### plan_invocation
 
@@ -98,8 +101,6 @@ each other: a caller that runs them all checks they write disjoint outputs
 | `unrealized` | what a dependency nothing is realized for is |
 | **returns** | the plans; err from selection, a request, planning or dependency configuration |
 
-## Functions
-
 ### run
 
 ```mach
@@ -132,13 +133,4 @@ error naming it rather than a reason to run the step
 | :--- | :--- |
 | `cx` | the call |
 | **returns** | 0 accepted, 1 rejected or user error, 2 internal failure, 3 environment failure |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "build", aliases: args.NO_WORDS, help: "compile a project or one entry file", usage: "<path\|entry.mach> [inputs...]", flags: Slice[*std_args.Flag]{data: ?BUILD_FLAGS[0], size: BUILD_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: false}` | `mach build` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: Slice[args.Conflict]{data: ?BUILD_CONFLICTS[0], size: BUILD_CONFLICTS_N}}` | what mach holds `mach build` to beyond the parse |
-| `CHECK` | `std.args.Command` | `std_args.Command{name: "check", aliases: args.NO_WORDS, help: "check project source without building", usage: "<path>", flags: Slice[*std_args.Flag]{data: ?CHECK_FLAGS[0], size: CHECK_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach check` |
-| `CHECK_POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach check` to beyond the parse |
 

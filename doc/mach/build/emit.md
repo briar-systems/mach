@@ -16,16 +16,13 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`LoadedImageOptions`](#loadedimageoptions) | `rec` | the resources an executable declares: its icon and manifest, read, with the version and names an image's version resource states |
 
-| On `LoadedImageOptions` | |
-| :--- | :--- |
-| [`dnit_image_options`](#dnit_image_options) | release loaded image options; nil options own nothing |
-| [`load_image_options`](#load_image_options) | the resources an executable declares, read where the target's images state a subsystem, as mink's host of it names; an image of another host carries none |
-| [`link_image`](#link_image) | the image of `kind` mink links in memory from the `count` objects at `inputs`, in link order, then the `link_count` inputs at `links`, written to `destination` with the resources `image` declares, laid out as the artifact and its placed globals state, what the link tells of itself reported to `diags`, answering what the link read |
-
 | Functions | |
 | :--- | :--- |
 | [`artifact_product_name`](#artifact_product_name) | the name the artifact's product goes by, its `bin_name`, empty when that is not interned |
+| [`dnit_image_options`](#dnit_image_options) | release loaded image options; nil options own nothing |
+| [`load_image_options`](#load_image_options) | the resources an executable declares, read where the target's images state a subsystem, as mink's host of it names; an image of another host carries none |
 | [`emit_static_archive`](#emit_static_archive) | the archive of the build's objects, each unit's, read back from `inputs` in their order, as mink's archive writer lays one out in the variant its registry states for the target's format, its index naming each member's exported symbols |
+| [`link_image`](#link_image) | the image of `kind` mink links in memory from the `count` objects at `inputs`, in link order, then the `link_count` inputs at `links`, written to `destination` with the resources `image` declares, laid out as the artifact and its placed globals state, what the link tells of itself reported to `diags`, answering what the link read |
 | [`framework_dirs`](#framework_dirs) | the directories a framework is searched in into `out`, in order and each once: each `-F` directory, then the `dir` of each framework entry of the link that states one |
 | [`object_count`](#object_count) | the objects every program of the build links: each unit's |
 | [`ordered_inputs`](#ordered_inputs) | the build's objects as the link's inputs, in the link's order: the units' in the topological order of their modules |
@@ -39,7 +36,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 ---
 
-## LoadedImageOptions
+## Types
+
+### LoadedImageOptions
 
 ```mach
 pub rec LoadedImageOptions {
@@ -70,6 +69,21 @@ version and names an image's version resource states
 | `original_filename` | `str` | the file name of the executable, borrowed from its path |
 | `product_name` | `str` | the artifact's `bin_name`, borrowed |
 
+## Functions
+
+### artifact_product_name
+
+```mach
+pub fun artifact_product_name(p: *mach.compile.project.Project) *u8
+```
+
+the name the artifact's product goes by, its `bin_name`, empty when that is not interned
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| **returns** | the name, held by the session's names |
+
 ### dnit_image_options
 
 ```mach
@@ -88,6 +102,16 @@ pub fun load_image_options(p: *mach.compile.project.Project, out_kind: Spelled,
 the resources an executable declares, read where the target's images state a
 subsystem, as mink's host of it names; an image of another host carries none
 
+### emit_static_archive
+
+```mach
+pub fun emit_static_archive(p: *mach.compile.project.Project, destination: str, inputs: *mink.format.contract.Input, out_path: **u8) err[mach.base.fail.Fail]
+```
+
+the archive of the build's objects, each unit's, read back from `inputs` in their
+order, as mink's archive writer lays one out in the variant its
+registry states for the target's format, its index naming each member's exported symbols
+
 ### link_image
 
 ```mach
@@ -99,31 +123,6 @@ the image of `kind` mink links in memory from the `count` objects at `inputs`, i
 then the `link_count` inputs at `links`, written to `destination` with the resources
 `image` declares, laid out as the artifact and its placed globals state, what the link tells of
 itself reported to `diags`, answering what the link read
-
-## Functions
-
-### artifact_product_name
-
-```mach
-pub fun artifact_product_name(p: *mach.compile.project.Project) *u8
-```
-
-the name the artifact's product goes by, its `bin_name`, empty when that is not interned
-
-| Parameter | |
-| :--- | :--- |
-| `p` | the project |
-| **returns** | the name, held by the session's names |
-
-### emit_static_archive
-
-```mach
-pub fun emit_static_archive(p: *mach.compile.project.Project, destination: str, inputs: *mink.format.contract.Input, out_path: **u8) err[mach.base.fail.Fail]
-```
-
-the archive of the build's objects, each unit's, read back from `inputs` in their
-order, as mink's archive writer lays one out in the variant its
-registry states for the target's format, its index naming each member's exported symbols
 
 ### framework_dirs
 

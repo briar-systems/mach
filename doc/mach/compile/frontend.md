@@ -16,15 +16,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | :--- | :--- | :--- |
 | [`ParsedModule`](#parsedmodule) | `rec` | a parse product: the syntax tree it owns and how the parse stood |
 
-| On `ParsedModule` | |
-| :--- | :--- |
-| [`parse`](#parse) | a module's parse in the open operation |
-| [`parsed`](#parsed) | a module's parse as this project's operations last published it |
-
 | Functions | |
 | :--- | :--- |
+| [`parse`](#parse) | a module's parse in the open operation |
 | [`resolution`](#resolution) | a module's resolution in the open operation |
 | [`syntax`](#syntax) | a module's syntax tree: inside an operation the parse it acquires, which a computation reading it depends on, and between operations the one this project's operations last published |
+| [`parsed`](#parsed) | a module's parse as this project's operations last published it |
 | [`resolved`](#resolved) | a module's resolution as this project's operations last published it, nil when none did |
 | [`typed`](#typed) | a module's types as this project's operations last published them, nil when none did |
 | [`load_status`](#load_status) | the standing of the load walk alone, over every module it reached |
@@ -43,20 +40,24 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | [`products_dnit`](#products_dnit) | give back a lowered module's front-end products, which nothing the build runs after its lowering reads: its syntax tree, its resolution, its lowering scope and what its typing holds beyond the interface its importers' lowerings read |
 | [`finish_query_phase`](#finish_query_phase) | close a query operation over the project and show it: end it, hold its failure where the session presents it, collect the diagnostics of every product the roots reach into the session's presentation and refresh the session's store from it |
 
-| Constants | |
-| :--- | :--- |
-| [`PARSE`](#constants) | a file's parse: the syntax tree and how the parse stood, keyed by the file |
-| [`LOAD_VIEW`](#constants) | the digest of what the load walk decided for a module, keyed by its stable id |
-| [`MODULE_NUMBER`](#constants) | the module id this build numbers a module with, keyed by its stable id |
-| [`RESOLVE`](#constants) | a module's resolution, keyed by its stable id |
-| [`EXPORTS`](#constants) | what a module's resolution exports to an importer, keyed by its stable id |
-| [`SEMA`](#constants) | a module's types, keyed by its stable id |
-| [`TYPED_EXPORTS`](#constants) | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
-| [`INSTANCE_SURFACES`](#constants) | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
-
 ---
 
-## ParsedModule
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PARSE` | `mach.session.query.Kind` | `query.Kind{ name: "parse", role: query.DERIVED, owner: query.KEY_FILE, origin: diagnostic.ORIGIN_LOAD, compute: parse_compute, finalize: parse_finalize }` | a file's parse: the syntax tree and how the parse stood, keyed by the file |
+| `LOAD_VIEW` | `mach.session.query.Kind` | `query.Kind{name: "load view", role: query.INPUT, owner: query.KEY_MODULE}` | the digest of what the load walk decided for a module, keyed by its stable id |
+| `MODULE_NUMBER` | `mach.session.query.Kind` | `query.Kind{name: "module number", role: query.INPUT, owner: query.KEY_MODULE}` | the module id this build numbers a module with, keyed by its stable id |
+| `RESOLVE` | `mach.session.query.Kind` | `query.Kind{ name: "resolve", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: resolve_compute, finalize: resolve_finalize }` | a module's resolution, keyed by its stable id |
+| `EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: exports_compute, finalize: exports_finalize, equal: exports_equal }` | what a module's resolution exports to an importer, keyed by its stable id |
+| `SEMA` | `mach.session.query.Kind` | `query.Kind{ name: "sema", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: sema_compute, finalize: sema_finalize }` | a module's types, keyed by its stable id |
+| `TYPED_EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "typed exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: typed_exports_compute, finalize: surface_finalize, equal: surface_equal }` | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
+| `INSTANCE_SURFACES` | `mach.session.query.Kind` | `query.Kind{ name: "instance surfaces", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: instance_surfaces_compute, finalize: instance_surfaces_finalize }` | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
+
+## Types
+
+### ParsedModule
 
 ```mach
 pub rec ParsedModule {
@@ -67,6 +68,8 @@ pub rec ParsedModule {
 
 a parse product: the syntax tree it owns and how the parse stood
 
+## Functions
+
 ### parse
 
 ```mach
@@ -74,16 +77,6 @@ pub fun parse(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleE
 ```
 
 a module's parse in the open operation
-
-### parsed
-
-```mach
-pub fun parsed(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleEntry) opt[ParsedModule]
-```
-
-a module's parse as this project's operations last published it
-
-## Functions
 
 ### resolution
 
@@ -103,6 +96,14 @@ a module's syntax tree: inside an operation the parse it acquires, which a compu
 it depends on, and between operations the one this project's operations last published. nil
 when the module has none, and inside an operation when the parse could not be acquired: the
 operation keeps that failure and ends with it, so nothing built on the nil is published
+
+### parsed
+
+```mach
+pub fun parsed(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleEntry) opt[ParsedModule]
+```
+
+a module's parse as this project's operations last published it
 
 ### resolved
 
@@ -269,17 +270,4 @@ session's presentation and refresh the session's store from it
 | `roots` | the products whose diagnostics the phase presents |
 | `count` | how many roots |
 | `result` | the phase's own result; an operation failure that is a message displaces it; given back unless it is ok and the refresh fails |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `PARSE` | `mach.session.query.Kind` | `query.Kind{ name: "parse", role: query.DERIVED, owner: query.KEY_FILE, origin: diagnostic.ORIGIN_LOAD, compute: parse_compute, finalize: parse_finalize }` | a file's parse: the syntax tree and how the parse stood, keyed by the file |
-| `LOAD_VIEW` | `mach.session.query.Kind` | `query.Kind{name: "load view", role: query.INPUT, owner: query.KEY_MODULE}` | the digest of what the load walk decided for a module, keyed by its stable id |
-| `MODULE_NUMBER` | `mach.session.query.Kind` | `query.Kind{name: "module number", role: query.INPUT, owner: query.KEY_MODULE}` | the module id this build numbers a module with, keyed by its stable id |
-| `RESOLVE` | `mach.session.query.Kind` | `query.Kind{ name: "resolve", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: resolve_compute, finalize: resolve_finalize }` | a module's resolution, keyed by its stable id |
-| `EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: exports_compute, finalize: exports_finalize, equal: exports_equal }` | what a module's resolution exports to an importer, keyed by its stable id |
-| `SEMA` | `mach.session.query.Kind` | `query.Kind{ name: "sema", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: sema_compute, finalize: sema_finalize }` | a module's types, keyed by its stable id |
-| `TYPED_EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "typed exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: typed_exports_compute, finalize: surface_finalize, equal: surface_equal }` | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
-| `INSTANCE_SURFACES` | `mach.session.query.Kind` | `query.Kind{ name: "instance surfaces", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: instance_surfaces_compute, finalize: instance_surfaces_finalize }` | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
 

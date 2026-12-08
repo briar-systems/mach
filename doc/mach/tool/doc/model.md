@@ -17,6 +17,7 @@ Source: [`src/tool/doc/model.mach`](../../../../src/tool/doc/model.mach)
 | Type | | |
 | :--- | :--- | :--- |
 | [`Kind`](#kind) | `def` | what an entry declares |
+| [`Section`](#section) | `def` | where a module page shows an entry, in the order the page shows them |
 | [`Component`](#component) | `rec` | one component line of a doc comment: the name as written (`x`, `$order`, `[T]`, `ret`) and its description |
 | [`Doc`](#doc) | `rec` | a doc comment without its comment marks: its summary, the first sentence of its first paragraph as `mach.front.doc.summary_len` reads it, every paragraph of its prose, the first included, and its components; all empty when there is none |
 | [`Clause`](#clause) | `rec` | one `$if` or `$or` arm a declaration sits in: its condition as written, "" for a final bare `$or`, and the conditions of the arms before it in its chain, none of which holds where it applies |
@@ -26,24 +27,43 @@ Source: [`src/tool/doc/model.mach`](../../../../src/tool/doc/model.mach)
 | [`Element`](#element) | `rec` | an element a component line can document: a parameter (`$name` when it is comptime), a generic (`[T]`), a field or a case, with its type, empty for a generic or a case with no payload; a binding's one element is itself, with its declared type |
 | [`Provider`](#provider) | `rec` | one module a `fwd` takes its declaration from: the arms that select it (the forward's own and those of the `use` that binds its alias, outermost first), the dotted path it names, the module of this project that path lies in or NONE, and the entry there it names, NONE for a whole module or a name that module does not document |
 | [`Entry`](#entry) | `rec` | one public name of a module |
-| [`Group`](#group) | `rec` | the entries shown together: a type with the functions and constants that belong to it (owner is the type's entry), or the entries of one kind that belong to no type (owner NONE, kind theirs); members in source order |
+| [`Group`](#group) | `rec` | the entries of one section of a module page, in source order |
 | [`Module`](#module) | `rec` | one module of the project, one source file under its source root |
 | [`Dir`](#dir) | `rec` | one directory of the project's source tree |
 | [`Artifact`](#artifact) | `rec` | one artifact of the manifest: its kind as the manifest spells it, the path of its entry module and that module's index, NONE when the project has no such file |
 | [`Project`](#project) | `rec` | the whole project: its id and version, its artifacts in manifest order, the ids of its dependencies, every module its source root holds, and every directory holding one |
 
-| On `Kind` | |
+| Functions | |
 | :--- | :--- |
-| [`KIND_FUN`](#kind), [`KIND_REC`](#kind), [`KIND_UNI`](#kind), [`KIND_TAG`](#kind), [`KIND_DEF`](#kind), [`KIND_VAL`](#kind), [`KIND_VAR`](#kind), [`KIND_FWD`](#kind) | |
 | [`is_type`](#is_type) | whether an entry of kind `k` is a type |
-
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants) | an absent index |
+| [`section_of`](#section_of) | the section an entry of kind `k` is in |
+| [`origin_entry`](#origin_entry) | the entry origin `o` of a `fwd` in `p` ends at, nil for a whole module or a name the project does not document |
 
 ---
 
-## Kind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NONE` | `u32` | `0xFFFFFFFF` | an absent index |
+| `KIND_FUN` | `Kind` | `0` |  |
+| `KIND_REC` | `Kind` | `1` |  |
+| `KIND_UNI` | `Kind` | `2` |  |
+| `KIND_TAG` | `Kind` | `3` |  |
+| `KIND_DEF` | `Kind` | `4` |  |
+| `KIND_VAL` | `Kind` | `5` |  |
+| `KIND_VAR` | `Kind` | `6` |  |
+| `KIND_FWD` | `Kind` | `7` |  |
+| `SECTION_CONSTANTS` | `Section` | `0` |  |
+| `SECTION_VARIABLES` | `Section` | `1` |  |
+| `SECTION_TYPES` | `Section` | `2` |  |
+| `SECTION_FUNCTIONS` | `Section` | `3` |  |
+| `SECTION_FORWARDS` | `Section` | `4` |  |
+| `SECTION_COUNT` | `Section` | `5` |  |
+
+## Types
+
+### Kind
 
 ```mach
 pub def Kind: u8
@@ -51,26 +71,15 @@ pub def Kind: u8
 
 what an entry declares
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `KIND_FUN` | `0` |  |
-| `KIND_REC` | `1` |  |
-| `KIND_UNI` | `2` |  |
-| `KIND_TAG` | `3` |  |
-| `KIND_DEF` | `4` |  |
-| `KIND_VAL` | `5` |  |
-| `KIND_VAR` | `6` |  |
-| `KIND_FWD` | `7` |  |
-
-### is_type
+### Section
 
 ```mach
-pub fun is_type(k: Kind) bool
+pub def Section: u8
 ```
 
-whether an entry of kind `k` is a type
+where a module page shows an entry, in the order the page shows them
 
-## Component
+### Component
 
 ```mach
 pub rec Component {
@@ -82,7 +91,7 @@ pub rec Component {
 one component line of a doc comment: the name as written (`x`, `$order`, `[T]`, `ret`)
 and its description
 
-## Doc
+### Doc
 
 ```mach
 pub rec Doc {
@@ -96,7 +105,7 @@ a doc comment without its comment marks: its summary, the first sentence of its 
 paragraph as `mach.front.doc.summary_len` reads it, every paragraph of its prose, the
 first included, and its components; all empty when there is none
 
-## Clause
+### Clause
 
 ```mach
 pub rec Clause {
@@ -109,7 +118,7 @@ one `$if` or `$or` arm a declaration sits in: its condition as written, "" for a
 final bare `$or`, and the conditions of the arms before it in its chain, none of
 which holds where it applies
 
-## Piece
+### Piece
 
 ```mach
 pub rec Piece {
@@ -121,7 +130,7 @@ pub rec Piece {
 one run of source text: as written, or, where `path` is not "", an import alias the
 source spells as `text` that names the module at `path`
 
-## Text
+### Text
 
 ```mach
 pub rec Text {
@@ -132,7 +141,7 @@ pub rec Text {
 source text in pieces, every import alias in it marked with what it names; the
 layout (line breaks, alignment) is the source's
 
-## Arm
+### Arm
 
 ```mach
 pub rec Arm {
@@ -152,7 +161,7 @@ one declaration of an entry
 | `signature` | `Text` | the declaration without its decorators: a function without its body, a record, union or tag with its fields or cases, a `def` with its base, a binding without its value, a `fwd` with its path |
 | `value` | `str` | a binding's initializer as written, "" for every other kind |
 
-## Element
+### Element
 
 ```mach
 pub rec Element {
@@ -165,7 +174,7 @@ an element a component line can document: a parameter (`$name` when it is compti
 generic (`[T]`), a field or a case, with its type, empty for a generic or a case with no
 payload; a binding's one element is itself, with its declared type
 
-## Provider
+### Provider
 
 ```mach
 pub rec Provider {
@@ -179,9 +188,11 @@ pub rec Provider {
 one module a `fwd` takes its declaration from: the arms that select it (the forward's
 own and those of the `use` that binds its alias, outermost first), the dotted path it
 names, the module of this project that path lies in or NONE, and the entry there it
-names, NONE for a whole module or a name that module does not document
+names, NONE for a whole module or a name that module does not document. an origin has
+the same shape: the end of one way a `fwd` resolves once every forward it reaches is
+followed, under the arms of every link on the way
 
-## Entry
+### Entry
 
 ```mach
 pub rec Entry {
@@ -194,11 +205,14 @@ pub rec Entry {
     arms:        Vector[Arm];
     elements:    Vector[Element];
     providers:   Vector[Provider];
-    owner:       u32;
+    origins:     Vector[Provider];
 }
 ```
 
 one public name of a module
+
+a `fwd` with no doc of its own takes that of the declaration its first origin ends at, or
+that of the module a lone whole-module origin names
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -208,23 +222,20 @@ one public name of a module
 | `arms` | `Vector[Arm]` | one per declaration, in source order: a name several `$if` arms declare is one entry |
 | `elements` | `Vector[Element]` | what its first declaration's component lines can name |
 | `providers` | `Vector[Provider]` | for a `fwd`, every module it may take its declaration from, one per module its alias is bound to in some arm |
-| `owner` | `u32` | the type entry it is grouped under, NONE for none |
+| `origins` | `Vector[Provider]` | for a `fwd`, every way it resolves, a forward of a forward followed |
 
-## Group
+### Group
 
 ```mach
 pub rec Group {
-    owner:   u32;
-    kind:    Kind;
+    section: Section;
     members: Vector[u32];
 }
 ```
 
-the entries shown together: a type with the functions and constants that belong to it
-(owner is the type's entry), or the entries of one kind that belong to no type (owner
-NONE, kind theirs); members in source order
+the entries of one section of a module page, in source order
 
-## Module
+### Module
 
 ```mach
 pub rec Module {
@@ -251,10 +262,10 @@ one module of the project, one source file under its source root
 | `file` | `str` | its source file relative to the project root |
 | `dir` | `u32` | the directory holding it |
 | `declares` | `bool` | it declares anything but `use` lines; a module that does not has no page, and its docstring describes the directory of its name |
-| `groups` | `Vector[Group]` | every type first, in declaration order, then what belongs to no type: functions, constants, variables, forwards |
+| `groups` | `Vector[Group]` | one per section that has entries, in section order |
 | `mentions` | `Vector[u32]` | the modules of this project its entries' signatures name, ascending |
 
-## Dir
+### Dir
 
 ```mach
 pub rec Dir {
@@ -278,7 +289,7 @@ one directory of the project's source tree
 | `modules` | `Vector[u32]` | the modules directly in it |
 | `dirs` | `Vector[u32]` | the directories directly in it |
 
-## Artifact
+### Artifact
 
 ```mach
 pub rec Artifact {
@@ -292,7 +303,7 @@ pub rec Artifact {
 one artifact of the manifest: its kind as the manifest spells it, the path of its entry
 module and that module's index, NONE when the project has no such file
 
-## Project
+### Project
 
 ```mach
 pub rec Project {
@@ -308,9 +319,30 @@ pub rec Project {
 the whole project: its id and version, its artifacts in manifest order, the ids of its
 dependencies, every module its source root holds, and every directory holding one
 
-## Constants
+## Functions
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0xFFFFFFFF` | an absent index |
+### is_type
+
+```mach
+pub fun is_type(k: Kind) bool
+```
+
+whether an entry of kind `k` is a type
+
+### section_of
+
+```mach
+pub fun section_of(k: Kind) Section
+```
+
+the section an entry of kind `k` is in
+
+### origin_entry
+
+```mach
+pub fun origin_entry(p: *Project, o: *Provider) *Entry
+```
+
+the entry origin `o` of a `fwd` in `p` ends at, nil for a whole module or a name the
+project does not document
 

@@ -17,21 +17,20 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.package.git`](../
 | :--- | :--- | :--- |
 | [`Remotes`](#remotes) | `rec` | `fetched` holds each url whose listed releases' manifests the scratch holds |
 
-| On `Remotes` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | open a releases table over git |
 | [`dnit`](#dnit) | release the table; a candidate scratch that stays is the failure, once everything else is released |
 | [`remember`](#remember) | the local repository offline resolution reads `url`'s releases from; the first existing one named wins, so a url with no checkout yet is refused by offline_dir and not by git |
-| [`release_of`](#release_of) | the release of `url` whose commit is `commit`, as its version text owned by the caller, or an owned "" when no release tag names that commit: a dependency's committed gitlink is a commit, and resolution deals in releases |
-
-| Functions | |
-| :--- | :--- |
 | [`releases`](#releases) | every `v`-prefixed semver tag at a url as a release, listed once per url and cached |
+| [`release_of`](#release_of) | the release of `url` whose commit is `commit`, as its version text owned by the caller, or an owned "" when no release tag names that commit: a dependency's committed gitlink is a commit, and resolution deals in releases |
 | [`shipped`](#shipped) | the manifest a release ships, read at its commit from the scratch, or offline from the local repository |
 
 ---
 
-## Remotes
+## Types
+
+### Remotes
 
 ```mach
 pub rec Remotes {
@@ -50,6 +49,8 @@ pub rec Remotes {
 
 `fetched` holds each url whose listed releases' manifests the scratch holds. `rep` hears a
 line before each url's releases are read from the network, nil for none
+
+## Functions
 
 ### init
 
@@ -85,18 +86,6 @@ pub fun remember(c: *Remotes, url: str, dir: str) err[mach.base.fail.Fail]
 the local repository offline resolution reads `url`'s releases from; the first existing one
 named wins, so a url with no checkout yet is refused by offline_dir and not by git
 
-### release_of
-
-```mach
-pub fun release_of(c: *Remotes, url: str, commit: str) res[str, mach.base.fail.Fail]
-```
-
-the release of `url` whose commit is `commit`, as its version text owned by the
-caller, or an owned "" when no release tag names that commit: a dependency's committed
-gitlink is a commit, and resolution deals in releases
-
-## Functions
-
 ### releases
 
 ```mach
@@ -111,6 +100,16 @@ every `v`-prefixed semver tag at a url as a release, listed once per url and cac
 | `url` | the source url |
 | `out` | receives the releases, their strings owned by the session's allocator |
 | **returns** | err when the tags cannot be listed or a release cannot be kept |
+
+### release_of
+
+```mach
+pub fun release_of(c: *Remotes, url: str, commit: str) res[str, mach.base.fail.Fail]
+```
+
+the release of `url` whose commit is `commit`, as its version text owned by the
+caller, or an owned "" when no release tag names that commit: a dependency's committed
+gitlink is a commit, and resolution deals in releases
 
 ### shipped
 

@@ -18,17 +18,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`BuildUnit`](#buildunit) | `rec` | one planned cell: an artifact on a target for a profile, with every decision the engine executes |
 | [`BuildPlan`](#buildplan) | `rec` | a build's plan: the cells it runs in execution order, with the names, manifest and dependency closure they are read against |
 
-| On `PhaseKind` | |
-| :--- | :--- |
-| [`PH_DEP_STEPS`](#phasekind), [`PH_LOAD`](#phasekind), [`PH_STEPS`](#phasekind), [`PH_SEMA`](#phasekind) | |
-| [`PH_CODEGEN`](#phasekind) | each unit lowered and compiled, or its object restored |
-| [`PH_EMIT`](#phasekind), [`PH_LINK`](#phasekind) | |
-| [`PH_TEST`](#phasekind) | a test build's test objects, after the normal objects they are lowered against |
-| [`phase_name`](#phase_name) | the name of a declared build phase, absent for an unknown catalog member |
-| [`phase_origin`](#phase_origin) | the origin a failure of the phase is reported under when no product raised it, the phase's own work outside every computation: a step, a file it reads or writes, the engine itself |
-| [`unknown_phase`](#unknown_phase) | an internal catalog failure with a caller-owned message |
-
-| On `BuildPlan` | |
+| Functions | |
 | :--- | :--- |
 | [`plan`](#plan) | plan the request's own selection: `req.artifact` on `req.target`, each an exact name or a glob, or empty for the manifest's default, as `manifest_select.resolve_cells` reads them |
 | [`plan_to_run`](#plan_to_run) | `plan`, with the plan's dependency closure located in `s` as `plan_dependency_requirements` locates it, so the plan is ready to run there |
@@ -37,59 +27,37 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`cell_request`](#cell_request) | the request cell `u` of `bp` builds for |
 | [`plan_dependency_requirements`](#plan_dependency_requirements) | locate the root's dependency closure, once, into the plan, and add the cells a dependency's export library requires to it |
 | [`check_plan_outputs`](#check_plan_outputs) | refuse two plans of one selection, one per profile, that would write one file: a `[project].work` without `{profile.name}` puts every profile's outputs at the same paths |
-| [`render`](#render) | render the effective plan: one block per selected cell, naming the project, target, profile, artifact, entry, output paths, ordered prerequisite steps and link requirements |
-
-| Functions | |
-| :--- | :--- |
 | [`under_dir`](#under_dir) | whether `path` lies under the directory `dir` |
 | [`requirement_input`](#requirement_input) | the input a manifest link requirement names: a framework or a library by name, or a file located as written, a local entry's path anchored already |
+| [`render`](#render) | render the effective plan: one block per selected cell, naming the project, target, profile, artifact, entry, output paths, ordered prerequisite steps and link requirements |
+| [`phase_name`](#phase_name) | the name of a declared build phase, absent for an unknown catalog member |
+| [`phase_origin`](#phase_origin) | the origin a failure of the phase is reported under when no product raised it, the phase's own work outside every computation: a step, a file it reads or writes, the engine itself |
+| [`unknown_phase`](#unknown_phase) | an internal catalog failure with a caller-owned message |
 
 ---
 
-## PhaseKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PH_DEP_STEPS` | `PhaseKind` | `0` |  |
+| `PH_LOAD` | `PhaseKind` | `1` |  |
+| `PH_STEPS` | `PhaseKind` | `2` |  |
+| `PH_SEMA` | `PhaseKind` | `3` |  |
+| `PH_CODEGEN` | `PhaseKind` | `4` | each unit lowered and compiled, or its object restored |
+| `PH_EMIT` | `PhaseKind` | `5` |  |
+| `PH_LINK` | `PhaseKind` | `6` |  |
+| `PH_TEST` | `PhaseKind` | `7` | a test build's test objects, after the normal objects they are lowered against |
+
+## Types
+
+### PhaseKind
 
 ```mach
 pub def PhaseKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `PH_DEP_STEPS` | `0` |  |
-| `PH_LOAD` | `1` |  |
-| `PH_STEPS` | `2` |  |
-| `PH_SEMA` | `3` |  |
-| `PH_CODEGEN` | `4` | each unit lowered and compiled, or its object restored |
-| `PH_EMIT` | `5` |  |
-| `PH_LINK` | `6` |  |
-| `PH_TEST` | `7` | a test build's test objects, after the normal objects they are lowered against |
-
-### phase_name
-
-```mach
-pub fun phase_name(k: PhaseKind) opt[str]
-```
-
-the name of a declared build phase, absent for an unknown catalog member
-
-### phase_origin
-
-```mach
-pub fun phase_origin(k: PhaseKind) mach.base.diagnostic.Origin
-```
-
-the origin a failure of the phase is reported under when no product raised it, the phase's
-own work outside every computation: a step, a file it reads or writes, the engine itself. a
-build step is the build's, and a test build's test objects are generated code
-
-### unknown_phase
-
-```mach
-pub fun unknown_phase(a: *std.allocator.Allocator, k: PhaseKind) mach.base.fail.Fail
-```
-
-an internal catalog failure with a caller-owned message
-
-## BuildUnit
+### BuildUnit
 
 ```mach
 pub rec BuildUnit {
@@ -146,7 +114,7 @@ adds what the realized dependency closure decides
 | `label` | `str` | the unit's artifact as requirements name it: `<artifact>` for the root, `<owner>.<artifact>` for a dependency |
 | `dep_requires` | `Vector[str]` | the labels of the dependency requirement cells this cell waits on; empty until `plan_dependency_requirements` |
 
-## BuildPlan
+### BuildPlan
 
 ```mach
 pub rec BuildPlan {
@@ -174,6 +142,8 @@ dependency closure they are read against
 | `closure` | `mach.compile.project.Closure` | the manifest's dependency closure, located once by `plan_dependency_requirements`; every cell borrows it |
 | `located` | `bool` | whether `closure` was located as a build needs it, every dependency realized, which running the plan requires |
 | `sources` | `*mach.base.source.SourceMap` | the texts the manifest and closure were read into, the map of the session that located the closure; every session running the plan shares it |
+
+## Functions
 
 ### plan
 
@@ -292,6 +262,23 @@ outputs at the same paths
 | `plans` | the plans, one per profile |
 | **returns** | ok; err naming the two cells and the path |
 
+### under_dir
+
+```mach
+pub fun under_dir(path: str, dir: str) bool
+```
+
+whether `path` lies under the directory `dir`
+
+### requirement_input
+
+```mach
+pub fun requirement_input(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, req: *mach.manifest.link.LinkRequirement) res[mach.target.input.Input, mach.base.fail.Fail]
+```
+
+the input a manifest link requirement names: a framework or a library by
+name, or a file located as written, a local entry's path anchored already
+
 ### render
 
 ```mach
@@ -310,22 +297,29 @@ internal failure whose message `a` owns
 | `p` | the plan |
 | `itn` | resolves interned names |
 
-## Functions
-
-### under_dir
+### phase_name
 
 ```mach
-pub fun under_dir(path: str, dir: str) bool
+pub fun phase_name(k: PhaseKind) opt[str]
 ```
 
-whether `path` lies under the directory `dir`
+the name of a declared build phase, absent for an unknown catalog member
 
-### requirement_input
+### phase_origin
 
 ```mach
-pub fun requirement_input(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, req: *mach.manifest.link.LinkRequirement) res[mach.target.input.Input, mach.base.fail.Fail]
+pub fun phase_origin(k: PhaseKind) mach.base.diagnostic.Origin
 ```
 
-the input a manifest link requirement names: a framework or a library by
-name, or a file located as written, a local entry's path anchored already
+the origin a failure of the phase is reported under when no product raised it, the phase's
+own work outside every computation: a step, a file it reads or writes, the engine itself. a
+build step is the build's, and a test build's test objects are generated code
+
+### unknown_phase
+
+```mach
+pub fun unknown_phase(a: *std.allocator.Allocator, k: PhaseKind) mach.base.fail.Fail
+```
+
+an internal catalog failure with a caller-owned message
 

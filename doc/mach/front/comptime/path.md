@@ -21,22 +21,12 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Row`](#row) | `rec` | one path |
 | [`Renamed`](#renamed) | `rec` | leading segments a previous major named, and the name this one gives them |
 
-| On `Read` | |
-| :--- | :--- |
-| [`READ_SYS_TAG`](#read), [`READ_ARCH_TAG`](#read), [`READ_ABI_TAG`](#read), [`READ_MODE_TAG`](#read), [`READ_BUILD_CT_MUL`](#read), [`READ_REFUSED`](#read), [`READ_RESERVED`](#read) | |
-
-| On `Row` | |
-| :--- | :--- |
-| [`at`](#at) | the row at `i` in declaration order, nil past the end |
-| [`lookup`](#lookup) | the row a written path matches, called or not; nil when none does |
-
-| On `Renamed` | |
+| Functions | |
 | :--- | :--- |
 | [`renamed`](#renamed-1) | the renamed row whose segments lead the written path, nil when none does |
 | [`renamed_depth`](#renamed_depth) | how many segments a renamed row's `from` spans |
-
-| Functions | |
-| :--- | :--- |
+| [`at`](#at) | the row at `i` in declaration order, nil past the end |
+| [`lookup`](#lookup) | the row a written path matches, called or not; nil when none does |
 | [`unknown`](#unknown) | the refusal of a path no row matches; nil when its root names no family |
 | [`eval_path`](#eval_path) | the value of a rooted comptime path expression `$root.segment...` |
 | [`resolve_comptime_path`](#resolve_comptime_path) | the value of a written comptime path given as its segments |
@@ -44,14 +34,27 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`arch_tag_for`](#arch_tag_for) | the tag of `$mach.arch.<name>`: the position of mink's architecture of that name |
 | [`abi_tag_for`](#abi_tag_for) | the tag of `$mach.abi.<name>`: the spelling's place among mink's conventions |
 
-| Constants | |
-| :--- | :--- |
-| [`COMPTIME_BARE_IDENT_MSG`](#constants), [`MODE_DEBUG`](#constants), [`MODE_RELEASE`](#constants) | |
-| [`MODE_COUNT`](#constants) | the `$mach.mode.*` tags, each at its mode's value |
-
 ---
 
-## Read
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `READ_SYS_TAG` | `Read` | `4` |  |
+| `READ_ARCH_TAG` | `Read` | `5` |  |
+| `READ_ABI_TAG` | `Read` | `6` |  |
+| `READ_MODE_TAG` | `Read` | `7` |  |
+| `READ_BUILD_CT_MUL` | `Read` | `22` |  |
+| `READ_REFUSED` | `Read` | `30` |  |
+| `READ_RESERVED` | `Read` | `31` |  |
+| `COMPTIME_BARE_IDENT_MSG` | `str` | `` "comptime parameters are referenced without `$`. a comptime path starts at `$mach`, `$project` or `$bin`" `` |  |
+| `MODE_DEBUG` | `u32` | `0` |  |
+| `MODE_RELEASE` | `u32` | `1` |  |
+| `MODE_COUNT` | `usize` | `2` | the `$mach.mode.*` tags, each at its mode's value |
+
+## Types
+
+### Read
 
 ```mach
 pub def Read: u8
@@ -59,17 +62,7 @@ pub def Read: u8
 
 what a path reads; `Row.arg` refines the version components, 0 major, 1 minor and 2 patch
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `READ_SYS_TAG` | `4` |  |
-| `READ_ARCH_TAG` | `5` |  |
-| `READ_ABI_TAG` | `6` |  |
-| `READ_MODE_TAG` | `7` |  |
-| `READ_BUILD_CT_MUL` | `22` |  |
-| `READ_REFUSED` | `30` |  |
-| `READ_RESERVED` | `31` |  |
-
-## Row
+### Row
 
 ```mach
 pub rec Row {
@@ -90,24 +83,7 @@ one path
 | `call` | `bool` | the path is called with arguments, `$mach.build.ct_mul(op, width)` |
 | `note` | `str` | the refusal READ_REFUSED and READ_RESERVED report |
 
-### at
-
-```mach
-pub fun at(i: usize) *Row
-```
-
-the row at `i` in declaration order, nil past the end
-
-### lookup
-
-```mach
-pub fun lookup(source: str, stack: *mach.base.source.Span, depth: u32, call: bool) *Row
-```
-
-the row a written path matches, called or not; nil when none does. `stack`
-holds its `depth` segments innermost first, the root at `depth - 1`
-
-## Renamed
+### Renamed
 
 ```mach
 pub rec Renamed {
@@ -124,6 +100,8 @@ leading segments a previous major named, and the name this one gives them
 | `from` | `str` | the segments as the previous major wrote them, `.`-separated |
 | `to` | `str` | the segments that replace them |
 | `note` | `str` | the refusal of a path that writes them |
+
+## Functions
 
 ### renamed
 
@@ -142,7 +120,22 @@ pub fun renamed_depth(r: *Renamed) u32
 
 how many segments a renamed row's `from` spans
 
-## Functions
+### at
+
+```mach
+pub fun at(i: usize) *Row
+```
+
+the row at `i` in declaration order, nil past the end
+
+### lookup
+
+```mach
+pub fun lookup(source: str, stack: *mach.base.source.Span, depth: u32, call: bool) *Row
+```
+
+the row a written path matches, called or not; nil when none does. `stack`
+holds its `depth` segments innermost first, the root at `depth - 1`
 
 ### unknown
 
@@ -215,13 +208,4 @@ pub fun abi_tag_for(name: View) res[u32, mach.base.fail.Fail]
 ```
 
 the tag of `$mach.abi.<name>`: the spelling's place among mink's conventions
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `COMPTIME_BARE_IDENT_MSG` | `str` | `` "comptime parameters are referenced without `$`. a comptime path starts at `$mach`, `$project` or `$bin`" `` |  |
-| `MODE_DEBUG` | `u32` | `0` |  |
-| `MODE_RELEASE` | `u32` | `1` |  |
-| `MODE_COUNT` | `usize` | `2` | the `$mach.mode.*` tags, each at its mode's value |
 

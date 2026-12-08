@@ -30,26 +30,27 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 | :--- | :--- | :--- |
 | [`Memo`](#memo) | `rec` | every retained prior answer, at most one per open document |
 
-| On `Memo` | |
+| Functions | |
 | :--- | :--- |
 | [`memo_init`](#memo_init) | an empty memo over `alloc` |
 | [`memo_dnit`](#memo_dnit) | release every retained answer and the slot array |
 | [`forget`](#forget) | drop the retained answer for `uri`, if any |
 | [`semantic_tokens`](#semantic_tokens) | answer textDocument/semanticTokens/full, and remember the answer under the result id it carries |
-| [`semantic_tokens_delta`](#semantic_tokens_delta) | answer textDocument/semanticTokens/full/delta: the edits that turn the answer `previousResultId` names into the current one, or a full answer when that id is not the one held for the document |
-
-| Functions | |
-| :--- | :--- |
 | [`semantic_tokens_range`](#semantic_tokens_range) | answer textDocument/semanticTokens/range: the tokens of `full` that touch the requested range, and no others |
-
-| Constants | |
-| :--- | :--- |
-| [`TOKEN_TYPES`](#constants) | the legend, in the order the client is told about it at initialize |
-| [`TOKEN_MODIFIERS`](#constants) | |
+| [`semantic_tokens_delta`](#semantic_tokens_delta) | answer textDocument/semanticTokens/full/delta: the edits that turn the answer `previousResultId` names into the current one, or a full answer when that id is not the one held for the document |
 
 ---
 
-## Memo
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TOKEN_TYPES` | `str` | `"\"namespace\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"typeParameter\",\"string\""` | the legend, in the order the client is told about it at initialize |
+| `TOKEN_MODIFIERS` | `str` | `"\"declaration\",\"readonly\",\"defaultLibrary\""` |  |
+
+## Types
+
+### Memo
 
 ```mach
 pub rec Memo {
@@ -68,6 +69,8 @@ every retained prior answer, at most one per open document
 | `entries` | `*Prior` | slot array |
 | `len` | `usize` | slots in `entries` |
 | `next_id` | `usize` | the next result id to hand out; ids are never reused in a session, so a client holding an old one is told so by a full answer |
+
+## Functions
 
 ### memo_init
 
@@ -103,19 +106,6 @@ pub fun semantic_tokens(ws: *mach.lsp.project.Workspace, es: *mach.editor.Editor
 answer textDocument/semanticTokens/full, and remember the answer under the
 result id it carries
 
-### semantic_tokens_delta
-
-```mach
-pub fun semantic_tokens_delta(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator,
-    docs: *mach.lsp.documents.Store, memo: *Memo, req_id: *json.value.Value, params: *json.value.Value, uri: str)
-```
-
-answer textDocument/semanticTokens/full/delta: the edits that turn the answer
-`previousResultId` names into the current one, or a full answer when that id
-is not the one held for the document
-
-## Functions
-
 ### semantic_tokens_range
 
 ```mach
@@ -126,10 +116,14 @@ pub fun semantic_tokens_range(ws: *mach.lsp.project.Workspace, es: *mach.editor.
 answer textDocument/semanticTokens/range: the tokens of `full` that touch the
 requested range, and no others. a range answer is never remembered
 
-## Constants
+### semantic_tokens_delta
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TOKEN_TYPES` | `str` | `"\"namespace\",\"type\",\"function\",\"variable\",\"parameter\",\"property\",\"typeParameter\",\"string\""` | the legend, in the order the client is told about it at initialize |
-| `TOKEN_MODIFIERS` | `str` | `"\"declaration\",\"readonly\",\"defaultLibrary\""` |  |
+```mach
+pub fun semantic_tokens_delta(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator,
+    docs: *mach.lsp.documents.Store, memo: *Memo, req_id: *json.value.Value, params: *json.value.Value, uri: str)
+```
+
+answer textDocument/semanticTokens/full/delta: the edits that turn the answer
+`previousResultId` names into the current one, or a full answer when that id
+is not the one held for the document
 

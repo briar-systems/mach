@@ -27,16 +27,12 @@ Source: [`src/base/intern.mach`](../../../src/base/intern.mach)
 | [`Interner`](#interner) | `rec` | a table of interned strings, each id naming one entry |
 | [`Remap`](#remap) | `rec` | the ids a merged child's strings got in the merge's target |
 
-| On `StrId` | |
+| Functions | |
 | :--- | :--- |
-| [`STR_NIL`](#strid) | |
 | [`str_id`](#str_id) | the string id at `index` |
 | [`str_index`](#str_index) | the index a string id names |
 | [`str_same`](#str_same) | whether two ids name the same interned string |
 | [`str_is_nil`](#str_is_nil) | whether an id is STR_NIL |
-
-| On `Interner` | |
-| :--- | :--- |
 | [`init`](#init) | an empty interner with no base, released with dnit |
 | [`child_init`](#child_init) | an interner layered over `base`: it answers every id `base` and its own bases had issued when it was made, and issues its own past them |
 | [`descends`](#descends) | whether `itn` answers every id `base` has issued: it is `base`, or layered over it |
@@ -48,17 +44,22 @@ Source: [`src/base/intern.mach`](../../../src/base/intern.mach)
 | [`bytes_add`](#bytes_add) | the id of the `len` bytes at `data`, NULs included, interned when they were not yet |
 | [`range_add`](#range_add) | the `len` bytes of `source` from `offset`, interned |
 | [`find`](#find) | the id `text` was interned under, none when it never was; nothing is interned, so a reader that shares the interner may ask while no one adds |
+| [`remap_dnit`](#remap_dnit) | release a remap; a nil remap holds nothing |
+| [`remapped`](#remapped) | the id in the merge's target that `id`, issued by the merged child, names: an id below the child's own range is its base's and stays, one in it is mapped |
 | [`child_reintern`](#child_reintern) | `child` merged into `into`, its base, another child of its base or, for a child with no base, any interner: each string the child issued interned there in the order it issued them, and the ids they got |
 | [`fold`](#fold) | `layer` folded into its base, which issued nothing since the layer was made: each string the layer issued moved there under the id it has, the layer left holding none |
 
-| On `Remap` | |
-| :--- | :--- |
-| [`remap_dnit`](#remap_dnit) | release a remap; a nil remap holds nothing |
-| [`remapped`](#remapped) | the id in the merge's target that `id`, issued by the merged child, names: an id below the child's own range is its base's and stays, one in it is mapped |
-
 ---
 
-## StrId
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `STR_NIL` | `StrId` | `0xFFFFFFFF` |  |
+
+## Types
+
+### StrId
 
 ```mach
 pub def StrId: u32
@@ -70,9 +71,51 @@ a plain `def` alias of `u32`, so the type system does not keep a string id
 apart from another id or a bare integer. absence is `STR_NIL`, never an
 `opt[StrId]`.
 
-| Name | Value | |
+### Interner
+
+```mach
+pub rec Interner {
+    a:        *std.allocator.Allocator;
+    strings:  *Entry;
+    len:      usize;
+    cap:      usize;
+    dedup:    std.collections.map.MapBy[Entry, StrId];
+    base:     *Interner;
+    base_len: usize;
+}
+```
+
+a table of interned strings, each id naming one entry
+
+| Field | Type | |
 | :--- | :--- | :--- |
-| `STR_NIL` | `0xFFFFFFFF` |  |
+| `a` | `*std.allocator.Allocator` | owns every entry's bytes and the table |
+| `strings` | `*Entry` | the entries this layer issued, in issue order |
+| `len` | `usize` | how many entries this layer issued |
+| `cap` | `usize` | the capacity of `strings` |
+| `dedup` | `std.collections.map.MapBy[Entry, StrId]` | each entry this layer issued, to its id |
+| `base` | `*Interner` | the interner this one is layered over, nil for none |
+| `base_len` | `usize` | how many ids the base and its own bases had issued when this one was made |
+
+### Remap
+
+```mach
+pub rec Remap {
+    base_len: usize;
+    ids:      *StrId;
+    len:      usize;
+}
+```
+
+the ids a merged child's strings got in the merge's target
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `base_len` | `usize` | where the child's own range began, an id below it left as it is |
+| `ids` | `*StrId` | the target's id for each string the child issued, in issue order |
+| `len` | `usize` | how many |
+
+## Functions
 
 ### str_id
 
@@ -105,32 +148,6 @@ pub fun str_is_nil(id: StrId) bool
 ```
 
 whether an id is STR_NIL
-
-## Interner
-
-```mach
-pub rec Interner {
-    a:        *std.allocator.Allocator;
-    strings:  *Entry;
-    len:      usize;
-    cap:      usize;
-    dedup:    std.collections.map.MapBy[Entry, StrId];
-    base:     *Interner;
-    base_len: usize;
-}
-```
-
-a table of interned strings, each id naming one entry
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `a` | `*std.allocator.Allocator` | owns every entry's bytes and the table |
-| `strings` | `*Entry` | the entries this layer issued, in issue order |
-| `len` | `usize` | how many entries this layer issued |
-| `cap` | `usize` | the capacity of `strings` |
-| `dedup` | `std.collections.map.MapBy[Entry, StrId]` | each entry this layer issued, to its id |
-| `base` | `*Interner` | the interner this one is layered over, nil for none |
-| `base_len` | `usize` | how many ids the base and its own bases had issued when this one was made |
 
 ### init
 
@@ -241,6 +258,23 @@ pub fun find(itn: *Interner, text: str) opt[StrId]
 the id `text` was interned under, none when it never was; nothing is interned, so a reader
 that shares the interner may ask while no one adds
 
+### remap_dnit
+
+```mach
+pub fun remap_dnit(alloc: *std.allocator.Allocator, remap: *Remap)
+```
+
+release a remap; a nil remap holds nothing
+
+### remapped
+
+```mach
+pub fun remapped(remap: *Remap, id: StrId) StrId
+```
+
+the id in the merge's target that `id`, issued by the merged child, names: an id below the
+child's own range is its base's and stays, one in it is mapped
+
 ### child_reintern
 
 ```mach
@@ -262,39 +296,4 @@ pub fun fold(layer: *Interner) err[std.allocator.Error]
 issued moved there under the id it has, the layer left holding none. strings move, not copy, so
 both draw on one allocator. a base that issued since is a contract violation of the receiver
 (`invalid`); a failure leaves the strings not yet moved in the layer, still layered over the base
-
-## Remap
-
-```mach
-pub rec Remap {
-    base_len: usize;
-    ids:      *StrId;
-    len:      usize;
-}
-```
-
-the ids a merged child's strings got in the merge's target
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `base_len` | `usize` | where the child's own range began, an id below it left as it is |
-| `ids` | `*StrId` | the target's id for each string the child issued, in issue order |
-| `len` | `usize` | how many |
-
-### remap_dnit
-
-```mach
-pub fun remap_dnit(alloc: *std.allocator.Allocator, remap: *Remap)
-```
-
-release a remap; a nil remap holds nothing
-
-### remapped
-
-```mach
-pub fun remapped(remap: *Remap, id: StrId) StrId
-```
-
-the id in the merge's target that `id`, issued by the merged child, names: an id below the
-child's own range is its base's and stays, one in it is mapped
 

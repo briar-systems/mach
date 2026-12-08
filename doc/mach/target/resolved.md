@@ -23,14 +23,11 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`Fact`](#fact) | `rec` | one part of a resolved target as a person reads it, `mach info` and the build's readout alike |
 | [`Refused`](#refused) | `rec` | a refusal of a target and the part of it refused |
 
-| On `Selected` | |
+| Functions | |
 | :--- | :--- |
 | [`selected_none`](#selected_none) | no selection |
 | [`selected_has`](#selected_has) | whether `s` holds the catalog row `id` |
 | [`extension_named`](#extension_named) | the one extension of the selection's catalog `name[0..len]` names, none where the catalog has no such name or it names a level of many |
-
-| On `Target` | |
-| :--- | :--- |
 | [`none`](#none) | no target selected |
 | [`is_selected`](#is_selected) | whether a target is selected |
 | [`abi`](#abi) | the calling convention row of the target, nil where its family names none |
@@ -38,26 +35,24 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`isa`](#isa) | the instruction set the target stands on, in masc's spelling |
 | [`facts`](#facts) | the parts of a selected target in the order they are listed: its instruction set, system, environment (`none` for a host with none), calling convention, code model and linkage (`-` where it names none) and object format |
 | [`pie`](#pie) | whether the target's executable is position independent: the linkage the target resolved to |
-
-| On `Image` | |
-| :--- | :--- |
-| [`resolve`](#resolve) | the target `s` narrowed by `n` resolves to, with the image keys `image` states |
-
-| Functions | |
-| :--- | :--- |
 | [`summary`](#summary) | mink's failure `f` in mink's words on one line, as diag.summary sets it into another message, copied into `a` |
 | [`refusal`](#refusal) | mink's failure `f` as mach's: an allocation it was refused is the machine's, and anything else the compiler's, in mink's words |
 | [`refused`](#refused-1) | mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words; a failure that refuses no part is mink's own, as `refusal` words it |
 | [`spec_of`](#spec_of) | the system and the architecture named `sys` and `arch`, each a row's name, refused as mink refuses them, as a user failure of `kind` |
-
-| Constants | |
-| :--- | :--- |
-| [`MAX_ADDED`](#constants) | the most extensions a target adds over its baseline |
-| [`FACT_COUNT`](#constants) | the parts facts lists |
+| [`resolve`](#resolve) | the target `s` narrowed by `n` resolves to, with the image keys `image` states |
 
 ---
 
-## Selected
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `MAX_ADDED` | `u32` | `64` | the most extensions a target adds over its baseline |
+| `FACT_COUNT` | `usize` | `7` | the parts facts lists |
+
+## Types
+
+### Selected
 
 ```mach
 pub rec Selected {
@@ -73,32 +68,7 @@ a closed selection of masc's catalog of the target's architecture, held by value
 | `catalog` | `*masc.core.extension.Catalog` | the catalog, nil where masc serves the architecture with none |
 | `words` | `[SELECTED_WORDS]u64` | one bit per catalog row the selection holds |
 
-### selected_none
-
-```mach
-pub fun selected_none() Selected
-```
-
-no selection
-
-### selected_has
-
-```mach
-pub fun selected_has(s: *Selected, id: masc.core.requirement.Id) bool
-```
-
-whether `s` holds the catalog row `id`
-
-### extension_named
-
-```mach
-pub fun extension_named(s: *Selected, name: str, len: usize) opt[masc.core.requirement.Id]
-```
-
-the one extension of the selection's catalog `name[0..len]` names, none where the
-catalog has no such name or it names a level of many
-
-## Target
+### Target
 
 ```mach
 pub rec Target {
@@ -127,6 +97,72 @@ a target mink resolved and masc checked
 | `base` | `u64` | the image base the manifest states, 0 for none |
 | `stack_reserve` | `u64` | the main stack's reserve the manifest states, else mach's default for the system (mach.target.defaults) when it states neither reserve nor commit, 0 for none |
 | `stack_commit` | `u64` | the main stack's commit the manifest states, 0 for none |
+
+### Image
+
+```mach
+pub rec Image {
+    base:          u64;
+    stack_reserve: u64;
+    stack_commit:  u64;
+}
+```
+
+the image keys a manifest states of a target, 0 for each it leaves out
+
+### Fact
+
+```mach
+pub rec Fact {
+    key:   str;
+    value: str;
+}
+```
+
+one part of a resolved target as a person reads it, `mach info` and the build's readout alike
+
+### Refused
+
+```mach
+pub rec Refused {
+    part: str;
+    why:  mach.base.fail.Fail;
+}
+```
+
+a refusal of a target and the part of it refused
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `part` | `str` | the part, as mink names it (mink_target.part_name) |
+| `why` | `mach.base.fail.Fail` | the refusal, worded |
+
+## Functions
+
+### selected_none
+
+```mach
+pub fun selected_none() Selected
+```
+
+no selection
+
+### selected_has
+
+```mach
+pub fun selected_has(s: *Selected, id: masc.core.requirement.Id) bool
+```
+
+whether `s` holds the catalog row `id`
+
+### extension_named
+
+```mach
+pub fun extension_named(s: *Selected, name: str, len: usize) opt[masc.core.requirement.Id]
+```
+
+the one extension of the selection's catalog `name[0..len]` names, none where the
+catalog has no such name or it names a level of many
 
 ### none
 
@@ -192,58 +228,6 @@ pub fun pie(t: *Target) bool
 whether the target's executable is position independent: the linkage the target
 resolved to. false where the host runs no executable
 
-## Image
-
-```mach
-pub rec Image {
-    base:          u64;
-    stack_reserve: u64;
-    stack_commit:  u64;
-}
-```
-
-the image keys a manifest states of a target, 0 for each it leaves out
-
-### resolve
-
-```mach
-pub fun resolve(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, n: *mink.catalog.target.Narrowing, image: Image) res[Target, Refused]
-```
-
-the target `s` narrowed by `n` resolves to, with the image keys `image` states. mink
-resolves every part, the object format included, and masc checks the instruction set and
-the extensions the narrowing adds. the target holds the names of the extensions, and
-borrows the narrowing's other text
-
-## Fact
-
-```mach
-pub rec Fact {
-    key:   str;
-    value: str;
-}
-```
-
-one part of a resolved target as a person reads it, `mach info` and the build's readout alike
-
-## Refused
-
-```mach
-pub rec Refused {
-    part: str;
-    why:  mach.base.fail.Fail;
-}
-```
-
-a refusal of a target and the part of it refused
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `part` | `str` | the part, as mink names it (mink_target.part_name) |
-| `why` | `mach.base.fail.Fail` | the refusal, worded |
-
-## Functions
-
 ### summary
 
 ```mach
@@ -280,10 +264,14 @@ pub fun spec_of(a: *std.allocator.Allocator, kind: mach.base.diagnostic.kind.Kin
 the system and the architecture named `sys` and `arch`, each a row's name, refused as mink
 refuses them, as a user failure of `kind`
 
-## Constants
+### resolve
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `MAX_ADDED` | `u32` | `64` | the most extensions a target adds over its baseline |
-| `FACT_COUNT` | `usize` | `7` | the parts facts lists |
+```mach
+pub fun resolve(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, n: *mink.catalog.target.Narrowing, image: Image) res[Target, Refused]
+```
+
+the target `s` narrowed by `n` resolves to, with the image keys `image` states. mink
+resolves every part, the object format included, and masc checks the instruction set and
+the extensions the narrowing adds. the target holds the names of the extensions, and
+borrows the narrowing's other text
 

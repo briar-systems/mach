@@ -17,11 +17,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`RetainerId`](#retainerid) | `def` | a retainer's slot in the retention table |
 | [`Retention`](#retention) | `rec` | the retainers of a session and how many of them hold each module and file |
 
-| On `RetainerId` | |
-| :--- | :--- |
-| [`RETAINER_SESSION`](#retainerid) | the retainer a session records under until a caller names another |
-
-| On `Retention` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a retention table holding nothing, with the session's retainer open as RETAINER_SESSION |
 | [`dnit`](#dnit) | release every live retainer and the table's storage, retiring nothing |
@@ -34,7 +30,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 ---
 
-## RetainerId
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `RETAINER_SESSION` | `RetainerId` | `0` | the retainer a session records under until a caller names another |
+
+## Types
+
+### RetainerId
 
 ```mach
 pub def RetainerId: u32
@@ -42,11 +46,7 @@ pub def RetainerId: u32
 
 a retainer's slot in the retention table
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `RETAINER_SESSION` | `0` | the retainer a session records under until a caller names another |
-
-## Retention
+### Retention
 
 ```mach
 pub rec Retention {
@@ -67,6 +67,8 @@ the retainers of a session and how many of them hold each module and file
 | `modules` | `Map[u32, u32]` | how many retainers hold each module |
 | `files` | `Map[u32, u32]` | how many held modules each file backs |
 | `pending` | `Vector[Held]` | modules released since the last retirement, possibly held again since |
+
+## Functions
 
 ### init
 

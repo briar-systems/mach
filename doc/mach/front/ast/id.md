@@ -18,47 +18,42 @@ Source: [`src/front/ast/id.mach`](../../../../src/front/ast/id.mach)
 | [`TypeId`](#typeid) | `def` | a type-syntax node, distinct from the semantic type.TypeId |
 | [`ModuleNodeId`](#modulenodeid) | `def` | a module node |
 
-| On `ExprId` | |
+| Functions | |
 | :--- | :--- |
-| [`EXPR_NIL`](#exprid) | |
 | [`expr`](#expr) | the expression id of a table index |
 | [`expr_index`](#expr_index) | the expression table index an id names |
 | [`expr_same`](#expr_same) | whether two expression ids name the same node |
 | [`expr_is_nil`](#expr_is_nil) | whether an expression id is the nil id |
-
-| On `StmtId` | |
-| :--- | :--- |
-| [`STMT_NIL`](#stmtid) | |
 | [`stmt`](#stmt) | the statement id of a table index |
 | [`stmt_index`](#stmt_index) | the statement table index an id names |
 | [`stmt_same`](#stmt_same) | whether two statement ids name the same node |
 | [`stmt_is_nil`](#stmt_is_nil) | whether a statement id is the nil id |
-
-| On `DeclId` | |
-| :--- | :--- |
-| [`DECL_NIL`](#declid) | |
 | [`decl`](#decl) | the declaration id of a table index |
 | [`decl_index`](#decl_index) | the declaration table index an id names |
 | [`decl_same`](#decl_same) | whether two declaration ids name the same node |
 | [`decl_is_nil`](#decl_is_nil) | whether a declaration id is the nil id |
-
-| On `TypeId` | |
-| :--- | :--- |
-| [`TYPE_NIL`](#typeid) | |
 | [`type`](#type) | the type-syntax id of a table index |
 | [`type_index`](#type_index) | the type-syntax table index an id names |
 | [`type_is_nil`](#type_is_nil) | whether a type-syntax id is the nil id |
-
-| On `ModuleNodeId` | |
-| :--- | :--- |
-| [`MODULE_NODE_NIL`](#modulenodeid) | |
 | [`module_node`](#module_node) | the module node id of a table index |
 | [`module_node_index`](#module_node_index) | the module node table index an id names |
 | [`module_node_is_nil`](#module_node_is_nil) | whether a module node id is the nil id |
 
 ---
 
-## ExprId
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `EXPR_NIL` | `ExprId` | `0xFFFFFFFF` |  |
+| `STMT_NIL` | `StmtId` | `0xFFFFFFFF` |  |
+| `DECL_NIL` | `DeclId` | `0xFFFFFFFF` |  |
+| `TYPE_NIL` | `TypeId` | `0xFFFFFFFF` |  |
+| `MODULE_NODE_NIL` | `ModuleNodeId` | `0xFFFFFFFF` |  |
+
+## Types
+
+### ExprId
 
 ```mach
 pub def ExprId: u32
@@ -66,9 +61,39 @@ pub def ExprId: u32
 
 an expression node
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `EXPR_NIL` | `0xFFFFFFFF` |  |
+### StmtId
+
+```mach
+pub def StmtId: u32
+```
+
+a statement node
+
+### DeclId
+
+```mach
+pub def DeclId: u32
+```
+
+a declaration node
+
+### TypeId
+
+```mach
+pub def TypeId: u32
+```
+
+a type-syntax node, distinct from the semantic type.TypeId
+
+### ModuleNodeId
+
+```mach
+pub def ModuleNodeId: u32
+```
+
+a module node
+
+## Functions
 
 ### expr
 
@@ -123,18 +148,6 @@ whether an expression id is the nil id
 | `id` | the expression id |
 | **returns** | true when it is EXPR_NIL |
 
-## StmtId
-
-```mach
-pub def StmtId: u32
-```
-
-a statement node
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `STMT_NIL` | `0xFFFFFFFF` |  |
-
 ### stmt
 
 ```mach
@@ -187,18 +200,6 @@ whether a statement id is the nil id
 | :--- | :--- |
 | `id` | the statement id |
 | **returns** | true when it is STMT_NIL |
-
-## DeclId
-
-```mach
-pub def DeclId: u32
-```
-
-a declaration node
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `DECL_NIL` | `0xFFFFFFFF` |  |
 
 ### decl
 
@@ -253,18 +254,6 @@ whether a declaration id is the nil id
 | `id` | the declaration id |
 | **returns** | true when it is DECL_NIL |
 
-## TypeId
-
-```mach
-pub def TypeId: u32
-```
-
-a type-syntax node, distinct from the semantic type.TypeId
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `TYPE_NIL` | `0xFFFFFFFF` |  |
-
 ### type
 
 ```mach
@@ -303,18 +292,6 @@ whether a type-syntax id is the nil id
 | :--- | :--- |
 | `id` | the type-syntax id |
 | **returns** | true when it is TYPE_NIL |
-
-## ModuleNodeId
-
-```mach
-pub def ModuleNodeId: u32
-```
-
-a module node
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `MODULE_NODE_NIL` | `0xFFFFFFFF` |  |
 
 ### module_node
 

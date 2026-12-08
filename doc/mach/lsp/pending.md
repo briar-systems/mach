@@ -21,7 +21,7 @@ Source: [`src/lsp/pending.mach`](../../../src/lsp/pending.mach)
 | [`Request`](#request) | `rec` | one outstanding request |
 | [`Ledger`](#ledger) | `rec` | the outstanding requests, oldest first |
 
-| On `Ledger` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init), [`dnit`](#dnit) | |
 | [`open`](#open) | record a request the client sent |
@@ -32,7 +32,9 @@ Source: [`src/lsp/pending.mach`](../../../src/lsp/pending.mach)
 
 ---
 
-## Request
+## Types
+
+### Request
 
 ```mach
 pub rec Request {
@@ -48,7 +50,7 @@ one outstanding request
 | `id` | `str` | its id token as it appeared on the wire, owned |
 | `held` | `bool` | the worker is holding it for a build |
 
-## Ledger
+### Ledger
 
 ```mach
 pub rec Ledger {
@@ -60,6 +62,8 @@ pub rec Ledger {
 ```
 
 the outstanding requests, oldest first
+
+## Functions
 
 ### init
 

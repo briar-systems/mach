@@ -12,10 +12,6 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 | :--- | :--- | :--- |
 | [`Flow`](#flow) | `rec` | how control leaves a statement the walk typed, read from the arms the build selects |
 
-| On `Flow` | |
-| :--- | :--- |
-| [`infer_stmt`](#infer_stmt) | types the statement `sid` and everything under it, reporting what it finds to `sc` |
-
 | Functions | |
 | :--- | :--- |
 | [`test_return_type`](#test_return_type) | the type a test body returns, `i32` |
@@ -23,12 +19,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 | [`deferred_gate_decide`](#deferred_gate_decide) | the verdict of a deferred chain's gate, none when the gate is not a condition or its verdict is neither active nor inactive, which is reported at `cond_span` |
 | [`gate_verdict_truth`](#gate_verdict_truth) | whether a gate's verdict selects its arm |
 | [`infer_fun_body`](#infer_fun_body) | types the body of the function `d` against its result type and holds where the body ends to the rules: neither a `noreturn` function nor one with a result type may reach the end of its body |
+| [`infer_stmt`](#infer_stmt) | types the statement `sid` and everything under it, reporting what it finds to `sc` |
 | [`eval_comptime_directive`](#eval_comptime_directive) | whether the directive at `span` is a `$error` that fired, reported as the walk reports |
 | [`check_binding`](#check_binding) | holds the initializer `eid` of type `actual` to a binding's declared type `expected` |
 
 ---
 
-## Flow
+## Types
+
+### Flow
 
 ```mach
 pub rec Flow {
@@ -43,21 +42,6 @@ how control leaves a statement the walk typed, read from the arms the build sele
 | :--- | :--- | :--- |
 | `passes` | `bool` | control can reach the statement's end and go on to the one after it |
 | `breaks` | `bool` | a `brk` in it leaves the innermost loop around it |
-
-### infer_stmt
-
-```mach
-pub fun infer_stmt(sc: *mach.front.sema.context.SemaContext, sid: mach.front.ast.id.StmtId, fn_ret: mach.type.kind.TypeId) res[Flow, mach.base.fail.Fail]
-```
-
-types the statement `sid` and everything under it, reporting what it finds to `sc`
-
-| Parameter | |
-| :--- | :--- |
-| `sc` | the sema context of the module being typed |
-| `sid` | the statement, nil for none |
-| `fn_ret` | the return type of the enclosing function, which a `ret` is held to |
-| **returns** | how control leaves the statement, or an internal failure: a statement id out of range, an unknown statement kind, or a failure of a walk under it |
 
 ## Functions
 
@@ -121,6 +105,21 @@ body. a `naked` body is assembly, which ends however its instructions do, so onl
 | `d` | the function, which has a body |
 | `fn_ret` | its result type, nil for none |
 | **returns** | ok, or an internal failure of the walk |
+
+### infer_stmt
+
+```mach
+pub fun infer_stmt(sc: *mach.front.sema.context.SemaContext, sid: mach.front.ast.id.StmtId, fn_ret: mach.type.kind.TypeId) res[Flow, mach.base.fail.Fail]
+```
+
+types the statement `sid` and everything under it, reporting what it finds to `sc`
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the sema context of the module being typed |
+| `sid` | the statement, nil for none |
+| `fn_ret` | the return type of the enclosing function, which a `ret` is held to |
+| **returns** | how control leaves the statement, or an internal failure: a statement id out of range, an unknown statement kind, or a failure of a walk under it |
 
 ### eval_comptime_directive
 

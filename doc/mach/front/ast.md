@@ -17,15 +17,17 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Ast`](#ast) | `rec` | one parsed file: each node kind and each side list lives in its own table, and a node is named by its index in that table |
 | [`AstMark`](#astmark) | `rec` | the length of every table, to roll a failed parse back to |
 
-| On `Ast` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty tree for one file, every table allocated from `a` |
 | [`dnit`](#dnit) | release a tree; a nil tree holds nothing |
 | [`copy`](#copy) | an owned copy of `src` from `alloc`, every node at the id it has in `src` |
+| [`table_push`](#table_push) | appends `value` to an AST table and answers the index it takes |
 | [`add_module`](#add_module) | append a module node |
 | [`get_module`](#get_module) | the module node an id names |
 | [`add_expr`](#add_expr) | append an expression node |
 | [`get_expr`](#get_expr) | the expression node an id names |
+| [`expr_place_kind`](#expr_place_kind) | the kind of an expression when it can stand as a place an identifier, member, projection, index, call or dereference is a place |
 | [`add_stmt`](#add_stmt) | append a statement node |
 | [`get_stmt`](#get_stmt) | the statement node an id names |
 | [`add_decl`](#add_decl) | append a declaration node |
@@ -45,19 +47,16 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`mark`](#mark) | the length of every table, for a later rollback |
 | [`rollback`](#rollback) | truncate every table back to the lengths of a mark nothing is truncated when any table is already shorter than its mark |
 | [`same_shape`](#same_shape) | whether two trees have the same shape: the same number of every node, and the same expression, statement, declaration and type kinds, and declaration flags, in the same order |
+| [`span_contains`](#span_contains) | whether a span holds a byte offset, which an empty span never does |
 | [`offset_to_expr`](#offset_to_expr) | the tightest expression enclosing a byte offset a linear scan of every expression; among equal spans the later one wins; an empty span never matches |
 | [`offset_to_decl`](#offset_to_decl) | the tightest declaration enclosing a byte offset a linear scan of every declaration; among equal spans the later one wins; an empty span never matches |
 | [`offset_to_type`](#offset_to_type) | the tightest type expression enclosing a byte offset a linear scan of every type node; among equal spans the later one wins; an empty span never matches |
 
-| Functions | |
-| :--- | :--- |
-| [`table_push`](#table_push) | appends `value` to an AST table and answers the index it takes |
-| [`expr_place_kind`](#expr_place_kind) | the kind of an expression when it can stand as a place an identifier, member, projection, index, call or dereference is a place |
-| [`span_contains`](#span_contains) | whether a span holds a byte offset, which an empty span never does |
-
 ---
 
-## Ast
+## Types
+
+### Ast
 
 ```mach
 pub rec Ast {
@@ -88,6 +87,34 @@ pub rec Ast {
 one parsed file: each node kind and each side list lives in its own table, and a
 node is named by its index in that table
 
+### AstMark
+
+```mach
+pub rec AstMark {
+    module_len:          usize;
+    expr_len:            usize;
+    stmt_len:            usize;
+    decl_len:            usize;
+    type_len:            usize;
+    typed_name_len:      usize;
+    tag_case_len:        usize;
+    field_init_len:      usize;
+    generic_name_len:    usize;
+    path_name_len:       usize;
+    comptime_branch_len: usize;
+    decorator_len:       usize;
+    decl_id_len:         usize;
+    stmt_id_len:         usize;
+    expr_id_len:         usize;
+    type_id_len:         usize;
+    literal_byte_len:    usize;
+}
+```
+
+the length of every table, to roll a failed parse back to
+
+## Functions
+
 ### init
 
 ```mach
@@ -117,6 +144,14 @@ pub fun copy(src: *Ast, alloc: *std.allocator.Allocator) res[Ast, mach.base.fail
 ```
 
 an owned copy of `src` from `alloc`, every node at the id it has in `src`
+
+### table_push
+
+```mach
+pub fun table_push[T](v: *Vector[T], value: T) res[u32, mach.base.fail.Fail]
+```
+
+appends `value` to an AST table and answers the index it takes
 
 ### add_module
 
@@ -173,6 +208,20 @@ the expression node an id names
 | `a` | the tree |
 | `id_` | the expression id |
 | **returns** | a pointer into the expression table, valid until the table next grows, or none when the id is out of range |
+
+### expr_place_kind
+
+```mach
+pub fun expr_place_kind(e: *mach.front.ast.expr.Expr) mach.front.ast.expr.ExprKind
+```
+
+the kind of an expression when it can stand as a place
+an identifier, member, projection, index, call or dereference is a place
+
+| Parameter | |
+| :--- | :--- |
+| `e` | the expression |
+| **returns** | its kind when it is a place, EXPR_KIND_ERROR otherwise |
 
 ### add_stmt
 
@@ -409,6 +458,20 @@ whether two trees have the same shape: the same number of every node, and the sa
 expression, statement, declaration and type kinds, and declaration flags, in the same
 order. spans, names and literal values are not compared
 
+### span_contains
+
+```mach
+pub fun span_contains(span: mach.base.source.Span, offset: usize) bool
+```
+
+whether a span holds a byte offset, which an empty span never does
+
+| Parameter | |
+| :--- | :--- |
+| `span` | the span |
+| `offset` | byte offset into the span's source text |
+| **returns** | true when offset lies in `[span.offset, span.offset + span.len)` |
+
 ### offset_to_expr
 
 ```mach
@@ -456,68 +519,4 @@ an empty span never matches
 | `a` | the tree |
 | `offset` | byte offset into the tree's source text |
 | **returns** | the TypeId with the smallest span containing offset, or TYPE_NIL when none does |
-
-## AstMark
-
-```mach
-pub rec AstMark {
-    module_len:          usize;
-    expr_len:            usize;
-    stmt_len:            usize;
-    decl_len:            usize;
-    type_len:            usize;
-    typed_name_len:      usize;
-    tag_case_len:        usize;
-    field_init_len:      usize;
-    generic_name_len:    usize;
-    path_name_len:       usize;
-    comptime_branch_len: usize;
-    decorator_len:       usize;
-    decl_id_len:         usize;
-    stmt_id_len:         usize;
-    expr_id_len:         usize;
-    type_id_len:         usize;
-    literal_byte_len:    usize;
-}
-```
-
-the length of every table, to roll a failed parse back to
-
-## Functions
-
-### table_push
-
-```mach
-pub fun table_push[T](v: *Vector[T], value: T) res[u32, mach.base.fail.Fail]
-```
-
-appends `value` to an AST table and answers the index it takes
-
-### expr_place_kind
-
-```mach
-pub fun expr_place_kind(e: *mach.front.ast.expr.Expr) mach.front.ast.expr.ExprKind
-```
-
-the kind of an expression when it can stand as a place
-an identifier, member, projection, index, call or dereference is a place
-
-| Parameter | |
-| :--- | :--- |
-| `e` | the expression |
-| **returns** | its kind when it is a place, EXPR_KIND_ERROR otherwise |
-
-### span_contains
-
-```mach
-pub fun span_contains(span: mach.base.source.Span, offset: usize) bool
-```
-
-whether a span holds a byte offset, which an empty span never does
-
-| Parameter | |
-| :--- | :--- |
-| `span` | the span |
-| `offset` | byte offset into the span's source text |
-| **returns** | true when offset lies in `[span.offset, span.offset + span.len)` |
 

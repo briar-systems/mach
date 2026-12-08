@@ -15,13 +15,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- | :--- |
 | [`Assignment`](#assignment) | `rec` | one `--set <key>=<value>`, split at its first `=` |
 
-| On `Assignment` | |
+| Functions | |
 | :--- | :--- |
 | [`apply`](#apply) | write each assignment over every table of its key's section in `m`, in order, so a later assignment of a key wins |
 
 ---
 
-## Assignment
+## Types
+
+### Assignment
 
 ```mach
 pub rec Assignment {
@@ -36,6 +38,8 @@ one `--set <key>=<value>`, split at its first `=`
 | :--- | :--- | :--- |
 | `key` | `str` | the manifest key, as mach.toml writes it |
 | `value` | `str` | the value, as written |
+
+## Functions
 
 ### apply
 

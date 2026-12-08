@@ -24,35 +24,35 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 | [`TypeDiscriminantOf`](#typediscriminantof) | `rec` | `$discriminant_of(T)`, a tag's discriminator type |
 | [`Type`](#type) | `rec` | one type-syntax node |
 
-| On `TypeKind` | |
-| :--- | :--- |
-| [`TYPE_KIND_NAMED`](#typekind), [`TYPE_KIND_PTR`](#typekind), [`TYPE_KIND_ARRAY`](#typekind), [`TYPE_KIND_FUN`](#typekind), [`TYPE_KIND_REC`](#typekind), [`TYPE_KIND_UNI`](#typekind), [`TYPE_KIND_PACK`](#typekind), [`TYPE_KIND_SECRET`](#typekind), [`TYPE_KIND_FIELD_TYPE`](#typekind), [`TYPE_KIND_POINTEE_OF`](#typekind), [`TYPE_KIND_DISCRIMINANT_OF`](#typekind), [`TYPE_KIND_RUNTIME_ARRAY`](#typekind), [`TYPE_KIND_ERROR`](#typekind) | |
-
 ---
 
-## TypeKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TYPE_KIND_NAMED` | `TypeKind` | `0` |  |
+| `TYPE_KIND_PTR` | `TypeKind` | `1` |  |
+| `TYPE_KIND_ARRAY` | `TypeKind` | `2` |  |
+| `TYPE_KIND_FUN` | `TypeKind` | `3` |  |
+| `TYPE_KIND_REC` | `TypeKind` | `4` |  |
+| `TYPE_KIND_UNI` | `TypeKind` | `5` |  |
+| `TYPE_KIND_PACK` | `TypeKind` | `6` |  |
+| `TYPE_KIND_SECRET` | `TypeKind` | `7` |  |
+| `TYPE_KIND_FIELD_TYPE` | `TypeKind` | `8` |  |
+| `TYPE_KIND_POINTEE_OF` | `TypeKind` | `9` |  |
+| `TYPE_KIND_DISCRIMINANT_OF` | `TypeKind` | `10` |  |
+| `TYPE_KIND_RUNTIME_ARRAY` | `TypeKind` | `11` |  |
+| `TYPE_KIND_ERROR` | `TypeKind` | `255` |  |
+
+## Types
+
+### TypeKind
 
 ```mach
 pub def TypeKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `TYPE_KIND_NAMED` | `0` |  |
-| `TYPE_KIND_PTR` | `1` |  |
-| `TYPE_KIND_ARRAY` | `2` |  |
-| `TYPE_KIND_FUN` | `3` |  |
-| `TYPE_KIND_REC` | `4` |  |
-| `TYPE_KIND_UNI` | `5` |  |
-| `TYPE_KIND_PACK` | `6` |  |
-| `TYPE_KIND_SECRET` | `7` |  |
-| `TYPE_KIND_FIELD_TYPE` | `8` |  |
-| `TYPE_KIND_POINTEE_OF` | `9` |  |
-| `TYPE_KIND_DISCRIMINANT_OF` | `10` |  |
-| `TYPE_KIND_RUNTIME_ARRAY` | `11` |  |
-| `TYPE_KIND_ERROR` | `255` |  |
-
-## TypeNamed
+### TypeNamed
 
 ```mach
 pub rec TypeNamed {
@@ -80,7 +80,7 @@ a named type, with its generic arguments
 | `args_len` | `u32` | how many generic arguments |
 | `operand` | `bool` | whether the type stands as a type operand of a call, such as the argument of `$size_of` |
 
-## TypePtr
+### TypePtr
 
 ```mach
 pub rec TypePtr {
@@ -94,7 +94,7 @@ a pointer type `*T`
 | :--- | :--- | :--- |
 | `pointee` | `mach.front.ast.id.TypeId` | the pointed-to type syntax |
 
-## TypeSecret
+### TypeSecret
 
 ```mach
 pub rec TypeSecret {
@@ -108,7 +108,7 @@ a secret type `^T`
 | :--- | :--- | :--- |
 | `inner` | `mach.front.ast.id.TypeId` | the qualified type syntax |
 
-## TypeArray
+### TypeArray
 
 ```mach
 pub rec TypeArray {
@@ -124,7 +124,7 @@ an array type `[N]T`
 | `length` | `mach.front.ast.id.ExprId` | the length expression, EXPR_NIL for `[_]` |
 | `element` | `mach.front.ast.id.TypeId` | the element type syntax |
 
-## TypeRuntimeArray
+### TypeRuntimeArray
 
 ```mach
 pub rec TypeRuntimeArray {
@@ -138,7 +138,7 @@ a run-time array type `[]T`, whose length the program sets at run time
 | :--- | :--- | :--- |
 | `element` | `mach.front.ast.id.TypeId` | the element type syntax |
 
-## TypeFun
+### TypeFun
 
 ```mach
 pub rec TypeFun {
@@ -158,7 +158,7 @@ a function type
 | `ret_type` | `mach.front.ast.id.TypeId` | the return type syntax, TYPE_NIL when none is written |
 | `c_variadic` | `bool` | whether the parameter list ends in a C `...` |
 
-## TypeRec
+### TypeRec
 
 ```mach
 pub rec TypeRec {
@@ -174,7 +174,7 @@ an anonymous `rec { ... }` type
 | `fields_start` | `u32` | first field in the typed name table |
 | `fields_len` | `u32` | how many fields |
 
-## TypeUni
+### TypeUni
 
 ```mach
 pub rec TypeUni {
@@ -190,7 +190,7 @@ an anonymous `uni { ... }` type
 | `fields_start` | `u32` | first field in the typed name table |
 | `fields_len` | `u32` | how many fields |
 
-## TypeFieldType
+### TypeFieldType
 
 ```mach
 pub rec TypeFieldType {
@@ -204,7 +204,7 @@ the type of a comptime field descriptor, written `f.type`
 | :--- | :--- | :--- |
 | `var_name` | `mach.base.source.Span` | the span of the descriptor variable |
 
-## TypePointeeOf
+### TypePointeeOf
 
 ```mach
 pub rec TypePointeeOf {
@@ -218,7 +218,7 @@ pub rec TypePointeeOf {
 | :--- | :--- | :--- |
 | `inner` | `mach.front.ast.id.TypeId` | the reference type syntax |
 
-## TypeDiscriminantOf
+### TypeDiscriminantOf
 
 ```mach
 pub rec TypeDiscriminantOf {
@@ -232,7 +232,7 @@ pub rec TypeDiscriminantOf {
 | :--- | :--- | :--- |
 | `inner` | `mach.front.ast.id.TypeId` | the tag type syntax |
 
-## Type
+### Type
 
 ```mach
 pub rec Type {

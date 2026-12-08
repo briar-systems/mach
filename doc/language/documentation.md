@@ -1,7 +1,8 @@
 # Documentation
 
 Mach source-level documentation uses `#` comments immediately above
-declarations. Each docstring is one summary followed by an optional
+declarations, or for a `val`, `var`, `def` or `fwd` on one line, the comment
+trailing that line. Each docstring is one summary followed by an optional
 component block. `mach doc` renders them, and the compiler's docstring lint
 checks the component block of every `pub fun` (an `ext fun` included), `pub rec`,
 `pub uni`, and `pub tag` against the declaration it documents.
@@ -33,6 +34,12 @@ changes generated code.
   head has zero or one space between `#` and the name, and a line with two or
   more spaces after `#` is a continuation of the previous description, which
   is how a long description wraps.
+- **Trailing form.** A `val`, `var`, `def` or `fwd` written on one line, with
+  no comment directly above it, takes the comment after it on that line as
+  its docstring: `pub val LIMIT: u32 = 64; # the most a batch holds`. A comment
+  above wins over a trailing one, and a comment on its own line never documents
+  the declaration before it. Only these summary-only forms take one, since the
+  formatter may spread any other declaration over several lines.
 - Prose is lowercase except for proper nouns and type names.
 
 ## Component identifiers
@@ -268,18 +275,13 @@ is written.
 - **A module page**, `doc/<id>/<path>.md`, for each module that declares
   anything (a `use` declares nothing): a breadcrumb up the tree, the module's path, its docstring, a line
   linking its source file, a line naming the modules of the project its
-  signatures mention, each linked, a map of every public name with its
-  summary, and then an entry for each. A type is shown with the functions and
-  constants that belong to it: a function belongs to the first of its
-  parameters whose type names a type the module declares (through pointers,
-  `^`, arrays and generic arguments), or failing that to a type its return
-  type names (through `res`, `opt`, `err` and pointers). A constant belongs to
-  the type it is declared with. What belongs to no type follows under
-  Functions, Constants, Variables and Forwards.
+  signatures mention, each linked, a map of its types and functions with
+  their summaries, and then its entries in sections, each in source order:
+  Constants, Variables, Types, Functions and Forwards.
 
 An entry shows its declaration in a code block, a record with its fields and
 a function without its body, with its decorators above it as the source has
-them, all but `#[deprecated]`, which becomes the entry's deprecation paragraph. A type the source spells through an import alias is written with the
+them, all but `#[deprecated]`, which becomes the entry's deprecation note. A type the source spells through an import alias is written with the
 path of the module the alias names in place of the alias (`*A.Allocator`
 reads `*std.allocator.Allocator`), and a name the source writes bare stays
 bare. The source's line breaks and alignment are kept. An alias is what the
@@ -288,30 +290,32 @@ condition. Every `$if` arm is read: a name several arms declare is one entry
 with a code block per arm. Then comes its whole docstring.
 
 A `$if` chain is tried in order and the first arm whose condition holds is
-taken, and the pages say so once rather than repeat it per arm. Where several
-arms are shown together (the arms of one entry, the providers of a `fwd`, the
-values of a constant), a line states that the first whose condition holds is
-taken, and each arm then carries its own condition alone ("where ..."), the
+taken, and the pages say so once rather than repeat it per arm. Arms that
+declare alike, with the same decorators, signature and value, are shown once
+as one block. Where differing arms are shown together (the arms of one entry,
+the values of a constant), a line states that the first whose condition holds
+is taken, and each arm then carries its own condition alone ("where ..."), the
 last arm with none reading "otherwise". An arm the run does not show beside the
 arms before it also names those it excludes ("and not ..."), so a declaration
 standing alone in a later arm reads exactly: "Only where `c` and not `a` nor
 `b`". A `#[deprecated]` declaration
-has a paragraph beginning **Deprecated:** with its message. Component lines
+opens with a blockquote, **Deprecated** and its message, above its docstring, and in a table its summary is followed by "(deprecated: ...)". Component lines
 become a table: a function's parameters with `ret` as its returns row, a
 type's fields or cases with their types. Constants are a table of name, type,
-value and summary, and the constants that belong to a type a table of name,
-value and summary under that type.
+value and summary, and so are variables.
 
-A `fwd` is an entry under the name it exports. Its alias and name are read
-the same way, and the declaration it forwards is found by name in that
-module's own file when the module is in the project. A forward of a forward
-is followed link by link. When the alias is bound to a different module in
-each arm, the entry lists every module that provides it, in order, each under
-its own condition and linked, and shows the forwarded declaration once when every
-provider spells it alike, or under each provider when they differ. Its own
-docstring is shown, or else the forwarded declaration's. Every `pub`
-declaration and every `fwd` is documented whether or not it has a docstring,
-and a `#[testing]` declaration never is.
+A `fwd` is a row of the Forwards table under the name it exports: the kind of
+what it forwards, the declaration or module it comes from, linked, and its
+summary. Its alias and name are read the same way, and the declaration it
+forwards is found by name in that module's own file when the module is in the
+project. A forward of a forward is followed link by link, and when the alias is
+bound to a different module in each arm, every module that provides it is
+named. The kind is the keyword of the declarations it ends at when they are all
+of one kind, `module` for a forward of a whole module, and blank otherwise. A
+forward's own docstring gives its summary, or else the forwarded declaration's,
+or for a forward of a whole module that module's. Every `pub` declaration and
+every `fwd` is documented whether or not it has a docstring, and a `#[testing]`
+declaration never is.
 
 The pages are plain markdown: headings, paragraphs, emphasis, links, lists,
 fenced code and pipe tables, and nothing else. The generator writes no HTML

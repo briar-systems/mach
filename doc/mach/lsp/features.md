@@ -31,21 +31,9 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | [`FieldRef`](#fieldref) | `rec` | a record / union field a cursor position references, before the field is typed |
 | [`FieldKey`](#fieldkey) | `rec` | the cross-module identity of a record / union field - the nominal declaration site of its record (`origin`, `decl`) paired with the field name as bytes in the declaring module's source |
 
-| On `SymbolRef` | |
-| :--- | :--- |
-| [`ref_at`](#ref_at) | the symbol referenced at a byte offset, or none when no resolved expression or type name covers it |
-
-| On `FieldRef` | |
-| :--- | :--- |
-| [`field_ref_at`](#field_ref_at) | the record / union field a byte offset references through a member access or a struct-literal field name, or none |
-
-| On `FieldKey` | |
-| :--- | :--- |
-| [`field_ref_span_at`](#field_ref_span_at) | the field-name span of expr `eid` in module (`a`, `sr`) when it references the keyed field, or none |
-| [`collect_field_sites`](#collect_field_sites) | write into `out` (up to `cap` spans) every site naming the keyed field in module (`a`, `sr`) and return the count |
-
 | Functions | |
 | :--- | :--- |
+| [`ref_at`](#ref_at) | the symbol referenced at a byte offset, or none when no resolved expression or type name covers it |
 | [`param_type_at`](#param_type_at) | the written type of the function parameter whose binding name holds `offset` in decl `did`, or TYPE_NIL |
 | [`binding_name_span`](#binding_name_span) | the binding name span of a SYM_PARAM / SYM_GENERIC symbol (looked up by its (decl, slot) in the owning decl), or none |
 | [`symbol_is_local`](#symbol_is_local) | whether `sid`'s decl is owned by `own` (this buffer's module) and so addressable in this Ast |
@@ -60,7 +48,7 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | [`definition_name_span`](#definition_name_span) | the span go-to-definition should land on for a local symbol - the binding name |
 | [`decl_name_span`](#decl_name_span) | the name identifier span of a decl node, or none for a decl without a single name (use / fwd / comptime / error) |
 | [`signature_span`](#signature_span) | the byte span of a local symbol's declaration header - the text to render on hover |
-| [`doc_span_of`](#doc_span_of) | the first-class doc-block span the parser attached to a local symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the decl with its `#[...]` attribute lines excluded, or none |
+| [`doc_span_of`](#doc_span_of) | the first-class doc-block span the parser attached to a local symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the decl, or the comment trailing a one-line decl, with its `#[...]` attribute lines excluded, or none |
 | [`field_doc_desc`](#field_doc_desc) | the description span of the component in the record / union doc block `doc` whose component name matches the field name `field_name` - scanned through `front/doc.mach`'s component cursor, comparing each component's `name_span` bytes against the field-name bytes |
 | [`component_desc_named`](#component_desc_named) | the description a doc block gives for one of a declaration's named parts |
 | [`kind_label`](#kind_label) | a human-readable label for a symbol kind, for hover rendering |
@@ -77,14 +65,19 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | [`token_span_of_expr`](#token_span_of_expr) | the token of a token-backed expression (a name or a literal), or none |
 | [`multiline_string`](#multiline_string) | the token of a multiline string, the run of lines led by `\\` that mach's lexer reads as one string literal, or none for any other expression |
 | [`text_span_of_expr`](#text_span_of_expr) | the span an expression's own text occupies: its token for a name or a literal, its whole extent otherwise |
+| [`field_ref_at`](#field_ref_at) | the record / union field a byte offset references through a member access or a struct-literal field name, or none |
 | [`field_decl_span`](#field_decl_span) | the name span of the field declared in `decl_a` (its rec / uni field range `[fields_start, fields_start + fields_len)` in `decl_a.typed_names`) whose name bytes equal the referencing token `query` in `query_file`, or none when no field matches |
 | [`field_decl_self_at`](#field_decl_self_at) | the name span of the rec / uni field whose own declaration name covers `offset`, or none |
+| [`field_ref_span_at`](#field_ref_span_at) | the field-name span of expr `eid` in module (`a`, `sr`) when it references the keyed field, or none |
+| [`collect_field_sites`](#collect_field_sites) | write into `out` (up to `cap` spans) every site naming the keyed field in module (`a`, `sr`) and return the count |
 | [`doc_component_name_span`](#doc_component_name_span) | the byte span to rewrite when a doc component's name is renamed - the component in doc block `doc` (within `source`) whose name matches the binding `query` (in `qf`), narrowed to the exact identifier token a rename replaces |
 | [`span_bytes_equal`](#span_bytes_equal) | true when the bytes of `sa` in `fa` exactly equal the bytes of `sb` in `fb` |
 
 ---
 
-## SymbolRef
+## Types
+
+### SymbolRef
 
 ```mach
 pub rec SymbolRef {
@@ -103,25 +96,7 @@ name token that referenced it
 | `name_span` | `mach.base.source.Span` | byte span of the referencing name token (the IDENT / type name) |
 | `local` | `bool` | true when the symbol's decl lives in this buffer's Ast (origin is this module), false for a cross-module `use`d / imported symbol |
 
-### ref_at
-
-```mach
-pub fun ref_at(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, own: mach.session.module.StableModuleId, file: *mach.base.source.SourceFile, offset: usize) opt[SymbolRef]
-```
-
-the symbol referenced at a byte offset, or none when no resolved
-expression or type name covers it. prefers the tightest expression; falls
-back to a type-name position (a type annotation, return type, field type)
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the buffer's parsed Ast |
-| `rr` | the buffer's ResolveResult side tables |
-| `own` | this buffer's module id (Symbol.origin equals it for local symbols) |
-| `offset` | byte offset into the buffer |
-| **returns** | some(SymbolRef) for a resolved position, or none |
-
-## FieldRef
+### FieldRef
 
 ```mach
 pub rec FieldRef {
@@ -145,28 +120,7 @@ matches `name_span` against the site's fields
 | `host` | `mach.front.ast.id.ExprId` | expression id to type (member receiver, or the struct literal itself) |
 | `name_span` | `mach.base.source.Span` | byte span of the referenced field-name token (`.bar` / `bar`) |
 
-### field_ref_at
-
-```mach
-pub fun field_ref_at(a: *mach.front.ast.Ast, offset: usize) opt[FieldRef]
-```
-
-the record / union field a byte offset references through a member
-access or a struct-literal field name, or none. the type-driven pivot for
-go-to-definition on fields: `expr_resolved` never binds a value-field access, so
-this recovers the field name and the expression whose type names the field's
-record directly from the syntax. it is consulted only when the symbol-table
-pivot (`ref_at`) finds nothing, so an ordinary symbol still wins. pure over the
-Ast - the actual field-decl lookup needs types and runs in the caller via
-`field_decl_span`
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the buffer's parsed Ast |
-| `offset` | byte offset into the buffer |
-| **returns** | some(FieldRef) on a field-name position, or none |
-
-## FieldKey
+### FieldKey
 
 ```mach
 pub rec FieldKey {
@@ -194,70 +148,25 @@ span (not interned) because a field has no Symbol and so no StrId
 | `decl_file` | `*mach.base.source.SourceFile` | SourceFile backing the declaring module (the field-name bytes) |
 | `field_name` | `mach.base.source.Span` | byte span of the field's declared name in `decl_file` |
 
-### field_ref_span_at
-
-```mach
-pub fun field_ref_span_at(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, eid: mach.front.ast.id.ExprId, qf: *mach.base.source.SourceFile, key: FieldKey) opt[mach.base.source.Span]
-```
-
-the field-name span of expr `eid` in module (`a`, `sr`) when
-it references the keyed field, or none. the field analogue of `expr_ref_span`:
-resolution never binds a value-field access, so a field reference is recovered
-by typing the host expression and peeling it to its record's nominal site rather
-than reading a Symbol. two expression shapes name a field:
-  - a member access `obj.field`: types the receiver `member.object` and, when
-    that peels to the keyed record and the member name bytes equal the field
-    name, yields the member name span;
-  - a struct literal `T{ field: ... }`: types the literal itself and, when that
-    peels to the keyed record, yields the matching init-name span.
-the host type is read from `sr` (the module's SemaResult) and peeled through the
-session type interner `ti`, so a field reached through `*T` or a generic instance
-of the record matches the same key. pure over (`a`, `sr`, `ti`) - the caller
-walks `[0, a.exprs.len)` feeding the spans this returns to a sink
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the module's parsed Ast |
-| `sr` | the module's SemaResult (per-expr typing) |
-| `ti` | the session type interner (for nominal peeling) |
-| `eid` | the expr id to test |
-| `qf` | the SourceFile backing `a` (the referenced name bytes) |
-| `key` | the field identity to match |
-| **returns** | some(name span) when `eid` references the keyed field, or none |
-
-### collect_field_sites
-
-```mach
-pub fun collect_field_sites(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, qf: *mach.base.source.SourceFile, key: FieldKey, declaring: bool, want_doc: bool, decl_src: str, doc: mach.base.source.Span, out: *mach.base.source.Span, cap: usize) usize
-```
-
-write into `out` (up to `cap` spans) every site naming the
-keyed field in module (`a`, `sr`) and return the count. the spans are, in walk
-order: every member-access / struct-literal init whose host type peels to the
-keyed record (`field_ref_span_at` over `[0, a.exprs.len)`), and - when `declaring`
-(this module declares the record) - the field declaration's own name span, then
-(when `want_doc` and the record's `doc` block carries a matching component) that
-component's name token. this is the complete edit set a field rename applies to
-one module and the location set references reports; it is pulled out of the JSON
-emission so it can be asserted directly. the doc block is read from the declaring
-module's source (`decl_src`), the same file `key.field_name` indexes into
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the module's Ast |
-| `sr` | the module's SemaResult |
-| `ti` | the session type interner |
-| `qf` | the SourceFile backing `a` |
-| `key` | the field identity |
-| `declaring` | true when this module declares the record |
-| `want_doc` | true to include the doc component (rename); false for references |
-| `decl_src` | the declaring module's source text (for the doc block) |
-| `doc` | the record decl's `Decl.doc` span (empty when none) |
-| `out` | array of at least `cap` Span slots |
-| `cap` | capacity of `out` |
-| **returns** | number of spans written |
-
 ## Functions
+
+### ref_at
+
+```mach
+pub fun ref_at(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, own: mach.session.module.StableModuleId, file: *mach.base.source.SourceFile, offset: usize) opt[SymbolRef]
+```
+
+the symbol referenced at a byte offset, or none when no resolved
+expression or type name covers it. prefers the tightest expression; falls
+back to a type-name position (a type annotation, return type, field type)
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the buffer's parsed Ast |
+| `rr` | the buffer's ResolveResult side tables |
+| `own` | this buffer's module id (Symbol.origin equals it for local symbols) |
+| `offset` | byte offset into the buffer |
+| **returns** | some(SymbolRef) for a resolved position, or none |
 
 ### param_type_at
 
@@ -494,7 +403,7 @@ pub fun doc_span_of(a: *mach.front.ast.Ast, sym: *mach.front.resolve.Symbol) opt
 
 the first-class doc-block span the parser attached to a local
 symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the
-decl with its `#[...]` attribute lines excluded, or none. the attribute-aware
+decl, or the comment trailing a one-line decl, with its `#[...]` attribute lines excluded, or none. the attribute-aware
 replacement for the old source line-scan: it carries no `#[attr]` bytes, so the
 rendered doc never folds in attribute syntax. none for a param / generic (which
 carry no Decl node), a decl with no docstring (empty `doc` span), or an absent /
@@ -786,6 +695,27 @@ literal, its whole extent otherwise
 | `e` | the expression |
 | **returns** | the token when there is one, else the expression's span |
 
+### field_ref_at
+
+```mach
+pub fun field_ref_at(a: *mach.front.ast.Ast, offset: usize) opt[FieldRef]
+```
+
+the record / union field a byte offset references through a member
+access or a struct-literal field name, or none. the type-driven pivot for
+go-to-definition on fields: `expr_resolved` never binds a value-field access, so
+this recovers the field name and the expression whose type names the field's
+record directly from the syntax. it is consulted only when the symbol-table
+pivot (`ref_at`) finds nothing, so an ordinary symbol still wins. pure over the
+Ast - the actual field-decl lookup needs types and runs in the caller via
+`field_decl_span`
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the buffer's parsed Ast |
+| `offset` | byte offset into the buffer |
+| **returns** | some(FieldRef) on a field-name position, or none |
+
 ### field_decl_span
 
 ```mach
@@ -828,6 +758,69 @@ field range `[fields_start, fields_start + fields_len)` in `decl_a.typed_names`
 | `fields_len` | number of fields |
 | `offset` | byte offset into the declaring module's source |
 | **returns** | some(field name span) when the offset is on a field name, or none |
+
+### field_ref_span_at
+
+```mach
+pub fun field_ref_span_at(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, eid: mach.front.ast.id.ExprId, qf: *mach.base.source.SourceFile, key: FieldKey) opt[mach.base.source.Span]
+```
+
+the field-name span of expr `eid` in module (`a`, `sr`) when
+it references the keyed field, or none. the field analogue of `expr_ref_span`:
+resolution never binds a value-field access, so a field reference is recovered
+by typing the host expression and peeling it to its record's nominal site rather
+than reading a Symbol. two expression shapes name a field:
+  - a member access `obj.field`: types the receiver `member.object` and, when
+    that peels to the keyed record and the member name bytes equal the field
+    name, yields the member name span;
+  - a struct literal `T{ field: ... }`: types the literal itself and, when that
+    peels to the keyed record, yields the matching init-name span.
+the host type is read from `sr` (the module's SemaResult) and peeled through the
+session type interner `ti`, so a field reached through `*T` or a generic instance
+of the record matches the same key. pure over (`a`, `sr`, `ti`) - the caller
+walks `[0, a.exprs.len)` feeding the spans this returns to a sink
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the module's parsed Ast |
+| `sr` | the module's SemaResult (per-expr typing) |
+| `ti` | the session type interner (for nominal peeling) |
+| `eid` | the expr id to test |
+| `qf` | the SourceFile backing `a` (the referenced name bytes) |
+| `key` | the field identity to match |
+| **returns** | some(name span) when `eid` references the keyed field, or none |
+
+### collect_field_sites
+
+```mach
+pub fun collect_field_sites(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, qf: *mach.base.source.SourceFile, key: FieldKey, declaring: bool, want_doc: bool, decl_src: str, doc: mach.base.source.Span, out: *mach.base.source.Span, cap: usize) usize
+```
+
+write into `out` (up to `cap` spans) every site naming the
+keyed field in module (`a`, `sr`) and return the count. the spans are, in walk
+order: every member-access / struct-literal init whose host type peels to the
+keyed record (`field_ref_span_at` over `[0, a.exprs.len)`), and - when `declaring`
+(this module declares the record) - the field declaration's own name span, then
+(when `want_doc` and the record's `doc` block carries a matching component) that
+component's name token. this is the complete edit set a field rename applies to
+one module and the location set references reports; it is pulled out of the JSON
+emission so it can be asserted directly. the doc block is read from the declaring
+module's source (`decl_src`), the same file `key.field_name` indexes into
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the module's Ast |
+| `sr` | the module's SemaResult |
+| `ti` | the session type interner |
+| `qf` | the SourceFile backing `a` |
+| `key` | the field identity |
+| `declaring` | true when this module declares the record |
+| `want_doc` | true to include the doc component (rename); false for references |
+| `decl_src` | the declaring module's source text (for the doc block) |
+| `doc` | the record decl's `Decl.doc` span (empty when none) |
+| `out` | array of at least `cap` Span slots |
+| `cap` | capacity of `out` |
+| **returns** | number of spans written |
 
 ### doc_component_name_span
 

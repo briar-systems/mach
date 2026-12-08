@@ -12,13 +12,15 @@ Uses types from [`mach.base.fail`](fail.md).
 | :--- | :--- | :--- |
 | [`Arc`](#arc) | `rec` | a directed arc between two numbered nodes |
 
-| On `Arc` | |
+| Functions | |
 | :--- | :--- |
 | [`components`](#components) | Tarjan's strongly connected components over `n` nodes and `e` arcs, iteratively; `comp` gets each node's component and the result is the component count |
 
 ---
 
-## Arc
+## Types
+
+### Arc
 
 ```mach
 pub rec Arc {
@@ -33,6 +35,8 @@ a directed arc between two numbered nodes
 | :--- | :--- | :--- |
 | `from` | `u32` | the node it leaves |
 | `to` | `u32` | the node it enters |
+
+## Functions
 
 ### components
 

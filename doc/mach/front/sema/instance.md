@@ -26,11 +26,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`Set`](#set) | `rec` | a module's instances and every frame of their typing |
 | [`Added`](#added) | `rec` | the instance an `add` names |
 
-| On `Kind` | |
-| :--- | :--- |
-| [`KIND_TYPE`](#kind), [`KIND_VALUE`](#kind), [`KIND_PACK`](#kind) | |
-
-| On `Set` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | an instance set holding only frame 0, the module's own typing |
 | [`dnit`](#dnit) | release an instance set; a nil set, or one never made, holds nothing |
@@ -46,6 +42,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`type_record`](#type_record) | records the type the frame resolves the type node `tid` to, which its comptime bindings size |
 | [`call_record`](#call_record) | records that the call or generic reference `eid` names the instance `id` in `frame` |
 | [`gate_record`](#gate_record) | records the verdict of the comptime gate whose condition is `cond` in `frame` |
+| [`case_code`](#case_code) | the code of the case `name` a live guard fixes, CASE_NONE for none |
+| [`case_of`](#case_of) | the case a code names, none for CASE_NONE and CASE_UNTYPED |
+| [`case_meet`](#case_meet) | what two walks of one place say together: a case only where every walk that typed it found the same one, since a place a `$if` or an iteration types twice is read in each |
 | [`case_record`](#case_record) | records the case `code` a walk found fixed of the tag place `eid` read whole in `frame`, met with what an earlier walk of it in that frame found |
 | [`case_at`](#case_at) | the case code of the tag place `eid` in `frame` or the nearest parent that records one, CASE_UNTYPED when none does |
 | [`each_record`](#each_record) | the published constant value of the array the `$each` at `sid` reads |
@@ -57,34 +56,29 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`gate_at`](#gate_at) | the verdict of the gate on `cond` in `frame` or the nearest parent that records one |
 | [`each_at`](#each_at) | the constant array the `$each` at `sid` reads in `frame` or the nearest parent that records one |
 
-| Functions | |
-| :--- | :--- |
-| [`case_code`](#case_code) | the code of the case `name` a live guard fixes, CASE_NONE for none |
-| [`case_of`](#case_of) | the case a code names, none for CASE_NONE and CASE_UNTYPED |
-| [`case_meet`](#case_meet) | what two walks of one place say together: a case only where every walk that typed it found the same one, since a place a `$if` or an iteration types twice is read in each |
-
-| Constants | |
-| :--- | :--- |
-| [`NONE`](#constants) | |
-| [`FRAME_TEMPLATE`](#constants) | the module's own typing, held by its typing tables |
-| [`CASE_UNTYPED`](#constants) | a tag place read whole that no walk has typed yet |
-| [`CASE_NONE`](#constants) | a tag place read whole where no live guard fixes its case, on some walk that typed it |
-
 ---
 
-## Kind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `KIND_TYPE` | `Kind` | `0` |  |
+| `KIND_VALUE` | `Kind` | `1` |  |
+| `KIND_PACK` | `Kind` | `2` |  |
+| `NONE` | `u32` | `0xFFFFFFFF` |  |
+| `FRAME_TEMPLATE` | `u32` | `0` | the module's own typing, held by its typing tables |
+| `CASE_UNTYPED` | `u32` | `0` | a tag place read whole that no walk has typed yet |
+| `CASE_NONE` | `u32` | `1` | a tag place read whole where no live guard fixes its case, on some walk that typed it |
+
+## Types
+
+### Kind
 
 ```mach
 pub def Kind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `KIND_TYPE` | `0` |  |
-| `KIND_VALUE` | `1` |  |
-| `KIND_PACK` | `2` |  |
-
-## Instance
+### Instance
 
 ```mach
 pub rec Instance {
@@ -130,7 +124,7 @@ one instance of a declaration, keyed by its kind, origin, declaration and argume
 | `decl` | `mach.front.ast.id.DeclId` | the template's declaration in that module |
 | `frame` | `u32` | the instance's root frame |
 
-## Frame
+### Frame
 
 ```mach
 pub rec Frame {
@@ -164,7 +158,7 @@ one typing of a stretch of syntax, holding what it decided apart from its parent
 | `arrays` | `std.collections.map.Map[u32, mach.front.comptime.value.CTValue]` | the constant array each `$each` reads, by statement index |
 | `cases` | `std.collections.map.Map[u32, u32]` | the case a live guard fixes of each tag place read whole, by expression index, as `case_code` encodes it |
 
-## Set
+### Set
 
 ```mach
 pub rec Set {
@@ -185,6 +179,24 @@ a module's instances and every frame of their typing
 | `frames` | `std.collections.vector.Vector[Frame]` | the frames, by id, frame 0 the module's own typing |
 | `by_key` | `std.collections.map.Map[u64, u32]` | the latest instance of each key hash, earlier ones chained through `next` |
 | `iteration` | `std.collections.map.Map[u64, u32]` | the latest iteration frame of each iteration hash, earlier ones chained through `next` |
+
+### Added
+
+```mach
+pub rec Added {
+    id:    u32;
+    fresh: bool;
+}
+```
+
+the instance an `add` names
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `id` | `u32` | the instance's id in the set |
+| `fresh` | `bool` | whether the call added it, rather than finding it already there |
+
+## Functions
 
 ### init
 
@@ -355,6 +367,31 @@ records the verdict of the comptime gate whose condition is `cond` in `frame`
 | `active` | whether the gate's arm is taken |
 | **returns** | ok, or the failure of the allocation |
 
+### case_code
+
+```mach
+pub fun case_code(name: mach.base.intern.StrId) u32
+```
+
+the code of the case `name` a live guard fixes, CASE_NONE for none
+
+### case_of
+
+```mach
+pub fun case_of(code: u32) opt[mach.base.intern.StrId]
+```
+
+the case a code names, none for CASE_NONE and CASE_UNTYPED
+
+### case_meet
+
+```mach
+pub fun case_meet(had: u32, found: u32) u32
+```
+
+what two walks of one place say together: a case only where every walk that typed it found
+the same one, since a place a `$if` or an iteration types twice is read in each
+
 ### case_record
 
 ```mach
@@ -464,56 +501,4 @@ the constant array the `$each` at `sid` reads in `frame` or the nearest parent t
 | `frame` | the frame asked |
 | `sid` | the `$each` statement |
 | **returns** | the array's value, or none when no frame up the chain records it |
-
-## Added
-
-```mach
-pub rec Added {
-    id:    u32;
-    fresh: bool;
-}
-```
-
-the instance an `add` names
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `id` | `u32` | the instance's id in the set |
-| `fresh` | `bool` | whether the call added it, rather than finding it already there |
-
-## Functions
-
-### case_code
-
-```mach
-pub fun case_code(name: mach.base.intern.StrId) u32
-```
-
-the code of the case `name` a live guard fixes, CASE_NONE for none
-
-### case_of
-
-```mach
-pub fun case_of(code: u32) opt[mach.base.intern.StrId]
-```
-
-the case a code names, none for CASE_NONE and CASE_UNTYPED
-
-### case_meet
-
-```mach
-pub fun case_meet(had: u32, found: u32) u32
-```
-
-what two walks of one place say together: a case only where every walk that typed it found
-the same one, since a place a `$if` or an iteration types twice is read in each
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0xFFFFFFFF` |  |
-| `FRAME_TEMPLATE` | `u32` | `0` | the module's own typing, held by its typing tables |
-| `CASE_UNTYPED` | `u32` | `0` | a tag place read whole that no walk has typed yet |
-| `CASE_NONE` | `u32` | `1` | a tag place read whole where no live guard fixes its case, on some walk that typed it |
 

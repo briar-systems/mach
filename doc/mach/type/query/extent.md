@@ -18,34 +18,41 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../s
 | [`Node`](#node) | `rec` | what a source type is made of, as its layout is asked |
 | [`Measure`](#measure) | `rec` | a layout walk's view of the store and of the target: the query it answers within, and the laying, nil where the build opened no target |
 
-| On `Laying` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | a laying over `target` under the context `ctx`, both borrowed, placing tags by `place` |
 | [`dnit`](#dnit) | release a laying and its type table, a nil laying holding nothing |
-| [`of`](#of) | the size and alignment of a type, asked as a query of its own |
-| [`field_offset`](#field_offset) | the byte offset of a record field or tag payload from the same layout that sizes the type; `size` carries the offset when `ok` |
-
-| On `Cause` | |
-| :--- | :--- |
-| [`CAUSE_UNKNOWN`](#cause), [`CAUSE_FIELD_RANGE`](#cause) | |
+| [`placement`](#placement) | where the tag `tid`, its secrecy stripped, holds each case's payload on the laying's target |
 | [`unknown`](#unknown) | the extent of a type that has none |
 | [`cause_name`](#cause_name) | the text of a cause; absent for one outside the catalog |
-
-| On `Measure` | |
-| :--- | :--- |
-| [`placement`](#placement) | where the tag `tid`, its secrecy stripped, holds each case's payload on the laying's target |
 | [`describe`](#describe) | what a source type is made of, its secrecy stripped |
 | [`field`](#field) | the type of one field or case of a type, its secrecy stripped |
 | [`size`](#size) | the size and alignment of a type on the laying's target |
 | [`offset`](#offset) | the byte offset of a record field, or of a tag case's payload, in `size`; a case with no payload has none |
-
-| Constants | |
-| :--- | :--- |
-| [`NODE_UNKNOWN`](#constants), [`NODE_SCALAR`](#constants), [`NODE_POINTER`](#constants), [`NODE_VECTOR`](#constants), [`NODE_ARRAY`](#constants), [`NODE_AGGREGATE`](#constants), [`NODE_ZERO`](#constants), [`NODE_OPAQUE`](#constants), [`NODE_TAG`](#constants) | |
+| [`of`](#of) | the size and alignment of a type, asked as a query of its own |
+| [`field_offset`](#field_offset) | the byte offset of a record field or tag payload from the same layout that sizes the type; `size` carries the offset when `ok` |
 
 ---
 
-## Laying
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CAUSE_UNKNOWN` | `Cause` | `1` |  |
+| `CAUSE_FIELD_RANGE` | `Cause` | `4` |  |
+| `NODE_UNKNOWN` | `NodeKind` | `0` |  |
+| `NODE_SCALAR` | `NodeKind` | `1` |  |
+| `NODE_POINTER` | `NodeKind` | `2` |  |
+| `NODE_VECTOR` | `NodeKind` | `3` |  |
+| `NODE_ARRAY` | `NodeKind` | `4` |  |
+| `NODE_AGGREGATE` | `NodeKind` | `5` |  |
+| `NODE_ZERO` | `NodeKind` | `6` |  |
+| `NODE_OPAQUE` | `NodeKind` | `7` |  |
+| `NODE_TAG` | `NodeKind` | `8` |  |
+
+## Types
+
+### Laying
 
 ```mach
 pub rec Laying {
@@ -73,85 +80,13 @@ laying lent to the thread a layer works on serves every layer it works on
 | `place` | `fun(*Measure, mach.type.kind.TypeId, *std.collections.vector.Vector[mach.type.shape.Carried]) res[u32, mach.base.fail.Fail]` | how a tag's cases are placed on this target, which mach.type.query.areas decides from the secrecy of their bytes, a query above this one |
 | `placed` | `std.collections.map.Map[mach.type.kind.TypeId, Placed]` | each tag placed, its cases at `start` in `cases`, under `generation` |
 
-### init
-
-```mach
-pub fun init(a: *std.allocator.Allocator, target: *mirl.target.record.Target, ctx: opt[*masc.core.state.Context],
-    place: fun(*Measure, mach.type.kind.TypeId, *std.collections.vector.Vector[mach.type.shape.Carried]) res[u32, mach.base.fail.Fail]) res[*Laying, mach.base.fail.Fail]
-```
-
-a laying over `target` under the context `ctx`, both borrowed, placing tags by `place`.
-given back by dnit
-
-### dnit
-
-```mach
-pub fun dnit(l: *Laying)
-```
-
-release a laying and its type table, a nil laying holding nothing
-
-| Parameter | |
-| :--- | :--- |
-| `l` | the laying |
-
-### of
-
-```mach
-pub fun of(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId) res[Extent, mach.base.fail.Fail]
-```
-
-the size and alignment of a type, asked as a query of its own
-
-| Parameter | |
-| :--- | :--- |
-| `s` | the session holding the store and fact cache the query uses |
-| `laying` | the laying, nil where the build opened no target |
-| `tid` | the type |
-| **returns** | its extent, or the internal failure or refusal the query met |
-
-### field_offset
-
-```mach
-pub fun field_offset(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId, field_ix: u32) res[Extent, mach.base.fail.Fail]
-```
-
-the byte offset of a record field or tag payload from the same layout that sizes the type;
-`size` carries the offset when `ok`
-
-## Cause
+### Cause
 
 ```mach
 pub def Cause: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `CAUSE_UNKNOWN` | `1` |  |
-| `CAUSE_FIELD_RANGE` | `4` |  |
-
-### unknown
-
-```mach
-pub fun unknown(cause: Cause) Extent
-```
-
-the extent of a type that has none
-
-| Parameter | |
-| :--- | :--- |
-| `cause` | why it has none |
-| **returns** | the extent, not ok |
-
-### cause_name
-
-```mach
-pub fun cause_name(cause: Cause) opt[str]
-```
-
-the text of a cause; absent for one outside the catalog
-
-## Extent
+### Extent
 
 ```mach
 pub rec Extent {
@@ -164,7 +99,7 @@ pub rec Extent {
 
 a type's size and alignment, or why it has none. an offset is carried in `size`
 
-## Node
+### Node
 
 ```mach
 pub rec Node {
@@ -191,7 +126,7 @@ what a source type is made of, as its layout is asked
 | `overlays` | `bool` | a union, whose fields overlap |
 | `packed` | `bool` | its fields placed with no padding |
 
-## Measure
+### Measure
 
 ```mach
 pub rec Measure {
@@ -203,6 +138,30 @@ pub rec Measure {
 a layout walk's view of the store and of the target: the query it answers within, and the
 laying, nil where the build opened no target
 
+## Functions
+
+### init
+
+```mach
+pub fun init(a: *std.allocator.Allocator, target: *mirl.target.record.Target, ctx: opt[*masc.core.state.Context],
+    place: fun(*Measure, mach.type.kind.TypeId, *std.collections.vector.Vector[mach.type.shape.Carried]) res[u32, mach.base.fail.Fail]) res[*Laying, mach.base.fail.Fail]
+```
+
+a laying over `target` under the context `ctx`, both borrowed, placing tags by `place`.
+given back by dnit
+
+### dnit
+
+```mach
+pub fun dnit(l: *Laying)
+```
+
+release a laying and its type table, a nil laying holding nothing
+
+| Parameter | |
+| :--- | :--- |
+| `l` | the laying |
+
 ### placement
 
 ```mach
@@ -211,6 +170,27 @@ pub fun placement(mz: *Measure, tid: mach.type.kind.TypeId) res[mach.type.shape.
 
 where the tag `tid`, its secrecy stripped, holds each case's payload on the laying's target.
 the cases it gives are the laying's, good until the next tag is placed
+
+### unknown
+
+```mach
+pub fun unknown(cause: Cause) Extent
+```
+
+the extent of a type that has none
+
+| Parameter | |
+| :--- | :--- |
+| `cause` | why it has none |
+| **returns** | the extent, not ok |
+
+### cause_name
+
+```mach
+pub fun cause_name(cause: Cause) opt[str]
+```
+
+the text of a cause; absent for one outside the catalog
 
 ### describe
 
@@ -264,17 +244,27 @@ pub fun offset(mz: *Measure, tid: mach.type.kind.TypeId, field_ix: u32) Extent
 the byte offset of a record field, or of a tag case's payload, in `size`; a case with no
 payload has none. a union's fields all stand at 0
 
-## Constants
+### of
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NODE_UNKNOWN` | `NodeKind` | `0` |  |
-| `NODE_SCALAR` | `NodeKind` | `1` |  |
-| `NODE_POINTER` | `NodeKind` | `2` |  |
-| `NODE_VECTOR` | `NodeKind` | `3` |  |
-| `NODE_ARRAY` | `NodeKind` | `4` |  |
-| `NODE_AGGREGATE` | `NodeKind` | `5` |  |
-| `NODE_ZERO` | `NodeKind` | `6` |  |
-| `NODE_OPAQUE` | `NodeKind` | `7` |  |
-| `NODE_TAG` | `NodeKind` | `8` |  |
+```mach
+pub fun of(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId) res[Extent, mach.base.fail.Fail]
+```
+
+the size and alignment of a type, asked as a query of its own
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session holding the store and fact cache the query uses |
+| `laying` | the laying, nil where the build opened no target |
+| `tid` | the type |
+| **returns** | its extent, or the internal failure or refusal the query met |
+
+### field_offset
+
+```mach
+pub fun field_offset(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId, field_ix: u32) res[Extent, mach.base.fail.Fail]
+```
+
+the byte offset of a record field or tag payload from the same layout that sizes the type;
+`size` carries the offset when `ok`
 

@@ -18,21 +18,20 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | [`Nans`](#nans) | `rec` | the nan a target's float operations return in each format, binary16, binary32 and binary64 at the index of mirl's format, which mirl's folder reads |
 | [`Facts`](#facts) | `rec` | what a program may ask of its target while it compiles: the tag ids, the extents of its primitives and vectors, the selection its extensions are read against, what a float operation makes of a NaN, and whether its functions take `asm`, as mirl's capabilities of the target state it |
 
-| On `Nans` | |
+| Functions | |
 | :--- | :--- |
 | [`nans_none`](#nans_none) | no format's rule stated, as where no target is selected |
 | [`nans_at`](#nans_at) | the rule of the format of width `w`, binary64 for any other width |
 | [`nans_held`](#nans_held) | whether any format's rule is stated, as it is wherever a target is selected |
-
-| On `Facts` | |
-| :--- | :--- |
 | [`traps`](#traps) | whether the target has an instruction that ends execution, which a run-time check's failure runs, as mirl declares its `unreachable`: false where it is undefined behaviour, as SPIR-V's |
 | [`of`](#of) | the facts of the target `t` mirl assembled as `x`: mink's rows by their tag ids, masc's selection, and what mirl lays out and guarantees |
 | [`none`](#none) | no target's facts, as where no target is selected |
 
 ---
 
-## VaList
+## Types
+
+### VaList
 
 ```mach
 pub tag VaList: u8 {
@@ -50,7 +49,7 @@ what mirl says of the `va_list` of the target's own convention
 | `unlisted` |  | the convention has no `va_list` |
 | `refused` | `str` | mirl answers none for the target, with why |
 
-## Listed
+### Listed
 
 ```mach
 pub rec Listed {
@@ -61,7 +60,7 @@ pub rec Listed {
 
 the size and alignment of a `va_list`
 
-## Registers
+### Registers
 
 ```mach
 pub rec Registers {
@@ -73,7 +72,7 @@ pub rec Registers {
 the vector registers a vector aligns to: `narrow` the narrowest and `widest` the widest
 the build meets, in bits
 
-## Nans
+### Nans
 
 ```mach
 pub rec Nans {
@@ -84,31 +83,7 @@ pub rec Nans {
 the nan a target's float operations return in each format, binary16, binary32
 and binary64 at the index of mirl's format, which mirl's folder reads
 
-### nans_none
-
-```mach
-pub fun nans_none() Nans
-```
-
-no format's rule stated, as where no target is selected
-
-### nans_at
-
-```mach
-pub fun nans_at(n: *Nans, w: mach.base.float.FloatWidth) mirl.target.capability.Nans
-```
-
-the rule of the format of width `w`, binary64 for any other width
-
-### nans_held
-
-```mach
-pub fun nans_held(n: *Nans) bool
-```
-
-whether any format's rule is stated, as it is wherever a target is selected
-
-## Facts
+### Facts
 
 ```mach
 pub rec Facts {
@@ -144,6 +119,32 @@ what a program may ask of its target while it compiles: the tag ids, the
 extents of its primitives and vectors, the selection its extensions are read
 against, what a float operation makes of a NaN, and whether its functions take `asm`,
 as mirl's capabilities of the target state it
+
+## Functions
+
+### nans_none
+
+```mach
+pub fun nans_none() Nans
+```
+
+no format's rule stated, as where no target is selected
+
+### nans_at
+
+```mach
+pub fun nans_at(n: *Nans, w: mach.base.float.FloatWidth) mirl.target.capability.Nans
+```
+
+the rule of the format of width `w`, binary64 for any other width
+
+### nans_held
+
+```mach
+pub fun nans_held(n: *Nans) bool
+```
+
+whether any format's rule is stated, as it is wherever a target is selected
 
 ### traps
 

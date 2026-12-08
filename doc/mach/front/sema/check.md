@@ -16,19 +16,16 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | Type | | |
 | :--- | :--- | :--- |
 | [`Written`](#written) | `tag` | where an expected type was written, found only once a mismatch is reported: an annotation the syntax `a` holds, a parameter of the function a callee names, or a field of the record or union a literal head names, by its position |
-| [`Annotation`](#annotation-1) | `rec` | a type annotation and the syntax that holds it |
+| [`Annotation`](#annotation) | `rec` | a type annotation and the syntax that holds it |
 | [`Member`](#member) | `rec` | the function a callee expression names, or the record or union a literal's head names, and the position of a parameter or field in it |
-
-| On `Written` | |
-| :--- | :--- |
-| [`unwritten`](#unwritten) | an expected type written nowhere a mismatch can name |
-| [`annotation`](#annotation) | an expected type written as the annotation `ty` of the syntax `a` |
-| [`parameter`](#parameter) | an expected type written as a parameter of the function `callee` names |
-| [`field`](#field) | an expected type written as a field of the record or union a literal's `head` names |
-| [`check_coercible`](#check_coercible) | whether expression `eid` may be assigned where `expected` is, after a literal in it takes that type |
 
 | Functions | |
 | :--- | :--- |
+| [`unwritten`](#unwritten) | an expected type written nowhere a mismatch can name |
+| [`annotation`](#annotation-1) | an expected type written as the annotation `ty` of the syntax `a` |
+| [`parameter`](#parameter) | an expected type written as a parameter of the function `callee` names |
+| [`field`](#field) | an expected type written as a field of the record or union a literal's `head` names |
+| [`check_coercible`](#check_coercible) | whether expression `eid` may be assigned where `expected` is, after a literal in it takes that type |
 | [`check_call`](#check_call) | check a call's arguments against the callee's signature: the count, each fixed argument's type, pack spreads, and what a C-variadic or pack argument may be |
 | [`check_comptime_call`](#check_comptime_call) | check a call to a function with comptime parameters: each comptime argument is evaluated and held to its parameter's type, each runtime one checked as an assignment, and a call whose comptime values are all decided asks for the value instance they make |
 | [`imported_module_const_sym`](#imported_module_const_sym) | whether `sym` is an import of another module's `val` |
@@ -63,13 +60,17 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`report_cast_out_of_range`](#report_cast_out_of_range) | the range refusal of a literal a cast to `to` reinterprets, which took an integer of `to`'s size |
 | [`report_literal_out_of_range`](#report_literal_out_of_range) | the range refusal of a suffixed literal its own suffix's type does not hold |
 
-| Constants | |
-| :--- | :--- |
-| [`GROWTH_NOTE`](#constants) | |
-
 ---
 
-## Written
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `GROWTH_NOTE` | `str` | `"a generic whose argument grows through a pointer is compared by the layout of the arguments its fields hold, and arguments that differ in size or alignment cannot be compared. give both sides arguments of the same size and alignment"` |  |
+
+## Types
+
+### Written
 
 ```mach
 pub tag Written: u8 {
@@ -90,6 +91,43 @@ or union a literal head names, by its position
 | `annotation` | `Annotation` | a type annotation |
 | `parameter` | `Member` | a parameter of the function a callee names |
 | `field` | `Member` | a field of the record or union a literal head names |
+
+### Annotation
+
+```mach
+pub rec Annotation {
+    a:  *mach.front.ast.Ast;
+    ty: mach.front.ast.id.TypeId;
+}
+```
+
+a type annotation and the syntax that holds it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `a` | `*mach.front.ast.Ast` | the syntax holding it, nil for none |
+| `ty` | `mach.front.ast.id.TypeId` | the annotation's type node |
+
+### Member
+
+```mach
+pub rec Member {
+    callee: mach.front.ast.id.ExprId;
+    head:   mach.front.ast.id.TypeId;
+    index:  u32;
+}
+```
+
+the function a callee expression names, or the record or union a literal's head names, and
+the position of a parameter or field in it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `callee` | `mach.front.ast.id.ExprId` | the callee expression, nil for a field |
+| `head` | `mach.front.ast.id.TypeId` | the literal's head, nil for a parameter |
+| `index` | `u32` | the parameter's or field's position |
+
+## Functions
 
 ### unwritten
 
@@ -164,43 +202,6 @@ fix with that cast offered
 | `span` | where a refusal is reported |
 | `written` | where the expected type was written, whose spelling a mismatch names, or `unwritten()` |
 | **returns** | true when the site holds, false when refused or the expression cannot be read |
-
-## Annotation
-
-```mach
-pub rec Annotation {
-    a:  *mach.front.ast.Ast;
-    ty: mach.front.ast.id.TypeId;
-}
-```
-
-a type annotation and the syntax that holds it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `a` | `*mach.front.ast.Ast` | the syntax holding it, nil for none |
-| `ty` | `mach.front.ast.id.TypeId` | the annotation's type node |
-
-## Member
-
-```mach
-pub rec Member {
-    callee: mach.front.ast.id.ExprId;
-    head:   mach.front.ast.id.TypeId;
-    index:  u32;
-}
-```
-
-the function a callee expression names, or the record or union a literal's head names, and
-the position of a parameter or field in it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `callee` | `mach.front.ast.id.ExprId` | the callee expression, nil for a field |
-| `head` | `mach.front.ast.id.TypeId` | the literal's head, nil for a parameter |
-| `index` | `u32` | the parameter's or field's position |
-
-## Functions
 
 ### check_call
 
@@ -554,10 +555,4 @@ pub fun report_literal_out_of_range(sc: *mach.front.sema.context.SemaContext, sp
 ```
 
 the range refusal of a suffixed literal its own suffix's type does not hold
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `GROWTH_NOTE` | `str` | `"a generic whose argument grows through a pointer is compared by the layout of the arguments its fields hold, and arguments that differ in size or alignment cannot be compared. give both sides arguments of the same size and alignment"` |  |
 

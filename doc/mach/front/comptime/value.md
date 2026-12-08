@@ -14,14 +14,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`CTKind`](#ctkind) | `def` |  |
 | [`CTValue`](#ctvalue) | `rec` | an integer value is 128 bits in data.w; data.i is its low limb, and a signed value sign-fills the high limb so every reader of a value that fits 64 bits sees the same i64 it always did |
 
-| On `CTKind` | |
-| :--- | :--- |
-| [`CT_KIND_INT`](#ctkind), [`CT_KIND_FLOAT`](#ctkind), [`CT_KIND_STR`](#ctkind), [`CT_KIND_TYPE`](#ctkind), [`CT_KIND_FIELD`](#ctkind), [`CT_KIND_PACK_ELEM`](#ctkind), [`CT_KIND_CONST_ELEM`](#ctkind) | |
-| [`CT_KIND_CASE`](#ctkind) | a tag case descriptor from `$cases(T)`: the same owner/index shape as a field descriptor |
-| [`CT_KIND_NON_INTEGER`](#ctkind) | an integer constant whose declared type is a def chain ending outside the integers; data.s is the interned refusal naming the chain, and reading it fails with that refusal |
-| [`CT_KIND_NODE`](#ctkind) | a node of a module's published constant values (see comptime.deep), read at type `ty`; `module` is the stable id of the module whose store holds it |
-
-| On `CTValue` | |
+| Functions | |
 | :--- | :--- |
 | [`internal_failure`](#internal_failure) | an internal failure of the evaluator as an evaluation result |
 | [`reject`](#reject) | a refusal of the input as an evaluation result |
@@ -33,6 +26,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`is_descriptor`](#is_descriptor) | whether a value is a field or case descriptor |
 | [`apply_declared_int_type`](#apply_declared_int_type) | an integer value typed by the integer type its declaration spells a named primitive integer types it at that width and sign, and any other name leaves it untyped |
 | [`cast_to_int`](#cast_to_int) | an integer cast as a scalar cast computes it: a typed operand is read at its own width and sign, an untyped one as it stands, then the result is cut or extended to the destination |
+| [`width_held`](#width_held) | the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit carrier, and untyped past it, exact to 128 bits with every overflow refused |
 | [`typed_int`](#typed_int) | a value with its integer sign and width replaced |
 | [`float_width_unread`](#float_width_unread) | whether a float value's width is not read yet |
 | [`ct_is_negative`](#ct_is_negative) | whether a value is a negative integer |
@@ -46,6 +40,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`int_wide_make`](#int_wide_make) | an untyped integer value of 128 bits |
 | [`int_value`](#int_value) | an untyped signed integer value |
 | [`ct_negate`](#ct_negate) | -x over the untyped 128-bit range: the signed minimum negates to its own magnitude, which only reads as unsigned; an unsigned magnitude past it has no negation |
+| [`float_negated`](#float_negated) | the negation of a float at width `w`, folded |
+| [`complement`](#complement) | the bitwise complement of an integer, folded at comptime's width |
 | [`float_value`](#float_value) | a float value as an evaluation result, rounded to its width |
 | [`ct_float`](#ct_float) | a float value rounded to its width |
 | [`u1_value`](#u1_value) | a u1 truth value as an evaluation result |
@@ -65,34 +61,32 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`ct_uint`](#ct_uint) | a u64 value |
 | [`ct_zero_int`](#ct_zero_int) | an integer zero of a given type |
 
-| Functions | |
-| :--- | :--- |
-| [`width_held`](#width_held) | the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit carrier, and untyped past it, exact to 128 bits with every overflow refused |
-| [`float_negated`](#float_negated) | the negation of a float at width `w`, folded |
-| [`complement`](#complement) | the bitwise complement of an integer, folded at comptime's width |
-
 ---
 
-## CTKind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `CT_KIND_INT` | `CTKind` | `0` |  |
+| `CT_KIND_FLOAT` | `CTKind` | `1` |  |
+| `CT_KIND_STR` | `CTKind` | `2` |  |
+| `CT_KIND_TYPE` | `CTKind` | `3` |  |
+| `CT_KIND_FIELD` | `CTKind` | `4` |  |
+| `CT_KIND_PACK_ELEM` | `CTKind` | `5` |  |
+| `CT_KIND_CONST_ELEM` | `CTKind` | `6` |  |
+| `CT_KIND_CASE` | `CTKind` | `7` | a tag case descriptor from `$cases(T)`: the same owner/index shape as a field descriptor |
+| `CT_KIND_NON_INTEGER` | `CTKind` | `8` | an integer constant whose declared type is a def chain ending outside the integers; data.s is the interned refusal naming the chain, and reading it fails with that refusal |
+| `CT_KIND_NODE` | `CTKind` | `9` | a node of a module's published constant values (see comptime.deep), read at type `ty`; `module` is the stable id of the module whose store holds it |
+
+## Types
+
+### CTKind
 
 ```mach
 pub def CTKind: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `CT_KIND_INT` | `0` |  |
-| `CT_KIND_FLOAT` | `1` |  |
-| `CT_KIND_STR` | `2` |  |
-| `CT_KIND_TYPE` | `3` |  |
-| `CT_KIND_FIELD` | `4` |  |
-| `CT_KIND_PACK_ELEM` | `5` |  |
-| `CT_KIND_CONST_ELEM` | `6` |  |
-| `CT_KIND_CASE` | `7` | a tag case descriptor from `$cases(T)`: the same owner/index shape as a field descriptor |
-| `CT_KIND_NON_INTEGER` | `8` | an integer constant whose declared type is a def chain ending outside the integers; data.s is the interned refusal naming the chain, and reading it fails with that refusal |
-| `CT_KIND_NODE` | `9` | a node of a module's published constant values (see comptime.deep), read at type `ty`; `module` is the stable id of the module whose store holds it |
-
-## CTValue
+### CTValue
 
 ```mach
 pub rec CTValue {
@@ -119,6 +113,8 @@ pub rec CTValue {
 an integer value is 128 bits in data.w; data.i is its low limb, and a signed
 value sign-fills the high limb so every reader of a value that fits 64 bits
 sees the same i64 it always did
+
+## Functions
 
 ### internal_failure
 
@@ -250,6 +246,15 @@ pub fun cast_to_int(value: CTValue, width: u32, signed: bool) res[CTValue, mach.
 
 an integer cast as a scalar cast computes it: a typed operand is read at its own width and sign,
 an untyped one as it stands, then the result is cut or extended to the destination
+
+### width_held
+
+```mach
+pub fun width_held(bits: u32) u8
+```
+
+the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit
+carrier, and untyped past it, exact to 128 bits with every overflow refused
 
 ### typed_int
 
@@ -404,6 +409,22 @@ pub fun ct_negate(v: CTValue) res[CTValue, mach.front.comptime.failure.EvalFail]
 -x over the untyped 128-bit range: the signed minimum negates to its own
 magnitude, which only reads as unsigned; an unsigned magnitude past it has no
 negation
+
+### float_negated
+
+```mach
+pub fun float_negated(x: f64, w: mach.base.float.FloatWidth) f64
+```
+
+the negation of a float at width `w`, folded
+
+### complement
+
+```mach
+pub fun complement(x: mach.base.wide.Wide) mach.base.wide.Wide
+```
+
+the bitwise complement of an integer, folded at comptime's width
 
 ### float_value
 
@@ -639,31 +660,4 @@ an integer zero of a given type
 | `unsigned` | whether the type is unsigned |
 | `width` | its width in bits, 0 for untyped |
 | **returns** | the value |
-
-## Functions
-
-### width_held
-
-```mach
-pub fun width_held(bits: u32) u8
-```
-
-the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit
-carrier, and untyped past it, exact to 128 bits with every overflow refused
-
-### float_negated
-
-```mach
-pub fun float_negated(x: f64, w: mach.base.float.FloatWidth) f64
-```
-
-the negation of a float at width `w`, folded
-
-### complement
-
-```mach
-pub fun complement(x: mach.base.wide.Wide) mach.base.wide.Wide
-```
-
-the bitwise complement of an integer, folded at comptime's width
 

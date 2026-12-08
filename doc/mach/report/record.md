@@ -19,13 +19,9 @@ Source: [`src/report/record.mach`](../../../src/report/record.mach)
 | [`Record`](#record) | `rec` | an open record, or a record nested in one: its encoding, where it goes, the json object under json, and under lines the keys that lead to it |
 | [`List`](#list) | `rec` | an open list field: as a record, its path ending in the list's key |
 
-| On `Encoding` | |
+| Functions | |
 | :--- | :--- |
-| [`JSON`](#encoding), [`LINES`](#encoding) | |
 | [`begin`](#begin) | open a record of `kind` on w: its schema and kind, the first fields every record has |
-
-| On `Record` | |
-| :--- | :--- |
 | [`end`](#end) | close a record and its line |
 | [`text`](#text) | a text field |
 | [`text_or_null`](#text_or_null) | a text field, null when v is nil |
@@ -35,20 +31,23 @@ Source: [`src/report/record.mach`](../../../src/report/record.mach)
 | [`nested_begin`](#nested_begin) | open a record-valued field `key` of r as child |
 | [`nested_end`](#nested_end) | close a nested record |
 | [`list_begin`](#list_begin) | open a list field `key` of r |
-
-| On `List` | |
-| :--- | :--- |
 | [`list_end`](#list_end) | close a list |
 | [`list_text`](#list_text) | a text element of a list |
 | [`list_record_begin`](#list_record_begin) | open a record element of a list as child, closed with nested_end |
 
-| Constants | |
-| :--- | :--- |
-| [`SCHEMA`](#constants) | the version every record carries in `schema` |
-
 ---
 
-## Encoding
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `JSON` | `Encoding` | `0` |  |
+| `LINES` | `Encoding` | `1` |  |
+| `SCHEMA` | `i64` | `3` | the version every record carries in `schema` |
+
+## Types
+
+### Encoding
 
 ```mach
 pub def Encoding: u8
@@ -56,20 +55,7 @@ pub def Encoding: u8
 
 how records are laid out
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `JSON` | `0` |  |
-| `LINES` | `1` |  |
-
-### begin
-
-```mach
-pub fun begin(w: *std.io.writer.Writer, enc: Encoding, r: *Record, kind: str)
-```
-
-open a record of `kind` on w: its schema and kind, the first fields every record has
-
-## Record
+### Record
 
 ```mach
 pub rec Record {
@@ -83,6 +69,30 @@ pub rec Record {
 
 an open record, or a record nested in one: its encoding, where it goes, the json object
 under json, and under lines the keys that lead to it
+
+### List
+
+```mach
+pub rec List {
+    enc:   Encoding;
+    w:     *std.io.writer.Writer;
+    json:  json.ndjson.Array;
+    path:  [DEPTH]str;
+    depth: usize;
+}
+```
+
+an open list field: as a record, its path ending in the list's key
+
+## Functions
+
+### begin
+
+```mach
+pub fun begin(w: *std.io.writer.Writer, enc: Encoding, r: *Record, kind: str)
+```
+
+open a record of `kind` on w: its schema and kind, the first fields every record has
 
 ### end
 
@@ -156,20 +166,6 @@ pub fun list_begin(r: *Record, key: str, l: *List)
 
 open a list field `key` of r
 
-## List
-
-```mach
-pub rec List {
-    enc:   Encoding;
-    w:     *std.io.writer.Writer;
-    json:  json.ndjson.Array;
-    path:  [DEPTH]str;
-    depth: usize;
-}
-```
-
-an open list field: as a record, its path ending in the list's key
-
 ### list_end
 
 ```mach
@@ -193,10 +189,4 @@ pub fun list_record_begin(l: *List, child: *Record)
 ```
 
 open a record element of a list as child, closed with nested_end
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `SCHEMA` | `i64` | `3` | the version every record carries in `schema` |
 

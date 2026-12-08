@@ -16,25 +16,29 @@ Source: [`src/lsp/transport.mach`](../../../src/lsp/transport.mach)
 | [`Message`](#message) | `rec` | one received message |
 | [`ReadStatus`](#readstatus) | `def` | read_message outcomes |
 
-| On `Message` | |
-| :--- | :--- |
-| [`message_free`](#message_free) | release a message's owned body and zero it |
-| [`read_message`](#read_message) | read one bounded frame from stdin |
-| [`read_message_from`](#read_message_from) | read one bounded frame from `handle` |
-
-| On `ReadStatus` | |
-| :--- | :--- |
-| [`READ_OK`](#readstatus), [`READ_EOF`](#readstatus), [`READ_MALFORMED`](#readstatus), [`READ_ERROR`](#readstatus) | |
-
 | Functions | |
 | :--- | :--- |
+| [`message_free`](#message_free) | release a message's owned body and zero it |
 | [`write_failed`](#write_failed) | whether any response write has failed during this process |
+| [`read_message`](#read_message) | read one bounded frame from stdin |
+| [`read_message_from`](#read_message_from) | read one bounded frame from `handle` |
 | [`send_message`](#send_message) | frame and write `body` |
 | [`write_frame_to`](#write_frame_to) | write one Content-Length frame to `fd` |
 
 ---
 
-## Message
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `READ_OK` | `ReadStatus` | `0` |  |
+| `READ_EOF` | `ReadStatus` | `1` |  |
+| `READ_MALFORMED` | `ReadStatus` | `2` |  |
+| `READ_ERROR` | `ReadStatus` | `3` |  |
+
+## Types
+
+### Message
 
 ```mach
 pub rec Message {
@@ -44,6 +48,16 @@ pub rec Message {
 ```
 
 one received message. `body` is owned and nil-terminated
+
+### ReadStatus
+
+```mach
+pub def ReadStatus: u8
+```
+
+read_message outcomes
+
+## Functions
 
 ### message_free
 
@@ -57,6 +71,18 @@ release a message's owned body and zero it
 | :--- | :--- |
 | `msg` | message returned by read_message |
 | `alloc` | allocator passed to read_message |
+
+### write_failed
+
+```mach
+pub fun write_failed() bool
+```
+
+whether any response write has failed during this process
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | true after the first failed allocation or stdout write |
 
 ### read_message
 
@@ -90,35 +116,6 @@ and the clean-EOF distinction are the same wherever the bytes come from.
 | `msg` | output message, owned on READ_OK and zeroed otherwise |
 | `alloc` | allocator for bounded header and body storage |
 | **returns** | READ_OK, clean READ_EOF, READ_MALFORMED, or READ_ERROR |
-
-## ReadStatus
-
-```mach
-pub def ReadStatus: u8
-```
-
-read_message outcomes
-
-| Name | Value | |
-| :--- | :--- | :--- |
-| `READ_OK` | `0` |  |
-| `READ_EOF` | `1` |  |
-| `READ_MALFORMED` | `2` |  |
-| `READ_ERROR` | `3` |  |
-
-## Functions
-
-### write_failed
-
-```mach
-pub fun write_failed() bool
-```
-
-whether any response write has failed during this process
-
-| Parameter | |
-| :--- | :--- |
-| **returns** | true after the first failed allocation or stdout write |
 
 ### send_message
 

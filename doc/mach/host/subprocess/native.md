@@ -23,7 +23,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`Error`](#error) | `rec` | a refusal of this module |
 | [`OwnedSubprocess`](#ownedsubprocess) | `rec` | the owner of one supervised child, made by init and released by dnit |
 
-| On `Error` | |
+| Functions | |
 | :--- | :--- |
 | [`failure`](#failure) | the refusal `cause`, named by `identity` |
 | [`refusal`](#refusal) | the machine's refusal `e` to `verb` the child, an environment failure under `k` naming the child and, when `cwd` is given, the directory it runs in; an allocation refusal is internal |
@@ -31,9 +31,6 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`reason`](#reason) | what refused in `e`, static, for a line that names the child itself (a test that could not be launched); a failure goes through `refusal` |
 | [`unable`](#unable) | none: this host starts processes, so nothing is refused before a spawn is tried |
 | [`resolve`](#resolve) | the program `name` names on PATH, as a path a spawn takes |
-
-| On `OwnedSubprocess` | |
-| :--- | :--- |
 | [`init`](#init) | make `p` a fresh owner with nothing spawned |
 | [`bound`](#bound) | give `p` a deadline `timeout` from now, which wait_any enforces |
 | [`expired`](#expired) | whether the child was terminated for outliving its deadline |
@@ -52,7 +49,9 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 ---
 
-## Request
+## Types
+
+### Request
 
 ```mach
 pub def Request: u8
@@ -60,7 +59,7 @@ pub def Request: u8
 
 the termination a supervisor asked for
 
-## Error
+### Error
 
 ```mach
 pub rec Error {
@@ -75,6 +74,46 @@ a refusal of this module
 | :--- | :--- | :--- |
 | `identity` | `str` | the pathname of the child, or "subprocess" before one is known, borrowed from the owner or the caller |
 | `cause` | `Cause` | what refused |
+
+### OwnedSubprocess
+
+```mach
+pub rec OwnedSubprocess {
+    child:           std.process.exec.Child;
+    state:           SubprocessState;
+    terminal:        SubprocessTerminal;
+    requested:       Request;
+    capture:         OwnedCapture;
+    has_capture:     bool;
+    spawn_attempted: bool;
+    reap_count:      u8;
+    pathname:        *u8;
+    has_deadline:    bool;
+    deadline:        std.chrono.time.Instant;
+    timeout:         std.chrono.duration.Duration;
+    watch:           std.process.exec.ExitWatch;
+}
+```
+
+the owner of one supervised child, made by init and released by dnit
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `child` | `std.process.exec.Child` | the child's handle while it runs |
+| `state` | `SubprocessState` | where the owner is in its lifecycle (see STATE_UNSTARTED) |
+| `terminal` | `SubprocessTerminal` | how the child ended, once observed |
+| `requested` | `Request` | the termination a supervisor asked for |
+| `capture` | `OwnedCapture` | the capture file and what was read back from it |
+| `has_capture` | `bool` | the spawn asked for a capture |
+| `spawn_attempted` | `bool` | spawn has run, so it cannot run again |
+| `reap_count` | `u8` | times the child was reaped, never more than one |
+| `pathname` | `*u8` | the owned copy of the child's pathname, naming its errors |
+| `has_deadline` | `bool` | bound set a deadline |
+| `deadline` | `std.chrono.time.Instant` | the instant wait_any times the child out |
+| `timeout` | `std.chrono.duration.Duration` | the bound the deadline came from |
+| `watch` | `std.process.exec.ExitWatch` | the child's end watched on the queue wait_any blocks on, while it waits |
+
+## Functions
 
 ### failure
 
@@ -131,44 +170,6 @@ the program `name` names on PATH, as a path a spawn takes. the current directory
 | Parameter | |
 | :--- | :--- |
 | **returns** | the owned path, released with str_free, or the refusal naming `name` |
-
-## OwnedSubprocess
-
-```mach
-pub rec OwnedSubprocess {
-    child:           std.process.exec.Child;
-    state:           SubprocessState;
-    terminal:        SubprocessTerminal;
-    requested:       Request;
-    capture:         OwnedCapture;
-    has_capture:     bool;
-    spawn_attempted: bool;
-    reap_count:      u8;
-    pathname:        *u8;
-    has_deadline:    bool;
-    deadline:        std.chrono.time.Instant;
-    timeout:         std.chrono.duration.Duration;
-    watch:           std.process.exec.ExitWatch;
-}
-```
-
-the owner of one supervised child, made by init and released by dnit
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `child` | `std.process.exec.Child` | the child's handle while it runs |
-| `state` | `SubprocessState` | where the owner is in its lifecycle (see STATE_UNSTARTED) |
-| `terminal` | `SubprocessTerminal` | how the child ended, once observed |
-| `requested` | `Request` | the termination a supervisor asked for |
-| `capture` | `OwnedCapture` | the capture file and what was read back from it |
-| `has_capture` | `bool` | the spawn asked for a capture |
-| `spawn_attempted` | `bool` | spawn has run, so it cannot run again |
-| `reap_count` | `u8` | times the child was reaped, never more than one |
-| `pathname` | `*u8` | the owned copy of the child's pathname, naming its errors |
-| `has_deadline` | `bool` | bound set a deadline |
-| `deadline` | `std.chrono.time.Instant` | the instant wait_any times the child out |
-| `timeout` | `std.chrono.duration.Duration` | the bound the deadline came from |
-| `watch` | `std.process.exec.ExitWatch` | the child's end watched on the queue wait_any blocks on, while it waits |
 
 ### init
 

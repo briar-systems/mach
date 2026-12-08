@@ -33,35 +33,36 @@ Source: [`src/lsp/settings.mach`](../../../src/lsp/settings.mach)
 | Type | | |
 | :--- | :--- | :--- |
 | [`Settings`](#settings) | `rec` | the configuration one `initialize` carried |
-| [`Effective`](#effective-1) | `rec` | what the server runs with, once options, environment and defaults are applied |
-
-| On `Settings` | |
-| :--- | :--- |
-| [`parse`](#parse) | the configuration in an `initialize` request's params |
-| [`dnit`](#dnit) | |
-| [`effective`](#effective) | apply the environment and the defaults under what the client configured |
-
-| On `Effective` | |
-| :--- | :--- |
-| [`effective_dnit`](#effective_dnit) | |
+| [`Effective`](#effective) | `rec` | what the server runs with, once options, environment and defaults are applied |
 
 | Functions | |
 | :--- | :--- |
+| [`parse`](#parse) | the configuration in an `initialize` request's params |
+| [`dnit`](#dnit) | |
+| [`effective`](#effective-1) | apply the environment and the defaults under what the client configured |
 | [`settle_trace`](#settle_trace) | apply the environment's trace settings when no `initialize` ever did, so what the trace kept for it is written or dropped |
+| [`effective_dnit`](#effective_dnit) | |
 | [`lsp_level`](#lsp_level) | the trace level a `$/setTrace` or `initialize.trace` value names: the LSP spelling, where `verbose` is what this server calls bodies |
-
-| Constants | |
-| :--- | :--- |
-| [`TRACE_OFF`](#constants) | how much a trace records, as `trace` spells it |
-| [`TRACE_MESSAGES`](#constants), [`TRACE_BODIES`](#constants) | |
-| [`MIN_DEADLINE_MS`](#constants) | the smallest request deadline that may be configured, in milliseconds |
-| [`DEFAULT_DEADLINE_MS`](#constants) | the request deadline when nothing configures one |
-| [`FROM_OPTION`](#constants) | where an effective value came from, as the trace names it |
-| [`FROM_ENV`](#constants), [`FROM_LSP`](#constants), [`FROM_DEFAULT`](#constants) | |
 
 ---
 
-## Settings
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TRACE_OFF` | `u8` | `trace.LEVEL_OFF` | how much a trace records, as `trace` spells it |
+| `TRACE_MESSAGES` | `u8` | `trace.LEVEL_MESSAGES` |  |
+| `TRACE_BODIES` | `u8` | `trace.LEVEL_BODIES` |  |
+| `MIN_DEADLINE_MS` | `i64` | `1000` | the smallest request deadline that may be configured, in milliseconds |
+| `DEFAULT_DEADLINE_MS` | `i64` | `120000` | the request deadline when nothing configures one |
+| `FROM_OPTION` | `str` | `"option"` | where an effective value came from, as the trace names it |
+| `FROM_ENV` | `str` | `"environment"` |  |
+| `FROM_LSP` | `str` | `"initialize.trace"` |  |
+| `FROM_DEFAULT` | `str` | `"default"` |  |
+
+## Types
+
+### Settings
 
 ```mach
 pub rec Settings {
@@ -80,6 +81,26 @@ the configuration one `initialize` carried
 | `lsp_trace` | `opt[u8]` | the LSP `initialize.trace` value, when valid |
 | `trace_file` | `str` | the `traceFile` option, owned, or nil |
 | `deadline_ms` | `opt[i64]` | the `requestDeadlineMs` option, when valid |
+
+### Effective
+
+```mach
+pub rec Effective {
+    level:       u8;
+    file:        str;
+    deadline_ms: i64;
+}
+```
+
+what the server runs with, once options, environment and defaults are applied
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `level` | `u8` | the trace level |
+| `file` | `str` | the trace file, owned, or nil for stderr |
+| `deadline_ms` | `i64` | the request deadline |
+
+## Functions
 
 ### parse
 
@@ -121,32 +142,6 @@ apply the environment and the defaults under what the client configured
 | `report` | note each unusable environment value, and the result |
 | **returns** | the effective settings; release with `effective_dnit` |
 
-## Effective
-
-```mach
-pub rec Effective {
-    level:       u8;
-    file:        str;
-    deadline_ms: i64;
-}
-```
-
-what the server runs with, once options, environment and defaults are applied
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `level` | `u8` | the trace level |
-| `file` | `str` | the trace file, owned, or nil for stderr |
-| `deadline_ms` | `i64` | the request deadline |
-
-### effective_dnit
-
-```mach
-pub fun effective_dnit(e: *Effective, alloc: *Allocator)
-```
-
-## Functions
-
 ### settle_trace
 
 ```mach
@@ -156,6 +151,12 @@ pub fun settle_trace(alloc: *Allocator)
 apply the environment's trace settings when no `initialize` ever did, so what
 the trace kept for it is written or dropped
 
+### effective_dnit
+
+```mach
+pub fun effective_dnit(e: *Effective, alloc: *Allocator)
+```
+
 ### lsp_level
 
 ```mach
@@ -164,18 +165,4 @@ pub fun lsp_level(v: *json.value.Value, alloc: *Allocator) opt[u8]
 
 the trace level a `$/setTrace` or `initialize.trace` value names: the LSP
 spelling, where `verbose` is what this server calls bodies
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TRACE_OFF` | `u8` | `trace.LEVEL_OFF` | how much a trace records, as `trace` spells it |
-| `TRACE_MESSAGES` | `u8` | `trace.LEVEL_MESSAGES` |  |
-| `TRACE_BODIES` | `u8` | `trace.LEVEL_BODIES` |  |
-| `MIN_DEADLINE_MS` | `i64` | `1000` | the smallest request deadline that may be configured, in milliseconds |
-| `DEFAULT_DEADLINE_MS` | `i64` | `120000` | the request deadline when nothing configures one |
-| `FROM_OPTION` | `str` | `"option"` | where an effective value came from, as the trace names it |
-| `FROM_ENV` | `str` | `"environment"` |  |
-| `FROM_LSP` | `str` | `"initialize.trace"` |  |
-| `FROM_DEFAULT` | `str` | `"default"` |  |
 

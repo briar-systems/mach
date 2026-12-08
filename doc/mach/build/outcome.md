@@ -18,50 +18,37 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 | [`BuildOutcome`](#buildoutcome) | `rec` | what a build produced |
 | [`Declassified`](#declassified) | `rec` | one declassification of the source, a `:>T` |
 
-| On `BuildSeverity` | |
-| :--- | :--- |
-| [`BUILD_OK`](#buildseverity), [`BUILD_USER`](#buildseverity), [`BUILD_ENVIRONMENT`](#buildseverity), [`BUILD_INTERNAL`](#buildseverity) | |
-| [`severity_of`](#severity_of) | the build severity a failure stands at |
-
-| On `BuildOutcome` | |
+| Functions | |
 | :--- | :--- |
 | [`outcome_init`](#outcome_init) | an empty outcome whose records `oa` will own |
 | [`outcome_dnit`](#outcome_dnit) | release an outcome and everything it recorded; nil is a no-op |
 | [`record_artifact`](#record_artifact) | every record_* copies what it stores into the outcome's allocator; a refused copy or push leaves the outcome exactly as it was and releases the copies made before the refusal |
 | [`record_test`](#record_test) | t's text is borrowed; the outcome keeps its own copy |
 | [`record_declassified`](#record_declassified) | d's texts are borrowed; the outcome keeps its own copies |
+| [`severity_of`](#severity_of) | the build severity a failure stands at |
 | [`fold_fail`](#fold_fail) | a reported or user failure is the user's; the severity never regresses |
 | [`merge`](#merge) | capacity is reserved for all three transfers before any element moves, so a refused reservation leaves both outcomes exactly as they were |
 
 ---
 
-## BuildSeverity
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `BUILD_OK` | `BuildSeverity` | `0` |  |
+| `BUILD_USER` | `BuildSeverity` | `1` |  |
+| `BUILD_ENVIRONMENT` | `BuildSeverity` | `2` |  |
+| `BUILD_INTERNAL` | `BuildSeverity` | `3` |  |
+
+## Types
+
+### BuildSeverity
 
 ```mach
 pub def BuildSeverity: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `BUILD_OK` | `0` |  |
-| `BUILD_USER` | `1` |  |
-| `BUILD_ENVIRONMENT` | `2` |  |
-| `BUILD_INTERNAL` | `3` |  |
-
-### severity_of
-
-```mach
-pub fun severity_of(f: *mach.base.fail.Fail) BuildSeverity
-```
-
-the build severity a failure stands at
-
-| Parameter | |
-| :--- | :--- |
-| `f` | the failure |
-| **returns** | BUILD_ENVIRONMENT for an environment failure, BUILD_INTERNAL for an internal message, BUILD_USER otherwise |
-
-## BuildOutcome
+### BuildOutcome
 
 ```mach
 pub rec BuildOutcome {
@@ -83,6 +70,30 @@ way, failures and diagnostics included, went to the build's readout sink
 | `artifacts` | `Vector[Artifact]` | the outputs written, in build order |
 | `tests` | `Vector[mach.report.testrun.TestArtifact]` | the test dispatchers built, for the runner |
 | `declassified` | `Vector[Declassified]` | the declassifications a check listed, in module then source order |
+
+### Declassified
+
+```mach
+pub rec Declassified {
+    file:     str;
+    line:     usize;
+    column:   usize;
+    function: str;
+    secret:   str;
+}
+```
+
+one declassification of the source, a `:>T`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `file` | `str` | the path of its file |
+| `line` | `usize` | its line, from 1 |
+| `column` | `usize` | its column, from 1 |
+| `function` | `str` | the function or `test <name>` it stands in, "\<module>" outside both |
+| `secret` | `str` | the type of the value it declassifies, as the source spells it |
+
+## Functions
 
 ### outcome_init
 
@@ -126,6 +137,19 @@ pub fun record_declassified(bo: *BuildOutcome, d: Declassified) err[std.allocato
 
 d's texts are borrowed; the outcome keeps its own copies
 
+### severity_of
+
+```mach
+pub fun severity_of(f: *mach.base.fail.Fail) BuildSeverity
+```
+
+the build severity a failure stands at
+
+| Parameter | |
+| :--- | :--- |
+| `f` | the failure |
+| **returns** | BUILD_ENVIRONMENT for an environment failure, BUILD_INTERNAL for an internal message, BUILD_USER otherwise |
+
 ### fold_fail
 
 ```mach
@@ -142,26 +166,4 @@ pub fun merge(agg: *BuildOutcome, unit: *BuildOutcome) err[std.allocator.Error]
 
 capacity is reserved for all three transfers before any element moves, so
 a refused reservation leaves both outcomes exactly as they were
-
-## Declassified
-
-```mach
-pub rec Declassified {
-    file:     str;
-    line:     usize;
-    column:   usize;
-    function: str;
-    secret:   str;
-}
-```
-
-one declassification of the source, a `:>T`
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `file` | `str` | the path of its file |
-| `line` | `usize` | its line, from 1 |
-| `column` | `usize` | its column, from 1 |
-| `function` | `str` | the function or `test <name>` it stands in, "\<module>" outside both |
-| `secret` | `str` | the type of the value it declassifies, as the source spells it |
 

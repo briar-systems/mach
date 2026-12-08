@@ -10,7 +10,7 @@ Source: [`src/compile/wake/absent.mach`](../../../../src/compile/wake/absent.mac
 | :--- | :--- | :--- |
 | [`Wake`](#wake) | `rec` |  |
 
-| On `Wake` | |
+| Functions | |
 | :--- | :--- |
 | [`make`](#make) | |
 | [`all`](#all) | nothing: no thread waits |
@@ -18,13 +18,17 @@ Source: [`src/compile/wake/absent.mach`](../../../../src/compile/wake/absent.mac
 
 ---
 
-## Wake
+## Types
+
+### Wake
 
 ```mach
 pub rec Wake {
     waits: u32;
 }
 ```
+
+## Functions
 
 ### make
 

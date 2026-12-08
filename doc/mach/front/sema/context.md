@@ -24,38 +24,22 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`Expansion`](#expansion) | `rec` | an alias whose definition a walk is resolving, and the one whose definition named it |
 | [`SemaContext`](#semacontext) | `rec` | one sema walk |
 
-| On `InstWorklist` | |
-| :--- | :--- |
-| [`inst_worklist_init`](#inst_worklist_init) | a new empty instance worklist |
-| [`inst_worklist_take`](#inst_worklist_take) | the set a worklist collected, handed to `into`, and the worklist released |
-
-| On `UniReports` | |
-| :--- | :--- |
-| [`uni_report_mark`](#uni_report_mark) | whether a report about `key` goes out: the first time it is marked, or always with no record |
-
-| On `Typing` | |
-| :--- | :--- |
-| [`init`](#init) | the one way a walk is made: over `view`, typing `instance`, sharing `typing`, with a fresh walk |
-
-| On `Instance` | |
-| :--- | :--- |
-| [`instance_none`](#instance_none) | outside any instance: typing the template, recording into its frame |
-
-| On `Walk` | |
-| :--- | :--- |
-| [`walk_make`](#walk_make) | a fresh walk state, with no callee and no write place |
-
-| On `SemaContext` | |
+| Functions | |
 | :--- | :--- |
 | [`foreign`](#foreign) | whether `sym` names a binding a module other than this view's declares |
 | [`imported_definition`](#imported_definition) | the definition another module publishes for `sym`, acquired at `phase` through the walk's deps |
 | [`symbol_definition`](#symbol_definition) | the definition `sym` names: this view's own module for its own symbols, acquired from the declaring module for a foreign one |
+| [`uni_report_mark`](#uni_report_mark) | whether a report about `key` goes out: the first time it is marked, or always with no record |
+| [`init`](#init) | the one way a walk is made: over `view`, typing `instance`, sharing `typing`, with a fresh walk |
+| [`walk_make`](#walk_make) | a fresh walk state, with no callee and no write place |
 | [`walk_begin`](#walk_begin) | a construct that sets walk state opens the walk and closes it on the way out, which undoes everything the construct set; the count of deferred names met carries out |
 | [`walk_end`](#walk_end) | close a walk opened by walk_begin, restoring `outer` and keeping the count of deferred names met |
+| [`instance_none`](#instance_none) | outside any instance: typing the template, recording into its frame |
 | [`report_deferred_name`](#report_deferred_name) | a name resolve left for the arm sema selects, reported once at the name itself whichever instantiation walks it, and never for an arm sema discards |
 | [`report_deferred_type`](#report_deferred_type) | report every deferred name anywhere inside type node `ast_tid`, each once at the name itself |
 | [`resolved_type_of`](#resolved_type_of) | the type type node `ast_tid` resolves to, under the instance's substitution |
 | [`type_frame_of`](#type_frame_of) | how the type node `tid` reads a comptime parameter or `$each` loop variable |
+| [`decl_value_sized`](#decl_value_sized) | whether the function `did` declares spells a type its comptime parameters size, so each value instance types its body afresh and reports what it finds there |
 | [`expression`](#expression) | expression `eid` as name resolution read it |
 | [`comptime_expression`](#comptime_expression) | expression `eid` of syntax `a` for a comptime evaluation, as name resolution read it |
 | [`type_node`](#type_node) | the type node `tid` as name resolution read it, a literal head it split naming the type by its path's prefix and the case by the last segment; none, with the walk failed, when it cannot be read |
@@ -64,6 +48,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`apply_subst`](#apply_subst) | `tid` with the instance's type arguments substituted for its parameters, unchanged outside an instance |
 | [`awaits_instance`](#awaits_instance) | true while a type still names a type parameter: no operand predicate has an answer for it, and every question about it waits for an instantiation |
 | [`record_instance`](#record_instance) | an instance the walk asks for at `eid`: added to the module's set when new, and noted as what `eid` names in the walk's frame |
+| [`inst_worklist_init`](#inst_worklist_init) | a new empty instance worklist |
+| [`inst_worklist_take`](#inst_worklist_take) | the set a worklist collected, handed to `into`, and the worklist released |
 | [`inst_worklist_dnit`](#inst_worklist_dnit) | release the walk's instance worklist and clear it from the typing |
 | [`expr_type_set`](#expr_type_set) | the type the walk gives expression `eid`, recorded in its frame when the frame is not the module's own typing |
 | [`guard_case_set`](#guard_case_set) | the case `code` (`sema_instance.case_code`) a live guard fixes of the tag place `eid` read whole, recorded in the walk's frame where the frame records its typing, and otherwise in the module's own table on the module's own walk |
@@ -102,6 +88,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`interface_of`](#interface_of) | the interface module `origin` published, read through the walk's acquisition of it |
 | [`each_set`](#each_set) | the constant array the `$each` at `sid` reads in the walk's frame |
 | [`definition_ast`](#definition_ast) | the syntax of module `origin`, nil when it cannot be had, the reason recorded in the status |
+| [`generic_owner_of_decl`](#generic_owner_of_decl) | the identity a declaration's type parameters carry (type.TypeGenericParam owner fields): the one key both interning a parameter and substituting for it use |
 | [`generic_param_type_for`](#generic_param_type_for) | the type parameter `sym` names, under the instance's substitution |
 | [`inferred_len_of`](#inferred_len_of) | the length inferred for the `[_]` array of type node `tid` |
 | [`set_inferred_len`](#set_inferred_len) | record `len` as the length inferred for the `[_]` array of type node `tid`, nothing when the view keeps no lengths |
@@ -116,24 +103,30 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`decorator_string_arg`](#decorator_string_arg) | the string argument `ord` of a decorator evaluates to |
 | [`require_constant_arg`](#require_constant_arg) | an integer argument that is not a constant expression is refused as one; a question only a later phase answers, a layout or an instance, is left to it |
 | [`decorator_arg_span`](#decorator_arg_span) | the span of decorator argument `eid`, or `fallback` when it cannot be read |
-
-| Functions | |
-| :--- | :--- |
-| [`decl_value_sized`](#decl_value_sized) | whether the function `did` declares spells a type its comptime parameters size, so each value instance types its body afresh and reports what it finds there |
-| [`generic_owner_of_decl`](#generic_owner_of_decl) | the identity a declaration's type parameters carry (type.TypeGenericParam owner fields): the one key both interning a parameter and substituting for it use |
 | [`source_text_of`](#source_text_of) | the source text of the module `a` was parsed from |
 | [`is_global_binding`](#is_global_binding) | whether `kind` is a module `val` or `var` |
 | [`is_fun_or_global`](#is_fun_or_global) | whether `kind` is a function or a module `val` or `var` |
 
-| Constants | |
-| :--- | :--- |
-| [`TYPE_MEMO_NONE`](#constants), [`TYPE_MEMO_RESOLVED`](#constants), [`TYPE_MEMO_ACTIVE`](#constants), [`LAYOUT_PENDING`](#constants), [`LAYOUT_ACTIVE`](#constants), [`LAYOUT_READY`](#constants), [`LAYOUT_FAILED`](#constants) | |
-| [`ARM_DECIDED`](#constants) | which walk reports a `$error` a comptime arm reaches, as `Walk.arm`: this one; none, in an arm this walk cannot select; or this value instance, in an arm it selected that its template could not, whether or not the instance is quiet |
-| [`ARM_DEFERRED`](#constants), [`ARM_SELECTED`](#constants) | |
-
 ---
 
-## InstWorklist
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `TYPE_MEMO_NONE` | `u8` | `0` |  |
+| `TYPE_MEMO_RESOLVED` | `u8` | `1` |  |
+| `TYPE_MEMO_ACTIVE` | `u8` | `2` |  |
+| `LAYOUT_PENDING` | `u8` | `0` |  |
+| `LAYOUT_ACTIVE` | `u8` | `1` |  |
+| `LAYOUT_READY` | `u8` | `2` |  |
+| `LAYOUT_FAILED` | `u8` | `3` |  |
+| `ARM_DECIDED` | `u8` | `0` | which walk reports a `$error` a comptime arm reaches, as `Walk.arm`: this one; none, in an arm this walk cannot select; or this value instance, in an arm it selected that its template could not, whether or not the instance is quiet |
+| `ARM_DEFERRED` | `u8` | `1` |  |
+| `ARM_SELECTED` | `u8` | `2` |  |
+
+## Types
+
+### InstWorklist
 
 ```mach
 pub rec InstWorklist {
@@ -145,28 +138,7 @@ pub rec InstWorklist {
 the instances a typing asks for, in the order they were first asked for: a module's, published
 with its result, or an instance's, its own set headed by the instance
 
-### inst_worklist_init
-
-```mach
-pub fun inst_worklist_init(alloc: *std.allocator.Allocator) res[*InstWorklist, mach.base.fail.Fail]
-```
-
-a new empty instance worklist
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | allocates the worklist and its set |
-| **returns** | the worklist, owned by the caller and released with inst_worklist_take or inst_worklist_dnit, or the out-of-memory failure |
-
-### inst_worklist_take
-
-```mach
-pub fun inst_worklist_take(wl: *InstWorklist, into: *mach.front.sema.instance.Set)
-```
-
-the set a worklist collected, handed to `into`, and the worklist released
-
-## UniReports
+### UniReports
 
 ```mach
 pub rec UniReports {
@@ -182,15 +154,7 @@ the union types a report has already gone out for, so each is reported once
 | `seen` | `[UNI_REPORT_CAP]mach.type.kind.TypeId` | the types marked so far, the first `len` of them |
 | `len` | `u32` | how many are marked, at most UNI_REPORT_CAP |
 
-### uni_report_mark
-
-```mach
-pub fun uni_report_mark(ur: *UniReports, key: mach.type.kind.TypeId) bool
-```
-
-whether a report about `key` goes out: the first time it is marked, or always with no record
-
-## SecrecyWalk
+### SecrecyWalk
 
 ```mach
 pub rec SecrecyWalk {
@@ -210,7 +174,7 @@ substitution the scope is typed with, so a type several annotations reach is wal
 | `walked` | `mach.type.scan.Pair` | the types already walked, each paired with the nominal instantiation whose arguments it was walked under, or nil for the scope's own substitution |
 | `visits` | `u32` | how many types the walk has visited |
 
-## Guard
+### Guard
 
 ```mach
 pub rec Guard {
@@ -228,7 +192,7 @@ spelling onto storage nothing tested, and holds for the rest of the region. `hid
 `fin` whose body is being walked when the rest of that fin's block ends the guard, STMT_NIL
 otherwise
 
-## Hold
+### Hold
 
 ```mach
 pub tag Hold: u8 {
@@ -240,7 +204,7 @@ pub tag Hold: u8 {
 
 what a payload access finds among the open guards
 
-## Offer
+### Offer
 
 ```mach
 pub rec Offer {
@@ -255,7 +219,7 @@ pub rec Offer {
 a fix an error offers: `close` at `tail`, and with `open` set, `open` at
 `head` too, as one fix labelled `label`
 
-## Typing
+### Typing
 
 ```mach
 pub rec Typing {
@@ -304,16 +268,7 @@ growing cycles, and the reports each instance would otherwise repeat
 | `module` | `mach.session.module.StableModuleId` | the stable id of the module being typed |
 | `values` | `*mach.front.comptime.deep.Store` | the store the module's constant values are built in, which its interface publishes a walk outside a module's typing, as a check of one construct is, leaves the parts it does without nil, and each reads as absent: with no `deps` no imported surface is acquired, with no `insts` the walk records no instance or frame and types the template, with no `logical_seen` no type is refused for a logical-addressing target, and with no `uni_reports` every report goes out |
 
-### init
-
-```mach
-pub fun init(s: *mach.session.Session, diags: *mach.base.diagnostic.DiagnosticStore, typing: Typing, view: ModuleView,
-    instance: Instance) SemaContext
-```
-
-the one way a walk is made: over `view`, typing `instance`, sharing `typing`, with a fresh walk
-
-## ModuleView
+### ModuleView
 
 ```mach
 pub rec ModuleView {
@@ -351,7 +306,7 @@ type, no state or no operand type, except a type read through `resolved_type_of`
 records the failure. `inferred_len`, `layout_state`, `type_resolved_memo` and the
 constant tables are the module's own and nil in a view of another module
 
-## Instance
+### Instance
 
 ```mach
 pub rec Instance {
@@ -386,15 +341,7 @@ the instance a walk types, or none
 | `secrecy` | `*SecrecyWalk` | the union-secrecy walk the instance's annotations share; nil outside one |
 | `handles` | `*mach.type.scan.Scan` | the types the handle checks of the instance's annotations have walked; nil outside one |
 
-### instance_none
-
-```mach
-pub fun instance_none() Instance
-```
-
-outside any instance: typing the template, recording into its frame
-
-## Walk
+### Walk
 
 ```mach
 pub rec Walk {
@@ -436,15 +383,7 @@ sets it
 | `block` | `mach.base.source.Span` | the innermost block statement walked, whose end is where a `fin` in it replays |
 | `expanding` | `*Expansion` | the aliases whose definitions the walk is inside, innermost first, nil at none |
 
-### walk_make
-
-```mach
-pub fun walk_make() Walk
-```
-
-a fresh walk state, with no callee and no write place
-
-## Expansion
+### Expansion
 
 ```mach
 pub rec Expansion {
@@ -456,7 +395,7 @@ pub rec Expansion {
 
 an alias whose definition a walk is resolving, and the one whose definition named it
 
-## SemaContext
+### SemaContext
 
 ```mach
 pub rec SemaContext {
@@ -481,6 +420,8 @@ one sema walk
 | `view` | `ModuleView` | the module the walk reads and the tables it writes |
 | `instance` | `Instance` | the instance the walk types, or none |
 | `walk` | `Walk` | the walk's own syntax state |
+
+## Functions
 
 ### foreign
 
@@ -523,6 +464,31 @@ declaring module for a foreign one
 | `phase` | how far a foreign definition must be built |
 | **returns** | the definition, or the failure, which has already been recorded in the status |
 
+### uni_report_mark
+
+```mach
+pub fun uni_report_mark(ur: *UniReports, key: mach.type.kind.TypeId) bool
+```
+
+whether a report about `key` goes out: the first time it is marked, or always with no record
+
+### init
+
+```mach
+pub fun init(s: *mach.session.Session, diags: *mach.base.diagnostic.DiagnosticStore, typing: Typing, view: ModuleView,
+    instance: Instance) SemaContext
+```
+
+the one way a walk is made: over `view`, typing `instance`, sharing `typing`, with a fresh walk
+
+### walk_make
+
+```mach
+pub fun walk_make() Walk
+```
+
+a fresh walk state, with no callee and no write place
+
 ### walk_begin
 
 ```mach
@@ -544,6 +510,14 @@ close a walk opened by walk_begin, restoring `outer` and keeping the count of de
 | :--- | :--- |
 | `sc` | the walk |
 | `outer` | what walk_begin returned |
+
+### instance_none
+
+```mach
+pub fun instance_none() Instance
+```
+
+outside any instance: typing the template, recording into its frame
 
 ### report_deferred_name
 
@@ -589,6 +563,21 @@ how the type node `tid` reads a comptime parameter or `$each` loop variable
 | `sc` | the walk |
 | `tid` | the type node |
 | **returns** | TYPE_FRAME_BODY when each frame resolves it, TYPE_FRAME_REFUSED when a signature spells it, else TYPE_FRAME_NONE |
+
+### decl_value_sized
+
+```mach
+pub fun decl_value_sized(rr: *mach.front.resolve.ResolveResult, did: mach.front.ast.id.DeclId) bool
+```
+
+whether the function `did` declares spells a type its comptime parameters size, so each value
+instance types its body afresh and reports what it finds there
+
+| Parameter | |
+| :--- | :--- |
+| `rr` | the module's resolution, nil for none |
+| `did` | the declaration |
+| **returns** | false for no resolution, or a declaration that is nil, unknown or names no symbol |
 
 ### expression
 
@@ -687,6 +676,27 @@ mention a type parameter is the template under other names: nothing in its body 
 settled until the caller is itself instantiated, and that caller's walk asks for the
 closed instance. `item` carries the kind, the declaration, its arguments, name,
 signature and site; the rest is the set's
+
+### inst_worklist_init
+
+```mach
+pub fun inst_worklist_init(alloc: *std.allocator.Allocator) res[*InstWorklist, mach.base.fail.Fail]
+```
+
+a new empty instance worklist
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | allocates the worklist and its set |
+| **returns** | the worklist, owned by the caller and released with inst_worklist_take or inst_worklist_dnit, or the out-of-memory failure |
+
+### inst_worklist_take
+
+```mach
+pub fun inst_worklist_take(wl: *InstWorklist, into: *mach.front.sema.instance.Set)
+```
+
+the set a worklist collected, handed to `into`, and the worklist released
 
 ### inst_worklist_dnit
 
@@ -1076,6 +1086,16 @@ pub fun definition_ast(sc: *SemaContext, origin: mach.session.module.ModuleId) *
 
 the syntax of module `origin`, nil when it cannot be had, the reason recorded in the status
 
+### generic_owner_of_decl
+
+```mach
+pub fun generic_owner_of_decl(s: *mach.session.Session, a: *mach.front.ast.Ast, origin: mach.session.module.ModuleId,
+    decl_id: mach.front.ast.id.DeclId) res[mach.type.GenericOwner, mach.base.fail.Fail]
+```
+
+the identity a declaration's type parameters carry (type.TypeGenericParam owner
+fields): the one key both interning a parameter and substituting for it use
+
 ### generic_param_type_for
 
 ```mach
@@ -1212,33 +1232,6 @@ pub fun decorator_arg_span(sc: *SemaContext, eid: mach.front.ast.id.ExprId, fall
 
 the span of decorator argument `eid`, or `fallback` when it cannot be read
 
-## Functions
-
-### decl_value_sized
-
-```mach
-pub fun decl_value_sized(rr: *mach.front.resolve.ResolveResult, did: mach.front.ast.id.DeclId) bool
-```
-
-whether the function `did` declares spells a type its comptime parameters size, so each value
-instance types its body afresh and reports what it finds there
-
-| Parameter | |
-| :--- | :--- |
-| `rr` | the module's resolution, nil for none |
-| `did` | the declaration |
-| **returns** | false for no resolution, or a declaration that is nil, unknown or names no symbol |
-
-### generic_owner_of_decl
-
-```mach
-pub fun generic_owner_of_decl(s: *mach.session.Session, a: *mach.front.ast.Ast, origin: mach.session.module.ModuleId,
-    decl_id: mach.front.ast.id.DeclId) res[mach.type.GenericOwner, mach.base.fail.Fail]
-```
-
-the identity a declaration's type parameters carry (type.TypeGenericParam owner
-fields): the one key both interning a parameter and substituting for it use
-
 ### source_text_of
 
 ```mach
@@ -1268,19 +1261,4 @@ pub fun is_fun_or_global(kind: mach.front.ast.decl.DeclKind) bool
 ```
 
 whether `kind` is a function or a module `val` or `var`
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `TYPE_MEMO_NONE` | `u8` | `0` |  |
-| `TYPE_MEMO_RESOLVED` | `u8` | `1` |  |
-| `TYPE_MEMO_ACTIVE` | `u8` | `2` |  |
-| `LAYOUT_PENDING` | `u8` | `0` |  |
-| `LAYOUT_ACTIVE` | `u8` | `1` |  |
-| `LAYOUT_READY` | `u8` | `2` |  |
-| `LAYOUT_FAILED` | `u8` | `3` |  |
-| `ARM_DECIDED` | `u8` | `0` | which walk reports a `$error` a comptime arm reaches, as `Walk.arm`: this one; none, in an arm this walk cannot select; or this value instance, in an arm it selected that its template could not, whether or not the instance is quiet |
-| `ARM_DEFERRED` | `u8` | `1` |  |
-| `ARM_SELECTED` | `u8` | `2` |  |
 

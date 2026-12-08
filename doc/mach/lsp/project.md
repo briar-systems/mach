@@ -37,17 +37,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`RecordSite`](#recordsite) | `rec` | the nominal back-link from a record / union TypeId to its declaring site - what a field go-to-def / rename follows from a value's type to the `rec` / `uni` declaration whose fields it must walk |
 | [`TypeSite`](#typesite) | `rec` | the declaring site of a nominal type, whatever kind declares it |
 
-| On `Root` | |
-| :--- | :--- |
-| [`defining_symbol_in`](#defining_symbol_in) | the declaration-bearing symbol `sym` names within `root`: `sym` itself when it carries its declaration, otherwise the defining module's own symbol, or nil when that module is not loaded |
-| [`module_id_at`](#module_id_at) | the identity of the module at snapshot index `i` in [0, module_count), the id its symbols carry as their origin; nil when there is none |
-| [`root_current`](#root_current) | whether `root`'s snapshot covers the current text of every buffer it mirrors |
-| [`module_count`](#module_count) | the number of loaded modules in `root`, or 0 when root is nil / not loaded |
-| [`diagnostics_of`](#diagnostics_of) | the diagnostics a root's live snapshot recorded, located through the root's Session sources; nil when no snapshot is live |
-| [`root_session`](#root_session) | the session a root's types and interners belong to |
-| [`root_is_loaded`](#root_is_loaded) | whether `r` holds a live snapshot that can be queried without rebuilding |
-
-| On `Workspace` | |
+| Functions | |
 | :--- | :--- |
 | [`init`](#init) | construct an empty workspace over the server's sessions |
 | [`attach_documents`](#attach_documents) | attach the live document store after the mutually referring server fields are initialized |
@@ -59,6 +49,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`dnit`](#dnit) | release every retained project and its stable per-root Session |
 | [`root_for`](#root_for) | the root governing the document at `uri`, loading it on first use, or nil when the document resolves single-file (no ancestor `mach.toml`, or a remembered failed load) |
 | [`root_for_loaded`](#root_for_loaded) | the root governing the document at `uri` ONLY when it is already loaded - never triggering a build |
+| [`free_build_output`](#free_build_output) | release a build result that was never installed |
 | [`pump`](#pump) | collect a finished rebuild and start the next one |
 | [`retry_failed`](#retry_failed) | load every root whose last load failed and whose files have changed since |
 | [`document_changed`](#document_changed) | mirror a changed document into every already-tracked root it belongs to and mark those snapshots stale |
@@ -66,51 +57,52 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`invalidate_uri`](#invalidate_uri) | drop every loaded root whose tree contains the changed file, so the next request rebuilds it from disk |
 | [`root_covers_document`](#root_covers_document) | whether `d` is mirrored into `r`'s session, and so shares its snapshot |
 | [`site_of`](#site_of) | where symbol `sym` is declared, as an Ast / SourceFile / URI triple |
+| [`defining_symbol_in`](#defining_symbol_in) | the declaration-bearing symbol `sym` names within `root`: `sym` itself when it carries its declaration, otherwise the defining module's own symbol, or nil when that module is not loaded |
 | [`file_text`](#file_text) | the source of `fid` in `root`'s session, read against the client's buffer when an open document holds it and has moved past the snapshot |
+| [`module_id_at`](#module_id_at) | the identity of the module at snapshot index `i` in [0, module_count), the id its symbols carry as their origin; nil when there is none |
 | [`free_site`](#free_site) | release a Site's URI when it owns one |
 | [`document_view`](#document_view) | analyze through the retained project containing `d` and return its exact ModuleEntry, current or not |
 | [`document_view_loaded`](#document_view_loaded) | return a document view only when an already-loaded project captured its latest input; this never loads, rebuilds, or runs sema and is safe on notifications |
+| [`root_current`](#root_current) | whether `root`'s snapshot covers the current text of every buffer it mirrors |
 | [`document_behind`](#document_behind) | whether `d`'s text has moved past the snapshot that analyzes it |
 | [`catch_up`](#catch_up) | start the build that will bring `d`'s root up to date, when the slot is free |
 | [`current_pending`](#current_pending) | whether a request on `d` that needs a current root can wait for one: the root is behind, and a build that would bring it up to date is scheduled or running |
+| [`module_count`](#module_count) | the number of loaded modules in `root`, or 0 when root is nil / not loaded |
 | [`module_view`](#module_view) | a borrowed view of loaded module `mid` in `root` for the use-site walk, or none when there is no project, the id is out of range, the module did not resolve, or its source is missing |
 | [`ahead_document`](#ahead_document) | the open document mirroring module `mid` of `root` whose text has moved past the snapshot, or nil when no open buffer is ahead of what the snapshot saw of that module |
+| [`type_of`](#type_of) | the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL when `sr` is nil or `eid` is out of range |
+| [`decl_type_of`](#decl_type_of) | the declared (or inferred) type of decl `did` in SemaResult `sr`, or TYPE_NIL when unavailable |
+| [`type_ref_of`](#type_ref_of) | the semantic type a written Ast type node denotes, or TYPE_NIL when unavailable |
 | [`record_decl`](#record_decl) | the declaring site a record / union TypeId nominally refers to, resolved against the session's type interner and the root's loaded module array - the nominal back-link field features follow |
 | [`record_decl_in`](#record_decl_in) | `record_decl` extended to resolve a record / union declared in the active buffer |
 | [`type_in_module`](#type_in_module) | the TypeSite a module's public type name resolves to, following a `fwd` re-export to the declaring module (#332, #334) |
+| [`record_site_at`](#record_site_at) | a RecordSite for the rec / uni declaration `decl` in the active buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni |
 | [`type_site_in`](#type_site_in) | the declaring site of a nominal TypeId, whatever its declaration kind - the back-link `textDocument/typeDefinition` follows from a value to the declaration that names its type |
+| [`type_site_from`](#type_site_from) | build a TypeSite for the decl `decl` in `a` (backed by `file`), or none when the decl is absent or declares no type name |
 | [`module_uri`](#module_uri) | a freshly built, normalized `file://` URI for loaded module `mid`'s source file in `root` (from the root's path snapshot), owned by the caller, or nil when there is no project, the id is out of range, or allocation fails |
+| [`diagnostics_of`](#diagnostics_of) | the diagnostics a root's live snapshot recorded, located through the root's Session sources; nil when no snapshot is live |
+| [`root_session`](#root_session) | the session a root's types and interners belong to |
 | [`root_count`](#root_count) | how many root slots the workspace holds |
 | [`root_at`](#root_at) | the root in slot `i`, or nil when the slot is empty |
+| [`root_is_loaded`](#root_is_loaded) | whether `r` holds a live snapshot that can be queried without rebuilding |
 | [`module_fqn`](#module_fqn) | the interned FQN of a loaded module, or nil |
 | [`module_by_fqn`](#module_by_fqn) | the loaded module in `root` called `fqn`, or none |
 | [`module_for_uri`](#module_for_uri) | the loaded module in `root` whose source file is the document at `uri` (matched on the normalized filesystem path), or none |
 | [`is_project_module`](#is_project_module) | whether loaded module `mid` in `root` belongs to the user's own editable project rather than a dependency |
 | [`has_project`](#has_project) | whether a file URI has an ancestor mach.toml, without loading a project |
 
-| On `RecordSite` | |
-| :--- | :--- |
-| [`record_site_at`](#record_site_at) | a RecordSite for the rec / uni declaration `decl` in the active buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni |
-
-| On `TypeSite` | |
-| :--- | :--- |
-| [`type_site_from`](#type_site_from) | build a TypeSite for the decl `decl` in `a` (backed by `file`), or none when the decl is absent or declares no type name |
-
-| Functions | |
-| :--- | :--- |
-| [`free_build_output`](#free_build_output) | release a build result that was never installed |
-| [`type_of`](#type_of) | the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL when `sr` is nil or `eid` is out of range |
-| [`decl_type_of`](#decl_type_of) | the declared (or inferred) type of decl `did` in SemaResult `sr`, or TYPE_NIL when unavailable |
-| [`type_ref_of`](#type_ref_of) | the semantic type a written Ast type node denotes, or TYPE_NIL when unavailable |
-
-| Constants | |
-| :--- | :--- |
-| [`PUMP_IDLE`](#constants) | what `pump` did, so the caller knows whether diagnostics moved |
-| [`PUMP_SWAPPED`](#constants) | |
-
 ---
 
-## Site
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PUMP_IDLE` | `u8` | `0` | what `pump` did, so the caller knows whether diagnostics moved |
+| `PUMP_SWAPPED` | `u8` | `1` |  |
+
+## Types
+
+### Site
 
 ```mach
 pub rec Site {
@@ -134,7 +126,7 @@ dependency module's on-disk file
 | `uri` | `str` | document URI of `text.file` |
 | `owned` | `bool` | whether `uri` is heap-owned by this Site and must be freed |
 
-## Root
+### Root
 
 ```mach
 pub rec Root {
@@ -196,92 +188,7 @@ one project root and its compiler-owned semantic snapshot
 | `wins_rev` | `*u64` | per module, the document revision `wins` was computed for, 0 when none |
 | `wins_len` | `u32` | length of `wins` and `wins_rev` |
 
-### defining_symbol_in
-
-```mach
-pub fun defining_symbol_in(root: *Root, sym: *mach.front.resolve.Symbol) *mach.front.resolve.Symbol
-```
-
-the declaration-bearing symbol `sym` names within `root`: `sym` itself when it
-carries its declaration, otherwise the defining module's own symbol, or nil
-when that module is not loaded
-
-| Parameter | |
-| :--- | :--- |
-| `root` | the root the symbol was resolved under, or nil |
-| `sym` | any symbol, including a `use` or `fwd` binding |
-| **returns** | the defining symbol, or nil |
-
-### module_id_at
-
-```mach
-pub fun module_id_at(root: *Root, i: u32) mach.session.module.StableModuleId
-```
-
-the identity of the module at snapshot index `i` in [0, module_count), the
-id its symbols carry as their origin; nil when there is none
-
-### root_current
-
-```mach
-pub fun root_current(root: *Root) bool
-```
-
-whether `root`'s snapshot covers the current text of every buffer it mirrors
-
-A request whose answer must be complete or must edit text - a rename, a
-reference list - needs this rather than the per-document test: an edit to a
-SIBLING buffer leaves the requesting one current while the snapshot's picture
-of the sibling, and so of what the answer covers there, is out of date.
-
-| Parameter | |
-| :--- | :--- |
-| `root` | a root, or nil |
-| **returns** | true when the root is loaded and caught up |
-
-### module_count
-
-```mach
-pub fun module_count(root: *Root) u32
-```
-
-the number of loaded modules in `root`, or 0 when root is nil /
-not loaded. the workspace-wide references / rename walk iterates [0, count)
-
-| Parameter | |
-| :--- | :--- |
-| `root` | the root governing the request, or nil |
-| **returns** | the loaded module count |
-
-### diagnostics_of
-
-```mach
-pub fun diagnostics_of(root: *Root) *mach.base.diagnostic.DiagnosticStore
-```
-
-the diagnostics a root's live snapshot recorded, located through the root's
-Session sources; nil when no snapshot is live
-
-### root_session
-
-```mach
-pub fun root_session(r: *Root) *mach.session.Session
-```
-
-the session a root's types and interners belong to
-
-Rendering a type needs the session that interned it; a type id is meaningless
-against any other.
-
-### root_is_loaded
-
-```mach
-pub fun root_is_loaded(r: *Root) bool
-```
-
-whether `r` holds a live snapshot that can be queried without rebuilding
-
-## Workspace
+### Workspace
 
 ```mach
 pub rec Workspace {
@@ -312,6 +219,115 @@ project roots and the standalone-editor fallback
 | `builder` | `mach.lsp.build.Builder` | the worker rebuilds run on, one build at a time |
 | `building` | `bool` | a build is in flight or finished and uncollected |
 | `building_root` | `u32` | index of the root being built; Root slots move, so the build is tied to an index rather than a pointer |
+
+### ModuleView
+
+```mach
+pub rec ModuleView {
+    a:       *mach.front.ast.Ast;
+    rr:      *mach.front.resolve.ResolveResult;
+    sr:      *mach.front.sema.product.SemaResult;
+    text:    mach.lsp.positions.Text;
+    file_id: mach.base.source.FileId;
+}
+```
+
+a borrowed view of one loaded module for the workspace-wide
+use-site walk - its parsed Ast, resolve side tables, and backing source file
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `a` | `*mach.front.ast.Ast` | the module's parsed Ast (decl / expr / type ids index into it) |
+| `rr` | `*mach.front.resolve.ResolveResult` | the module's ResolveResult side tables |
+| `sr` | `*mach.front.sema.product.SemaResult` | the module's SemaResult, or nil when its sema did not run |
+| `text` | `mach.lsp.positions.Text` | the SourceFile backing `a`, paired with its length (positions, span text) |
+| `file_id` | `mach.base.source.FileId` | FileId of that source file, the identity a nominal type names |
+
+### DocumentView
+
+```mach
+pub rec DocumentView {
+    root:     *Root;
+    module:   mach.session.module.StableModuleId;
+    a:        *mach.front.ast.Ast;
+    rr:       *mach.front.resolve.ResolveResult;
+    sr:       *mach.front.sema.product.SemaResult;
+    text:     mach.lsp.positions.Text;
+    interner: *mach.base.intern.Interner;
+    revision: u64;
+    file_id:  mach.base.source.FileId;
+    stale:    bool;
+    parse_ok: bool;
+}
+```
+
+compiler-owned snapshot of one open document.
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `stale` | `bool` | the snapshot predates the document's current text; `text` then maps the snapshot's offsets into the client's buffer |
+| `parse_ok` | `bool` | the snapshot's own parse of this module was accepted |
+
+### RecordSite
+
+```mach
+pub rec RecordSite {
+    origin:       mach.session.module.StableModuleId;
+    decl:         mach.front.ast.id.DeclId;
+    file:         mach.base.source.FileId;
+    name:         mach.base.intern.StrId;
+    name_span:    mach.base.source.Span;
+    a:            *mach.front.ast.Ast;
+    text:         mach.lsp.positions.Text;
+    fields_start: u32;
+    fields_len:   u32;
+    is_rec:       bool;
+}
+```
+
+the nominal back-link from a record / union TypeId to its declaring
+site - what a field go-to-def / rename follows from a value's type to the `rec` /
+`uni` declaration whose fields it must walk. carries the field range (uniform
+across rec / uni, both being TypedName slices in `a.typed_names`) and the
+module's Ast / source so field spans can be read directly
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `origin` | `mach.session.module.StableModuleId` | ModuleId of the declaring module |
+| `decl` | `mach.front.ast.id.DeclId` | DeclId of the rec / uni declaration in `origin`'s Ast |
+| `a` | `*mach.front.ast.Ast` | the declaring module's parsed Ast (field spans index into it) |
+| `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length |
+| `fields_start` | `u32` | start index into `a.typed_names` of the first field |
+| `fields_len` | `u32` | number of fields (record fields / union variants) |
+| `is_rec` | `bool` | true for a record, false for a union |
+
+### TypeSite
+
+```mach
+pub rec TypeSite {
+    origin:    mach.session.module.StableModuleId;
+    decl:      mach.front.ast.id.DeclId;
+    file:      mach.base.source.FileId;
+    name_span: mach.base.source.Span;
+    a:         *mach.front.ast.Ast;
+    text:      mach.lsp.positions.Text;
+    kind:      mach.front.ast.decl.DeclKind;
+}
+```
+
+the declaring site of a nominal type, whatever kind declares it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `origin` | `mach.session.module.StableModuleId` | ModuleId of the declaring module |
+| `decl` | `mach.front.ast.id.DeclId` | DeclId of the rec / uni / tag declaration in `origin`'s Ast |
+| `file` | `mach.base.source.FileId` | FileId of the declaring source file |
+| `name_span` | `mach.base.source.Span` | byte span of the declared type name in `text` |
+| `a` | `*mach.front.ast.Ast` | the declaring module's parsed Ast |
+| `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length |
+| `kind` | `mach.front.ast.decl.DeclKind` | the declaration kind that named the type |
+
+## Functions
 
 ### init
 
@@ -468,6 +484,17 @@ elsewhere wins, else the document's own root when it is loaded
 | `uri` | the document's URI |
 | **returns** | a borrowed pointer to the governing loaded Root, or nil |
 
+### free_build_output
+
+```mach
+pub fun free_build_output(o: *BuildOutput)
+```
+
+release a build result that was never installed
+
+`s` is borrowed from the Root and is deliberately not touched: an abandoned
+result leaves the spare Session exactly where it was, ready for the next build.
+
 ### pump
 
 ```mach
@@ -593,6 +620,22 @@ cannot be located
 | `sym` | the symbol whose declaration site is wanted |
 | **returns** | some(Site), or none when the defining module cannot be located |
 
+### defining_symbol_in
+
+```mach
+pub fun defining_symbol_in(root: *Root, sym: *mach.front.resolve.Symbol) *mach.front.resolve.Symbol
+```
+
+the declaration-bearing symbol `sym` names within `root`: `sym` itself when it
+carries its declaration, otherwise the defining module's own symbol, or nil
+when that module is not loaded
+
+| Parameter | |
+| :--- | :--- |
+| `root` | the root the symbol was resolved under, or nil |
+| `sym` | any symbol, including a `use` or `fwd` binding |
+| **returns** | the defining symbol, or nil |
+
 ### file_text
 
 ```mach
@@ -609,6 +652,15 @@ not a loaded module pairs as it is
 | `root` | the loaded root whose session `fid` belongs to |
 | `fid` | a file id in that session |
 | **returns** | the pairing; its file is nil when `fid` is unknown |
+
+### module_id_at
+
+```mach
+pub fun module_id_at(root: *Root, i: u32) mach.session.module.StableModuleId
+```
+
+the identity of the module at snapshot index `i` in [0, module_count), the
+id its symbols carry as their origin; nil when there is none
 
 ### free_site
 
@@ -663,6 +715,24 @@ input; this never loads, rebuilds, or runs sema and is safe on notifications
 | `d` | live document |
 | **returns** | current compiler view, or an error requiring fallback diagnostics |
 
+### root_current
+
+```mach
+pub fun root_current(root: *Root) bool
+```
+
+whether `root`'s snapshot covers the current text of every buffer it mirrors
+
+A request whose answer must be complete or must edit text - a rename, a
+reference list - needs this rather than the per-document test: an edit to a
+SIBLING buffer leaves the requesting one current while the snapshot's picture
+of the sibling, and so of what the answer covers there, is out of date.
+
+| Parameter | |
+| :--- | :--- |
+| `root` | a root, or nil |
+| **returns** | true when the root is loaded and caught up |
+
 ### document_behind
 
 ```mach
@@ -696,6 +766,20 @@ forever
 | `w` | the workspace |
 | `d` | an open document |
 | **returns** | true when a current snapshot for `d`'s root is on its way |
+
+### module_count
+
+```mach
+pub fun module_count(root: *Root) u32
+```
+
+the number of loaded modules in `root`, or 0 when root is nil /
+not loaded. the workspace-wide references / rename walk iterates [0, count)
+
+| Parameter | |
+| :--- | :--- |
+| `root` | the root governing the request, or nil |
+| **returns** | the loaded module count |
 
 ### module_view
 
@@ -731,6 +815,55 @@ that module. the one place a snapshot module is paired with a live buffer
 | `root` | the module's root, or nil |
 | `mid` | a module of `root`'s snapshot |
 | **returns** | the ahead document, or nil |
+
+### type_of
+
+```mach
+pub fun type_of(sr: *mach.front.sema.product.SemaResult, eid: mach.front.ast.id.ExprId) mach.type.kind.TypeId
+```
+
+the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL
+when `sr` is nil or `eid` is out of range. the narrow read the feature layer
+makes to learn an expression's type - handed a retained SemaResult, never the
+session. delegates to the pure helper so the rule lives
+in one unit-testable place
+
+| Parameter | |
+| :--- | :--- |
+| `sr` | a buffer's / module's SemaResult, or nil |
+| `eid` | the expression id to type |
+| **returns** | the expression's TypeId, or TYPE_NIL |
+
+### decl_type_of
+
+```mach
+pub fun decl_type_of(sr: *mach.front.sema.product.SemaResult, did: mach.front.ast.id.DeclId) mach.type.kind.TypeId
+```
+
+the declared (or inferred) type of decl `did` in SemaResult `sr`,
+or TYPE_NIL when unavailable. the decl-keyed twin of `type_of`
+
+| Parameter | |
+| :--- | :--- |
+| `sr` | a buffer's / module's SemaResult, or nil |
+| `did` | the declaration id to type |
+| **returns** | the declaration's TypeId, or TYPE_NIL |
+
+### type_ref_of
+
+```mach
+pub fun type_ref_of(sr: *mach.front.sema.product.SemaResult, tid: mach.front.ast.id.TypeId) mach.type.kind.TypeId
+```
+
+the semantic type a written Ast type node denotes, or TYPE_NIL when
+unavailable. the type-position twin of `type_of`, for a cursor sitting on a
+type annotation rather than on a value
+
+| Parameter | |
+| :--- | :--- |
+| `sr` | a buffer's / module's SemaResult, or nil |
+| `tid` | the Ast type id to resolve |
+| **returns** | the written type's TypeId, or TYPE_NIL |
 
 ### record_decl
 
@@ -795,6 +928,30 @@ as a rec / uni. A public symbol that carries its own DeclId is a local
 declaration; one that does not is a `fwd` re-export, followed to the module
 that declares it, however many hops sit between them.
 
+### record_site_at
+
+```mach
+pub fun record_site_at(itn: *mach.base.intern.Interner, alloc: *Allocator, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_text: mach.lsp.positions.Text, decl: mach.front.ast.id.DeclId) opt[RecordSite]
+```
+
+a RecordSite for the rec / uni declaration `decl` in the active
+buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni.
+the buffer-side entry point for a cursor sitting on a field's own declaration
+name: the decl is in the buffer being edited, so its Ast / file are the live
+ones. the resulting site carries the declaring file and the interned record
+name, the identity every other module's references are matched against
+
+| Parameter | |
+| :--- | :--- |
+| `itn` | the interner the session's nominal types name records in |
+| `alloc` | scratch allocator for the name copy handed to the interner |
+| `own` | the buffer's own module id |
+| `own_fid` | the buffer's own FileId |
+| `own_a` | the buffer's live Ast |
+| `own_text` | the buffer's text, as the request reads it |
+| `decl` | the rec / uni DeclId in the buffer |
+| **returns** | some(RecordSite), or none |
+
 ### type_site_in
 
 ```mach
@@ -827,6 +984,16 @@ consulted first - the same split `record_decl_in` makes.
 | `tid` | a TypeId, typically read from a SemaResult |
 | **returns** | some(TypeSite), or none for a type with no nominal declaration |
 
+### type_site_from
+
+```mach
+pub fun type_site_from(origin: mach.session.module.StableModuleId, decl: mach.front.ast.id.DeclId, fid: mach.base.source.FileId, a: *mach.front.ast.Ast, text: mach.lsp.positions.Text) opt[TypeSite]
+```
+
+build a TypeSite for the decl `decl` in `a` (backed by `file`), or
+none when the decl is absent or declares no type name. the one place a new
+type-declaring kind is admitted
+
 ### module_uri
 
 ```mach
@@ -843,6 +1010,26 @@ nil when there is no project, the id is out of range, or allocation fails
 | `root` | the root governing the request, or nil |
 | `mid` | a loaded module id |
 | **returns** | an owned URI, or nil |
+
+### diagnostics_of
+
+```mach
+pub fun diagnostics_of(root: *Root) *mach.base.diagnostic.DiagnosticStore
+```
+
+the diagnostics a root's live snapshot recorded, located through the root's
+Session sources; nil when no snapshot is live
+
+### root_session
+
+```mach
+pub fun root_session(r: *Root) *mach.session.Session
+```
+
+the session a root's types and interners belong to
+
+Rendering a type needs the session that interned it; a type id is meaningless
+against any other.
 
 ### root_count
 
@@ -862,6 +1049,14 @@ pub fun root_at(w: *Workspace, i: u32) *Root
 ```
 
 the root in slot `i`, or nil when the slot is empty
+
+### root_is_loaded
+
+```mach
+pub fun root_is_loaded(r: *Root) bool
+```
+
+whether `r` holds a live snapshot that can be queried without rebuilding
 
 ### module_fqn
 
@@ -953,214 +1148,4 @@ whether a file URI has an ancestor mach.toml, without loading a project
 | `w` | workspace allocator owner |
 | `uri` | document URI |
 | **returns** | true when project analysis is required |
-
-## ModuleView
-
-```mach
-pub rec ModuleView {
-    a:       *mach.front.ast.Ast;
-    rr:      *mach.front.resolve.ResolveResult;
-    sr:      *mach.front.sema.product.SemaResult;
-    text:    mach.lsp.positions.Text;
-    file_id: mach.base.source.FileId;
-}
-```
-
-a borrowed view of one loaded module for the workspace-wide
-use-site walk - its parsed Ast, resolve side tables, and backing source file
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `a` | `*mach.front.ast.Ast` | the module's parsed Ast (decl / expr / type ids index into it) |
-| `rr` | `*mach.front.resolve.ResolveResult` | the module's ResolveResult side tables |
-| `sr` | `*mach.front.sema.product.SemaResult` | the module's SemaResult, or nil when its sema did not run |
-| `text` | `mach.lsp.positions.Text` | the SourceFile backing `a`, paired with its length (positions, span text) |
-| `file_id` | `mach.base.source.FileId` | FileId of that source file, the identity a nominal type names |
-
-## DocumentView
-
-```mach
-pub rec DocumentView {
-    root:     *Root;
-    module:   mach.session.module.StableModuleId;
-    a:        *mach.front.ast.Ast;
-    rr:       *mach.front.resolve.ResolveResult;
-    sr:       *mach.front.sema.product.SemaResult;
-    text:     mach.lsp.positions.Text;
-    interner: *mach.base.intern.Interner;
-    revision: u64;
-    file_id:  mach.base.source.FileId;
-    stale:    bool;
-    parse_ok: bool;
-}
-```
-
-compiler-owned snapshot of one open document.
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `stale` | `bool` | the snapshot predates the document's current text; `text` then maps the snapshot's offsets into the client's buffer |
-| `parse_ok` | `bool` | the snapshot's own parse of this module was accepted |
-
-## RecordSite
-
-```mach
-pub rec RecordSite {
-    origin:       mach.session.module.StableModuleId;
-    decl:         mach.front.ast.id.DeclId;
-    file:         mach.base.source.FileId;
-    name:         mach.base.intern.StrId;
-    name_span:    mach.base.source.Span;
-    a:            *mach.front.ast.Ast;
-    text:         mach.lsp.positions.Text;
-    fields_start: u32;
-    fields_len:   u32;
-    is_rec:       bool;
-}
-```
-
-the nominal back-link from a record / union TypeId to its declaring
-site - what a field go-to-def / rename follows from a value's type to the `rec` /
-`uni` declaration whose fields it must walk. carries the field range (uniform
-across rec / uni, both being TypedName slices in `a.typed_names`) and the
-module's Ast / source so field spans can be read directly
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `origin` | `mach.session.module.StableModuleId` | ModuleId of the declaring module |
-| `decl` | `mach.front.ast.id.DeclId` | DeclId of the rec / uni declaration in `origin`'s Ast |
-| `a` | `*mach.front.ast.Ast` | the declaring module's parsed Ast (field spans index into it) |
-| `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length |
-| `fields_start` | `u32` | start index into `a.typed_names` of the first field |
-| `fields_len` | `u32` | number of fields (record fields / union variants) |
-| `is_rec` | `bool` | true for a record, false for a union |
-
-### record_site_at
-
-```mach
-pub fun record_site_at(itn: *mach.base.intern.Interner, alloc: *Allocator, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_text: mach.lsp.positions.Text, decl: mach.front.ast.id.DeclId) opt[RecordSite]
-```
-
-a RecordSite for the rec / uni declaration `decl` in the active
-buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni.
-the buffer-side entry point for a cursor sitting on a field's own declaration
-name: the decl is in the buffer being edited, so its Ast / file are the live
-ones. the resulting site carries the declaring file and the interned record
-name, the identity every other module's references are matched against
-
-| Parameter | |
-| :--- | :--- |
-| `itn` | the interner the session's nominal types name records in |
-| `alloc` | scratch allocator for the name copy handed to the interner |
-| `own` | the buffer's own module id |
-| `own_fid` | the buffer's own FileId |
-| `own_a` | the buffer's live Ast |
-| `own_text` | the buffer's text, as the request reads it |
-| `decl` | the rec / uni DeclId in the buffer |
-| **returns** | some(RecordSite), or none |
-
-## TypeSite
-
-```mach
-pub rec TypeSite {
-    origin:    mach.session.module.StableModuleId;
-    decl:      mach.front.ast.id.DeclId;
-    file:      mach.base.source.FileId;
-    name_span: mach.base.source.Span;
-    a:         *mach.front.ast.Ast;
-    text:      mach.lsp.positions.Text;
-    kind:      mach.front.ast.decl.DeclKind;
-}
-```
-
-the declaring site of a nominal type, whatever kind declares it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `origin` | `mach.session.module.StableModuleId` | ModuleId of the declaring module |
-| `decl` | `mach.front.ast.id.DeclId` | DeclId of the rec / uni / tag declaration in `origin`'s Ast |
-| `file` | `mach.base.source.FileId` | FileId of the declaring source file |
-| `name_span` | `mach.base.source.Span` | byte span of the declared type name in `text` |
-| `a` | `*mach.front.ast.Ast` | the declaring module's parsed Ast |
-| `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length |
-| `kind` | `mach.front.ast.decl.DeclKind` | the declaration kind that named the type |
-
-### type_site_from
-
-```mach
-pub fun type_site_from(origin: mach.session.module.StableModuleId, decl: mach.front.ast.id.DeclId, fid: mach.base.source.FileId, a: *mach.front.ast.Ast, text: mach.lsp.positions.Text) opt[TypeSite]
-```
-
-build a TypeSite for the decl `decl` in `a` (backed by `file`), or
-none when the decl is absent or declares no type name. the one place a new
-type-declaring kind is admitted
-
-## Functions
-
-### free_build_output
-
-```mach
-pub fun free_build_output(o: *BuildOutput)
-```
-
-release a build result that was never installed
-
-`s` is borrowed from the Root and is deliberately not touched: an abandoned
-result leaves the spare Session exactly where it was, ready for the next build.
-
-### type_of
-
-```mach
-pub fun type_of(sr: *mach.front.sema.product.SemaResult, eid: mach.front.ast.id.ExprId) mach.type.kind.TypeId
-```
-
-the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL
-when `sr` is nil or `eid` is out of range. the narrow read the feature layer
-makes to learn an expression's type - handed a retained SemaResult, never the
-session. delegates to the pure helper so the rule lives
-in one unit-testable place
-
-| Parameter | |
-| :--- | :--- |
-| `sr` | a buffer's / module's SemaResult, or nil |
-| `eid` | the expression id to type |
-| **returns** | the expression's TypeId, or TYPE_NIL |
-
-### decl_type_of
-
-```mach
-pub fun decl_type_of(sr: *mach.front.sema.product.SemaResult, did: mach.front.ast.id.DeclId) mach.type.kind.TypeId
-```
-
-the declared (or inferred) type of decl `did` in SemaResult `sr`,
-or TYPE_NIL when unavailable. the decl-keyed twin of `type_of`
-
-| Parameter | |
-| :--- | :--- |
-| `sr` | a buffer's / module's SemaResult, or nil |
-| `did` | the declaration id to type |
-| **returns** | the declaration's TypeId, or TYPE_NIL |
-
-### type_ref_of
-
-```mach
-pub fun type_ref_of(sr: *mach.front.sema.product.SemaResult, tid: mach.front.ast.id.TypeId) mach.type.kind.TypeId
-```
-
-the semantic type a written Ast type node denotes, or TYPE_NIL when
-unavailable. the type-position twin of `type_of`, for a cursor sitting on a
-type annotation rather than on a value
-
-| Parameter | |
-| :--- | :--- |
-| `sr` | a buffer's / module's SemaResult, or nil |
-| `tid` | the Ast type id to resolve |
-| **returns** | the written type's TypeId, or TYPE_NIL |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `PUMP_IDLE` | `u8` | `0` | what `pump` did, so the caller knows whether diagnostics moved |
-| `PUMP_SWAPPED` | `u8` | `1` |  |
 

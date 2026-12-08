@@ -18,18 +18,17 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | [`Template`](#template) | `rec` | load, resolved, typed: the constants and decisions the load, resolve and sema stages bound env: the build and module the module's comptime reads |
 | [`Captured`](#captured) | `rec` | what a template is captured from, all of which it copies |
 
-| On `Template` | |
+| Functions | |
 | :--- | :--- |
 | [`none`](#none) | the template of a module with no generic, comptime-parameter or pack function: empty tables and `present` false |
 | [`dnit`](#dnit) | release a template set; a nil one, or one never made, holds nothing |
-
-| On `Captured` | |
-| :--- | :--- |
 | [`capture`](#capture) | an owned copy of everything `from` names, from `alloc` |
 
 ---
 
-## Typing
+## Types
+
+### Typing
 
 ```mach
 pub rec Typing {
@@ -45,7 +44,7 @@ pub rec Typing {
 
 the module's own typing of its syntax, by node id
 
-## Template
+### Template
 
 ```mach
 pub rec Template {
@@ -64,6 +63,25 @@ pub rec Template {
 
 load, resolved, typed: the constants and decisions the load, resolve and sema stages bound
 env: the build and module the module's comptime reads
+
+### Captured
+
+```mach
+pub rec Captured {
+    a:        *mach.front.ast.Ast;
+    source:   str;
+    rr:       *mach.front.resolve.ResolveResult;
+    typing:   Typing;
+    load:     *mach.front.comptime.scope.Bindings;
+    resolved: *mach.front.comptime.scope.Bindings;
+    typed:    *mach.front.comptime.scope.Bindings;
+    env:      mach.front.comptime.scope.ComptimeEnv;
+}
+```
+
+what a template is captured from, all of which it copies
+
+## Functions
 
 ### none
 
@@ -86,23 +104,6 @@ pub fun dnit(t: *Template)
 ```
 
 release a template set; a nil one, or one never made, holds nothing
-
-## Captured
-
-```mach
-pub rec Captured {
-    a:        *mach.front.ast.Ast;
-    source:   str;
-    rr:       *mach.front.resolve.ResolveResult;
-    typing:   Typing;
-    load:     *mach.front.comptime.scope.Bindings;
-    resolved: *mach.front.comptime.scope.Bindings;
-    typed:    *mach.front.comptime.scope.Bindings;
-    env:      mach.front.comptime.scope.ComptimeEnv;
-}
-```
-
-what a template is captured from, all of which it copies
 
 ### capture
 

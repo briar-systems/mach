@@ -26,14 +26,9 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../edit
 | [`Document`](#document) | `rec` | one tracked open document |
 | [`Store`](#store) | `rec` | the registry of tracked documents over a borrowed editor session |
 
-| On `Kind` | |
+| Functions | |
 | :--- | :--- |
-| [`KIND_SOURCE`](#kind) | mach source: parsed, analyzed and published on as its buffer changes |
-| [`KIND_MANIFEST`](#kind) | a project's manifest: read by a load of its project, never as source |
 | [`kind_of`](#kind_of) | what the document at `uri` is, decided by its file name alone |
-
-| On `Store` | |
-| :--- | :--- |
 | [`init`](#init) | construct an empty document store over an editor session |
 | [`dnit`](#dnit) | release every owned URI and the entry array |
 | [`open`](#open) | register a document's text as an editor buffer, returning its entry |
@@ -47,7 +42,16 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../edit
 
 ---
 
-## Kind
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `KIND_SOURCE` | `Kind` | `0` | mach source: parsed, analyzed and published on as its buffer changes |
+| `KIND_MANIFEST` | `Kind` | `1` | a project's manifest: read by a load of its project, never as source |
+
+## Types
+
+### Kind
 
 ```mach
 pub def Kind: u8
@@ -55,32 +59,7 @@ pub def Kind: u8
 
 what a document is to the server
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `KIND_SOURCE` | `0` | mach source: parsed, analyzed and published on as its buffer changes |
-| `KIND_MANIFEST` | `1` | a project's manifest: read by a load of its project, never as source |
-
-### kind_of
-
-```mach
-pub fun kind_of(alloc: *Allocator, uri: str) Kind
-```
-
-what the document at `uri` is, decided by its file name alone
-
-Clients disagree on the `languageId` they send for a manifest, and a
-supervisor's replay must class a document as its first open did, so the name
-is the one thing asked. A document named for the manifest is one wherever it
-lies, a dependency's included. Every other document is source, whatever it is
-named, because the client chose to send it to a mach server.
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | allocator for the decoded path, released before returning |
-| `uri` | the document's URI, or nil |
-| **returns** | the document's kind |
-
-## Document
+### Document
 
 ```mach
 pub rec Document {
@@ -106,7 +85,7 @@ one tracked open document
 | `version` | `i64` | latest client document version, or -1 when omitted |
 | `in_use` | `bool` | whether this slot holds a live document |
 
-## Store
+### Store
 
 ```mach
 pub rec Store {
@@ -126,6 +105,28 @@ the registry of tracked documents over a borrowed editor session
 | `alloc` | `*Allocator` | allocator for the entry array and owned URIs |
 | `docs` | `*Document` | contiguous array of Document slots |
 | `len` | `usize` | number of slots in `docs` |
+
+## Functions
+
+### kind_of
+
+```mach
+pub fun kind_of(alloc: *Allocator, uri: str) Kind
+```
+
+what the document at `uri` is, decided by its file name alone
+
+Clients disagree on the `languageId` they send for a manifest, and a
+supervisor's replay must class a document as its first open did, so the name
+is the one thing asked. A document named for the manifest is one wherever it
+lies, a dependency's included. Every other document is source, whatever it is
+named, because the client chose to send it to a mach server.
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | allocator for the decoded path, released before returning |
+| `uri` | the document's URI, or nil |
+| **returns** | the document's kind |
 
 ### init
 

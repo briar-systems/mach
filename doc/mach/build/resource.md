@@ -15,13 +15,15 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | :--- | :--- | :--- |
 | [`Declared`](#declared) | `rec` | what an executable declares of its resources |
 
-| On `Declared` | |
+| Functions | |
 | :--- | :--- |
 | [`file_of`](#file_of) | the resource file of what `d` declares, owned by the caller: the icon's images and group where it declares an icon, the version information, and the manifest where it declares one |
 
 ---
 
-## Declared
+## Types
+
+### Declared
 
 ```mach
 pub rec Declared {
@@ -48,6 +50,8 @@ what an executable declares of its resources
 | `internal_name` | `str` | the name its version information states |
 | `original_filename` | `str` | the file name its version information states |
 | `product_name` | `str` | the product its version information states |
+
+## Functions
 
 ### file_of
 

@@ -14,12 +14,9 @@ Source: [`src/base/textbuild.mach`](../../../src/base/textbuild.mach)
 | [`Error`](#error) | `tag` | the builder's failure: the allocator refused, or a length or capacity left usize |
 | [`TextBuilder`](#textbuilder) | `rec` | text built one append at a time |
 
-| On `Error` | |
+| Functions | |
 | :--- | :--- |
 | [`text`](#text) | the text of the builder's failure |
-
-| On `TextBuilder` | |
-| :--- | :--- |
 | [`tb_init`](#tb_init) | an empty builder growing in `a`, released with tb_dnit |
 | [`tb_append`](#tb_append) | append `text` up to its first NUL |
 | [`tb_fault`](#tb_fault) | the builder's first failure, or ok when every append so far held |
@@ -29,7 +26,9 @@ Source: [`src/base/textbuild.mach`](../../../src/base/textbuild.mach)
 
 ---
 
-## Error
+## Types
+
+### Error
 
 ```mach
 pub tag Error: u8 {
@@ -40,15 +39,7 @@ pub tag Error: u8 {
 
 the builder's failure: the allocator refused, or a length or capacity left usize
 
-### text
-
-```mach
-pub fun text(e: Error) str
-```
-
-the text of the builder's failure
-
-## TextBuilder
+### TextBuilder
 
 ```mach
 pub rec TextBuilder {
@@ -63,6 +54,16 @@ pub rec TextBuilder {
 text built one append at a time. the first failure is kept: every later append
 and the finish refuse with it, so a writer may append a run of pieces and take
 the failure once at `tb_finish` or `tb_fault`
+
+## Functions
+
+### text
+
+```mach
+pub fun text(e: Error) str
+```
+
+the text of the builder's failure
 
 ### tb_init
 

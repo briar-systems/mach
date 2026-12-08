@@ -34,12 +34,16 @@ Source: [`src/lsp/sideband.mach`](../../../src/lsp/sideband.mach)
 | [`loading`](#loading) | tell the supervisor a project load started or ended |
 | [`held`](#held) | tell the supervisor a request was held for a build, or resumed from one |
 
-| Constants | |
-| :--- | :--- |
-| [`NEXT`](#constants), [`LOADING`](#constants), [`HELD`](#constants) | |
-| [`PREFIX`](#constants) | the prefix every sideband method starts with |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NEXT` | `str` | `"$/mach/next"` |  |
+| `LOADING` | `str` | `"$/mach/loading"` |  |
+| `HELD` | `str` | `"$/mach/held"` |  |
+| `PREFIX` | `str` | `"$/mach/"` | the prefix every sideband method starts with |
 
 ## Functions
 
@@ -79,13 +83,4 @@ tell the supervisor a request was held for a build, or resumed from one
 | :--- | :--- |
 | `id` | the request's id token as it appeared on the wire |
 | `on` | true when held, false when resumed |
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `NEXT` | `str` | `"$/mach/next"` |  |
-| `LOADING` | `str` | `"$/mach/loading"` |  |
-| `HELD` | `str` | `"$/mach/held"` |  |
-| `PREFIX` | `str` | `"$/mach/"` | the prefix every sideband method starts with |
 

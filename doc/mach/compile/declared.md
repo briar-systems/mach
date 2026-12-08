@@ -15,20 +15,19 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | :--- | :--- | :--- |
 | [`Embedded`](#embedded) | `rec` | one file a module embeds |
 
-| On `Embedded` | |
-| :--- | :--- |
-| [`module_embeds`](#module_embeds) | the files module mid embeds, each path owned by the caller in p.s.alloc |
-
 | Functions | |
 | :--- | :--- |
 | [`register_export_names`](#register_export_names) | record the link name of every live ext declaration and every `#[symbol]`, `#[weak]` and `#[library]` string of each module |
 | [`register_import_libraries`](#register_import_libraries) | bind each `#[library]` attributed ext import of the emitted modules to its library |
 | [`decorator_strings_register`](#decorator_strings_register) | the string every decorator argument that takes one evaluates to, recorded for each later phase to read |
 | [`register_embed_inputs`](#register_embed_inputs) | refresh the embed input of every file a live `#[embed]` of any loaded module reads |
+| [`module_embeds`](#module_embeds) | the files module mid embeds, each path owned by the caller in p.s.alloc |
 
 ---
 
-## Embedded
+## Types
+
+### Embedded
 
 ```mach
 pub rec Embedded {
@@ -43,14 +42,6 @@ one file a module embeds
 | :--- | :--- | :--- |
 | `path` | `str` | its resolved path, owned by the caller in p.s.alloc |
 | `align` | `u32` | the alignment its bytes are placed at, the word of the output it names, 1 otherwise |
-
-### module_embeds
-
-```mach
-pub fun module_embeds(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId, paths: *std.collections.vector.Vector[Embedded]) err[mach.base.fail.Fail]
-```
-
-the files module mid embeds, each path owned by the caller in p.s.alloc
 
 ## Functions
 
@@ -103,4 +94,12 @@ refresh the embed input of every file a live `#[embed]` of any loaded module rea
 | :--- | :--- |
 | `p` | project whose loaded modules are scanned |
 | **returns** | ok, or the failure of collecting a path or refreshing its input |
+
+### module_embeds
+
+```mach
+pub fun module_embeds(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId, paths: *std.collections.vector.Vector[Embedded]) err[mach.base.fail.Fail]
+```
+
+the files module mid embeds, each path owned by the caller in p.s.alloc
 

@@ -18,42 +18,31 @@ Uses types from [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md)
 | [`Refusal`](#refusal) | `def` |  |
 | [`Path`](#path) | `rec` | the types a declaration is being spelled through, innermost first |
 
-| On `Refusal` | |
-| :--- | :--- |
-| [`REFUSAL_RECURSIVE`](#refusal) | a type reaches itself other than through a pointer that names a record on the cycle |
-| [`REFUSAL_UNBOUNDED`](#refusal) | a reference into a generic whose argument grows through a pointer |
-| [`refusal`](#refusal-1) | why a logical-addressing target cannot declare `tid`, REFUSAL_NONE when it can |
-
-| On `Path` | |
+| Functions | |
 | :--- | :--- |
 | [`pointer_names`](#pointer_names) | the record or union a pointer to `ptr`'s base names instead of spelling it, when that base lies on a cycle with the record or union `path` is spelling it inside |
-
-| Constants | |
-| :--- | :--- |
-| [`RECURSIVE_MSG`](#constants), [`UNBOUNDED_MSG`](#constants) | |
+| [`refusal`](#refusal-1) | why a logical-addressing target cannot declare `tid`, REFUSAL_NONE when it can |
 
 ---
 
-## Refusal
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `REFUSAL_RECURSIVE` | `Refusal` | `1` | a type reaches itself other than through a pointer that names a record on the cycle |
+| `REFUSAL_UNBOUNDED` | `Refusal` | `2` | a reference into a generic whose argument grows through a pointer |
+| `RECURSIVE_MSG` | `str` | `"recursive reference types require pointer capabilities absent from the Logical Shader environment"` |  |
+| `UNBOUNDED_MSG` | `str` | `"a reference into a generic whose argument grows through a pointer names a new type at every step, which the Logical Shader environment cannot declare. keep the type out of shader code"` |  |
+
+## Types
+
+### Refusal
 
 ```mach
 pub def Refusal: u8
 ```
 
-| Name | Value | |
-| :--- | :--- | :--- |
-| `REFUSAL_RECURSIVE` | `1` | a type reaches itself other than through a pointer that names a record on the cycle |
-| `REFUSAL_UNBOUNDED` | `2` | a reference into a generic whose argument grows through a pointer |
-
-### refusal
-
-```mach
-pub fun refusal(q: *mach.type.query.Query, tid: mach.type.kind.TypeId) Refusal
-```
-
-why a logical-addressing target cannot declare `tid`, REFUSAL_NONE when it can
-
-## Path
+### Path
 
 ```mach
 pub rec Path {
@@ -64,6 +53,8 @@ pub rec Path {
 
 the types a declaration is being spelled through, innermost first
 
+## Functions
+
 ### pointer_names
 
 ```mach
@@ -73,10 +64,11 @@ pub fun pointer_names(q: *mach.type.query.Query, path: *Path, ptr: mach.type.kin
 the record or union a pointer to `ptr`'s base names instead of spelling it, when that
 base lies on a cycle with the record or union `path` is spelling it inside
 
-## Constants
+### refusal
 
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `RECURSIVE_MSG` | `str` | `"recursive reference types require pointer capabilities absent from the Logical Shader environment"` |  |
-| `UNBOUNDED_MSG` | `str` | `"a reference into a generic whose argument grows through a pointer names a new type at every step, which the Logical Shader environment cannot declare. keep the type out of shader code"` |  |
+```mach
+pub fun refusal(q: *mach.type.query.Query, tid: mach.type.kind.TypeId) Refusal
+```
+
+why a logical-addressing target cannot declare `tid`, REFUSAL_NONE when it can
 

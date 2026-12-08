@@ -17,11 +17,15 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`directory_ensure`](#directory_ensure) | make `rel` beneath `root` a directory, creating each missing component and refusing a symlink or a non-directory on the way |
 | [`owned_directory_ensure`](#owned_directory_ensure) | as `directory_ensure`, in output layout the build owns |
 
-| Constants | |
-| :--- | :--- |
-| [`PHYSICAL_REGULAR`](#constants), [`PHYSICAL_DIRECTORY`](#constants), [`PHYSICAL_ENTRY`](#constants) | |
-
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `PHYSICAL_REGULAR` | `u8` | `1` |  |
+| `PHYSICAL_DIRECTORY` | `u8` | `2` |  |
+| `PHYSICAL_ENTRY` | `u8` | `3` |  |
 
 ## Functions
 
@@ -84,12 +88,4 @@ pub fun owned_directory_ensure(alloc: *std.allocator.Allocator, root: str, rel: 
 ```
 
 as `directory_ensure`, in output layout the build owns
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `PHYSICAL_REGULAR` | `u8` | `1` |  |
-| `PHYSICAL_DIRECTORY` | `u8` | `2` |  |
-| `PHYSICAL_ENTRY` | `u8` | `3` |  |
 
