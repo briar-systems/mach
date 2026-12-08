@@ -1,6 +1,13 @@
 # installs the mach release binary.
 #
-# MACH_VERSION      version to install (e.g. 1.2.3); defaults to the latest release
+# MACH_VERSION      version to install; defaults to the latest release. an exact version
+#                   (1.2.3 or v1.2.3) installs that release. a range in mach.toml's
+#                   grammar (^7, ~7.11, >=7.2, <8, clauses joined by `,`) installs the
+#                   newest published release satisfying it, with the same rules as a
+#                   dependency range: a pre-release only when a clause names one of the
+#                   same version
+# GITHUB_TOKEN      optional; sent when listing releases for a range, which lifts the
+#                   GitHub API's unauthenticated rate limit (shared by CI runners)
 # MACH_TARGET       target archive override (e.g. x86_64-windows)
 # MACH_INSTALL_DIR  install directory; set to skip the prompt; defaults to $env:LOCALAPPDATA\mach\bin
 # MACH_BASE_URL     release base url override (for testing)
@@ -29,8 +36,128 @@ if (-not [System.Environment]::Is64BitOperatingSystem) {
     throw 'install.ps1: unsupported host; mach requires 64-bit windows'
 }
 
-# resolve the version to install: pinned via MACH_VERSION, else the latest tag
-if ($env:MACH_VERSION) {
+# semver precedence and mach's range grammar, as src/manifest/version.mach defines them
+function Compare-Pre([string]$a, [string]$b) {
+    if (-not $a -and -not $b) { return 0 }
+    if (-not $a) { return 1 }
+    if (-not $b) { return -1 }
+    $x = $a.Split('.'); $y = $b.Split('.')
+    for ($i = 0; $i -lt $x.Length -and $i -lt $y.Length; $i++) {
+        $nx = $x[$i] -match '^[0-9]+$'; $ny = $y[$i] -match '^[0-9]+$'
+        if ($nx -and $ny) {
+            $c = ([decimal]$x[$i]).CompareTo([decimal]$y[$i])
+            if ($c -ne 0) { return [math]::Sign($c) }
+        } elseif ($nx) { return -1 }
+        elseif ($ny) { return 1 }
+        else {
+            $c = [string]::CompareOrdinal($x[$i], $y[$i])
+            if ($c -ne 0) { return [math]::Sign($c) }
+        }
+    }
+    return [math]::Sign($x.Length - $y.Length)
+}
+
+function Compare-Version($a, $b) {
+    foreach ($k in 'Major', 'Minor', 'Patch') {
+        $c = $a.$k.CompareTo($b.$k)
+        if ($c -ne 0) { return [math]::Sign($c) }
+    }
+    return Compare-Pre $a.Pre $b.Pre
+}
+
+function New-Version([decimal]$major, [decimal]$minor, [decimal]$patch, [string]$pre) {
+    [pscustomobject]@{ Major = $major; Minor = $minor; Patch = $patch; Pre = $pre }
+}
+
+function Read-Range([string]$text) {
+    $fail = { param($m) throw "install.ps1: range `"$text`": $m" }
+    if ($text -match '^ | $') { & $fail 'a range has leading or trailing spaces' }
+    if ($text.Contains('|')) { & $fail '`||` is not allowed in a range, which is the intersection of its clauses separated by `,`' }
+    if ($text -match ',\s*$') { & $fail 'a range ends with `,`' }
+    $clauses = $text.Split(',')
+    if ($clauses.Length -gt 16) { & $fail 'a range has more than 16 clauses' }
+    $r = [pscustomobject]@{ Lower = $null; LowerInc = $false; Upper = $null; UpperInc = $false; Named = @{} }
+    $setLower = { param($v, $inc)
+        if ($r.Lower) { $c = Compare-Version $v $r.Lower; if ($c -lt 0 -or ($c -eq 0 -and ($inc -or -not $r.LowerInc))) { return } }
+        $r.Lower = $v; $r.LowerInc = $inc }
+    $setUpper = { param($v, $inc)
+        if ($r.Upper) { $c = Compare-Version $v $r.Upper; if ($c -gt 0 -or ($c -eq 0 -and ($inc -or -not $r.UpperInc))) { return } }
+        $r.Upper = $v; $r.UpperInc = $inc }
+    for ($k = 1; $k -le $clauses.Length; $k++) {
+        $c = $clauses[$k - 1].Trim(' ')
+        if ($c -notmatch '^(\^|~|>=|<=|>|<|=) *(.*)$') { & $fail "clause $k starts with one of ^ ~ >= > <= < =" }
+        $op = $Matches[1]; $body = $Matches[2]
+        if ($body.Contains('+')) { & $fail 'build metadata is not allowed in a range' }
+        $pre = ''
+        $dash = $body.IndexOf('-')
+        if ($dash -ge 0) { $pre = $body.Substring($dash + 1); $body = $body.Substring(0, $dash) }
+        $p = $body.Split('.')
+        if ($p.Length -gt 3) { & $fail "clause $k has a malformed version" }
+        foreach ($n in $p) { if ($n -notmatch '^(0|[1-9][0-9]*)$') { & $fail "clause $k has a malformed version component" } }
+        $parts = $p.Length
+        $n = @([decimal]0, [decimal]0, [decimal]0)
+        for ($i = 0; $i -lt $parts; $i++) { $n[$i] = [decimal]$p[$i] }
+        if ($pre) {
+            if ($parts -ne 3) { & $fail 'a pre-release needs all three version components' }
+            if ($pre -notmatch '^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$') { & $fail "clause $k has a malformed pre-release" }
+            $r.Named["$($n[0]).$($n[1]).$($n[2])"] = $true
+        }
+        if ($op -eq '=' -and $parts -ne 3) { & $fail '`=` needs major.minor.patch' }
+        $v = New-Version $n[0] $n[1] $n[2] $pre
+        switch ($op) {
+            '^' {
+                & $setLower $v $true
+                if ($n[0] -gt 0 -or $parts -eq 1) { & $setUpper (New-Version ($n[0] + 1) 0 0 '') $false }
+                elseif ($n[1] -gt 0 -or $parts -eq 2) { & $setUpper (New-Version 0 ($n[1] + 1) 0 '') $false }
+                else { & $setUpper (New-Version 0 0 ($n[2] + 1) '') $false }
+            }
+            '~' {
+                & $setLower $v $true
+                if ($parts -eq 1) { & $setUpper (New-Version ($n[0] + 1) 0 0 '') $false }
+                else { & $setUpper (New-Version $n[0] ($n[1] + 1) 0 '') $false }
+            }
+            '>=' { & $setLower $v $true }
+            '>' { & $setLower $v $false }
+            '<=' { & $setUpper $v $true }
+            '<' { & $setUpper $v $false }
+            '=' { & $setLower $v $true; & $setUpper $v $true }
+        }
+    }
+    return $r
+}
+
+# the newest published release tag satisfying the range, or $null
+function Resolve-Range([string]$text) {
+    $r = Read-Range $text
+    $headers = @{ 'User-Agent' = 'mach-install' }
+    if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
+    $best = $null; $bestTag = $null
+    for ($page = 1; ; $page++) {
+        try {
+            # piping enumerates the array, which windows powershell 5.1 returns as one object
+            $releases = @(Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/briar-systems/mach/releases?per_page=100&page=$page" | ForEach-Object { $_ })
+        } catch {
+            $hint = if ($env:GITHUB_TOKEN) { 'check that GITHUB_TOKEN is valid' } else { 'set GITHUB_TOKEN if rate limited' }
+            throw "install.ps1: could not list mach releases from the GitHub API to resolve $text; $hint"
+        }
+        foreach ($rel in $releases) {
+            if ($rel.tag_name -notmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$') { continue }
+            $v = New-Version ([decimal]$Matches[1]) ([decimal]$Matches[2]) ([decimal]$Matches[3]) ([string]$Matches[4])
+            if ($v.Pre -and -not $r.Named.ContainsKey("$($v.Major).$($v.Minor).$($v.Patch)")) { continue }
+            if ($r.Lower) { $c = Compare-Version $v $r.Lower; if ($c -lt 0 -or ($c -eq 0 -and -not $r.LowerInc)) { continue } }
+            if ($r.Upper) { $c = Compare-Version $v $r.Upper; if ($c -gt 0 -or ($c -eq 0 -and -not $r.UpperInc)) { continue } }
+            if (-not $best -or (Compare-Version $v $best) -gt 0) { $best = $v; $bestTag = $rel.tag_name }
+        }
+        if ($releases.Length -lt 100) { break }
+    }
+    return $bestTag
+}
+
+# resolve the version to install: a range or exact version via MACH_VERSION, else the latest tag
+if ($env:MACH_VERSION -and $env:MACH_VERSION -match '^[\^~<>=]') {
+    $tag = Resolve-Range $env:MACH_VERSION
+    if (-not $tag) { throw "install.ps1: no published mach release satisfies $($env:MACH_VERSION)" }
+} elseif ($env:MACH_VERSION) {
     $tag = if ($env:MACH_VERSION.StartsWith('v')) { $env:MACH_VERSION } else { "v$($env:MACH_VERSION)" }
 } else {
     # HttpWebRequest lives in System.dll, loaded in every powershell; the
