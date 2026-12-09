@@ -190,7 +190,9 @@ under the work directory when it is written from `{project.work}`.
 `mach clean` removes `obj/`, `ir/`, `ir-opt/`, `asm/`, `.cache/`, `.stage/`, `test/` and
 `dep/` along with every artifact output, for every cell `mach build --all` plans,
 dependency requirement cells included, so the build after it is a cold one that
-reuses nothing. It plans as that build does, so a manifest the build refuses is
+reuses nothing. Each path it removed is a `removed` result, or under `--report
+json` or `lines` a `removed` record
+([report-records.md](report-records.md#removal-records)). It plans as that build does, so a manifest the build refuses is
 refused by `mach clean` too. A build given `-w` or `-o` writes where only that
 command names, so `mach clean` does not reach what it wrote. A dependency never pulled was never built, so it
 adds nothing to remove and `mach clean` does not refuse it. A step output may not

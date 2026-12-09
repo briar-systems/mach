@@ -156,7 +156,7 @@ val ES: [2]i64 = [2]i64{1, 2};
 
 fun g() i64 {
     var s: i64 = 0;
-    $each N in ES { s = s + N; } # 3, not 18
+    $each N in ES { s = s + N; }  # 3, not 18
     ret s;
 }
 

@@ -23,7 +23,7 @@ pub fun add(a: i64, b: i64) i64 {
     ret a + b;
 }
 
-pub fun bump() { # no return value
+pub fun bump() {  # no return value
     counter = counter + 1;
 }
 
@@ -139,7 +139,7 @@ fun maxof[T](a: T, b: T) T {
 }
 
 fun sum[T](p: *T, n: u64) T {
-    var acc: T   = 0; # the literal takes `T`
+    var acc: T   = 0;  # the literal takes `T`
     var i:   u64 = 0;
     for (i < n) {
         acc = acc + p[i];

@@ -32,10 +32,10 @@ tag Reply: u8 { empty; value: i64; }
 
 fun read(reply: Reply) i64 {
     if (sel reply.value) {
-        ret reply.value; # guarded by the arm condition
+        ret reply.value;  # guarded by the arm condition
     }
     or {
-        ret 0; # reply holds empty on this path
+        ret 0;  # reply holds empty on this path
     }
 }
 ```
@@ -244,11 +244,11 @@ fun parse(input: u8) res[i64, WriteError] {
 }
 
 fun increment(input: u8) res[i64, WriteError] {
-    val err_flushed: err[WriteError]     = flush();
+    val err_flushed: err[WriteError] = flush();
     if (sel err_flushed.err) { ret res[i64, WriteError].err{err_flushed.err}; }
     val res_parsed: res[i64, WriteError] = parse(input);
     if (sel res_parsed.err) { ret res[i64, WriteError].err{res_parsed.err}; }
-    ret res[i64, WriteError].ok{res_parsed.ok + 1}; # res_parsed.ok is guarded: the chain above exits
+    ret res[i64, WriteError].ok{res_parsed.ok + 1};  # res_parsed.ok is guarded: the chain above exits
 }
 ```
 

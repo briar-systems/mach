@@ -30,6 +30,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`readout_unit`](#readout_unit) | the unit a test run that follows belongs to, which its results name; each name borrowed until the run ends |
 | [`readout_end`](#readout_end) | close a plan's rendering: the live line goes |
 | [`shown_path`](#shown_path) | a path as a result shows it, without a leading `./` |
+| [`report_removed`](#report_removed) | report a path a command removed: a `removed` record under the records modes, nothing in human text, where the command's result names it |
 | [`report_level`](#report_level) | the readout level and quietness the command line asked for |
 | [`results_shown`](#results_shown) | whether a command's results are written: human text without `--quiet` |
 | [`log_stage`](#log_stage) | a stage of a command that is not a build closed: under -v its log line, `[t] label  time  detail` |
@@ -299,6 +300,20 @@ pub fun shown_path(p: str) str
 ```
 
 a path as a result shows it, without a leading `./`
+
+### report_removed
+
+```mach
+pub fun report_removed(r: *Report, path: str)
+```
+
+report a path a command removed: a `removed` record under the records modes, nothing in human
+text, where the command's result names it
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the command's report |
+| `path` | the path, as the command spells it |
 
 ### report_level
 

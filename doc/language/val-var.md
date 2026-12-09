@@ -19,10 +19,10 @@ val pi: f64 = 3.14159;
 val n:  i64 = 42;
 
 var counter: i64 = 0;
-var buf:     [256]u8; # default-initialized to zero
+var buf:     [256]u8;  # default-initialized to zero
 
 fun bump() {
-    counter = counter + 1; # var is reassignable
+    counter = counter + 1;  # var is reassignable
 }
 ```
 
@@ -67,6 +67,12 @@ A local's storage begins at its declaration and ends when control leaves the
 block that declares it: by reaching the end of the block, by `brk` or `cnt` out
 of it, or by `ret`. A declaration inside a loop makes the local anew on each pass
 through it, so nothing it held carries from one pass to the next.
+
+A `var` declared with no initializer holds zero until something is written to it:
+every byte of it, so a number is `0`, a `bool` is `false` and a pointer is `nil`.
+On SPIR-V a pointer `var` with no initializer whose first use in its block assigns
+it takes the kind of pointer it holds from that assignment, since nothing can read
+the `nil` before it (see [types.md](types.md#pointers-on-spir-v)).
 
 A pointer to a local may be used only while the local's storage lasts. Reading or
 writing through one after its block was left is undefined behaviour, which the
@@ -135,11 +141,11 @@ of addresses, which the link fixes:
 var start: [64]u8;
 var end:   u8;
 
-val BASE: u64 = (?start)::u64;              # the address as an integer
-val PAST: u64 = (?start[8])::u64 + 16;      # an address with a constant added
-val BACK: u64 = (?start)::u64 - 4;          # or taken away
-val SPAN: u32 = ((?end)::u64 - (?start)::u64)::u32; # the distance, in 4 bytes
-val TAIL: u64 = (?end)::u64 - (?start)::u64 + 8; # with a constant added or taken away
+val BASE: u64 = (?start)::u64;                       # the address as an integer
+val PAST: u64 = (?start[8])::u64 + 16;               # an address with a constant added
+val BACK: u64 = (?start)::u64 - 4;                   # or taken away
+val SPAN: u32 = ((?end)::u64 - (?start)::u64)::u32;  # the distance, in 4 bytes
+val TAIL: u64 = (?end)::u64 - (?start)::u64 + 8;     # with a constant added or taken away
 ```
 
 Each address is `(?place)::T` or `(f)::T` for a function `f`, cast to an
@@ -169,11 +175,11 @@ forward reference the linker resolves, so it is **storage-less** and carries no
 initializer:
 
 ```mach
-ext var errno:     i32; # imported mutable datum
+ext var errno:     i32;  # imported mutable datum
 #[symbol("environ")]
-ext var env:       **u8; # renamed import
+ext var env:       **u8;  # renamed import
 #[library("foo")]
-ext val foo_flags: u32; # library-pinned import
+ext val foo_flags: u32;  # library-pinned import
 ```
 
 - No initializer. `ext val x: T = ...;` is refused with `ext.data_initializer`,
