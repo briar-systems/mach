@@ -140,6 +140,18 @@ as a table split across inline and header forms, is refused with
 `manifest.manual_edit`, naming the key to change by hand. A `mach.toml` that
 changed on disk while the action ran is refused with `manifest.raced`, and left as it is.
 
+A refusal of the manifest as an action leaves it points into the edited text,
+which is not on disk, so it names the file `mach.toml (as edited, not written)`,
+cites the line as it stands in that text, and shows the line itself:
+
+```
+$ mach project add . profile x --dry-run
+error[manifest.missing_required] mach.toml: [profile.x] is missing required key 'optimize'. a profile declares optimize, debug and simd
+   @ ./mach.toml (as edited, not written):70:1
+70 | [profile.x]
+   | ^^^^^^^^^^^
+```
+
 ### `--dry-run`
 
 Every action that changes the manifest takes `--dry-run`, which checks the
