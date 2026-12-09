@@ -17,6 +17,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | Functions | |
 | :--- | :--- |
 | [`eval_error`](#eval_error) | a failure of the given kind |
+| [`eval_error_at`](#eval_error_at) | a failure of the given kind standing at `at`, a span of the source the evaluation reads, where it is reported rather than at the expression its reader asked for |
+| [`reported_at`](#reported_at) | where a failure is reported: the span it stands at, or `asked`, the expression its reader asked for |
 | [`eval_internal`](#eval_internal) | an internal failure of the evaluator, a compiler defect wherever it surfaces |
 | [`eval_from_fail`](#eval_from_fail) | the evaluation failure a compiler failure means: a failure already reported is a rejection under `diag`, any other an internal failure carrying its description |
 | [`eval_from_refusal`](#eval_from_refusal) | a failure a walk with no place of its own returned to an evaluation: a refusal of the input is rejected under its own kind, which the evaluation reports at the node it stands on, and any other failure reads as eval_from_fail reads it |
@@ -59,6 +61,7 @@ pub rec EvalFail {
     kind:    EvalFailKind;
     diag:    mach.base.diagnostic.kind.Kind;
     message: str;
+    at:      opt[mach.base.source.Span];
 }
 ```
 
@@ -80,6 +83,23 @@ a failure of the given kind
 | `diag` | the diagnostic kind it is reported as |
 | `message` | the text reported, borrowed |
 | **returns** | the failure |
+
+### eval_error_at
+
+```mach
+pub fun eval_error_at(kind: EvalFailKind, diag: mach.base.diagnostic.kind.Kind, message: str, at: mach.base.source.Span) EvalFail
+```
+
+a failure of the given kind standing at `at`, a span of the source the evaluation reads, where
+it is reported rather than at the expression its reader asked for
+
+### reported_at
+
+```mach
+pub fun reported_at(f: EvalFail, asked: mach.base.source.Span) mach.base.source.Span
+```
+
+where a failure is reported: the span it stands at, or `asked`, the expression its reader asked for
 
 ### eval_internal
 

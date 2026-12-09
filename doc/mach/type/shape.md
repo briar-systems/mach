@@ -25,6 +25,8 @@ Uses types from [`mach.type`](../type.md), [`mach.type.kind`](kind.md), [`mach.t
 
 | Functions | |
 | :--- | :--- |
+| [`physical_space`](#physical_space) | the address space whose pointers the target models as addresses where its pointers name a storage class each, as spir-v's PhysicalStorageBuffer, none on a target whose pointers are all addresses or that models none |
+| [`pointer_space`](#pointer_space) | the address space a source pointer is held in, which lowering builds and sema lays out alike: the physical one where the target's pointers name a storage class each, since memory holds no logical pointer, and the default space elsewhere (types.md, "pointers on spir-v") |
 | [`integer`](#integer) | a signless integer of `bits`, rounded up to a width mirl holds |
 | [`format`](#format) | the format of a float of `bits`, none for a width mirl has no format for |
 | [`scalar`](#scalar) | an integer or float primitive |
@@ -90,7 +92,7 @@ how a caller reaches what the shape of a type is made of
 | `member` | `fun(*T, mach.type.kind.TypeId) opt[Type]` | the type of a member, element or payload, interned in the same table, none when the caller refuses it with a reason it holds |
 | `handle` | `fun(*T, *mach.type.Type) opt[Type]` | the type of a target handle |
 | `place` | `fun(*T, mach.type.kind.TypeId) opt[Placement]` | the placement of a tag's cases, none when the caller refuses it with a reason it holds |
-| `pointer` | `Type` | the type a pointer is held in |
+| `pointer` | `Type` | the type a pointer is held in, a pointer into `pointer_space` of the target |
 
 ### Carried
 
@@ -126,6 +128,25 @@ secrecy of every byte both cover, which mach.type.query.areas decides for the ta
 | `areas` | `u32` | the count of areas |
 
 ## Functions
+
+### physical_space
+
+```mach
+pub fun physical_space(target: *mirl.target.record.Target) opt[u32]
+```
+
+the address space whose pointers the target models as addresses where its pointers name a storage class each, as
+spir-v's PhysicalStorageBuffer, none on a target whose pointers are all addresses or that models none
+
+### pointer_space
+
+```mach
+pub fun pointer_space(target: *mirl.target.record.Target) u32
+```
+
+the address space a source pointer is held in, which lowering builds and sema lays out alike: the physical one
+where the target's pointers name a storage class each, since memory holds no logical pointer, and the default
+space elsewhere (types.md, "pointers on spir-v")
 
 ### integer
 

@@ -511,6 +511,11 @@ pub rec LowerContext {
 
     # the slots of the locals whose storage has begun and not yet ended, innermost last
     scoped: collections_vector.Vector[value.Value];
+    # the declarations waiting for the assignment each is lowered at, latest last
+    waiting: collections_vector.Vector[Waiting];
+    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
+    # wrote, having no initializer
+    zeroed: collections_vector.Vector[id.Value];
 
     # the instance set whose frames the code being lowered is read through: the module's own,
     # or the set of the instance being lowered, and the store that instance's constants are in
@@ -925,6 +930,8 @@ pub fun init_context(lc: *LowerContext, reqs: *LowerRequest, count: usize, m: *m
     lc.typed           = req.typed;
     lc.elements        = collections_vector.init[EachElement](s.alloc);
     lc.scoped          = collections_vector.init[value.Value](s.alloc);
+    lc.waiting         = collections_vector.init[Waiting](s.alloc);
+    lc.zeroed          = collections_vector.init[id.Value](s.alloc);
     lc.copies          = collections_vector.init[ClassCopy](s.alloc);
     lc.reached         = collections_vector.init[Reached](s.alloc);
     lc.reached_at      = map.init[intern.StrId, u32](s.alloc);
@@ -1019,6 +1026,8 @@ pub fun dnit_context(lc: *LowerContext) {
     lc.instance_values = nil;
     collections_vector.dnit[EachElement](?lc.elements);
     collections_vector.dnit[value.Value](?lc.scoped);
+    collections_vector.dnit[Waiting](?lc.waiting);
+    collections_vector.dnit[id.Value](?lc.zeroed);
     collections_vector.dnit[ClassCopy](?lc.copies);
     collections_vector.dnit[Reached](?lc.reached);
     map.dnit[intern.StrId, u32](?lc.reached_at);
@@ -1461,6 +1470,8 @@ pub fun begin_function(lc: *LowerContext, fn_index: u32, ret_type: Type) {
     map.clear[resolve.SymbolId, value.Value](?lc.locals);
     map.clear[resolve.SymbolId, value.Value](?lc.values);
     collections_vector.clear[value.Value](?lc.scoped);
+    collections_vector.clear[Waiting](?lc.waiting);
+    collections_vector.clear[id.Value](?lc.zeroed);
     lc.loop_len   = 0;
     lc.fin_len    = 0;
     lc.fn_index   = fn_index;
@@ -1677,6 +1688,53 @@ pub fun local_for(lc: *LowerContext, tid: type_kind.TypeId, ir: Type) res[value.
     ret res_slot;
 }
 
+# a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init`
+# that is the first statement of its block to name it
+pub rec Waiting {
+    at:   ast_id.StmtId;
+    decl: ast_id.DeclId;
+    init: ast_id.ExprId;
+}
+
+# hold the declaration `w` until its assignment is lowered
+pub fun wait_for(lc: *LowerContext, w: Waiting) err[fail.Fail] {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Waiting](?lc.waiting, w);
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# the declaration waiting for the statement `sid`, no longer waiting once given
+pub fun waiting_at(lc: *LowerContext, sid: ast_id.StmtId) opt[Waiting] {
+    var i: usize = lc.waiting.len;
+    for (i > 0) {
+        i = i - 1;
+        if (ast_id.stmt_same(lc.waiting.data[i].at, sid)) {
+            val w: Waiting = lc.waiting.data[i];
+            lc.waiting.data[i] = lc.waiting.data[lc.waiting.len - 1];
+            lc.waiting.len     = lc.waiting.len - 1;
+            ret opt[Waiting].some{w};
+        }
+    }
+    ret opt[Waiting].none{};
+}
+
+# note that the pointer local `slot` holds the `nil` its declaration wrote
+pub fun mark_zeroed(lc: *LowerContext, slot: value.Value) err[fail.Fail] {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[id.Value](?lc.zeroed, slot.id);
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# whether `slot` is a pointer local that holds the `nil` its declaration wrote
+pub fun zeroed(lc: *LowerContext, slot: value.Value) bool {
+    var i: usize = 0;
+    for (i < lc.zeroed.len) {
+        if (lc.zeroed.data[i] == slot.id) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
 # how many locals' storage has begun and not ended
 # ---
 # lc:  the lowering context
@@ -1779,9 +1837,7 @@ pub fun lower_type(lc: *LowerContext, tid: type_kind.TypeId) res[Type, fail.Fail
 # type, which a pointer has in memory, as a result, for `nil` and for an integer cast, is the
 # target's physical one (types.md, "pointers on spir-v")
 fun held_pointer(lc: *LowerContext) Type {
-    val opt_space: opt[u32] = builder.physical_space(?lc.builder);
-    if (sel opt_space.some) { ret builder.ptr_in(?lc.builder, opt_space.some); }
-    ret builder.ptr_type(?lc.builder);
+    ret builder.ptr_in(?lc.builder, shape.pointer_space(lc.builder.target));
 }
 
 # one level of lowering a type: the lowering, and why a member it reached was refused
@@ -2248,8 +2304,8 @@ pub fun slot_for(lc: *LowerContext, tid: type_kind.TypeId, ir: Type) res[value.V
 # public (`public_ranges`), nothing for a type that is no type
 pub fun state_slot(lc: *LowerContext, slot: value.Value, tid: type_kind.TypeId, ir: Type) err[fail.Fail] {
     if (type_kind.is_nil(tid) || type_kind.is_error(tid)) { ret err[fail.Fail].ok{}; }
-    # a pointer into a storage class has no bytes, and its slot is promoted away
-    if (builder.classes(?lc.builder) && irt.is_ptr(?lc.m.types, ir)) { ret err[fail.Fail].ok{}; }
+    # a pointer with no representation in memory has no bytes, and its slot is promoted away
+    if (builder.unheld(?lc.builder, ir)) { ret err[fail.Fail].ok{}; }
     var publics: collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](lc.s.alloc);
     fin { collections_vector.dnit[mirl_global.Range](?publics); }
     val err_laid: err[fail.Fail] = public_ranges(lc, tid, ir, ?publics);
