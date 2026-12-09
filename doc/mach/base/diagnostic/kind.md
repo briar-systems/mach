@@ -561,7 +561,11 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `MANIFEST_EDITED` | `Kind` | `560` | what an edit of a manifest did to it, or would do under a dry run |
 | `MANIFEST_NOTE` | `Kind` | `561` | what an edit of a manifest did beyond what it was asked, as a reference it rewrote |
 | `MANIFEST_RACED` | `Kind` | `562` | a manifest that changed on disk while an edit of it was made, which the edit leaves as it is |
-| `COUNT` | `usize` | `562` |  |
+| `PROJECT_EDIT_UNAVAILABLE` | `Kind` | `563` | `mach project edit` where no terminal ui can be drawn and the environment names no editor |
+| `PROJECT_EDITOR` | `Kind` | `564` | the editor `mach project edit` opens the manifest in, which could not run or did not exit 0 |
+| `PROJECT_EDIT_DISCARDED` | `Kind` | `565` | a manifest edit made in an editor, refused by the check and discarded at the person's word |
+| `PROJECT_TERMINAL` | `Kind` | `566` | the terminal `mach project edit` draws on, lost while it ran |
+| `COUNT` | `usize` | `566` |  |
 
 ## Types
 

@@ -28,4 +28,5 @@ The directory's root module is [`mach.cli.cmd`](../cmd.md).
 | Directory | |
 | :--- | :--- |
 | [`lsp/`](lsp/README.md) | `mach lsp`, which serves the Language Server Protocol over stdin and stdout, where the host can: both members export one `run`, and the command line holds the command on every host |
+| [`project/`](project/README.md) | `mach project`: a project's manifest shown and changed from the command line, each action a thin reading of its operands into the operations of mach.manifest.operation, rendered as a page for a person or, under `--report json` and `--report lines`, as the `project` and `key` records (doc/language/report-records.md) |
 

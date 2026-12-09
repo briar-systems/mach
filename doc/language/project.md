@@ -15,6 +15,7 @@ mach project add    <path> <section> <name> [--from <name>] [<key>=<value>...]
 mach project remove <path> <section> <name>
 mach project rename <path> <section> <old> <new>
 mach project keys   <path> [section|key]
+mach project edit   <path>
 ```
 
 `mach info` and `mach info targets` describe the compiler and the targets it
@@ -114,7 +115,8 @@ refusal a build gives for the manifest that lacks it.
 
 `add` declares an entry of a section, as `add . profile bench`, with the keys
 after its name written into it. `--from <name>` starts it as a copy of another
-entry of the section. A name the section already declares is refused with
+entry of the section, less any key only one entry may write true, as a
+profile's `default`, which stays with the entry it was copied from and is noted. A name the section already declares is refused with
 `manifest.duplicate_entry`. `add . dep <id>` writes the `[dep.<id>]` table and
 fetches nothing, where [`mach dep add`](dependencies.md) resolves, fetches and
 pins.
@@ -154,6 +156,45 @@ $ mach project set . profile.release.debug=true profile.release.passes.licm=fals
 ```
 
 A change that leaves the text as it is prints `unchanged`.
+
+## Editing in a terminal
+
+`mach project edit <path>` opens the manifest in a terminal ui: the sections on
+the left, with each section of entries opening to its entries, and on the
+right every key of the selected section or entry, its value, or for a key the
+manifest does not write what leaving it out means. The line under them
+describes the selected key.
+
+| key | action | the command it is |
+|---|---|---|
+| enter | edit the selected key: a boolean turns over, a key with a closed set of values opens a picker, a list of such values a picker that adds or takes the chosen one, a table of booleans a picker of its members, and any other key a text field completing from the values the key admits | `set <key>=<value>`, `<key>+=<value>`, `<key>-=<value>` |
+| u | take the selected key out | `unset <key>` |
+| a | add an entry to the selected section | `add <section> <name>` |
+| c | copy the selected entry | `add <section> <name> --from <entry>` |
+| r | rename the selected entry | `rename <section> <old> <new>` |
+| d | remove the selected entry, after a confirm | `remove <section> <name>` |
+| w | show the edits as a diff, and write them on `y` | the edits, written once |
+| q | quit, asking first when there are edits not written | |
+
+Every action is one of the actions above, and the bar at the bottom shows the
+`mach project` command it is, so nothing is done in the ui that the command
+line cannot do. An action a key or a section refuses is shown with its refusal
+and changes nothing. The edits are held until `w`, and the manifest as edited
+is checked after each one: a manifest no build would load is shown with the
+refusal, and `w` writes nothing until an edit puts it right. A signal that ends
+the process, or closing the terminal, puts the terminal back as it was and ends
+with the signal's status.
+
+Where no terminal ui can be drawn (standard input or output is not a
+terminal, `TERM` is `dumb`, the console refuses VT sequences, or the target has
+no terminal), `edit` opens `mach.toml` in the editor `VISUAL` names, else
+`EDITOR`, its words split at spaces with the manifest's path added. When the
+editor exits 0 the manifest is checked as a build reads it. A refusal is shown
+and `edit` asks whether to reopen the editor or discard the edit, which puts
+the manifest back as it was read and ends with `project.edit_discarded`. An
+editor that cannot be found or does not exit 0 also leaves the manifest as it
+was, refused with `project.editor`. With neither variable set, `edit` is
+refused with `project.edit_unavailable`, naming why no ui can be drawn.
 
 ## Records
 

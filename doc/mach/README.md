@@ -36,4 +36,4 @@ Version 7.12.0.
 | [`target`](target.md) | what a target builds: the host the compiler names, mink's output kinds as an artifact and a linkage select them, the name an artifact's file takes and what the target's object format holds |
 | [`type`](type.md) | the type table: every type interned once, with its facts and its field tables |
 
-Depends on `std`, `yaml`, `mink`, `masc`, `mirl`, `deflate`, `zstd`, `toml`, `json`, `crypto`.
+Depends on `std`, `loom`, `yaml`, `mink`, `masc`, `mirl`, `deflate`, `zstd`, `toml`, `json`, `crypto`.
