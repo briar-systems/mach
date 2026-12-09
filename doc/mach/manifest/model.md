@@ -34,6 +34,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Functions | |
 | :--- | :--- |
 | [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it; none for any other name |
+| [`simd_name`](#simd_name) | the name of the mode at `i`, for a walk over every mode |
 | [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
 | [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
@@ -635,6 +636,19 @@ pub fun simd_named(name: str) opt[SimdMode]
 
 the mode `name` names, as a manifest and the command line write it; none for
 any other name
+
+### simd_name
+
+```mach
+pub fun simd_name(i: usize) str
+```
+
+the name of the mode at `i`, for a walk over every mode
+
+| Parameter | |
+| :--- | :--- |
+| `i` | the place, from 0 |
+| **returns** | the name, nil past the last mode |
 
 ### target_def
 

@@ -11,6 +11,7 @@ interned strings and handles, source locations, and plain utilities
 | [`catalog`](catalog.md) | the refusal of a catalog member that no arm of a dispatch names |
 | [`checked`](checked.md) | checked arithmetic refusing overflow with a cause |
 | [`diagnostic`](diagnostic.md) | diagnostics, the builder that assembles one and the store that collects them |
+| [`diff`](diff.md) | line diffs: the lines two texts differ in, as the hunks of a unified diff with no context |
 | [`duration`](duration.md) | durations written as `<n>ms`, `<n>s`, `<n>m` or `<n>h`, parsed and rendered back |
 | [`fail`](fail.md) | the compiler's one failure type, and how a refusal of the machine becomes one |
 | [`fingerprint`](fingerprint.md) | domain-separated fingerprint encoding, and the sha-256 digests of bytes and files |

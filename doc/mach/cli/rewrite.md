@@ -8,12 +8,11 @@ stream. `mach fmt` and `mach migrate` are two transforms over it
 
 Source: [`src/cli/rewrite.mach`](../../../src/cli/rewrite.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.diagnostic`](diagnostic.md), [`mach.manifest.load`](../manifest/load.md), [`mach.report.layout`](../report/layout.md), [`mach.report.readout`](../report/readout.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diff`](../base/diff.md), [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.diagnostic`](diagnostic.md), [`mach.manifest.load`](../manifest/load.md), [`mach.report.layout`](../report/layout.md), [`mach.report.readout`](../report/readout.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`Transform`](#transform) | `def` | the text a command makes of one source's text, such as its canonical layout; a refusal `fail.is_reported` holds was reported into the store and marks the source malformed, and any other ends the command |
-| [`Heading`](#heading) | `def` | the offset of the line that heads a change at the offset `at` of a source's text, such as the table a manifest line stands in, which a diff names beside the change |
 | [`Report`](#report) | `rec` | one command's pass over its inputs |
 | [`Sink`](#sink) | `def` | where the transformed text of one input goes |
 | [`Project`](#project) | `rec` | what a rewrite reads of a manifest: only its `[project]` table, so it never needs a build profile |
@@ -59,16 +58,6 @@ source malformed, and any other ends the command. a text it makes beside
 diagnostics in the store marks the source flagged, for what the command left in
 it. the last argument is the pass's `context`
 
-### Heading
-
-```mach
-pub def Heading: fun(str, usize) usize
-```
-
-the offset of the line that heads a change at the offset `at` of a source's text, such as
-the table a manifest line stands in, which a diff names beside the change. the text's
-length where no line heads it
-
 ### Report
 
 ```mach
@@ -81,7 +70,7 @@ pub rec Report {
     sources:     *mach.base.source.SourceMap;
     transform:   Transform;
     context:     ptr;
-    heading:     Heading;
+    heading:     mach.base.diff.Heading;
     verb:        mach.report.layout.Verb;
     stage:       str;
     subject:     str;
@@ -106,7 +95,7 @@ one command's pass over its inputs
 | `sources` | `*mach.base.source.SourceMap` | the source map a refused file's text is loaded into, which its failure points into |
 | `transform` | `Transform` | the text each source becomes |
 | `context` | `ptr` | what the command hands its transform |
-| `heading` | `Heading` | what heads each change a diff prints, nil for none |
+| `heading` | `mach.base.diff.Heading` | what heads each change a diff prints, nil for none |
 | `verb` | `mach.report.layout.Verb` | what the result of a rewritten file says was done to it |
 | `stage` | `str` | what the log line and the live line call the transform, as `format` |
 | `subject` | `str` | what the closing line names, the project's id or the operand, which outlives the pass |

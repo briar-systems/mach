@@ -9,7 +9,7 @@ realized, and a failure names, through the report's effects, every change it lea
 
 Source: [`src/package/edit.mach`](../../../src/package/edit.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.edit`](../manifest/edit.md), [`mach.package.closure`](closure.md), [`mach.package.report`](report.md), [`mach.session`](../session.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.operation`](../manifest/operation.md), [`mach.package.closure`](closure.md), [`mach.package.report`](report.md), [`mach.session`](../session.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -126,7 +126,7 @@ a resolution's notes, as a command shows them unless --quiet
 ### release_range
 
 ```mach
-pub fun release_range(op: *mach.package.closure.Operation, text: str, spec: *mach.manifest.edit.DepTableSpec, quiet: bool) res[str, mach.base.fail.Fail]
+pub fun release_range(op: *mach.package.closure.Operation, text: str, spec: *mach.manifest.operation.DepTableSpec, quiet: bool) res[str, mach.base.fail.Fail]
 ```
 
 the caret range of the release resolution picks for the running compiler for the git
@@ -146,7 +146,7 @@ the update that checks the dependency out
 ### change
 
 ```mach
-pub fun change(op: *mach.package.closure.Operation, spec: *mach.manifest.edit.DepTableSpec, name: str, adding: bool,
+pub fun change(op: *mach.package.closure.Operation, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
     purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 
@@ -167,7 +167,7 @@ add or remove the [dep] table `spec` describes and realize the closure it leaves
 ### apply
 
 ```mach
-pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, mode: u8, spec: *mach.manifest.edit.DepTableSpec, name: str, adding: bool,
+pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, mode: u8, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
     purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 

@@ -3038,6 +3038,7 @@ The compiler builds itself from the `mach.toml` at the root of its repository, w
 
 ## See also
 
+- [project.md](project.md): `mach project`, which shows and changes these keys from the command line
 - [files.md](files.md) — file layout and `lib.mach` / `main.mach`
 - [modules.md](modules.md) — how files map to module paths
 - [ext-fun.md](ext-fun.md) — linking against external symbols
