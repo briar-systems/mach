@@ -704,18 +704,19 @@ initialize it with the pointer where it is declared.
 
 ```mach fragment
 rec Total { n: u32; }
-#[gpu.storage(0, 0)] var total: Total;
+#[gpu.storage(0, 0)]
+var total: Total;
 
 #[gpu.stage("compute")]
 #[gpu.workgroup(1, 1, 1)]
 fun count() {
     var sum: u32 = 0;
     var p:   *u32;
-    p = ?sum;              # logical: nothing reads `p` before this
+    p  = ?sum;  # logical: nothing reads `p` before this
     @p = @p + 1;
     var q: *u32;
     if (sum > 1) {
-        q = ?sum;          # refused: `q` is still `nil` where `sum > 1` is false
+        q = ?sum;  # refused: `q` is still `nil` where `sum > 1` is false
     }
     total.n = sum;
 }
