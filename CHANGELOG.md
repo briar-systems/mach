@@ -9,6 +9,28 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.13.0] - 2026-12-09
+
+### Added
+- `mach project info|get|set|unset|add|remove|rename|keys|edit <path>` views and edits a project's `mach.toml`. Every edit is applied to the text, reloaded and checked as a build reads it, then written atomically or refused, keeping comments and formatting. `keys` and `info <key>` describe each key with its domain, read from the manifest and from mink's and mirl's catalogs. `edit` is a terminal editor on loom, with a reference under `?`, find under `/`, pickers for every key that takes one of a set, and a review of the diff before anything is written, and falls back to `$VISUAL` or `$EDITOR`. Under `--report json` and `lines` the page is a `project` record and each key a `key` record, and a change is a `manifest.edited` note (#5200).
+- A target declares the optional facts its host offers, as `facts = ["scalarBlockLayout"]`. On SPIR-V that fact holds every block and the memory a physical pointer reaches to Vulkan's scalar block layout, and a layout refusal the scalar layout would keep notes the `facts` key. mink refuses an unknown or repeated name at the key, and a target's facts are part of its fingerprint (#5201).
+- The installers take a range in `mach.toml`'s grammar, as `MACH_VERSION='^7'` or `sh install.sh '~7.12'`, and install the newest published release that satisfies it. An exact version and an empty value install as before (#5184).
+- A failed or blocked build names each output its removal took from an earlier build, in the result and as a `removed` record under `--report json` and `lines`. `mach clean` writes the same records. A first build that fails names nothing (#5193).
+
+### Changed
+- `mach fmt` separates a trailing comment from its code with two spaces, and aligns the comments of consecutive lines that each end in one, at one indentation with no blank line between, to one column. Source formatted by an earlier release fails `mach fmt --check` until it is formatted again (#5186).
+- Builds against mach-std 10.6.0, mink 0.6.0, masc 0.4.0 and mirl 0.11.0, and depends on loom 0.1.1, new, for `mach project edit`. CI and CD seed from 7.12.0 (#5200).
+- Through mirl 0.11.0 SPIR-V lays a vector out as the hosts that share its memory do: a vector of 16 bytes or more aligns at 16 and is rounded up to it, and a narrower one aligns at its component, so `{ f32, f32x4 }` places its vector at byte 16 as x86-64, AArch64 and wasm32 do, where SPIR-V placed it at 4 and the std430 check refused the block. A record holding a vector of 16 bytes or more changes layout on SPIR-V (briar-systems/mirl#943).
+- A target's extensions and facts have no fixed limit, and `extension.too_many` is retired (#5201).
+- `main` is the only long-lived branch. Releases are tagged on it, and CD refuses a tag that is not on `main` (#5183).
+
+### Fixed
+- `mach init --lib` writes `#[testing] use std.runtime;`, so a library's tests have a process entry and its archive carries no runtime entry, where every library archive held one. The diagnostic for a missing entry names the test-only use (#5190).
+- Duplicate artifact output paths are judged once per command across every declared target and profile, with `output.collision`, after `--work-dir` and `--set` apply. A collision under a cell the command did not select was missed, and a command over several cells repeated the refusal for each (#5191).
+- On SPIR-V a load, store, slot or global holding a PhysicalStorageBuffer pointer carries its layout alignment of 8, and a pointer is laid out in the space lowering holds it in, so a module-level `$size_of` or `$align_of` over a pointer agrees with the same intrinsic in a body. A refused layout intrinsic reports its reason once, at the intrinsic. A `val` holding a logical pointer binds to its value where it took a slot, and a pointer `var` with no initializer is declared at its first assignment when nothing can read its zero. `$mach.build.pointer_width` is the physical width under PhysicalStorageBuffer64, where it was 0 on every SPIR-V build (#5192).
+- A glob with no directory before its first wildcard, as `*.mach` or `**/day*.mach`, returned `./`-prefixed paths, so a `[family]` over the whole source directory refused every member. Its paths are bare, as `aoc.2026/day01` (#5197).
+- On windows a manifest glob reaching into a subdirectory returned `\`-separated paths, so a `[family]` over a subdirectory refused every member there. A match joins its path with `/` on every host (#5203).
+
 ## [7.12.0] - 2026-12-08
 
 ### Added
