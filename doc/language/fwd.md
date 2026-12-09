@@ -67,16 +67,16 @@ pub fun answer() i64 {
 }
 
 # file: src/lib.mach
-fwd example.alpha; # re-exports module 'alpha'
+fwd example.alpha;  # re-exports module 'alpha'
 
 # file: src/main.mach
-use example.lib; # lib.mach contains `fwd example.alpha;`
+use example.lib;  # lib.mach contains `fwd example.alpha;`
 use std.print;
 use std.runtime;
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    print.printlnf("{}", lib.alpha.answer()); # resolves through the module re-export
+    print.printlnf("{}", lib.alpha.answer());  # resolves through the module re-export
     ret 0;
 }
 ```

@@ -8,7 +8,8 @@ layout is decided by the tokens and the tree, with four author choices consulted
 where one is emitted anyway, a line break inside an expression, a line break after a literal's
 `{`, and a single-statement body written on one line. comments and inline assembly bodies are
 carried verbatim as atoms of their own, and a doc comment of the `# name: description` form has
-its description column aligned. the rendered lines are then aligned in runs, `use` blocks are
+its description column aligned. a trailing comment sits two spaces past its code. the rendered
+lines are then aligned in runs, trailing comments on consecutive lines align, `use` blocks are
 sorted, and a `use` alias that repeats the last path segment is dropped. the output is checked
 to mean what the input means before it is returned.
 

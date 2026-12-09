@@ -75,10 +75,10 @@ pub rec EditorSession {
     proj_loaded:     bool;
     proj:            mach.compile.project.Project;
     proj_root:       str;
-    proj_dirty:      bool; # the closure itself is stale: a reload is due
-    proj_edited:     std.collections.vector.Vector[mach.base.source.FileId]; # buffers whose text changed since the project loaded
-    proj_loads:      u64; # closure loads performed, so a caller can see a reload happen
-    proj_refreshes:  u64; # in-place refreshes performed, so a caller can see an edit stay cheap
+    proj_dirty:      bool;                                           # the closure itself is stale: a reload is due
+    proj_edited:     std.collections.vector.Vector[mach.base.source.FileId];  # buffers whose text changed since the project loaded
+    proj_loads:      u64;                                            # closure loads performed, so a caller can see a reload happen
+    proj_refreshes:  u64;                                            # in-place refreshes performed, so a caller can see an edit stay cheap
     proj_phase:      mach.compile.FrontendPhase;
     proj_key:        ProjKey;
     proj_roots:      *mach.base.intern.StrId;

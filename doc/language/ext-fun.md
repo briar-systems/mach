@@ -25,7 +25,7 @@ ext fun NAME(args) RET;
 ```mach
 pub ext fun libc_write(fd: i64, buf: *u8, n: i64) i64;
 
-ext fun strlen(s: *u8) i64; # private, file-local
+ext fun strlen(s: *u8) i64;  # private, file-local
 ```
 
 ## C-variadic imports
@@ -315,7 +315,7 @@ ext fun scale(x: f16, k: f16) f16;
 
 pub rec Vertex {
     pos: [3]f16;
-    u:   f16; # a C struct of four _Float16
+    u:   f16;  # a C struct of four _Float16
 }
 ```
 

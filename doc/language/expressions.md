@@ -72,8 +72,8 @@ rec Point { x: i64; y: i64; }
 fun main(argc: i64, argv: **u8) i64 {
     val p:     Point  = Point{x: 1, y: 2};
     val a:     [3]i64 = [3]i64{10, 20, 30};
-    val x:     i64    = p.x; # record field
-    val first: i64    = a[0]; # array index
+    val x:     i64    = p.x;   # record field
+    val first: i64    = a[0];  # array index
     print.printlnf("{} {}", x, first);
     ret 0;
 }

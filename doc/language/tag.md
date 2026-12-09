@@ -114,7 +114,7 @@ tag Reply: u8 { empty; value: i64; }
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    var reply: Reply; # selects Reply.empty
+    var reply: Reply;  # selects Reply.empty
     if (sel reply.empty) { print.println("empty"); }
     ret 0;
 }
@@ -201,10 +201,10 @@ tag Reply: u8 { empty; value: i64; }
 
 fun describe(reply: Reply) i64 {
     if (sel reply.value) {
-        ret reply.value; # reply holds value here
+        ret reply.value;  # reply holds value here
     }
     or {
-        ret 0; # reply holds empty here
+        ret 0;  # reply holds empty here
     }
 }
 ```
@@ -278,7 +278,7 @@ tag Reply: u8 { empty; value: i64; }
 
 fun read_value(reply: Reply) i64 {
     if (sel reply.value) {
-        ret reply.value; # guarded by the arm condition
+        ret reply.value;  # guarded by the arm condition
     }
     ret 0;
 }
@@ -301,7 +301,7 @@ fun size(s: Shape) i64 {
         ret s.line;
     }
     or {
-        ret s.square * s.square; # the one case the arms left untested
+        ret s.square * s.square;  # the one case the arms left untested
     }
 }
 ```

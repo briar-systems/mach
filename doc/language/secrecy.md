@@ -20,7 +20,7 @@ syntax:
 
 ```mach
 fun up(p: u32) ^u32 {
-    ret p; # public u32 flows into a secret slot
+    ret p;  # public u32 flows into a secret slot
 }
 ```
 
@@ -44,13 +44,13 @@ out of a secret container:
 ```mach
 #[constant_time("hard")]
 fun mix(a: ^u32, b: u32) ^u32 {
-    ret a + b; # ^u32 + u32 -> ^u32
+    ret a + b;  # ^u32 + u32 -> ^u32
 }
 
 rec Key { d: ^[32]u8; }
 
 fun first(k: Key) ^u8 {
-    ret k.d[0]; # element of a secret array is ^u8
+    ret k.d[0];  # element of a secret array is ^u8
 }
 ```
 
@@ -71,8 +71,8 @@ reaches the public `[N]T`:
 val K: ^[_]u8 = [2]u8{1, 2};
 
 fun main() i32 {
-    val q:    ^[2]u8 = K[0, 2]; # the window's own type
-    val s:    [2]^u8 = K[0, 2]; # fine: every element stays secret
+    val q:    ^[2]u8 = K[0, 2];  # the window's own type
+    val s:    [2]^u8 = K[0, 2];  # fine: every element stays secret
     val last: u8     = q[1]:>u8;
     val head: u8     = s[0]:>u8;
     ret last::i32 + head::i32 - 3;
@@ -324,7 +324,7 @@ fun take($c: u64) u64 {
 }
 
 fun main_value() u64 {
-    ret take(K:>u64); # a compile-time 7, declassified here
+    ret take(K:>u64);  # a compile-time 7, declassified here
 }
 ```
 
@@ -853,7 +853,7 @@ fun sum(data: *^u8, n: u64) ^u64 {
 
 #[constant_time("soft")]
 fun seal_with(table: *Cipher, which: u64, data: *^u8, n: u64) ^u64 {
-    ret table[which].seal(data, n); # trusted as a direct call of a soft function
+    ret table[which].seal(data, n);  # trusted as a direct call of a soft function
 }
 ```
 

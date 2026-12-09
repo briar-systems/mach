@@ -34,9 +34,9 @@ use std.runtime;
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    val r: f64 = 5.5 % 3.0; # 2.5
-    val s: f64 = -5.5 % 3.0; # -2.5
-    val t: i64 = -7 % 3; # -1
+    val r: f64 = 5.5 % 3.0;   # 2.5
+    val s: f64 = -5.5 % 3.0;  # -2.5
+    val t: i64 = -7 % 3;      # -1
     print.printlnf("{} {} {}", r, s, t);
     ret 0;
 }
@@ -94,9 +94,9 @@ use std.runtime;
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    val third: f16 = 1.0f16 / 3.0; # 0.333251953125, the nearest binary16
-    val r:     f16 = 5.5f16 % 3.0; # 2.5, exact
-    val lt:    u1  = third < 0.3333333333333333f64; # 1: compared exactly, not rounded
+    val third: f16 = 1.0f16 / 3.0;                   # 0.333251953125, the nearest binary16
+    val r:     f16 = 5.5f16 % 3.0;                   # 2.5, exact
+    val lt:    u1  = third < 0.3333333333333333f64;  # 1: compared exactly, not rounded
     if (third:~u16 != 0x3555 || r != 2.5 || lt != 1) { ret 1; }
     ret 0;
 }
@@ -257,8 +257,8 @@ use std.runtime;
 fun main(argc: i64, argv: **u8) i64 {
     var x: i64  = 9;
     var p: *i64 = ?x;
-    @p = 11; # write through
-    val v: i64 = @p; # read through
+    @p = 11;          # write through
+    val v: i64 = @p;  # read through
     print.printlnf("{}", v);
     ret 0;
 }
@@ -331,8 +331,8 @@ use std.runtime;
 fun main(argc: i64, argv: **u8) i64 {
     var xs: [6]f32 = [6]f32{1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
     val p:  *f32   = ?xs[0];
-    val a:  f32x4  = p[1, 4]::f32x4; # the four floats at p[1]
-    p[2, 4] = (a * a)::[4]f32; # stored at p[2]
+    val a:  f32x4  = p[1, 4]::f32x4;  # the four floats at p[1]
+    p[2, 4] = (a * a)::[4]f32;        # stored at p[2]
     val tail: [2]f32 = xs[4, 2];
     print.printlnf("{} {} {}", xs[2], tail[0], tail[1]);
     ret 0;
@@ -379,8 +379,8 @@ use std.runtime;
 fun main(argc: i64, argv: **u8) i64 {
     var x:    i64  = -1;
     val p:    *i64 = ?x;
-    val bits: u64  = @p::*u64; # @(p::*u64): retype the pointer, read a u64
-    val wide: i128 = (@p)::i128; # read the i64, then sign-extend it
+    val bits: u64  = @p::*u64;    # @(p::*u64): retype the pointer, read a u64
+    val wide: i128 = (@p)::i128;  # read the i64, then sign-extend it
     print.printlnf("{:x} {}", bits, wide);
     ret 0;
 }
@@ -429,12 +429,12 @@ use std.runtime;
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     val some_i64: i64 = -1;
-    val a:        u64 = some_i64::u64; # value conversion (resize)
-    val p:        *u8 = argv::*u8; # pointer value, retyped
+    val a:        u64 = some_i64::u64;  # value conversion (resize)
+    val p:        *u8 = argv::*u8;      # pointer value, retyped
 
-    val n: u64 = 1.5::u64; # 1                  (float -> int conversion)
-    val b: u64 = 1.5:~u64; # 0x3FF8000000000000 (raw IEEE-754 bits)
-    val f: f64 = b:~f64; # 1.5                (bits read back as a float)
+    val n: u64 = 1.5::u64;  # 1                  (float -> int conversion)
+    val b: u64 = 1.5:~u64;  # 0x3FF8000000000000 (raw IEEE-754 bits)
+    val f: f64 = b:~f64;    # 1.5                (bits read back as a float)
     print.printlnf("{} {:x} {}", n, b, f);
     ret 0;
 }
@@ -512,11 +512,11 @@ use std.runtime;
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     val d:    f64 = 0.1;
-    val h:    f16 = d::f16; # 0.0999755859375, rounded once
-    val back: f64 = h::f64; # exact: the f16 value itself
-    val n:    i32 = (-2.75f16)::i32; # -2, truncated toward zero
-    val big:  f16 = 100000::f16; # past 65504: infinity
-    val bits: u16 = h:~u16; # 0x2E66
+    val h:    f16 = d::f16;           # 0.0999755859375, rounded once
+    val back: f64 = h::f64;           # exact: the f16 value itself
+    val n:    i32 = (-2.75f16)::i32;  # -2, truncated toward zero
+    val big:  f16 = 100000::f16;      # past 65504: infinity
+    val bits: u16 = h:~u16;           # 0x2E66
     if (back != 0.0999755859375 || n != -2 || big:~u16 != 0x7C00 || bits != 0x2E66) { ret 1; }
     ret 0;
 }
@@ -606,10 +606,10 @@ use std.runtime;
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     val x: u32x4 = u32x4{1, 2, 0x80000000, 0xF0};
-    val n: u32   = argc::u32 + 31; # 32 at run time
-    val h: u32x4 = x >> u32x4{4, 4, 4, 4}; # one psrld on x86_64
-    val k: u32x4 = x << u32x4{n, n, n, n}; # at the lane width: every lane is 0
-    val m: u32x4 = x << u32x4{0, 1, 2, 3}; # a count per lane
+    val n: u32   = argc::u32 + 31;          # 32 at run time
+    val h: u32x4 = x >> u32x4{4, 4, 4, 4};  # one psrld on x86_64
+    val k: u32x4 = x << u32x4{n, n, n, n};  # at the lane width: every lane is 0
+    val m: u32x4 = x << u32x4{0, 1, 2, 3};  # a count per lane
     if (h[3] != 0x0F || k[2] != 0 || m[1] != 4) { ret 1; }
     ret 0;
 }
