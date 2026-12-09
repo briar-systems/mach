@@ -1,0 +1,1333 @@
+# the operations `mach project` makes on a project's manifest, each callable on its own
+#
+# an edit names a key as `mach build --set` does, reads its value as the manifest reads the key,
+# refuses what the key's domain does not admit, and changes the text through the edit engine.
+# an entry is added, copied, renamed and removed with the keys that name it kept in step. no
+# edit reaches the disk until `commit`, which holds the edited text to the load path a build
+# takes, the schema, the model and every cell of the plan, then writes it in one atomic replace
+# or refuses it and leaves the file as it was. everything a call returns, and all it allocates
+# on the way, is owned by the allocator it is handed, which is meant to be an arena
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_is_empty;
+use std.types.string.str_len;
+use toml_error:  toml.error;
+use toml_lookup: toml.lookup;
+use toml_parse:  toml.parse;
+use toml_value:  toml.value;
+
+use A: std.allocator;
+use std.allocator.page;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use fs:         std.filesystem;
+use types_path: std.types.path;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use base_diff:       mach.base.diff;
+use mach.base.fail;
+use mach.base.intern;
+use base_source: mach.base.source;
+use mach.base.textbuild;
+use base_version: mach.base.version;
+use mach.host.output;
+
+use mach.manifest.artifact.artifact_supports_target;
+use mach.manifest.domain;
+use manifest_edit: mach.manifest.edit;
+use manifest_load: mach.manifest.load;
+use mach.manifest.model.ArtifactDef;
+use mach.manifest.model.Manifest;
+use mach.manifest.model.ProfileDef;
+use mach.manifest.model.TargetDef;
+use manifest_plan:    mach.manifest.plan;
+use manifest_profile: mach.manifest.profile;
+use mach.manifest.refusal.refuse;
+use mach.manifest.refusal.sfmt;
+use mach.manifest.schema;
+use manifest_select:  mach.manifest.select;
+use manifest_target:  mach.manifest.target;
+use manifest_version: mach.manifest.version;
+use mach.target.resolved;
+
+# the most segments a key spells
+val DEPTH: usize = 8;
+
+# the file a value given on the command line is placed under, which a refusal of it points into
+val GIVEN_FILE: str = "mach project";
+
+# a project's manifest held for editing
+# ---
+# root:    the project directory
+# shown:   the project's path as the person spelled it, which a fix a refusal names repeats
+# path:    the manifest's path
+# read:    the manifest's text as read
+# text:    the text as the edits so far leave it
+# notes:   what the edits did beyond what each was asked, such as a reference rewritten
+# sources: receives the texts a refusal points into
+pub rec Project {
+    root:    str;
+    shown:   str;
+    path:    str;
+    read:    str;
+    text:    str;
+    notes:   Vector[str];
+    sources: *base_source.SourceMap;
+}
+
+# the project at `root`, its manifest read from disk
+# ---
+# a:       owns the project and every text its edits make
+# sources: receives the manifest's text and every value an edit is given
+# root:    the project directory
+# shown:   the project's path as the person spelled it
+# ret:     the project; a refusal when the manifest cannot be read or is not TOML
+pub fun open(a: *A.Allocator, sources: *base_source.SourceMap, root: str, shown: str) res[Project, fail.Fail] {
+    val res_path: res[str, A.Error] = types_path.join(a, root, manifest_load.MANIFEST_FILE);
+    if (sel res_path.err) { ret res[Project, fail.Fail].err{fail.refused(res_path.err)}; }
+
+    val res_doc: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_read(a, sources, res_path.ok);
+    if (sel res_doc.err) { ret res[Project, fail.Fail].err{res_doc.err}; }
+
+    ret res[Project, fail.Fail].ok{of_text(a, sources, root, shown, res_path.ok, res_doc.ok.text)};
+}
+
+# a project whose manifest `text` is held as read from `path`, for a caller that read it
+pub fun of_text(a: *A.Allocator, sources: *base_source.SourceMap, root: str, shown: str, path: str, text: str) Project {
+    ret Project{root: root, shown: shown, path: path, read: text, text: text, notes: collections_vector.init[str](a), sources: sources};
+}
+
+fun note(a: *A.Allocator, p: *Project, text: res[str, fail.Fail]) err[fail.Fail] {
+    if (sel text.err) { ret err[fail.Fail].err{text.err}; }
+
+    val res_pushed: res[usize, A.Error] = collections_vector.push[str](?p.notes, text.ok);
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+
+    ret err[fail.Fail].ok{};
+}
+
+# `text` as a TOML string
+pub fun quoted(a: *A.Allocator, text: str) res[str, fail.Fail] {
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    schema.toml_string(?b, text);
+    val res_made: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_made.err) { ret res[str, fail.Fail].err{fail.message(textbuild.text(res_made.err))}; }
+
+    ret res[str, fail.Fail].ok{res_made.ok};
+}
+
+# the text the edits so far leave, parsed
+fun tree(a: *A.Allocator, p: *Project) res[toml_value.Table, fail.Fail] {
+    val res_parsed: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(a, p.text);
+    if (sel res_parsed.err) { ret res[toml_value.Table, fail.Fail].err{fail.toml_refused(res_parsed.err)}; }
+
+    ret res[toml_value.Table, fail.Fail].ok{res_parsed.ok};
+}
+
+# a key's first `count` segments, as the edit engine reads a key
+fun path_of(k: *schema.Key, count: usize) Slice[str] {
+    ret Slice[str]{data: ?k.segs[0], size: count};
+}
+
+# the value the first `count` of `segs` name in `doc`, nil when the text does not write it
+fun value_at(doc: *toml_value.Table, segs: *str, count: usize) *toml_value.Value {
+    var tab: *toml_value.Table = doc;
+    var v:   *toml_value.Value = nil;
+    var i:   usize             = 0;
+    for (i < count) {
+        if (tab == nil) { ret nil; }
+
+        v = toml_lookup.table_find(tab, segs[i]);
+        if (v == nil) { ret nil; }
+
+        tab = nil;
+        if (v.tag == toml_value.TYPE_TABLE) { tab = ?v.data.table; }
+        i = i + 1;
+    }
+
+    ret v;
+}
+
+# the table the first `count` of `segs` name in `doc`, the document itself for none, nil when
+# the text does not write it as a table
+fun table_at(doc: *toml_value.Table, segs: *str, count: usize) *toml_value.Table {
+    if (count == 0) { ret doc; }
+
+    val v: *toml_value.Value = value_at(doc, segs, count);
+    if (v == nil || v.tag != toml_value.TYPE_TABLE) { ret nil; }
+
+    ret ?v.data.table;
+}
+
+# where the key `k` is edited
+fun place_of(doc: *toml_value.Table, k: *schema.Key) domain.Place {
+    var table: *toml_value.Table = nil;
+    if (k.reach == schema.REACH_VALUE || k.reach == schema.REACH_MEMBER) { table = table_at(doc, ?k.segs[0], schema.holder(k)); }
+    or (k.reach == schema.REACH_ENTRY)                                   { table = table_at(doc, ?k.segs[0], k.count); }
+    or (k.row.shape == schema.SHAPE_SECTION)                             { table = table_at(doc, ?k.segs[0], k.count); }
+
+    ret domain.Place{doc: doc, table: table, section: k.section, name: k.name};
+}
+
+# the key a value edit names, refused where it names a table of entries, or a key of an entry
+# the manifest does not declare
+fun value_key(a: *A.Allocator, p: *Project, doc: *toml_value.Table, key: str) res[schema.Key, fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, key);
+    if (sel res_key.err) { ret res_key; }
+
+    var k: schema.Key = res_key.ok;
+    if (k.reach == schema.REACH_SECTION || k.reach == schema.REACH_ENTRY) {
+        ret res[schema.Key, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_UNKNOWN_KEY, "'{}' names a table, not a key. `mach project add` and `mach project remove` add and remove an entry", key)};
+    }
+    if (str_is_empty(k.name)) { ret res[schema.Key, fail.Fail].ok{k}; }
+
+    # the entry the key belongs to is the table that holds it
+    val holder: usize = schema.holder(?k);
+    if (table_at(doc, ?k.segs[0], holder) != nil) { ret res[schema.Key, fail.Fail].ok{k}; }
+
+    val res_section: res[str, fail.Fail] = schema.key_path(a, ?k, holder - 1);
+    if (sel res_section.err) { ret res[schema.Key, fail.Fail].err{res_section.err}; }
+    ret res[schema.Key, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml declares no {} '{}'. `mach project add {} {} {}` adds it",
+        schema.rows_of(k.section).noun, k.name, p.shown, res_section.ok, k.name)};
+}
+
+# the refusal of a value a closed domain does not admit, naming what it admits
+fun not_admitted(a: *A.Allocator, key: str, value: str, d: *domain.Domain) fail.Fail {
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    var i: usize = 0;
+    for (i < d.choices.len) {
+        if (i > 0) { textbuild.tb_append(?b, ", "); }
+        textbuild.tb_append(?b, d.choices.data[i].name);
+        i = i + 1;
+    }
+
+    val res_listed: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_listed.err) { ret fail.message(textbuild.text(res_listed.err)); }
+    if (d.choices.len == 0) { ret refuse(a, diagnostic_kind.MANIFEST_INVALID_VALUE, "{} admits no value here", key); }
+
+    ret refuse(a, diagnostic_kind.MANIFEST_INVALID_VALUE, "{} does not admit '{}'. it admits {}", key, value, res_listed.ok);
+}
+
+# whether the domain of `k` admits `v`: a string, each string of an array, each key of a table
+fun admitted(a: *A.Allocator, key: str, d: *domain.Domain, v: *toml_value.Value) err[fail.Fail] {
+    if (!d.closed) { ret err[fail.Fail].ok{}; }
+
+    if (v.tag == toml_value.TYPE_STRING) {
+        if (!domain.admits(d, v.data.string)) { ret err[fail.Fail].err{not_admitted(a, key, v.data.string, d)}; }
+        ret err[fail.Fail].ok{};
+    }
+    if (v.tag == toml_value.TYPE_ARRAY) {
+        var i: usize = 0;
+        for (i < toml_lookup.array_len(?v.data.array)) {
+            val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, i);
+            i = i + 1;
+            if (sel opt_element.none) { brk; }
+
+            val e: *toml_value.Value = opt_element.some;
+            if (e.tag == toml_value.TYPE_STRING && !domain.admits(d, e.data.string)) { ret err[fail.Fail].err{not_admitted(a, key, e.data.string, d)}; }
+        }
+        ret err[fail.Fail].ok{};
+    }
+    if (v.tag == toml_value.TYPE_TABLE) {
+        var i: usize = 0;
+        for (i < toml_lookup.table_len(?v.data.table)) {
+            val opt_name: opt[str] = toml_lookup.table_key(?v.data.table, i);
+            i = i + 1;
+            if (sel opt_name.none)                { brk; }
+            if (!domain.admits(d, opt_name.some)) { ret err[fail.Fail].err{not_admitted(a, key, opt_name.some, d)}; }
+        }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# the domain of `k` where the text the edits so far leave writes it
+fun domain_of(a: *A.Allocator, doc: *toml_value.Table, k: *schema.Key) res[domain.Domain, fail.Fail] {
+    var place:      domain.Place   = place_of(doc, k);
+    var d:          domain.Domain  = domain.init(a);
+    val err_listed: err[fail.Fail] = schema.key_domain(k, ?place, ?d);
+    if (sel err_listed.err) { ret res[domain.Domain, fail.Fail].err{err_listed.err}; }
+
+    ret res[domain.Domain, fail.Fail].ok{d};
+}
+
+# take a key out of every other entry of its section that writes it true, for a key at most
+# one entry may write true, as a profile's `default`
+fun sole(a: *A.Allocator, p: *Project, doc: *toml_value.Table, k: *schema.Key) err[fail.Fail] {
+    val entry:   usize             = schema.holder(k);
+    val section: *toml_value.Table = table_at(doc, ?k.segs[0], entry - 1);
+    if (section == nil) { ret err[fail.Fail].ok{}; }
+
+    var segs: [DEPTH]str;
+    var j:    usize = 0;
+    for (j < k.count) {
+        segs[j] = k.segs[j];
+        j       = j + 1;
+    }
+
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(section)) {
+        val opt_name: opt[str] = toml_lookup.table_key(section, i);
+        i = i + 1;
+        if (sel opt_name.none)                 { brk; }
+        if (str_equals(opt_name.some, k.name)) { cnt; }
+
+        segs[entry - 1] = opt_name.some;
+        val v: *toml_value.Value = value_at(doc, ?segs[0], k.count);
+        if (v == nil || v.tag != toml_value.TYPE_BOOL || !v.data.boolean) { cnt; }
+
+        val res_cut: res[str, fail.Fail] = manifest_edit.unset(a, p.text, Slice[str]{data: ?segs[0], size: k.count});
+        if (sel res_cut.err) { ret err[fail.Fail].err{res_cut.err}; }
+        p.text = res_cut.ok;
+
+        val res_key: res[str, fail.Fail] = manifest_edit.spelled(a, Slice[str]{data: ?segs[0], size: k.count});
+        if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+        val err_noted: err[fail.Fail] = note(a, p, sfmt(a, "removed {}, as only one {} writes {} = true", res_key.ok, schema.rows_of(k.section).noun, k.row.key));
+        if (sel err_noted.err) { ret err_noted; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# set a key to a value, as `mach project set <path> <key>=<value>` does
+# ---
+# a:     owns the edited text and a refusal's text
+# p:     the project
+# key:   the key, its segments joined by dots, such as `profile.release.optimize`
+# value: the value as given: a string-shaped key takes it as written, any other reads it as
+#        TOML, so a list is written `["a", "b"]`
+# ret:   ok, the edit in `p.text`; a refusal naming the key when no row names it, it names a
+#        table, its entry is not declared, the value is not of its shape or its domain does not
+#        admit the value, or the text cannot be edited in place
+pub fun set(a: *A.Allocator, p: *Project, key: str, value: str) err[fail.Fail] {
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    val res_key: res[schema.Key, fail.Fail] = value_key(a, p, ?doc, key);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    var member: str = nil;
+    if (k.reach == schema.REACH_MEMBER) { member = k.segs[k.count - 1]; }
+    val res_given: res[schema.Given, fail.Fail] = schema.given(a, p.sources, GIVEN_FILE, key, k.row, member, value);
+    if (sel res_given.err) { ret err[fail.Fail].err{res_given.err}; }
+
+    val res_domain: res[domain.Domain, fail.Fail] = domain_of(a, ?doc, ?k);
+    if (sel res_domain.err) { ret err[fail.Fail].err{res_domain.err}; }
+    var d:            domain.Domain  = res_domain.ok;
+    val err_admitted: err[fail.Fail] = admitted(a, key, ?d, res_given.ok.value);
+    if (sel err_admitted.err) { ret err_admitted; }
+
+    if (k.row.sole && k.reach == schema.REACH_VALUE && str_equals(res_given.ok.literal, "true")) {
+        val err_sole: err[fail.Fail] = sole(a, p, ?doc, ?k);
+        if (sel err_sole.err) { ret err_sole; }
+    }
+
+    val res_set: res[str, fail.Fail] = manifest_edit.set(a, p.text, path_of(?k, k.count), res_given.ok.literal);
+    if (sel res_set.err) { ret err[fail.Fail].err{res_set.err}; }
+    p.text = res_set.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# the key a list edit names, refused where it is not a list of strings
+fun list_key(a: *A.Allocator, p: *Project, doc: *toml_value.Table, key: str, sign: str) res[schema.Key, fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = value_key(a, p, doc, key);
+    if (sel res_key.err) { ret res_key; }
+    if (res_key.ok.reach != schema.REACH_VALUE || res_key.ok.row.shape != schema.SHAPE_STRINGS) {
+        ret res[schema.Key, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_VALUE_TYPE, "{} is not a list of strings, which `{}` edits", key, sign)};
+    }
+
+    ret res_key;
+}
+
+# add a string to a list, as `mach project set <path> <key>+=<value>` does, writing the list
+# where the manifest does not, and leaving it as it is, with a note, where it holds the string
+# ---
+# a:     owns the edited text and a refusal's text
+# p:     the project
+# key:   the list's key
+# value: the string
+# ret:   ok, the edit in `p.text`; a refusal as `set` refuses, or naming a key that is not a list
+pub fun extend(a: *A.Allocator, p: *Project, key: str, value: str) err[fail.Fail] {
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    val res_key: res[schema.Key, fail.Fail] = list_key(a, p, ?doc, key, "+=");
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    val res_domain: res[domain.Domain, fail.Fail] = domain_of(a, ?doc, ?k);
+    if (sel res_domain.err) { ret err[fail.Fail].err{res_domain.err}; }
+    var d: domain.Domain = res_domain.ok;
+    if (d.closed && !domain.admits(?d, value)) { ret err[fail.Fail].err{not_admitted(a, key, value, ?d)}; }
+
+    val res_literal: res[str, fail.Fail] = quoted(a, value);
+    if (sel res_literal.err) { ret err[fail.Fail].err{res_literal.err}; }
+
+    val path:     Slice[str]        = path_of(?k, k.count);
+    val written:  *toml_value.Value = value_at(?doc, ?k.segs[0], k.count);
+    var res_edit: res[str, fail.Fail];
+    if (written == nil) {
+        val res_list: res[str, fail.Fail] = sfmt(a, "[{}]", res_literal.ok);
+        if (sel res_list.err) { ret err[fail.Fail].err{res_list.err}; }
+        res_edit = manifest_edit.set(a, p.text, path, res_list.ok);
+    }
+    or {
+        if (written.tag == toml_value.TYPE_ARRAY) {
+            var i: usize = 0;
+            for (i < toml_lookup.array_len(?written.data.array)) {
+                val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?written.data.array, i);
+                i = i + 1;
+                if (sel opt_element.none) { brk; }
+
+                val e: *toml_value.Value = opt_element.some;
+                if (e.tag == toml_value.TYPE_STRING && str_equals(e.data.string, value)) { ret note(a, p, sfmt(a, "{} already holds \"{}\"", key, value)); }
+            }
+        }
+        res_edit = manifest_edit.append(a, p.text, path, res_literal.ok);
+    }
+    if (sel res_edit.err) { ret err[fail.Fail].err{res_edit.err}; }
+    p.text = res_edit.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# remove every element of a list that is a string, as `mach project set <path> <key>-=<value>`
+# does
+# ---
+# a:     owns the edited text and a refusal's text
+# p:     the project
+# key:   the list's key
+# value: the string
+# ret:   ok, the edit in `p.text`; a refusal as `extend` refuses, or naming a list that does not
+#        hold the string
+pub fun reduce(a: *A.Allocator, p: *Project, key: str, value: str) err[fail.Fail] {
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    val res_key: res[schema.Key, fail.Fail] = list_key(a, p, ?doc, key, "-=");
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    val res_drop: res[str, fail.Fail] = manifest_edit.drop(a, p.text, path_of(?k, k.count), value);
+    if (sel res_drop.err) { ret err[fail.Fail].err{res_drop.err}; }
+    p.text = res_drop.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# remove a key, as `mach project unset <path> <key>` does, so it takes its default
+# ---
+# a:   owns the edited text and a refusal's text
+# p:   the project
+# key: the key
+# ret: ok, the edit in `p.text`; a refusal as `set` refuses, or naming a key the manifest does
+#      not write
+pub fun unset(a: *A.Allocator, p: *Project, key: str) err[fail.Fail] {
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    val res_key: res[schema.Key, fail.Fail] = value_key(a, p, ?doc, key);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    val res_cut: res[str, fail.Fail] = manifest_edit.unset(a, p.text, path_of(?k, k.count));
+    if (sel res_cut.err) { ret err[fail.Fail].err{res_cut.err}; }
+    p.text = res_cut.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# an entry of a section of named tables, as `mach project add`, `remove` and `rename` name one
+# ---
+# key:   the section, read against the schema
+# rows:  the rows of an entry of it
+# segs:  the section's segments, then the entry's name
+# count: how many
+rec Entry {
+    key:   schema.Key;
+    rows:  schema.Rows;
+    segs:  [DEPTH]str;
+    count: usize;
+}
+
+fun entry_path(e: *Entry) Slice[str] {
+    ret Slice[str]{data: ?e.segs[0], size: e.count};
+}
+
+# the entry `name` of the section `section` names, the name checked as the section admits one
+fun entry_of(a: *A.Allocator, section: str, name: str) res[Entry, fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, section);
+    if (sel res_key.err) { ret res[Entry, fail.Fail].err{res_key.err}; }
+    if (res_key.ok.reach != schema.REACH_SECTION || res_key.ok.row.shape != schema.SHAPE_ENTRIES) {
+        ret res[Entry, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_UNKNOWN_KEY, "'{}' is not a section of named entries, as target, profile, artifact, family, dep, link and step are", section)};
+    }
+
+    var e: Entry;
+    e.key  = res_key.ok;
+    e.rows = schema.rows_of(e.key.row.key);
+    if (e.rows.ids && !schema.is_project_id(name)) { ret res[Entry, fail.Fail].err{schema.dep_name_refused(a, name)}; }
+    if (!e.rows.ids && !schema.is_valid_id(name)) {
+        ret res[Entry, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_INVALID_NAME, "{} name '{}' must be a portable identifier (letters, digits, '_', '-')", e.rows.noun, name)};
+    }
+
+    e.count = 0;
+    for (e.count < e.key.count) {
+        e.segs[e.count] = e.key.segs[e.count];
+        e.count         = e.count + 1;
+    }
+    e.segs[e.count] = name;
+    e.count         = e.count + 1;
+
+    ret res[Entry, fail.Fail].ok{e};
+}
+
+# an entry's refusal for a manifest that does not declare it
+fun undeclared(a: *A.Allocator, e: *Entry) fail.Fail {
+    ret refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml declares no {} '{}'", e.rows.noun, e.segs[e.count - 1]);
+}
+
+# the text with the entry `name` of `section` added: an empty table under its own header after
+# the last entry of its section, or a copy of the entry `from` with every table under it
+# ---
+# a:       owns the returned text and a refusal's text
+# text:    the manifest text
+# section: the section's segments, such as `dep` or `artifact.boot.region`
+# name:    the entry's name
+# from:    the entry of the same section to copy, nil for none
+# ret:     the new text; a refusal when the manifest declares the entry, does not declare `from`
+#          or the entry a nested section is under, or cannot be edited in place
+pub fun entry_added(a: *A.Allocator, text: str, section: Slice[str], name: str, from: str) res[str, fail.Fail] {
+    val res_section: res[str, fail.Fail] = manifest_edit.spelled(a, section);
+    if (sel res_section.err) { ret res_section; }
+    val res_entry: res[Entry, fail.Fail] = entry_of(a, res_section.ok, name);
+    if (sel res_entry.err) { ret res[str, fail.Fail].err{res_entry.err}; }
+    var e: Entry = res_entry.ok;
+
+    val res_parsed: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(a, text);
+    if (sel res_parsed.err) { ret res[str, fail.Fail].err{fail.toml_refused(res_parsed.err)}; }
+    var doc: toml_value.Table = res_parsed.ok;
+
+    if (e.count > 2 && table_at(?doc, ?e.segs[0], e.count - 2) == nil) {
+        val res_outer: res[str, fail.Fail] = manifest_edit.spelled(a, Slice[str]{data: ?e.segs[0], size: e.count - 2});
+        if (sel res_outer.err) { ret res_outer; }
+        ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml does not declare {}", res_outer.ok)};
+    }
+    if (value_at(?doc, ?e.segs[0], e.count) != nil) { ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_DUPLICATE_ENTRY, "mach.toml already declares {} '{}'", e.rows.noun, name)}; }
+    if (from == nil)                                { ret manifest_edit.add_table(a, text, entry_path(?e)); }
+
+    var source: [DEPTH]str = e.segs;
+    source[e.count - 1] = from;
+    if (value_at(?doc, ?source[0], e.count) == nil) { ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml declares no {} '{}' to copy", e.rows.noun, from)}; }
+
+    ret manifest_edit.copy_table(a, text, Slice[str]{data: ?source[0], size: e.count}, entry_path(?e));
+}
+
+# the text with the entry `name` of `section` removed, with every table under it, as written
+# and with nothing done to what names it
+pub fun entry_removed(a: *A.Allocator, text: str, section: Slice[str], name: str) res[str, fail.Fail] {
+    val res_section: res[str, fail.Fail] = manifest_edit.spelled(a, section);
+    if (sel res_section.err) { ret res_section; }
+    val res_entry: res[Entry, fail.Fail] = entry_of(a, res_section.ok, name);
+    if (sel res_entry.err) { ret res[str, fail.Fail].err{res_entry.err}; }
+    var e: Entry = res_entry.ok;
+
+    val res_has: res[bool, fail.Fail] = manifest_edit.has(a, text, entry_path(?e));
+    if (sel res_has.err) { ret res[str, fail.Fail].err{res_has.err}; }
+    if (!res_has.ok)     { ret res[str, fail.Fail].err{undeclared(a, ?e)}; }
+
+    ret manifest_edit.unset(a, text, entry_path(?e));
+}
+
+# add an entry, as `mach project add <path> <section> <name> [--from <name>]` does. the keys
+# it is given after are each a `set` of the new entry's
+# ---
+# a:       owns the edited text and a refusal's text
+# p:       the project
+# section: the section, such as `target` or `artifact.boot.region`
+# name:    the entry's name
+# from:    the entry of the same section to copy, nil for none
+# ret:     ok, the edit in `p.text`; a refusal as `entry_added` refuses
+pub fun add(a: *A.Allocator, p: *Project, section: str, name: str, from: str) err[fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, section);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    val res_added: res[str, fail.Fail] = entry_added(a, p.text, path_of(?k, k.count), name, from);
+    if (sel res_added.err) { ret err[fail.Fail].err{res_added.err}; }
+    p.text = res_added.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# a key of an entry that names an entry of another section, by the string it holds
+# ---
+# entry: the entry that writes the key, as `artifact.mach`
+# key:   the whole key, as `artifact.mach.targets`
+rec Naming {
+    entry: [3]str;
+    key:   str;
+}
+
+# every key of the manifest that names the entry `name` of the root section `section`
+fun namings(a: *A.Allocator, doc: *toml_value.Table, section: str, name: str, out: *Vector[Naming]) err[fail.Fail] {
+    var i: usize = 0;
+    for {
+        val r: *schema.Reference = schema.reference_at(i);
+        i = i + 1;
+        if (r == nil)                      { brk; }
+        if (!str_equals(r.names, section)) { cnt; }
+
+        val res_named: res[str, fail.Fail] = sfmt(a, "{}{}", r.prefix, name);
+        if (sel res_named.err) { ret err[fail.Fail].err{res_named.err}; }
+
+        val opt_entries: opt[*toml_value.Table] = toml_lookup.get_table(doc, r.section);
+        if (sel opt_entries.none) { cnt; }
+
+        val entries: *toml_value.Table = opt_entries.some;
+        var j:       usize             = 0;
+        for (j < toml_lookup.table_len(entries)) {
+            val opt_entry: opt[str] = toml_lookup.table_key(entries, j);
+            j = j + 1;
+            if (sel opt_entry.none) { brk; }
+
+            var segs: [3]str            = [3]str{r.section, opt_entry.some, r.key};
+            val list: *toml_value.Value = value_at(doc, ?segs[0], 3);
+            if (list == nil || list.tag != toml_value.TYPE_ARRAY) { cnt; }
+
+            var k: usize = 0;
+            for (k < toml_lookup.array_len(?list.data.array)) {
+                val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?list.data.array, k);
+                k = k + 1;
+                if (sel opt_element.none) { brk; }
+
+                val e: *toml_value.Value = opt_element.some;
+                if (e.tag != toml_value.TYPE_STRING || !str_equals(e.data.string, res_named.ok)) { cnt; }
+
+                val res_key: res[str, fail.Fail] = sfmt(a, "{}.{}.{}", r.section, opt_entry.some, r.key);
+                if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+                val res_pushed: res[usize, A.Error] = collections_vector.push[Naming](out, Naming{entry: segs, key: res_key.ok});
+                if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+                brk;
+            }
+        }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# the prefix a key that names entries of `section` writes before a name
+fun naming_prefix(section: str, key: str) str {
+    var i: usize = 0;
+    for {
+        val r: *schema.Reference = schema.reference_at(i);
+        i = i + 1;
+        if (r == nil)                                               { ret ""; }
+        if (str_equals(r.names, section) && str_equals(r.key, key)) { ret r.prefix; }
+    }
+
+    ret "";
+}
+
+# remove an entry, as `mach project remove <path> <section> <name>` does, refused while another
+# entry names it
+# ---
+# a:       owns the edited text and a refusal's text
+# p:       the project
+# section: the section
+# name:    the entry's name
+# ret:     ok, the edit in `p.text`; a refusal naming each key that names the entry with the
+#          command that takes the name out of it, or as `entry_removed` refuses
+pub fun remove(a: *A.Allocator, p: *Project, section: str, name: str) err[fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, section);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    if (k.count == 1) {
+        val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+        if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+        var doc: toml_value.Table = res_doc.ok;
+
+        var names:     Vector[Naming] = collections_vector.init[Naming](a);
+        val err_found: err[fail.Fail] = namings(a, ?doc, section, name, ?names);
+        if (sel err_found.err) { ret err_found; }
+
+        if (names.len > 0) {
+            var listed: textbuild.TextBuilder = textbuild.tb_init(a);
+            fin { textbuild.tb_dnit(?listed); }
+            var fixes: textbuild.TextBuilder = textbuild.tb_init(a);
+            fin { textbuild.tb_dnit(?fixes); }
+
+            var i: usize = 0;
+            for (i < names.len) {
+                val n: *Naming = ?names.data[i];
+                if (i > 0) { textbuild.tb_append(?listed, ", "); }
+                textbuild.tb_append(?listed, n.key);
+
+                val res_fix: res[str, fail.Fail] = sfmt(a, "\n    mach project set {} {}-={}{}", p.shown, n.key, naming_prefix(section, n.entry[2]), name);
+                if (sel res_fix.err) { ret err[fail.Fail].err{res_fix.err}; }
+                textbuild.tb_append(?fixes, res_fix.ok);
+                i = i + 1;
+            }
+
+            val res_listed: res[str, textbuild.Error] = textbuild.tb_finish(?listed);
+            if (sel res_listed.err) { ret err[fail.Fail].err{fail.message(textbuild.text(res_listed.err))}; }
+            val res_fixes: res[str, textbuild.Error] = textbuild.tb_finish(?fixes);
+            if (sel res_fixes.err) { ret err[fail.Fail].err{fail.message(textbuild.text(res_fixes.err))}; }
+
+            ret err[fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_REFERENCED, "{} '{}' is still named by {}. take it out first:{}", schema.rows_of(section).noun, name, res_listed.ok, res_fixes.ok)};
+        }
+    }
+
+    val res_removed: res[str, fail.Fail] = entry_removed(a, p.text, path_of(?k, k.count), name);
+    if (sel res_removed.err) { ret err[fail.Fail].err{res_removed.err}; }
+    p.text = res_removed.ok;
+
+    ret err[fail.Fail].ok{};
+}
+
+# rename an entry, as `mach project rename <path> <section> <old> <new>` does, with every key
+# that names it rewritten to the new name
+# ---
+# a:       owns the edited text and a refusal's text
+# p:       the project
+# section: the section
+# old:     the entry's name
+# new:     the name it takes
+# ret:     ok, the edit in `p.text` and a note for each key rewritten; a refusal when the section
+#          names its entries by project id, the manifest does not declare `old` or declares
+#          `new`, or the entry is not written under a header of its own
+pub fun rename(a: *A.Allocator, p: *Project, section: str, old: str, new: str) err[fail.Fail] {
+    val res_from: res[Entry, fail.Fail] = entry_of(a, section, old);
+    if (sel res_from.err) { ret err[fail.Fail].err{res_from.err}; }
+    var from: Entry = res_from.ok;
+    if (from.rows.ids) {
+        ret err[fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_INVALID_NAME, "a {} is named by the project id its own manifest states, so it is not renamed. remove it and add it under its id", from.rows.noun)};
+    }
+
+    val res_to: res[Entry, fail.Fail] = entry_of(a, section, new);
+    if (sel res_to.err) { ret err[fail.Fail].err{res_to.err}; }
+    var to: Entry = res_to.ok;
+
+    val res_has: res[bool, fail.Fail] = manifest_edit.has(a, p.text, entry_path(?from));
+    if (sel res_has.err) { ret err[fail.Fail].err{res_has.err}; }
+    if (!res_has.ok)     { ret err[fail.Fail].err{undeclared(a, ?from)}; }
+
+    val res_taken: res[bool, fail.Fail] = manifest_edit.has(a, p.text, entry_path(?to));
+    if (sel res_taken.err) { ret err[fail.Fail].err{res_taken.err}; }
+    if (res_taken.ok)      { ret err[fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_DUPLICATE_ENTRY, "mach.toml already declares {} '{}'", to.rows.noun, new)}; }
+
+    val res_renamed: res[str, fail.Fail] = manifest_edit.rename_table(a, p.text, entry_path(?from), entry_path(?to));
+    if (sel res_renamed.err) { ret err[fail.Fail].err{res_renamed.err}; }
+    p.text = res_renamed.ok;
+    if (from.key.count != 1) { ret err[fail.Fail].ok{}; }
+
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    var names:     Vector[Naming] = collections_vector.init[Naming](a);
+    val err_found: err[fail.Fail] = namings(a, ?doc, section, old, ?names);
+    if (sel err_found.err) { ret err_found; }
+
+    var i: usize = 0;
+    for (i < names.len) {
+        val n:      *Naming = ?names.data[i];
+        val prefix: str     = naming_prefix(section, n.entry[2]);
+        i = i + 1;
+
+        val res_old: res[str, fail.Fail] = sfmt(a, "{}{}", prefix, old);
+        if (sel res_old.err) { ret err[fail.Fail].err{res_old.err}; }
+        val res_new: res[str, fail.Fail] = sfmt(a, "{}{}", prefix, new);
+        if (sel res_new.err) { ret err[fail.Fail].err{res_new.err}; }
+        val res_literal: res[str, fail.Fail] = quoted(a, res_new.ok);
+        if (sel res_literal.err) { ret err[fail.Fail].err{res_literal.err}; }
+
+        val res_replaced: res[str, fail.Fail] = manifest_edit.replace(a, p.text, Slice[str]{data: ?n.entry[0], size: 3}, res_old.ok, res_literal.ok);
+        if (sel res_replaced.err) { ret err[fail.Fail].err{res_replaced.err}; }
+        p.text = res_replaced.ok;
+
+        val err_noted: err[fail.Fail] = note(a, p, sfmt(a, "{} now names '{}'", n.key, res_new.ok));
+        if (sel err_noted.err) { ret err_noted; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# a manifest read and checked, with the interner its names are held in
+# ---
+# itn: holds the manifest's names
+# m:   the manifest
+pub rec Model {
+    itn: *intern.Interner;
+    m:   Manifest;
+}
+
+# the edited text held to the load path a build takes: parsed, checked against the schema,
+# decoded and realized, its profiles' passes and relaxations checked against mirl, every
+# declared target resolved against mink's catalog, and every cell of artifact, target and
+# profile it declares resolved as a build resolves it
+# ---
+# a:   owns the model and a refusal's text
+# p:   the project
+# ret: the model; the first refusal, pointing into the edited text
+pub fun check(a: *A.Allocator, p: *Project) res[Model, fail.Fail] {
+    val res_itn: res[*intern.Interner, A.Error] = A.allocate[intern.Interner](a, 1);
+    if (sel res_itn.err) { ret res[Model, fail.Fail].err{fail.refused(res_itn.err)}; }
+    val itn: *intern.Interner = res_itn.ok;
+    @itn = intern.init(a);
+
+    val res_doc: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, p.sources, p.path, p.text);
+    if (sel res_doc.err) { ret res[Model, fail.Fail].err{res_doc.err}; }
+    var doc: manifest_load.Doc = res_doc.ok;
+
+    val res_parsed: res[Manifest, fail.Fail] = manifest_load.parse(a, itn, ?doc);
+    if (sel res_parsed.err) { ret res[Model, fail.Fail].err{res_parsed.err}; }
+    var m: Manifest = res_parsed.ok;
+
+    val err_realized: err[fail.Fail] = manifest_load.realize(a, itn, ?m, p.root);
+    if (sel err_realized.err) { ret res[Model, fail.Fail].err{err_realized.err}; }
+
+    val err_profiles: err[fail.Fail] = manifest_profile.profiles_check(a, itn, ?m);
+    if (sel err_profiles.err) { ret res[Model, fail.Fail].err{err_profiles.err}; }
+
+    val err_planned: err[fail.Fail] = plan_check(a, itn, ?m, p.root);
+    if (sel err_planned.err) { ret res[Model, fail.Fail].err{err_planned.err}; }
+
+    ret res[Model, fail.Fail].ok{Model{itn: itn, m: m}};
+}
+
+fun plan_check(a: *A.Allocator, itn: *intern.Interner, m: *Manifest, root: str) err[fail.Fail] {
+    var t: u32 = 0;
+    for (t < m.target_count) {
+        val res_target: res[resolved.Target, fail.Fail] = manifest_target.resolve_declared(a, itn, ?m.targets[t], intern.STR_NIL, nil);
+        if (sel res_target.err) { ret err[fail.Fail].err{res_target.err}; }
+        t = t + 1;
+    }
+
+    var i: u32 = 0;
+    for (i < m.artifact_count) {
+        val art: *ArtifactDef = ?m.artifacts[i];
+        i = i + 1;
+
+        # a manifest that declares no target builds for the host, which a cell names as ""
+        var n: u32 = m.target_count;
+        if (n == 0) { n = 1; }
+        var j: u32 = 0;
+        for (j < n) {
+            var target: str = "";
+            if (m.target_count > 0) {
+                val td: *TargetDef = ?m.targets[j];
+                target = intern.text(itn, td.name);
+                if (!artifact_supports_target(itn, art, td.name)) {
+                    j = j + 1;
+                    cnt;
+                }
+            }
+            j = j + 1;
+
+            var q: u32 = 0;
+            for (q < m.profile_count) {
+                var c: manifest_select.Cell = manifest_select.cell_of(intern.text(itn, art.name), target, intern.text(itn, m.profiles[q].name));
+                q = q + 1;
+
+                val res_unit: res[manifest_plan.BuildUnit, fail.Fail] = manifest_plan.resolve_build_unit(a, itn, m, root, ?c);
+                if (sel res_unit.err) { ret err[fail.Fail].err{res_unit.err}; }
+            }
+        }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# what a commit did
+# ---
+# changed: the edits change the text
+# diff:    the change as a unified diff, each hunk headed by the table it is in, "" for none
+# written: the manifest on disk now holds the edited text
+pub rec Outcome {
+    changed: bool;
+    diff:    str;
+    written: bool;
+}
+
+# hold the edited text to `check`, then write it over the manifest in one atomic replace, or
+# with `write` false only say what would change
+# ---
+# a:     owns the outcome and a refusal's text
+# p:     the project
+# write: replace the manifest; false leaves the disk as it is, as `--dry-run` does
+# ret:   the outcome; the refusal `check` makes, or of a manifest that changed on disk since it
+#        was read, the file left as it was
+pub fun commit(a: *A.Allocator, p: *Project, write: bool) res[Outcome, fail.Fail] {
+    if (str_equals(p.read, p.text)) { ret res[Outcome, fail.Fail].ok{Outcome{changed: false, diff: "", written: false}}; }
+
+    val res_model: res[Model, fail.Fail] = check(a, p);
+    if (sel res_model.err) { ret res[Outcome, fail.Fail].err{res_model.err}; }
+
+    val res_diff: res[str, A.Error] = base_diff.text(a, p.read, p.text, manifest_edit.heading);
+    if (sel res_diff.err) { ret res[Outcome, fail.Fail].err{fail.refused(res_diff.err)}; }
+    if (!write)           { ret res[Outcome, fail.Fail].ok{Outcome{changed: true, diff: res_diff.ok, written: false}}; }
+
+    val res_now: res[Vector[u8], fs.FsError] = fs.read_bytes(a, p.path);
+    if (sel res_now.err) { ret res[Outcome, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_READ, fail.Op{verb: "read", path: p.path, given: true}, fail.Cause.fs{res_now.err})}; }
+    if (res_now.ok.len != str_len(p.read) || !same_bytes(res_now.ok.data, p.read, res_now.ok.len)) {
+        ret res[Outcome, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_CHANGED, "{} changed on disk while it was edited, and was left as it is. run the edit again", p.path)};
+    }
+
+    val err_written: err[fail.Fail] = output.replace(a, p.path, p.text::*u8, str_len(p.text), 0o644);
+    if (sel err_written.err) { ret res[Outcome, fail.Fail].err{err_written.err}; }
+
+    p.read = p.text;
+    ret res[Outcome, fail.Fail].ok{Outcome{changed: true, diff: res_diff.ok, written: true}};
+}
+
+fun same_bytes(data: *u8, text: str, n: usize) bool {
+    var i: usize = 0;
+    for (i < n) {
+        if (data[i] != text[i]) { ret false; }
+        i = i + 1;
+    }
+
+    ret true;
+}
+
+# what the manifest writes under a key
+# ---
+# key:   the key, read against the schema
+# value: what the manifest writes under it, nil when it writes nothing
+pub rec Reading {
+    key:   schema.Key;
+    value: *toml_value.Value;
+}
+
+# what the edited text writes under `key`, as `mach project get` reads it
+pub fun reading(a: *A.Allocator, p: *Project, key: str) res[Reading, fail.Fail] {
+    val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, key);
+    if (sel res_key.err) { ret res[Reading, fail.Fail].err{res_key.err}; }
+    var k: schema.Key = res_key.ok;
+
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret res[Reading, fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    val res_owned: res[*toml_value.Table, A.Error] = A.allocate[toml_value.Table](a, 1);
+    if (sel res_owned.err) { ret res[Reading, fail.Fail].err{fail.refused(res_owned.err)}; }
+    @res_owned.ok = doc;
+
+    ret res[Reading, fail.Fail].ok{Reading{key: k, value: value_at(res_owned.ok, ?k.segs[0], k.count)}};
+}
+
+# one key a scope holds, described for a person editing it
+# ---
+# key:    the key, its segments joined by dots, `<name>` standing for an entry not named
+# row:    the key's row
+# value:  what the manifest writes under it, nil when it writes nothing
+# domain: the values it admits where it is edited
+pub rec Described {
+    key:    str;
+    row:    *schema.KeyRow;
+    value:  *toml_value.Value;
+    domain: domain.Domain;
+}
+
+fun described(a: *A.Allocator, doc: *toml_value.Table, place: *domain.Place, key: str, row: *schema.KeyRow, value: *toml_value.Value, out: *Vector[Described]) err[fail.Fail] {
+    var d:          domain.Domain  = domain.init(a);
+    val err_listed: err[fail.Fail] = schema.row_domain(row, place, ?d);
+    if (sel err_listed.err) { ret err_listed; }
+
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Described](out, Described{key: key, row: row, value: value, domain: d});
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+
+    ret err[fail.Fail].ok{};
+}
+
+# the keys a scope holds, as `mach project keys` lists them: every section of the document
+# root with no scope, every key of a section's or an entry's rows for one, or the one key a
+# scope names, each with its value and its domain where the scope is edited
+# ---
+# a:     owns the descriptions and a refusal's text
+# p:     the project
+# scope: a key read against the schema, nil or "" for the document root
+# out:   receives the descriptions, in the order the schema lists the rows
+# ret:   ok; a refusal naming a scope that names no row, or a domain's failure
+pub fun describe(a: *A.Allocator, p: *Project, scope: str, out: *Vector[Described]) err[fail.Fail] {
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+
+    val res_owned: res[*toml_value.Table, A.Error] = A.allocate[toml_value.Table](a, 1);
+    if (sel res_owned.err) { ret err[fail.Fail].err{fail.refused(res_owned.err)}; }
+    @res_owned.ok = res_doc.ok;
+    val doc: *toml_value.Table = res_owned.ok;
+
+    var rows:  schema.Rows       = schema.root_rows();
+    var lead:  str               = "";
+    var place: domain.Place      = domain.Place{doc: doc, table: doc, section: "", name: ""};
+    var held:  *toml_value.Table = doc;
+
+    if (scope != nil && !str_is_empty(scope)) {
+        val res_key: res[schema.Key, fail.Fail] = schema.key_of(a, scope);
+        if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+        var k: schema.Key = res_key.ok;
+
+        place = place_of(doc, ?k);
+        if (k.reach == schema.REACH_VALUE || k.reach == schema.REACH_MEMBER) {
+            var d:          domain.Domain  = domain.init(a);
+            val err_listed: err[fail.Fail] = schema.key_domain(?k, ?place, ?d);
+            if (sel err_listed.err) { ret err_listed; }
+
+            val res_pushed: res[usize, A.Error] = collections_vector.push[Described](out, Described{key: scope, row: k.row, value: value_at(doc, ?k.segs[0], k.count), domain: d});
+            if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+            ret err[fail.Fail].ok{};
+        }
+
+        rows = schema.rows_of(k.row.key);
+        held = place.table;
+        if (k.reach == schema.REACH_SECTION && k.row.shape == schema.SHAPE_ENTRIES) {
+            val res_lead: res[str, fail.Fail] = sfmt(a, "{}.<name>.", scope);
+            if (sel res_lead.err) { ret err[fail.Fail].err{res_lead.err}; }
+            lead = res_lead.ok;
+            held = nil;
+        }
+        or {
+            val res_lead: res[str, fail.Fail] = sfmt(a, "{}.", scope);
+            if (sel res_lead.err) { ret err[fail.Fail].err{res_lead.err}; }
+            lead = res_lead.ok;
+        }
+    }
+
+    var i: usize = 0;
+    for (i < rows.count) {
+        val row: *schema.KeyRow = ?rows.rows[i];
+        i = i + 1;
+        if (row.rule == schema.RULE_REMOVED) { cnt; }
+
+        val res_key: res[str, fail.Fail] = sfmt(a, "{}{}", lead, row.key);
+        if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+
+        var value: *toml_value.Value = nil;
+        if (held != nil) { value = toml_lookup.table_find(held, row.key); }
+
+        val err_described: err[fail.Fail] = described(a, doc, ?place, res_key.ok, row, value, out);
+        if (sel err_described.err) { ret err_described; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# a declared target, as the project's page lists it
+# ---
+# name: the table key
+# arch: its architecture
+# sys:  its system
+# abi:  its calling convention
+# host: it is the host's system and architecture, so its programs run here
+pub rec TargetLine {
+    name: str;
+    arch: str;
+    sys:  str;
+    abi:  str;
+    host: bool;
+}
+
+# a declared profile, as the project's page lists it
+# ---
+# name:     the table key
+# default:  a command with no -p takes it
+# optimize: it optimizes
+# debug:    it emits debug information
+pub rec ProfileLine {
+    name:     str;
+    default:  bool;
+    optimize: bool;
+    debug:    bool;
+}
+
+# an artifact, a family's member among them, as the project's page lists it
+# ---
+# name:    its name
+# kind:    its kind as the manifest writes it
+# entry:   its entry source
+# default: a command with no -a builds it
+# targets: the targets it builds for, as written, joined by commas
+# out:     the file it is written to for the default target and profile, nil where it writes
+#          no one file or does not build for the default target
+pub rec ArtifactLine {
+    name:    str;
+    kind:    str;
+    entry:   str;
+    default: bool;
+    targets: str;
+    out:     str;
+}
+
+# a project's manifest as `mach project info` shows it, its dependencies aside, which the
+# package manager reports
+# ---
+# id:        `[project].id`
+# version:   `[project].version`
+# mach:      `[project].mach`, the compiler range
+# compiler:  the running compiler's version
+# admitted:  the range admits the running compiler
+# root:      the project directory
+# src:       `[project].src`
+# work:      the work directory for the default target and profile, the template where it
+#            cannot be resolved
+# targets:   the declared targets, or the host's alone where none is declared
+# profiles:  the declared profiles
+# artifacts: the artifacts, a family's members among them
+pub rec Summary {
+    id:        str;
+    version:   str;
+    mach:      str;
+    compiler:  str;
+    admitted:  bool;
+    root:      str;
+    src:       str;
+    work:      str;
+    targets:   Vector[TargetLine];
+    profiles:  Vector[ProfileLine];
+    artifacts: Vector[ArtifactLine];
+}
+
+# the project's page, read from the edited text once it passes `check`
+# ---
+# a:   owns the summary and a refusal's text
+# p:   the project
+# ret: the summary; the refusal `check` makes
+pub fun summary(a: *A.Allocator, p: *Project) res[Summary, fail.Fail] {
+    val res_model: res[Model, fail.Fail] = check(a, p);
+    if (sel res_model.err) { ret res[Summary, fail.Fail].err{res_model.err}; }
+    val itn: *intern.Interner = res_model.ok.itn;
+    var m:   Manifest         = res_model.ok.m;
+
+    val res_doc: res[toml_value.Table, fail.Fail] = tree(a, p);
+    if (sel res_doc.err) { ret res[Summary, fail.Fail].err{res_doc.err}; }
+    var doc: toml_value.Table = res_doc.ok;
+
+    var s: Summary;
+    s.id        = intern.text(itn, m.id);
+    s.version   = intern.text(itn, m.version);
+    s.mach      = intern.text(itn, m.mach);
+    s.compiler  = base_version.MACH_VERSION;
+    s.admitted  = false;
+    s.root      = p.root;
+    s.src       = intern.text(itn, m.src);
+    s.work      = intern.text(itn, m.work_tmpl);
+    s.targets   = collections_vector.init[TargetLine](a);
+    s.profiles  = collections_vector.init[ProfileLine](a);
+    s.artifacts = collections_vector.init[ArtifactLine](a);
+
+    val res_have: res[manifest_version.Version, str] = manifest_version.parse_version(base_version.MACH_VERSION);
+    if (sel res_have.ok) {
+        var have: manifest_version.Version = res_have.ok;
+        s.admitted = manifest_version.satisfies(?m.mach_range, ?have);
+    }
+
+    var whole:     manifest_select.Cell                    = manifest_select.cell_of("", "", "");
+    var scope:     manifest_plan.Scope                     = manifest_plan.root_scope(?m, p.root);
+    val res_whole: res[manifest_plan.BuildUnit, fail.Fail] = manifest_plan.resolve_scoped_whole_unit(a, itn, ?scope, ?whole);
+    if (sel res_whole.ok) { s.work = intern.text(itn, res_whole.ok.out_root); }
+
+    var t: u32 = 0;
+    for (t < m.target_count) {
+        val td: *TargetDef = ?m.targets[t];
+        t = t + 1;
+
+        val line:       TargetLine          = TargetLine{name: intern.text(itn, td.name), arch: intern.text(itn, td.arch), sys: intern.text(itn, td.sys), abi: intern.text(itn, td.abi), host: manifest_target.target_matches_host(itn, td)};
+        val res_pushed: res[usize, A.Error] = collections_vector.push[TargetLine](?s.targets, line);
+        if (sel res_pushed.err) { ret res[Summary, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+    if (m.target_count == 0 && m.native_target != nil) {
+        val td:         *TargetDef          = m.native_target;
+        val line:       TargetLine          = TargetLine{name: intern.text(itn, td.name), arch: intern.text(itn, td.arch), sys: intern.text(itn, td.sys), abi: intern.text(itn, td.abi), host: true};
+        val res_pushed: res[usize, A.Error] = collections_vector.push[TargetLine](?s.targets, line);
+        if (sel res_pushed.err) { ret res[Summary, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+
+    var default_profile: str                                             = nil;
+    val res_profile:     res[manifest_select.ResolvedProfile, fail.Fail] = manifest_select.resolve_profile(a, itn, ?m, "");
+    if (sel res_profile.ok) { default_profile = intern.text(itn, res_profile.ok.name); }
+
+    var q: u32 = 0;
+    for (q < m.profile_count) {
+        val pd: *ProfileDef = ?m.profiles[q];
+        q = q + 1;
+
+        val name:       str                 = intern.text(itn, pd.name);
+        val line:       ProfileLine         = ProfileLine{name: name, default: default_profile != nil && str_equals(name, default_profile), optimize: pd.optimize, debug: pd.debug};
+        val res_pushed: res[usize, A.Error] = collections_vector.push[ProfileLine](?s.profiles, line);
+        if (sel res_pushed.err) { ret res[Summary, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+
+    var i: u32 = 0;
+    for (i < m.artifact_count) {
+        val art: *ArtifactDef = ?m.artifacts[i];
+        i = i + 1;
+
+        val res_line: res[ArtifactLine, fail.Fail] = artifact_line(a, itn, ?m, p.root, ?doc, art);
+        if (sel res_line.err) { ret res[Summary, fail.Fail].err{res_line.err}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[ArtifactLine](?s.artifacts, res_line.ok);
+        if (sel res_pushed.err) { ret res[Summary, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+
+    ret res[Summary, fail.Fail].ok{s};
+}
+
+# an artifact's line on the project's page, its kind as its own table or its family's writes it
+fun artifact_line(a: *A.Allocator, itn: *intern.Interner, m: *Manifest, root: str, doc: *toml_value.Table, art: *ArtifactDef) res[ArtifactLine, fail.Fail] {
+    val name: str = intern.text(itn, art.name);
+
+    var segs: [3]str = [3]str{"artifact", name, "kind"};
+    if (!intern.str_is_nil(art.family)) {
+        segs[0] = "family";
+        segs[1] = intern.text(itn, art.family);
+    }
+    var kind:    str               = "";
+    val written: *toml_value.Value = value_at(doc, ?segs[0], 3);
+    if (written != nil && written.tag == toml_value.TYPE_STRING) { kind = written.data.string; }
+
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+    var j: u32 = 0;
+    for (j < art.target_count) {
+        if (j > 0) { textbuild.tb_append(?b, ", "); }
+        textbuild.tb_append(?b, intern.text(itn, art.targets[j]));
+        j = j + 1;
+    }
+    val res_targets: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_targets.err) { ret res[ArtifactLine, fail.Fail].err{fail.message(textbuild.text(res_targets.err))}; }
+
+    var out:      str                                     = nil;
+    var c:        manifest_select.Cell                    = manifest_select.cell_of(name, "", "");
+    val res_unit: res[manifest_plan.BuildUnit, fail.Fail] = manifest_plan.resolve_build_unit(a, itn, m, root, ?c);
+    if (sel res_unit.ok) {
+        if (!intern.str_is_nil(res_unit.ok.bin_path)) { out = intern.text(itn, res_unit.ok.bin_path); }
+    }
+
+    ret res[ArtifactLine, fail.Fail].ok{ArtifactLine{name: name, kind: kind, entry: intern.text(itn, art.entry), default: art.is_default, targets: res_targets.ok, out: out}};
+}
+
+# the source key of a dependency `mach dep add` and `mach init` declare
+pub def DepSource: u8;
+
+# a `git = "<url>"` dependency, with an optional `ref` or `version`
+pub val DEP_SOURCE_GIT: DepSource = 1;
+# a `path = "<dir>"` dependency
+pub val DEP_SOURCE_PATH: DepSource = 2;
+
+# a `[dep.<name>]` table to declare
+# ---
+# name:    the dependency name, a project id
+# source:  which key `value` is written under
+# value:   the git URL or the path
+# ref:     the `ref`, written only for a git source and only when not empty
+# version: the `version` range, written only for a git source, only when set, and in place of
+#          a ref
+pub rec DepTableSpec {
+    name:    str;
+    source:  DepSource;
+    value:   str;
+    ref:     str;
+    version: str;
+}
+
+# the text with the dependency `spec` declares added, as `mach project add <path> dep` adds
+# an entry and `set` writes its keys, the manifest's text alone and nothing fetched
+# ---
+# a:    owns the returned text and a refusal's text
+# text: the manifest text
+# spec: the dependency
+# ret:  the new text; a refusal when the name is not a project id, the dependency is already
+#       declared, or the text cannot be edited in place
+pub fun dep_added(a: *A.Allocator, text: str, spec: *DepTableSpec) res[str, fail.Fail] {
+    if (!schema.is_project_id(spec.name)) { ret res[str, fail.Fail].err{schema.dep_name_refused(a, spec.name)}; }
+
+    var segs:    [3]str               = [3]str{"dep", spec.name, ""};
+    val res_has: res[bool, fail.Fail] = manifest_edit.has(a, text, Slice[str]{data: ?segs[0], size: 2});
+    if (sel res_has.err) { ret res[str, fail.Fail].err{res_has.err}; }
+    if (res_has.ok)      { ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.DEP_ALREADY_DECLARED, "dependency '{}' is already declared in mach.toml", spec.name)}; }
+
+    val res_added: res[str, fail.Fail] = entry_added(a, text, Slice[str]{data: ?segs[0], size: 1}, spec.name, nil);
+    if (sel res_added.err) { ret res_added; }
+    var out: str = res_added.ok;
+
+    segs[2] = "path";
+    if (spec.source == DEP_SOURCE_GIT) { segs[2] = "git"; }
+    val res_value: res[str, fail.Fail] = quoted(a, spec.value);
+    if (sel res_value.err) { ret res_value; }
+    val res_source: res[str, fail.Fail] = manifest_edit.set(a, out, Slice[str]{data: ?segs[0], size: 3}, res_value.ok);
+    if (sel res_source.err) { ret res_source; }
+    out = res_source.ok;
+    if (spec.source != DEP_SOURCE_GIT) { ret res[str, fail.Fail].ok{out}; }
+
+    var selector: str = nil;
+    if (spec.version != nil && !str_is_empty(spec.version)) {
+        segs[2]  = "version";
+        selector = spec.version;
+    }
+    or (spec.ref != nil && !str_is_empty(spec.ref)) {
+        segs[2]  = "ref";
+        selector = spec.ref;
+    }
+    if (selector == nil) { ret res[str, fail.Fail].ok{out}; }
+
+    val res_selector: res[str, fail.Fail] = quoted(a, selector);
+    if (sel res_selector.err) { ret res_selector; }
+
+    ret manifest_edit.set(a, out, Slice[str]{data: ?segs[0], size: 3}, res_selector.ok);
+}
+
+# the text with the dependency `name` removed, as `mach project remove <path> dep` removes it
+# ---
+# a:    owns the returned text and a refusal's text
+# text: the manifest text
+# name: the dependency's name
+# ret:  the new text; a refusal when the dependency is not declared or the text cannot be
+#       edited in place
+pub fun dep_removed(a: *A.Allocator, text: str, name: str) res[str, fail.Fail] {
+    if (!schema.is_valid_id(name)) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.MANIFEST_INVALID_NAME, "dependency name must be a portable identifier (letters, digits, '_', '-')")}; }
+
+    var segs:    [2]str               = [2]str{"dep", name};
+    val res_has: res[bool, fail.Fail] = manifest_edit.has(a, text, Slice[str]{data: ?segs[0], size: 2});
+    if (sel res_has.err) { ret res[str, fail.Fail].err{res_has.err}; }
+    if (!res_has.ok)     { ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.DEP_NOT_DECLARED, "dependency '{}' is not declared in mach.toml", name)}; }
+
+    ret entry_removed(a, text, Slice[str]{data: ?segs[0], size: 1}, name);
+}
+
+test dep_added__after_the_last_dependency {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text:      str                 = "[dep.a]\npath = \"a\"\n\n[x]\nk = 1\n";
+    var spec:      DepTableSpec        = DepTableSpec{name: "b", source: DEP_SOURCE_GIT, value: "https://h/b", ref: "", version: "^1.0.0"};
+    val res_added: res[str, fail.Fail] = dep_added(?a, text, ?spec);
+    if (sel res_added.err)                                                                                                          { ret 1; }
+    if (!str_equals(res_added.ok, "[dep.a]\npath = \"a\"\n\n[dep.b]\ngit = \"https://h/b\"\nversion = \"^1.0.0\"\n\n[x]\nk = 1\n")) { ret 2; }
+
+    var again:     DepTableSpec        = DepTableSpec{name: "a", source: DEP_SOURCE_PATH, value: "a", ref: "", version: ""};
+    val res_again: res[str, fail.Fail] = dep_added(?a, text, ?again);
+    if (sel res_again.ok) { ret 3; }
+
+    val res_removed: res[str, fail.Fail] = dep_removed(?a, res_added.ok, "a");
+    if (sel res_removed.err)                                                                                 { ret 4; }
+    if (!str_equals(res_removed.ok, "[dep.b]\ngit = \"https://h/b\"\nversion = \"^1.0.0\"\n\n[x]\nk = 1\n")) { ret 5; }
+}
