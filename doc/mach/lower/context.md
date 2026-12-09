@@ -35,6 +35,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`LowerRequest`](#lowerrequest) | `rec` | what one lowering of a module is asked to do and what it reads, made by request the fields not listed here are described in place |
 | [`LowerContext`](#lowercontext) | `rec` | the state of one lowering: what its request gave, the mirl module and its builder, the scope being read, and the walk's locals, loops, `fin` blocks and per-function state |
 | [`Declared`](#declared) | `rec` | a module-level declaration as the interface of its module describes it |
+| [`Waiting`](#waiting) | `rec` | a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init` that is the first statement of its block to name it |
 | [`FnSig`](#fnsig) | `rec` | a function's signature: its parameters and result, each narrow integer stating the extension its source type's signedness gives it a function's ir signature and the source types it was lowered from |
 
 | Functions | |
@@ -94,6 +95,10 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`fin_at`](#fin_at) | the `fin` block opened `i`th, counting from the outermost |
 | [`pop_fins_to`](#pop_fins_to) | close every `fin` block opened after `mark` |
 | [`local_for`](#local_for) | a slot for a local whose storage begins here and ends where control leaves its block (`end_scopes_from`) |
+| [`wait_for`](#wait_for) | hold the declaration `w` until its assignment is lowered |
+| [`waiting_at`](#waiting_at) | the declaration waiting for the statement `sid`, no longer waiting once given |
+| [`mark_zeroed`](#mark_zeroed) | note that the pointer local `slot` holds the `nil` its declaration wrote |
+| [`zeroed`](#zeroed) | whether `slot` is a pointer local that holds the `nil` its declaration wrote |
 | [`scope_count`](#scope_count) | how many locals' storage has begun and not ended |
 | [`end_scopes_from`](#end_scopes_from) | the storage of each local begun since `mark` ended, the latest first, where control still reaches |
 | [`pop_scopes_to`](#pop_scopes_to) | forget every local begun after `mark`, whose storage its block's exits have ended |
@@ -615,6 +620,11 @@ pub rec LowerContext {
 
     # the slots of the locals whose storage has begun and not yet ended, innermost last
     scoped: std.collections.vector.Vector[mach.lower.value.Value];
+    # the declarations waiting for the assignment each is lowered at, latest last
+    waiting: std.collections.vector.Vector[Waiting];
+    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
+    # wrote, having no initializer
+    zeroed: std.collections.vector.Vector[mirl.ir.id.Value];
 
     # the instance set whose frames the code being lowered is read through: the module's own,
     # or the set of the instance being lowered, and the store that instance's constants are in
@@ -686,6 +696,19 @@ pub rec Declared {
 ```
 
 a module-level declaration as the interface of its module describes it
+
+### Waiting
+
+```mach
+pub rec Waiting {
+    at:   mach.front.ast.id.StmtId;
+    decl: mach.front.ast.id.DeclId;
+    init: mach.front.ast.id.ExprId;
+}
+```
+
+a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init`
+that is the first statement of its block to name it
 
 ### FnSig
 
@@ -1355,6 +1378,38 @@ a slot for a local whose storage begins here and ends where control leaves its b
 | `tid` | the local's source type |
 | `ir` | the ir type the slot holds |
 | **returns** | the slot's address, or the failure of making it or of stating where its storage begins |
+
+### wait_for
+
+```mach
+pub fun wait_for(lc: *LowerContext, w: Waiting) err[mach.base.fail.Fail]
+```
+
+hold the declaration `w` until its assignment is lowered
+
+### waiting_at
+
+```mach
+pub fun waiting_at(lc: *LowerContext, sid: mach.front.ast.id.StmtId) opt[Waiting]
+```
+
+the declaration waiting for the statement `sid`, no longer waiting once given
+
+### mark_zeroed
+
+```mach
+pub fun mark_zeroed(lc: *LowerContext, slot: mach.lower.value.Value) err[mach.base.fail.Fail]
+```
+
+note that the pointer local `slot` holds the `nil` its declaration wrote
+
+### zeroed
+
+```mach
+pub fun zeroed(lc: *LowerContext, slot: mach.lower.value.Value) bool
+```
+
+whether `slot` is a pointer local that holds the `nil` its declaration wrote
 
 ### scope_count
 

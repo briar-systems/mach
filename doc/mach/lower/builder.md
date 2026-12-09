@@ -40,11 +40,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`slot_space`](#slot_space) | the address space a stack slot lives in, as mirl's target states it |
 | [`global_space`](#global_space) | the address space global `ix` lives in: its storage class where the target's pointers name one, the default space elsewhere |
 | [`classes`](#classes) | whether the target's pointers name a storage class each, so a function's pointer parameters take the classes of the storage their arguments point into |
-| [`physical_space`](#physical_space) | the address space of a physical pointer where the target's pointers name a storage class each: the one space whose pointers the target models as addresses, as spir-v's PhysicalStorageBuffer |
+| [`physical_space`](#physical_space) | the address space of a physical pointer where the target's pointers name a storage class each, as spir-v's PhysicalStorageBuffer (shape.physical_space) |
 | [`is_physical`](#is_physical) | whether `ty` is a physical pointer |
 | [`int_type`](#int_type) | the integer type of `bits`, a failure kept as the builder's |
 | [`index_type`](#index_type) | the integer as wide as a pointer, which addresses are compared and stepped in |
 | [`size_of`](#size_of) | the byte size of `ty` under the target's layout, a failure kept as the builder's |
+| [`unheld`](#unheld) | whether `ty` is a pointer the target's layout gives no representation in memory, as a logical pointer into a storage class, where a physical one is an address the layout sizes and aligns as any scalar |
 | [`align_of`](#align_of) | the alignment in bytes an access of `ty` states, a failure kept as the builder's |
 | [`offset_of`](#offset_of) | the byte offset of member `member` of `ty`, a failure kept as the builder's |
 | [`enter`](#enter) | build in function `f`, whose entry block takes `params`, each secret as `secrets` says |
@@ -524,9 +525,7 @@ pub fun physical_space(b: *Builder) opt[u32]
 ```
 
 the address space of a physical pointer where the target's pointers name a storage class
-each: the one space whose pointers the target models as addresses, as spir-v's
-PhysicalStorageBuffer. a pointer the source holds in memory, returns, makes from an
-integer or spells `nil` is of this space (types.md, "pointers on spir-v")
+each, as spir-v's PhysicalStorageBuffer (shape.physical_space)
 
 ### is_physical
 
@@ -574,6 +573,15 @@ the byte size of `ty` under the target's layout, a failure kept as the builder's
 | `ty` | the type |
 | **returns** | the size, or 0 on failure |
 
+### unheld
+
+```mach
+pub fun unheld(b: *Builder, ty: Type) bool
+```
+
+whether `ty` is a pointer the target's layout gives no representation in memory, as a logical pointer into a
+storage class, where a physical one is an address the layout sizes and aligns as any scalar
+
 ### align_of
 
 ```mach
@@ -586,7 +594,7 @@ the alignment in bytes an access of `ty` states, a failure kept as the builder's
 | :--- | :--- |
 | `b` | the builder |
 | `ty` | the type |
-| **returns** | the alignment, 1 for any pointer where pointers name a storage class, for a handle, or on failure |
+| **returns** | the alignment, 1 for a pointer with no representation in memory, for a handle, or on failure |
 
 ### offset_of
 
