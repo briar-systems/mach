@@ -42,6 +42,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`entry_added`](#entry_added) | the text with the entry `name` of `section` added: an empty table under its own header after the last entry of its section, or a copy of the entry `from` with every table under it |
 | [`entry_removed`](#entry_removed) | the text with the entry `name` of `section` removed, with every table under it, as written and with nothing done to what names it |
 | [`add`](#add) | add an entry, as `mach project add <path> <section> <name> [--from <name>]` does |
+| [`prefill`](#prefill) | fill the required keys a new entry leaves out with what the manifest and the catalogs give, so the entry is one a build reads where they give enough: a target's system and architecture from a name that spells them, a key's default where its domain has one, `*` for a list that admits it, the first of a closed set with no default, and false for a flag |
 | [`remove`](#remove) | remove an entry, as `mach project remove <path> <section> <name>` does, refused while another entry names it |
 | [`rename`](#rename) | rename an entry, as `mach project rename <path> <section> <old> <new>` does, with every key that names it rewritten to the new name |
 | [`check`](#check) | the edited text held to the load path a build takes: parsed, checked against the schema, decoded and realized, its profiles' passes and relaxations checked against mirl, every declared target resolved against mink's catalog, and every cell of artifact, target and profile it declares resolved as a build resolves it |
@@ -434,6 +435,27 @@ it is given after are each a `set` of the new entry's
 | `from` | the entry of the same section to copy, nil for none |
 | **returns** | ok, the edit in `p.text`; a refusal as `entry_added` refuses |
 
+### prefill
+
+```mach
+pub fun prefill(a: *std.allocator.Allocator, p: *Project, section: str, name: str, out: *Vector[str]) err[mach.base.fail.Fail]
+```
+
+fill the required keys a new entry leaves out with what the manifest and the catalogs give, so
+the entry is one a build reads where they give enough: a target's system and architecture
+from a name that spells them, a key's default where its domain has one, `*` for a list that
+admits it, the first of a closed set with no default, and false for a flag. a key nothing
+gives is left for the author, and `check` names it
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the edited text and the assignments |
+| `p` | the project, the entry added |
+| `section` | the entry's section, such as `target` |
+| `name` | the entry's name |
+| `out` | receives each assignment made, as `<key>=<value>` or `<key>+=<value>` under the entry, the operands `mach project add` takes after the name |
+| **returns** | ok, the edits in `p.text`; a refusal of one of them |
+
 ### remove
 
 ```mach
@@ -484,7 +506,7 @@ profile it declares resolved as a build resolves it
 | :--- | :--- |
 | `a` | owns the model and a refusal's text |
 | `p` | the project |
-| **returns** | the model; the first refusal, pointing into the edited text |
+| **returns** | the model; the first refusal, pointing into the edited text, named as edited and not written where it is not the text read |
 
 ### commit
 

@@ -27,6 +27,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`expired`](#expired) | false: no child ran to outlive its bound |
 | [`dnit`](#dnit) | |
 | [`spawn`](#spawn) | refuse the spawn: the host starts no process |
+| [`spawn_shell`](#spawn_shell) | refuse the spawn: the host starts no process |
 | [`spawn_native`](#spawn_native) | refuse the spawn: the host starts no process |
 | [`running`](#running) | false: no owner here ever holds a child |
 | [`wait`](#wait), [`wait_any`](#wait_any), [`finish_capture`](#finish_capture), [`abandon_capture`](#abandon_capture) | |
@@ -146,6 +147,14 @@ pub fun dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess)
 ```mach
 pub fun spawn(a: *std.allocator.Allocator, p: *OwnedSubprocess, pathname: str, argv: **u8, envp: std.system.os.Environment,
     options: SpawnOptions) err[Error]
+```
+
+refuse the spawn: the host starts no process
+
+### spawn_shell
+
+```mach
+pub fun spawn_shell(a: *std.allocator.Allocator, p: *OwnedSubprocess, command: str, operands: **u8, envp: std.system.os.Environment, cwd: str) err[Error]
 ```
 
 refuse the spawn: the host starts no process

@@ -8,7 +8,7 @@ Source: [`src/base/diff.mach`](../../../src/base/diff.mach)
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Heading`](#heading) | `def` | the offset of the line that heads a change at the offset `at` of a text, such as the table a manifest line stands in, which a diff names beside the change |
+| [`Heading`](#heading) | `def` | the offset of the line that heads a hunk whose first line is at the offset `at` of a text, such as the table a manifest line stands in, which a diff names beside the hunk |
 
 | Functions | |
 | :--- | :--- |
@@ -25,9 +25,11 @@ Source: [`src/base/diff.mach`](../../../src/base/diff.mach)
 pub def Heading: fun(str, usize) usize
 ```
 
-the offset of the line that heads a change at the offset `at` of a text, such as the table
-a manifest line stands in, which a diff names beside the change. the text's length where no
-line heads it
+the offset of the line that heads a hunk whose first line is at the offset `at` of a text, such
+as the table a manifest line stands in, which a diff names beside the hunk. `at` is the first
+line the hunk drops, or, for a hunk that only adds, the first line it adds and `text` the text
+after, so a line that heads its own hunk is in view. the text's length where no line heads it,
+as where the hunk's first line is a heading itself
 
 ## Functions
 

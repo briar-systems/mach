@@ -100,6 +100,13 @@ pub rec App {
     status:   str;
     noted:    usize;
     quit:     bool;
+    tree:     u64;
+    keys:     u64;
+    other:    bool;
+    chain:    str;
+    next:     usize;
+    want:     u8;
+    reveal:   bool;
 }
 ```
 
@@ -134,6 +141,13 @@ the editor's whole state
 | `status` | `str` | what the last action did, or why it was refused |
 | `noted` | `usize` | how many of the project's notes are shown |
 | `quit` | `bool` | the loop ends after this frame |
+| `tree` | `u64` | the section tree's id, which holds the focus while the tree is the pane in use |
+| `keys` | `u64` | the keys table's id |
+| `other` | `bool` | the picker's last choice opens the text field, for a list that takes any value |
+| `chain` | `str` | the entry whose required keys are asked for in turn after it was added, nil for none |
+| `next` | `usize` | the row of that entry the next one is looked for from |
+| `want` | `u8` | the pane to give the focus to on the next frame, WANT_ for none |
+| `reveal` | `bool` | open the group of the selected entry on the next frame, as an add selects one |
 
 ## Functions
 

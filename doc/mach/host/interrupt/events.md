@@ -16,6 +16,9 @@ Source: [`src/host/interrupt/events.mach`](../../../../src/host/interrupt/events
 | [`hold`](#hold) | catch the ending events from here until the matching `release` |
 | [`release`](#release) | end one hold; the last restores the default handling, and an event caught before it stays taken |
 | [`queue`](#queue) | the wait queue every caught event wakes while something holds the interrupt, so a wait blocked on it ends for an event as well as for what it watches there |
+| [`watch_resize`](#watch_resize) | deliver terminal resizes too until the last release, which `woken` reports and which end nothing |
+| [`waitable`](#waitable) | what a wait can watch beside its own objects to end on a caught event or a resize; after it ends a wait, `woken` takes what woke it |
+| [`woken`](#woken) | take what woke a wait on the waitable, so it is not ready again for the same event |
 | [`taken`](#taken) | whether an ending event has been caught, now or earlier in the process |
 | [`name`](#name) | the name of the event taken, none while none was: the signal on linux and darwin, the console or service event on windows |
 | [`status`](#status) | the exit status of a process ended by the event taken, none while none was: 128 plus the signal's number, as a shell reports a process the signal ended, and the console's own status on windows |
@@ -60,6 +63,44 @@ a wait blocked on it ends for an event as well as for what it watches there
 | Parameter | |
 | :--- | :--- |
 | **returns** | the queue, borrowed until the last release, or nil when nothing holds it |
+
+### watch_resize
+
+```mach
+pub fun watch_resize() err[std.io.error.Error]
+```
+
+deliver terminal resizes too until the last release, which `woken` reports and which end
+nothing. a host whose console reports a resize in its own input has none to deliver
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | ok, or the refusal to watch for them; nothing holds the interrupt is a refusal too |
+
+### waitable
+
+```mach
+pub fun waitable() opt[std.system.os.Waitable]
+```
+
+what a wait can watch beside its own objects to end on a caught event or a resize; after it
+ends a wait, `woken` takes what woke it
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | the waitable, borrowed until the last release, none while nothing holds the interrupt |
+
+### woken
+
+```mach
+pub fun woken() bool
+```
+
+take what woke a wait on the waitable, so it is not ready again for the same event
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | whether the terminal was resized since the last call |
 
 ### taken
 

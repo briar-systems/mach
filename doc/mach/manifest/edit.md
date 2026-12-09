@@ -32,7 +32,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`append`](#append) | add an element after the last of an array, in its style: on the same line in a one-line array, and on a line of its own, indented as the last, in one that spans lines |
 | [`drop`](#drop) | remove every element of an array that is the string `value`, each with the separator that joins it to its neighbours, and its line where it stands alone on one |
 | [`replace`](#replace) | rewrite every element of an array that is the string `value` as `literal`, in place |
-| [`heading`](#heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a change there; the text's length where none stands above it |
+| [`heading`](#heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a hunk that begins there; the text's length where none stands above it, and where the line at `at` is a header, which names its own hunk |
 
 ---
 
@@ -193,5 +193,6 @@ pub fun heading(text: str, at: usize) usize
 ```
 
 the offset of the table header line above the byte `at` of a manifest's text, the line a
-diff names beside a change there; the text's length where none stands above it
+diff names beside a hunk that begins there; the text's length where none stands above it, and
+where the line at `at` is a header, which names its own hunk
 

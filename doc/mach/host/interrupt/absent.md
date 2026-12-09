@@ -11,6 +11,9 @@ Source: [`src/host/interrupt/absent.mach`](../../../../src/host/interrupt/absent
 | :--- | :--- |
 | [`hold`](#hold) | ok: there is no event source to claim |
 | [`release`](#release) | ok: there are no handlers to restore |
+| [`watch_resize`](#watch_resize) | ok: there is nothing to watch |
+| [`waitable`](#waitable) | none: nothing wakes a wait here |
+| [`woken`](#woken) | false: nothing woke a wait |
 | [`taken`](#taken) | false: no ending event reaches this process |
 | [`name`](#name) | none: no event is ever taken |
 | [`status`](#status) | none: no event is ever taken |
@@ -34,6 +37,30 @@ pub fun release() err[std.io.error.Error]
 ```
 
 ok: there are no handlers to restore
+
+### watch_resize
+
+```mach
+pub fun watch_resize() err[std.io.error.Error]
+```
+
+ok: there is nothing to watch
+
+### waitable
+
+```mach
+pub fun waitable() opt[std.system.os.Waitable]
+```
+
+none: nothing wakes a wait here
+
+### woken
+
+```mach
+pub fun woken() bool
+```
+
+false: nothing woke a wait
 
 ### taken
 

@@ -27,6 +27,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | :--- | :--- |
 | [`init`](#init) | an open domain with no choices, its storage held by `a` |
 | [`admits`](#admits) | whether a domain admits `value`: any value of an open domain, else one of its choices |
+| [`offers`](#offers) | whether a domain offers a value among its choices, open or closed |
 | [`target_sys`](#target_sys) | a target's `sys`: every system mink's catalog spells a target of |
 | [`target_arch`](#target_arch) | a target's `arch`: every architecture the table's `sys` runs, or every one the catalog spells while the table names no system |
 | [`target_abi`](#target_abi) | a target's `abi`: the calling conventions of its system and architecture under its environment |
@@ -41,9 +42,17 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`passes`](#passes) | the keys of a profile's `passes`: the optimization passes mirl schedules |
 | [`warnings`](#warnings) | a profile's `allow`: every warning key a profile can silence |
 | [`kind`](#kind) | an artifact's `kind`: what mink's output catalog spells a product as |
-| [`linkage`](#linkage) | an artifact's `linkage`: the linkages mink's output catalog names an executable by |
+| [`linkage`](#linkage) | an artifact's or a family's `linkage`: the linkages mink's output catalog names an executable by, the default marked where every target the table builds for defaults to the same one |
+| [`relaxations`](#relaxations) | a profile's `relax`: the departures from exact semantics mirl's relaxation table lists |
 | [`subsystem`](#subsystem) | an artifact's `subsystem`: the PE subsystems mink's catalog holds, the console the default |
 | [`boolean`](#boolean) | a boolean key: false and true |
+| [`link_systems`](#link_systems) | a link entry's `sys`: `*`, then every system the catalog spells |
+| [`link_arches`](#link_arches) | a link entry's `arch`: `*`, then every architecture the catalog spells |
+| [`link_abis`](#link_abis) | a link entry's `abi`: `*`, then every calling convention of a target the catalog spells |
+| [`link_kind`](#link_kind) | a link entry's `kind`: what a system library named by a bare name must be, shared the default |
+| [`link_include`](#link_include) | a link entry's `include`: always the default, or only while a live import references it |
+| [`region_access`](#region_access) | a region's `access`: each set of the letters r, w and x in their usual order |
+| [`source_entries`](#source_entries) | an artifact's or a family's `entry`: every Mach source file under the project's source directory, as a path beneath it |
 
 ---
 
@@ -53,6 +62,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 
 ```mach
 pub rec Place {
+    root:    str;
     doc:     *toml.value.Table;
     table:   *toml.value.Table;
     section: str;
@@ -64,6 +74,7 @@ where a key is edited
 
 | Field | Type | |
 | :--- | :--- | :--- |
+| `root` | `str` | the project directory, which a domain over the project's files reads |
 | `doc` | `*toml.value.Table` | the whole manifest as it stands, which a domain over other tables reads |
 | `table` | `*toml.value.Table` | the table the key belongs to, nil while the manifest does not write it |
 | `section` | `str` | the root key the table is under, such as "target", "" for the document root |
@@ -129,6 +140,14 @@ pub fun admits(d: *Domain, value: str) bool
 ```
 
 whether a domain admits `value`: any value of an open domain, else one of its choices
+
+### offers
+
+```mach
+pub fun offers(d: *Domain, value: str) bool
+```
+
+whether a domain offers a value among its choices, open or closed
 
 ### target_sys
 
@@ -252,7 +271,16 @@ an artifact's `kind`: what mink's output catalog spells a product as
 pub fun linkage(p: *Place, d: *Domain) err[mach.base.fail.Fail]
 ```
 
-an artifact's `linkage`: the linkages mink's output catalog names an executable by
+an artifact's or a family's `linkage`: the linkages mink's output catalog names an executable
+by, the default marked where every target the table builds for defaults to the same one
+
+### relaxations
+
+```mach
+pub fun relaxations(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a profile's `relax`: the departures from exact semantics mirl's relaxation table lists
 
 ### subsystem
 
@@ -269,4 +297,62 @@ pub fun boolean(p: *Place, d: *Domain) err[mach.base.fail.Fail]
 ```
 
 a boolean key: false and true
+
+### link_systems
+
+```mach
+pub fun link_systems(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `sys`: `*`, then every system the catalog spells
+
+### link_arches
+
+```mach
+pub fun link_arches(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `arch`: `*`, then every architecture the catalog spells
+
+### link_abis
+
+```mach
+pub fun link_abis(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `abi`: `*`, then every calling convention of a target the catalog spells
+
+### link_kind
+
+```mach
+pub fun link_kind(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `kind`: what a system library named by a bare name must be, shared the default
+
+### link_include
+
+```mach
+pub fun link_include(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `include`: always the default, or only while a live import references it
+
+### region_access
+
+```mach
+pub fun region_access(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a region's `access`: each set of the letters r, w and x in their usual order. open, since the
+letters may be written in any order
+
+### source_entries
+
+```mach
+pub fun source_entries(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+an artifact's or a family's `entry`: every Mach source file under the project's source
+directory, as a path beneath it. open, since the file may be one not yet written
 
