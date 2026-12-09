@@ -44,7 +44,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Tally`](#tally) | `rec` | a counter's value: one module's under LEVEL_ITEMS, named by it, or the unit's total under LEVEL_PHASES, with a nil name |
 | [`Fact`](#fact) | `rec` | one fact of what a phase settled, under LEVEL_ITEMS: the target's isa, abi and the rest |
 | [`Closed`](#closed) | `def` | what a unit's summary closes: an artifact built, a check, a test build's dispatcher, or a unit that failed or was never built |
-| [`Summary`](#summary) | `rec` | a unit finished: what it closed, its artifact, target and profile, the output path, the modules in it, the compiled units the build made code for of the units it holds, whether the output was written, its size in bytes when the output is one file, whether phase rows were kept and so `other` holds the time no row accounts for, and the unit's wall time |
+| [`Summary`](#summary) | `rec` | a unit finished: what it closed, its artifact, target and profile, the output path, the modules in it, the compiled units the build made code for of the units it holds, whether the output was written, its size in bytes when the output is one file, whether phase rows were kept and so `other` holds the time no row accounts for, the unit's wall time, and what a unit that failed or was not built removed from an earlier build, nil past the last |
 | [`Failure`](#failure) | `rec` | a failure that reached no diagnostic store, and the phase it is reported under |
 | [`Reported`](#reported) | `rec` | one diagnostic, reported once, with the sources it points into |
 | [`TestResult`](#testresult) | `rec` | one test's result, filled in place when the test finishes |
@@ -169,6 +169,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `CLOSED_CHECKED` | `Closed` | `1` |  |
 | `CLOSED_TESTS` | `Closed` | `2` |  |
 | `CLOSED_FAILED` | `Closed` | `3` |  |
+| `REMOVED_MOST` | `usize` | `4` | the most paths a unit's summary names as removed: its output and the tree of each view `--emit` names |
 | `LIVE_NAME` | `usize` | `256` | the most bytes of a name the live slot keeps |
 
 ## Types
@@ -314,13 +315,15 @@ pub rec Summary {
     rows:     bool;
     other:    std.chrono.duration.Duration;
     total:    std.chrono.duration.Duration;
+    removed:  [REMOVED_MOST]str;
 }
 ```
 
 a unit finished: what it closed, its artifact, target and profile, the output path, the
 modules in it, the compiled units the build made code for of the units it holds, whether
 the output was written, its size in bytes when the output is one file, whether phase rows
-were kept and so `other` holds the time no row accounts for, and the unit's wall time
+were kept and so `other` holds the time no row accounts for, the unit's wall time, and
+what a unit that failed or was not built removed from an earlier build, nil past the last
 
 ### Failure
 

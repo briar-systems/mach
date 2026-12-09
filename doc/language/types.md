@@ -32,7 +32,7 @@ A value, function or field may take the name, since it never stands in type
 position:
 
 ```mach
-val f16: i64 = 7; # fine: values are a different position
+val f16: i64 = 7;  # fine: values are a different position
 ```
 
 ### Half precision
@@ -53,9 +53,9 @@ use std.runtime;
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
     val a:   f16 = 1.5;
-    val b:   f16 = a * 2.0 + 0.25f16; # 3.25, rounded once to binary16
-    val max: f16 = 65504.0; # the largest finite f16
-    val inf: f16 = max + max; # overflows to infinity
+    val b:   f16 = a * 2.0 + 0.25f16;  # 3.25, rounded once to binary16
+    val max: f16 = 65504.0;            # the largest finite f16
+    val inf: f16 = max + max;          # overflows to infinity
     if (b:~u16 != 0x4280 || inf:~u16 != 0x7C00)    { ret 1; }
     if ($size_of(f16) != 2 || $align_of(f16) != 2) { ret 2; }
     ret 0;
@@ -181,7 +181,7 @@ A vector spelling is recognized only in **type position**, so a *value* may stil
 be named `f32x4` without colliding with the type:
 
 ```mach
-val f32x4: i64 = 7; # fine: values are a different position
+val f32x4: i64 = 7;  # fine: values are a different position
 ```
 
 A **type** may not. `rec`, `uni`, `tag`, `def` and a generic parameter reject a name
@@ -323,7 +323,7 @@ val w: i32x4 = i32x4{1, 2, 3, 4};
 An uninitialized vector local default-initializes to all-zero lanes:
 
 ```mach
-var z: i32x4; # every lane is 0
+var z: i32x4;  # every lane is 0
 ```
 
 A literal is for a constant or for lanes assembled from unrelated scalars, and it
@@ -693,6 +693,35 @@ memory model (see [gpu.md](gpu.md)). The access decides by its path: one through
 `Inner`, no longer goes through `Table`, so an access through it is private unless
 `Inner` is decorated as well.
 
+A pointer `var` is logical or physical as its initializer is. One declared with no
+initializer starts at `nil`, as every `var` starts at zero, and `nil` is physical,
+since a logical pointer has no null to start at. Where the first statement of its
+block that names the `var` assigns the whole of it, from a value that does not read
+it, nothing can read that `nil`, so the `var` takes its kind from the assignment as
+it would from an initializer. Anywhere else the `nil` can be read, so the `var` is
+physical, and a logical pointer written to it is refused, saying that it holds `nil`:
+initialize it with the pointer where it is declared.
+
+```mach fragment
+rec Total { n: u32; }
+#[gpu.storage(0, 0)]
+var total: Total;
+
+#[gpu.stage("compute")]
+#[gpu.workgroup(1, 1, 1)]
+fun count() {
+    var sum: u32 = 0;
+    var p:   *u32;
+    p  = ?sum;  # logical: nothing reads `p` before this
+    @p = @p + 1;
+    var q: *u32;
+    if (sum > 1) {
+        q = ?sum;  # refused: `q` is still `nil` where `sum > 1` is false
+    }
+    total.n = sum;
+}
+```
+
 A register that one path makes logical and another physical is refused, as is
 every operation a logical pointer has no form for, each naming why. Physical
 pointers need the `PhysicalStorageBufferAddresses` device feature (see
@@ -870,7 +899,7 @@ fun length(p: *Particles, member: u32) u32;
 #[gpu.stage("compute")]
 #[gpu.workgroup(64, 1, 1)]
 fun main() {
-    particles.count = length(?particles, 1); # the elements the bound buffer holds
+    particles.count    = length(?particles, 1);  # the elements the bound buffer holds
     particles.items[0] = f32x4{0.0, 0.0, 0.0, 1.0};
 }
 ```

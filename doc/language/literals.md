@@ -249,12 +249,12 @@ call arguments, and return slots.
 
 ```mach
 def F: fun(u32);
-var p:  *i64     = nil; # null pointer
-var cb: fun(u32) = nil; # null function pointer
-var k:  F        = nil::F; # the cast spelling works too
+var p:  *i64     = nil;     # null pointer
+var cb: fun(u32) = nil;     # null function pointer
+var k:  F        = nil::F;  # the cast spelling works too
 
 fun absent() u1 {
-    ret p == nil; # nil compares against any pointer-like value
+    ret p == nil;  # nil compares against any pointer-like value
 }
 ```
 

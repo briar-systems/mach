@@ -60,6 +60,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`declaration_testing`](#declaration_testing) | whether a declaration carries `#[testing]`, which confines every reference to it to test code |
 | [`asm_constant`](#asm_constant) | whether `sym` may name a compile-time constant an asm block binds: a module `val` or a comptime parameter, whose value lowering reads |
 | [`asm_binds_at`](#asm_binds_at) | the locals an asm block binds, in the order its body names them |
+| [`asm_names`](#asm_names) | whether the asm block `sid` binds the local `sym` |
 | [`asm_binds_any`](#asm_binds_any) | whether the asm block `sid` binds any local |
 | [`symbol_is_runtime`](#symbol_is_runtime) | whether `sym` is a runtime binding: a local `val` or `var` or a parameter, none of them comptime |
 | [`symbol_is_comptime_local`](#symbol_is_comptime_local) | a comptime parameter or `$each` loop variable, whose value a frame binds by name |
@@ -615,6 +616,14 @@ pub fun asm_binds_at(r: *ResolveResult, sid: mach.front.ast.id.StmtId, out: *std
 ```
 
 the locals an asm block binds, in the order its body names them
+
+### asm_names
+
+```mach
+pub fun asm_names(r: *ResolveResult, sid: mach.front.ast.id.StmtId, sym: SymbolId) bool
+```
+
+whether the asm block `sid` binds the local `sym`
 
 ### asm_binds_any
 

@@ -324,8 +324,9 @@ library artifact. The link keeps only what the selected tests reach. The
 dispatcher is the program's `main`: an artifact's own `main` yields to it in
 the link, so its object is linked unchanged. The process entry that calls `main`
 comes from the artifact's closure as it does for a program, never from the test
-build, so a library's entry states `use std.runtime;` as `mach init --lib`
-writes it. A closure that reaches no process entry is refused at the artifact's
+build, so a library's entry states `#[testing] use std.runtime;` as `mach init
+--lib` writes it, which links the tests without putting the runtime in the
+library. A closure that reaches no process entry is refused at the artifact's
 `entry` key, naming the missing entry symbol and the `use` that supplies it (see
 [files.md](files.md#executable-entry)).
 

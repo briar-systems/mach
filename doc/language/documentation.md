@@ -36,7 +36,7 @@ changes generated code.
   is how a long description wraps.
 - **Trailing form.** A `val`, `var`, `def` or `fwd` written on one line, with
   no comment directly above it, takes the comment after it on that line as
-  its docstring: `pub val LIMIT: u32 = 64; # the most a batch holds`. A comment
+  its docstring: `pub val LIMIT: u32 = 64;  # the most a batch holds`. A comment
   above wins over a trailing one, and a comment on its own line never documents
   the declaration before it. Only these summary-only forms take one, since the
   formatter may spread any other declaration over several lines.
@@ -92,7 +92,7 @@ one run, and a run becomes a declaration's docstring when it ends on the line
 directly above the declaration or directly above the declaration's `#[...]`
 decorators. A blank line between the run and the declaration breaks the
 attachment, and a decorator line is not a comment, so it never joins a run. A
-comment that shares its line with code (`val x: i32 = 1; # note`) is not
+comment that shares its line with code (`val x: i32 = 1;  # note`) is not
 documentation: it neither starts a run, nor joins the comment on the next
 line, nor attaches to the declaration below it. The docstring is therefore
 the first thing above the declaration, with decorators between it and the

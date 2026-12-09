@@ -30,7 +30,7 @@ compare (see [Comparison](#comparison)).
 $mach.build.sys                 # live; compared against $mach.sys.* tags
 $mach.build.arch                # live; compared against $mach.arch.* tags
 $mach.build.abi                 # live; compared against $mach.abi.* tags
-$mach.build.pointer_width       # live; integer count of bytes
+$mach.build.pointer_width       # live; bytes of a pointer's address, 0 where no pointer has one
 $mach.build.mode                # live; compared against $mach.mode.* tags
 $mach.build.pie                 # live; 1 when building position-independent, else 0
 $mach.build.platform            # live; the target's open platform tag as a string, "" when unset
@@ -42,6 +42,16 @@ $mach.build.ext.<name>          # live; 1 when the target selects that instructi
 `arch` and both comptime roots call it `arch`, and the tags are the architecture
 catalog's spellings. A target's `isa` never changes it: `arch = "riscv32"` on
 `isa = "rv32imc"` answers `$mach.arch.riscv32`.
+
+`$mach.build.pointer_width` answers how many bytes the address a `*T` is held as
+takes in memory, as the target's data layout states it under the build: 8 on
+every 64-bit machine target, 4 on `wasm32` and `riscv32`. A pointer with no
+representation in memory has no width. On `spirv` a logical pointer, one that names
+a local, an interface variable or a part of one, has none, so the width is the
+physical pointer's ([types.md](types.md#pointers-on-spir-v)): 8 where the build's
+addressing model is `PhysicalStorageBuffer64`, as it is where the target selects
+`PhysicalStorageBufferAddresses` (`vulkan1.3` and no `env` do), and 0 under logical
+addressing alone, where no pointer has an address.
 
 `$mach.build.mode` answers which pipeline the build runs, whatever the profile is
 named: `$mach.mode.release` when the build runs the optimization passes (the

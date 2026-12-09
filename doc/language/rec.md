@@ -55,7 +55,7 @@ rec Pair[T, U] { left: T; right: U; }
 fun main(argc: i64, argv: **u8) i64 {
     val p: Point         = Point{x: 1, y: 2};
     val q: Pair[i64, u8] = Pair[i64, u8]{left: 5, right: 6u8};
-    val n: i64           = p.x; # field access via .
+    val n: i64           = p.x;  # field access via .
     print.printlnf("{} {}", n, q.right);
     ret 0;
 }
@@ -79,10 +79,10 @@ not a field. It is unspecified, unless the record holds a secret (see below).
 rec Key { id: u64; material: ^[32]u8; buf: *^u8; }
 
 fun fresh(id: u64) Key {
-    ret Key{id: id}; # material is all zero, buf is nil
+    ret Key{id: id};  # material is all zero, buf is nil
 }
 
-val EMPTY: Key = Key{id: 0}; # the same holds for a constant literal
+val EMPTY: Key = Key{id: 0};  # the same holds for a constant literal
 ```
 
 ## Layout

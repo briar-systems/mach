@@ -190,7 +190,9 @@ under the work directory when it is written from `{project.work}`.
 `mach clean` removes `obj/`, `ir/`, `ir-opt/`, `asm/`, `.cache/`, `.stage/`, `test/` and
 `dep/` along with every artifact output, for every cell `mach build --all` plans,
 dependency requirement cells included, so the build after it is a cold one that
-reuses nothing. It plans as that build does, so a manifest the build refuses is
+reuses nothing. Each path it removed is a `removed` result, or under `--report
+json` or `lines` a `removed` record
+([report-records.md](report-records.md#removal-records)). It plans as that build does, so a manifest the build refuses is
 refused by `mach clean` too. A build given `-w` or `-o` writes where only that
 command names, so `mach clean` does not reach what it wrote. A dependency never pulled was never built, so it
 adds nothing to remove and `mach clean` does not refuse it. A step output may not
@@ -1787,7 +1789,7 @@ reads the selected artifact's name.
 | `kind`    | yes | What the artifact is, by mink's product name: `"bin"` (an executable), `"static"` (a static library), `"shared"` (a shared library), `"object"` (each module's object, for a later link) or `"module"` (a module a runtime instantiates: a SPIR-V module, or a WebAssembly module its host calls through its exports). Any other value is refused listing mink's products (see below). |
 | `linkage` | absent: the target's default | How a `bin` is linked, by mink's linkage name: `"pie"`, `"dynamic"` or `"static"`. A name mink has no linkage of is refused listing those the target runs, and the key is refused on any other `kind`, naming it. A linkage the target's loader does not run is refused when the target resolves, pointing at the key and listing those it runs, its default first, as `mach info targets` shows them. |
 | `entry`   | yes | Entry source, relative to the project `src` dir (e.g. `main.mach` for `src/main.mach`). The entry module's FQN is `<id>.<entry without .mach>`, `/` turned into `.`. |
-| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused, and `mach migrate` removes it. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. v6 rooted it under the expanded `[project].out` without saying so, so `mach migrate` writes `{project.work}/` before each `out` of a manifest that still writes `[project].out`. Use `{artifact.suffix}` for the target extension, or write a literal filename. See [Artifact filenames and identity](#artifact-filenames-and-identity). |
+| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused, and `mach migrate` removes it. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. v6 rooted it under the expanded `[project].out` without saying so, so `mach migrate` writes `{project.work}/` before each `out` of a manifest that still writes `[project].out`. Use `{artifact.suffix}` for the target extension, or write a literal filename. No two artifacts may resolve to one file for a target and profile both are built for, which `output.collision` refuses. See [Artifact filenames and identity](#artifact-filenames-and-identity). |
 | `targets` | yes | Array of declared target names this artifact builds for; `["*"]` means every declared target. |
 | `link`    | absent: links nothing | Array of `[link.X]` names this artifact links (see below). A name with no table is a manifest error naming the artifact and the declared tables (`[artifact.p1].link names 'nosuch', which is no [link.*] table (the declared tables are [link.kernel32])`). |
 | `need`    | absent: needs nothing | Array of category-qualified requirements such as `step.generate`, `artifact.support`, and `artifact.shader-*`. Each glob matches only its named category. See [Artifact requirements](#artifact-requirements). |
@@ -2000,9 +2002,18 @@ under `obj/` (see [Finished-module targets](#finished-module-targets)).
 
 `{artifact.suffix}` is available only in an artifact output template. It does not
 expand in project output roots, link paths, step arguments or source embeds.
-Output collisions are checked after expansion among artifacts selected for the
-target. An explicit literal such as `bin/app.exe` can therefore collide with
-`bin/app{artifact.suffix}` on Windows.
+No two artifacts write one file. Every `out` is expanded for each declared target
+the artifact builds for and each profile, family members included, and two
+artifacts whose paths match in a cell both are built for are refused as
+`output.collision`, pointing at the second artifact's `out` and naming both
+artifacts, the target, the profile and the path. The paths are compared as they
+resolve, not as they are written, so an explicit literal such as `bin/app.exe`
+collides with `bin/app{artifact.suffix}` on Windows, while two artifacts that share
+one template collide only where their `targets` meet. The whole manifest is held
+to this whichever cell a command selects, so a collision only the `release`
+profile meets refuses a debug build too. An `out` a cell cannot name, such as a
+`{artifact.suffix}` for a kind the target builds none of, is left to that cell's
+own build to refuse.
 
 ### `subsystem` — the PE subsystem
 
