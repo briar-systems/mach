@@ -187,8 +187,9 @@ there is removed, whether this build or an earlier one wrote it, and so are the
 `--emit ir-opt` or `--emit asm` asked for them, since a refusal can come after a module's text was written. Its
 objects in `obj/` stay, as the object cache keys each one by everything that
 made it. The cell's result names each path the removal took something from, one
-`removed` field apiece, and a path that held nothing is not named, so a first
-build that fails reports no removal:
+`removed` field apiece, and under `--report json` or `lines` one `removed`
+record apiece ([report-records.md](report-records.md#removal-records)). A path
+that held nothing is not named, so a first build that fails reports no removal:
 
 ```
 failed app

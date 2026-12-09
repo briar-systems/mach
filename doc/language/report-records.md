@@ -11,7 +11,7 @@ records in a tab-separated encoding for line tools ([below](#the-lines-encoding)
 each diagnostic, a failure
 raised outside the compiler's diagnostics (a manifest, dependency, build-step,
 link or command-line refusal) included, each [note](#notes) a command writes, each test result under `mach test`, the build
-readout under `-v` and `-vv`, the host and the targets `mach info` shows, and a closing summary. The records are the contract: the human text may change from
+readout under `-v` and `-vv`, the host and the targets `mach info` shows, each path a failed build [removed](#removal-records), and a closing summary. The records are the contract: the human text may change from
 release to release, and a record changes only under the
 [stability rule](#stability). The flag changes no exit code.
 
@@ -466,6 +466,29 @@ instance count doubles:
 A unit's `built` line is not a record of its own: it is carried by the
 [summary record](#the-summary-record).
 
+## Removal records
+
+A **removed** record is a path a command removed, written once the removal is
+done. A build writes one for each path a failed or blocked cell took from an
+earlier build ([When one cell fails](build.md#when-one-cell-fails)), after the
+cell's diagnostics. A path that held nothing writes none. The path is spelled as a `built` object's `out` is,
+from where the command was run:
+
+```json
+{"schema":3,"record":"removed","path":"./out/linux-x86_64/debug/bin/app","artifact":"app","target":"linux-x86_64","profile":"debug"}
+```
+
+```
+removed	schema=3	path=./out/linux-x86_64/debug/bin/app	artifact=app	target=linux-x86_64	profile=debug
+```
+
+| Member | Type | Meaning |
+|---|---|---|
+| `path` | string | the file or tree removed |
+| `artifact` | string | the artifact whose output it was |
+| `target` | string | the cell's target, by its declared name |
+| `profile` | string | the cell's profile; absent when the cell names none |
+
 ## The summary record
 
 Every run ends with one summary record, the last line on stderr:
@@ -548,6 +571,7 @@ summary	schema=3	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us
 - `rebuilt` in a `built` object is a compatible addition under schema 3.
 - The `host` and `target` records of `mach info`, and the boolean members they
   carry, are compatible additions under schema 3.
+- The `removed` record is a compatible addition under schema 3.
 - **Compatible changes keep the version:** a new member in a record or a span,
   a new record type, and a new value of an enumerated member (`severity`,
   `origin`, `record`). A tool ignores members it does not know, skips records
