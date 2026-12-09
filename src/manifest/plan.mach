@@ -18,13 +18,15 @@ use std.types.string.str_is_empty;
 use std.types.string.str_len;
 use std.types.string.str_starts_with;
 
-use A:                  std.allocator;
+use A: std.allocator;
+use std.allocator.page;
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
 
 use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.fail;
 use mach.base.intern;
+use base_source: mach.base.source;
 
 use mach.host.output.layout;
 
@@ -42,6 +44,7 @@ use mach.manifest.link.finish_link_requirements;
 use mach.manifest.link.link_claims_dnit;
 use mach.manifest.link.link_matches_target;
 use mach.manifest.link.link_requirement;
+use manifest_load: mach.manifest.load;
 use mach.manifest.model.ArtifactDef;
 use mach.manifest.model.LINK_LOCAL;
 use mach.manifest.model.LinkDef;
@@ -826,21 +829,41 @@ fun scoped_artifact_output(alloc: *A.Allocator, itn: *intern.Interner, s: *Scope
     ret res[str, fail.Fail].err{refused};
 }
 
-# reject two artifacts whose `out` expands to the same path under one set of
-# template values
+# refuse two artifacts whose `out` resolves to one file in a cell both are built
+# for, over every declared target and every profile. an output is judged as it
+# resolves, so two templates that write one path collide, and a template naming
+# a cell value apart, as `{member}` or `{target.name}`, collides with nothing.
+# an output that does not resolve in a cell is left to that cell's build, which
+# refuses it
 # ---
-# alloc: owns temporary strings
+# alloc: owns temporary strings and a refusal's text
 # itn:   resolves names
-# m:     the manifest; fewer than two artifacts always pass
-# v:     the template values
-# ret:   ok; err "mach.toml: artifacts 'a' and 'b' collide on output path '<p>'",
-#        or an expansion error
-pub fun check_collisions(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest,
-    v: *template.Values) err[fail.Fail] {
+# m:     the manifest, its families realized; fewer than two artifacts always pass
+# ret:   ok; err "mach.toml: artifacts 'a' and 'b' both write '<p>' for target
+#        '<t>' and profile '<q>'" pointing at b's `out`, or an expansion's
+#        failure that is not the input's
+pub fun check_collisions(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest) err[fail.Fail] {
     if (m.artifact_count < 2) { ret err[fail.Fail].ok{}; }
-    val res_target_id: res[intern.StrId, fail.Fail] = id_of(itn, v.target);
-    if (sel res_target_id.err) { ret err[fail.Fail].err{res_target_id.err}; }
+    val n:  u32 = effective_target_count(m);
+    var ti: u32 = 0;
+    for (ti < n) {
+        val t: *TargetDef = effective_target(m, ti);
+        ti = ti + 1;
+        var pi: u32 = 0;
+        for (pi < m.profile_count) {
+            val pn: str = intern.text(itn, m.profiles[pi].name);
+            pi = pi + 1;
+            var v:           template.Values = template.values_of(itn, t, pn);
+            val err_checked: err[fail.Fail]  = check_cell_collisions(alloc, itn, m, t, ?v);
+            if (sel err_checked.err) { ret err_checked; }
+        }
+    }
+    ret err[fail.Fail].ok{};
+}
 
+# `check_collisions` for the one cell of target `t` that `v` describes
+fun check_cell_collisions(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, t: *TargetDef,
+    v: *template.Values) err[fail.Fail] {
     val res_paths: res[*str, A.Error] = A.allocate[str](alloc, m.artifact_count::usize);
     if (sel res_paths.err) { ret err[fail.Fail].err{fail.refused(res_paths.err)}; }
     val paths: *str = res_paths.ok;
@@ -863,10 +886,17 @@ pub fun check_collisions(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifes
     for (i < m.artifact_count) {
         val a: *ArtifactDef = ?m.artifacts[i];
         i = i + 1;
-        if (!artifact_supports_target(itn, a, res_target_id.ok)) { cnt; }
-        if (intern.str_is_nil(a.out))                            { cnt; }
+        if (!artifact_supports_target(itn, a, t.name)) { cnt; }
+        if (intern.str_is_nil(a.out))                  { cnt; }
         val res_art_out: res[str, fail.Fail] = expand_artifact_output(alloc, itn, a, proj_out, v);
-        if (sel res_art_out.err) { ret err[fail.Fail].err{res_art_out.err}; }
+        if (sel res_art_out.err) {
+            # an output the input names no file for is refused by its own cell's build
+            if (sel res_art_out.err.user) {
+                fail.dnit(alloc, res_art_out.err);
+                cnt;
+            }
+            ret err[fail.Fail].err{res_art_out.err};
+        }
         paths[i - 1] = res_art_out.ok;
     }
 
@@ -876,14 +906,193 @@ pub fun check_collisions(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifes
         for (j < m.artifact_count) {
             if (paths[i] != nil && paths[j] != nil && str_equals(paths[i], paths[j])) {
                 var claims: Sites = sites_init(alloc);
-                sites_add(?claims, m.artifacts[i].out_at);
                 sites_add(?claims, m.artifacts[j].out_at);
+                sites_add(?claims, m.artifacts[i].out_at);
                 ret err[fail.Fail].err{sites_fail(alloc, ?claims, refuse(alloc, diagnostic_kind.OUTPUT_COLLISION,
-                    "mach.toml: artifacts '{}' and '{}' collide on output path '{}'", intern.text(itn, m.artifacts[i].name), intern.text(itn, m.artifacts[j].name), paths[i]))};
+                    "mach.toml: artifacts '{}' and '{}' both write '{}' for target '{}' and profile '{}'. each artifact's out must resolve to a file of its own",
+                    intern.text(itn, m.artifacts[i].name), intern.text(itn, m.artifacts[j].name), paths[i], v.target, v.profile))};
             }
             j = j + 1;
         }
         i = i + 1;
     }
     ret err[fail.Fail].ok{};
+}
+
+# 0 when `check_collisions` passes the manifest `text`, 1 when it refuses it as
+# an output collision, 2 on any other failure
+#[testing]
+fun t_collisions(text: str) u8 {
+    var pa:   A.Allocator;
+    val made: err[A.Error] = page.make(?pa);
+    if (sel made.err) { ret 2; }
+    var itn:     intern.Interner          = intern.init(?pa);
+    var sources: base_source.SourceMap    = base_source.init(?pa);
+    val res_m:   res[Manifest, fail.Fail] = manifest_load.parse_text(?pa, ?itn, ?sources, "mach.toml", text);
+    if (sel res_m.err) { ret 2; }
+    var m:       Manifest       = res_m.ok;
+    val checked: err[fail.Fail] = check_collisions(?pa, ?itn, ?m);
+    if (!sel checked.err)                                              { ret 0; }
+    if (fail.kind_of(checked.err) == diagnostic_kind.OUTPUT_COLLISION) { ret 1; }
+    ret 2;
+}
+
+test check_collisions__one_literal_is_refused {
+    val text: str =
+        \\[project]
+        \\id = "t"
+        \\version = "0.1.0"
+        \\mach = "^7"
+        \\src = "src"
+        \\work = "out/{target.name}/{profile.name}"
+        \\[target.x64]
+        \\arch = "x86_64"
+        \\sys = "linux"
+        \\abi = "sysv64"
+        \\[profile.debug]
+        \\optimize = false
+        \\debug = true
+        \\simd = "scalarize"
+        \\[artifact.a]
+        \\kind = "static"
+        \\entry = "a.mach"
+        \\out = "{project.work}/x.a"
+        \\targets = ["*"]
+        \\[artifact.b]
+        \\kind = "static"
+        \\entry = "b.mach"
+        \\out = "{project.work}/x.a"
+        \\targets = ["*"]
+    ;
+    if (t_collisions(text) != 1) { ret 1; }
+}
+
+test check_collisions__templates_resolving_alike_are_refused_in_an_unselected_profile {
+    val text: str =
+        \\[project]
+        \\id = "t"
+        \\version = "0.1.0"
+        \\mach = "^7"
+        \\src = "src"
+        \\work = "out/{target.name}/{profile.name}"
+        \\[target.x64]
+        \\arch = "x86_64"
+        \\sys = "linux"
+        \\abi = "sysv64"
+        \\[profile.debug]
+        \\default = true
+        \\optimize = false
+        \\debug = true
+        \\simd = "scalarize"
+        \\[profile.release]
+        \\optimize = true
+        \\debug = false
+        \\simd = "scalarize"
+        \\[artifact.a]
+        \\kind = "static"
+        \\entry = "a.mach"
+        \\out = "{project.work}/x.a"
+        \\targets = ["*"]
+        \\[artifact.b]
+        \\kind = "static"
+        \\entry = "b.mach"
+        \\out = "out/{target.name}/release/x.a"
+        \\targets = ["*"]
+    ;
+    if (t_collisions(text) != 1) { ret 1; }
+}
+
+test check_collisions__distinct_paths_pass {
+    val text: str =
+        \\[project]
+        \\id = "t"
+        \\version = "0.1.0"
+        \\mach = "^7"
+        \\src = "src"
+        \\work = "out/{target.name}/{profile.name}"
+        \\[target.x64]
+        \\arch = "x86_64"
+        \\sys = "linux"
+        \\abi = "sysv64"
+        \\[profile.debug]
+        \\optimize = false
+        \\debug = true
+        \\simd = "scalarize"
+        \\[artifact.a]
+        \\kind = "static"
+        \\entry = "a.mach"
+        \\out = "{project.work}/a.a"
+        \\targets = ["*"]
+        \\[artifact.b]
+        \\kind = "static"
+        \\entry = "b.mach"
+        \\out = "out/{target.name}-{profile.name}.a"
+        \\targets = ["*"]
+    ;
+    if (t_collisions(text) != 0) { ret 1; }
+}
+
+test check_collisions__disjoint_targets_pass_and_a_shared_one_is_refused {
+    val disjoint: str =
+        \\[project]
+        \\id = "t"
+        \\version = "0.1.0"
+        \\mach = "^7"
+        \\src = "src"
+        \\work = "out/{target.name}/{profile.name}"
+        \\[target.x64]
+        \\arch = "x86_64"
+        \\sys = "linux"
+        \\abi = "sysv64"
+        \\[target.a64]
+        \\arch = "aarch64"
+        \\sys = "linux"
+        \\abi = "aapcs64"
+        \\[profile.debug]
+        \\optimize = false
+        \\debug = true
+        \\simd = "scalarize"
+        \\[artifact.a]
+        \\kind = "static"
+        \\entry = "a.mach"
+        \\out = "out/x.a"
+        \\targets = ["x64"]
+        \\[artifact.b]
+        \\kind = "static"
+        \\entry = "b.mach"
+        \\out = "out/x.a"
+        \\targets = ["a64"]
+    ;
+    if (t_collisions(disjoint) != 0) { ret 1; }
+    val shared: str =
+        \\[project]
+        \\id = "t"
+        \\version = "0.1.0"
+        \\mach = "^7"
+        \\src = "src"
+        \\work = "out/{target.name}/{profile.name}"
+        \\[target.x64]
+        \\arch = "x86_64"
+        \\sys = "linux"
+        \\abi = "sysv64"
+        \\[target.a64]
+        \\arch = "aarch64"
+        \\sys = "linux"
+        \\abi = "aapcs64"
+        \\[profile.debug]
+        \\optimize = false
+        \\debug = true
+        \\simd = "scalarize"
+        \\[artifact.a]
+        \\kind = "static"
+        \\entry = "a.mach"
+        \\out = "out/x.a"
+        \\targets = ["x64", "a64"]
+        \\[artifact.b]
+        \\kind = "static"
+        \\entry = "b.mach"
+        \\out = "out/x.a"
+        \\targets = ["a64"]
+    ;
+    if (t_collisions(shared) != 1) { ret 2; }
 }

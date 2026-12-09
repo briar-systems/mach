@@ -43,12 +43,17 @@ link did not find and that a `use` of the module defining it belongs in the
 artifact's entry:
 
 ```
-error[link.input_invalid] the link does not define the entry symbol `_start`. an image takes its entry symbol from a module its artifact's entry reaches, so write a `use` of the module that defines it in that entry
+error[link.input_invalid] the link does not define the entry symbol `_start`. an image takes its entry symbol from a module its artifact's entry reaches, so write a `use` of the module that defines it in that entry, or a `#[testing] use` where only the tests need one, as a library's do
 ```
 
 A library's tests link into an executable too (see
-[test.md](test.md#the-runner)), so a library entry states `use std.runtime;`
-for its tests to link, and the library carries the runtime's entry with it.
+[test.md](test.md#the-runner)), so a library entry states
+`#[testing] use std.runtime;`. A module reached only through a `#[testing] use`
+is emitted only by `mach test` (see
+[decorators.md](decorators.md#testing--test-only-declaration)), so the tests
+link and the library itself carries no runtime. A plain `use std.runtime;` in a
+library entry links too, but ships the runtime's entry inside the library,
+where it can collide with the entry of the program that links it.
 
 Only the exported `main` symbol is what the runtime calls, and the Mach-level
 function name is irrelevant, so `fun entry(...)` tagged `#[symbol("main")]` works identically.
@@ -104,8 +109,9 @@ The manifest declares no `[link.*]` table: the system libraries a program
 needs on darwin and windows are std's `export = true` entries, which travel to
 every project that uses it. A library project (`mach init --lib`) differs only
 in its artifact, a `static` one with `entry = "lib/<id>.mach"` and
-`export = true`, and in its entry, which holds `use std.runtime;` so the
-library's tests link (see [Executable entry](#executable-entry)). The `[dep.std]` selection is the one the running compiler
+`export = true`, and in its entry, which holds `#[testing] use std.runtime;` so
+the library's tests link and the library carries no runtime (see
+[Executable entry](#executable-entry)). The `[dep.std]` selection is the one the running compiler
 states for std, the caret range of the newest release in `^10`, written as
 `mach dep add` writes it (see
 [dependencies.md](dependencies.md#releases-and-resolution)).
