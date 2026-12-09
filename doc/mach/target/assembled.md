@@ -33,12 +33,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.target.resolved`](re
 
 ```mach
 pub rec Assembled {
-    tuple:  Tuple;
-    target: mirl.target.record.Target;
-    basis:  mirl.target.basis.Basis;
-    based:  bool;
-    names:  *str;
-    count:  usize;
+    tuple:      Tuple;
+    target:     mirl.target.record.Target;
+    basis:      mirl.target.basis.Basis;
+    based:      bool;
+    names:      *str;
+    count:      usize;
+    facts:      *str;
+    fact_count: usize;
 }
 ```
 
@@ -49,8 +51,10 @@ added names to
 | Field | Type | |
 | :--- | :--- | :--- |
 | `tuple` | `Tuple` | the five parts the target was assembled from, which name its modules |
-| `names` | `*str` | the names of masc's catalog the target adds over its baseline, borrowed as the resolved target borrows them |
+| `names` | `*str` | the names of masc's catalog the target adds over its baseline, a copy the assembly owns |
 | `count` | `usize` | how many |
+| `facts` | `*str` | the facts the target declares, a copy the assembly owns, which the target's mink resolution in `target` borrows |
+| `fact_count` | `usize` | how many |
 
 ## Functions
 
