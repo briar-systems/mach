@@ -174,28 +174,47 @@ A change that leaves the text as it is prints `unchanged`.
 `mach project edit <path>` opens the manifest in a terminal ui: the sections on
 the left, with each section of entries opening to its entries, and on the
 right every key of the selected section or entry, its value, or for a key the
-manifest does not write what leaving it out means. The line under them
-describes the selected key.
+manifest does not write what leaving it out means. A key left out is dimmed,
+and a required key left out is marked `missing`. The line under them shows the
+selected key's value in full and what the key is.
+
+The arrows move within a pane, and left and right move between them as a file
+browser does: right or enter on an entry goes to its keys, right on a section
+of entries opens it, left closes it, and left or escape in the keys goes back.
+Page up and down, home and end move by pages and to the ends. Escape backs out
+one level: a dialog, then the keys, then the editor itself. Tab moves between
+the panes too. The bar at the bottom names the keys that apply where the focus
+is, and every action has a key that is no letter, the letters beside them.
 
 | key | action | the command it is |
 |---|---|---|
-| enter | edit the selected key: a boolean turns over, a key with a closed set of values opens a picker, a list of such values a picker that adds or takes the chosen one, a table of booleans a picker of its members, and any other key a text field completing from the values the key admits | `set <key>=<value>`, `<key>+=<value>`, `<key>-=<value>` |
-| u | take the selected key out | `unset <key>` |
-| a | add an entry to the selected section | `add <section> <name>` |
-| c | copy the selected entry | `add <section> <name> --from <entry>` |
-| r | rename the selected entry | `rename <section> <old> <new>` |
-| d | remove the selected entry, after a confirm | `remove <section> <name>` |
-| w | show the edits as a diff, and write them on `y` | the edits, written once |
-| q | quit, asking first when there are edits not written | |
+| enter | edit the selected key: a boolean turns over, a key with a closed set of values opens a picker, a list a picker that checks and unchecks its values and stays open until escape, with a last row for a value beyond them where the list takes one, a table of booleans a picker of its members, and any other key a text field completing from the values the key admits. a picker narrows to what is typed | `set <key>=<value>`, `<key>+=<value>`, `<key>-=<value>` |
+| delete, backspace, u | take the selected key out | `unset <key>` |
+| insert, f7, a | add an entry to the selected section | `add <section> <name> <key>=<value>...` |
+| f5, c | copy the selected entry | `add <section> <name> --from <entry>` |
+| f2, r | rename the selected entry | `rename <section> <old> <new>` |
+| delete in the sections, f8, d | remove the selected entry, after a confirm | `remove <section> <name>` |
+| ctrl+s, w | show the edits as a diff, and write them on `y` | the edits, written once |
+| escape in the sections, ctrl+q, f10, q | quit, asking first only when there are edits not written | |
 
-Every action is one of the actions above, and the bar at the bottom shows the
+A new entry has its required keys filled where the manifest and the catalogs
+give them: a target named as a `<sys>-<arch>` the catalog spells takes that
+system and architecture and their default calling convention, a list that
+admits `*` takes `["*"]`, a key with a default takes it, a closed set with
+none its first value, a flag false, and an artifact whose kind has a usual
+place its `out`, as `mach init` writes it. What was filled is named, and the
+command shown carries it as `<key>=<value>` operands. The required keys
+nothing fills are then asked for in turn, escape passing over one.
+
+Every action is one of the actions above, and the bar above the keys shows the
 `mach project` command it is, so nothing is done in the ui that the command
 line cannot do. An action a key or a section refuses is shown with its refusal
-and changes nothing. The edits are held until `w`, and the manifest as edited
-is checked after each one: a manifest no build would load is shown with the
-refusal, and `w` writes nothing until an edit puts it right. A signal that ends
-the process, or closing the terminal, puts the terminal back as it was and ends
-with the signal's status.
+on one line and changes nothing. The edits are held until written, and the
+manifest as edited is checked after each one: a manifest no build would load
+is shown with the refusal, and writing refuses until an edit puts it right. The
+ui waits for a key, a resize or a signal and does nothing between them. A
+signal that ends the process, or closing the terminal, puts the terminal back
+as it was and ends with the signal's status.
 
 Where no terminal ui can be drawn (standard input or output is not a
 terminal, `TERM` is `dumb`, the console refuses VT sequences, or the target has
