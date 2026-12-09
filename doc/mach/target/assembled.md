@@ -33,12 +33,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.target.resolved`](re
 
 ```mach
 pub rec Assembled {
-    tuple:  Tuple;
-    target: mirl.target.record.Target;
-    basis:  mirl.target.basis.Basis;
-    based:  bool;
-    names:  [resolved.MAX_ADDED]str;
-    count:  usize;
+    tuple:      Tuple;
+    target:     mirl.target.record.Target;
+    basis:      mirl.target.basis.Basis;
+    based:      bool;
+    names:      [resolved.MAX_ADDED]str;
+    count:      usize;
+    facts:      [resolved.MAX_FACTS]str;
+    fact_count: usize;
 }
 ```
 
@@ -50,6 +52,7 @@ added names to
 | :--- | :--- | :--- |
 | `tuple` | `Tuple` | the five parts the target was assembled from, which name its modules |
 | `names` | `[resolved.MAX_ADDED]str` | the names of masc's catalog the target adds over its baseline |
+| `facts` | `[resolved.MAX_FACTS]str` | the facts the target declares, which the target's mink resolution borrows |
 
 ## Functions
 

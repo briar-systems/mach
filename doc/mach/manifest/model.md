@@ -61,7 +61,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | :--- | :--- | :--- | :--- |
 | `SIMD_SCALARIZE` | `SimdMode` | `0` | `simd = "scalarize"`: emit the scalar expansion |
 | `SIMD_REQUIRE` | `SimdMode` | `1` | `simd = "require"`: a missing packed instruction is a build error |
-| `TARGET_PART_KEYS` | `usize` | `8` | how many keys of a target a resolution refuses by the part they state |
+| `TARGET_PART_KEYS` | `usize` | `9` | how many keys of a target a resolution refuses by the part they state |
 | `LINK_LOCAL` | `LinkSource` | `0` | `source = "local"`: a file at a project-relative `path` |
 | `LINK_SYSTEM` | `LinkSource` | `1` | `source = "system"`: a system library found by `name` |
 | `LINK_FRAMEWORK` | `LinkSource` | `2` | `source = "framework"`: a macOS framework found by `name` |
@@ -120,6 +120,8 @@ pub rec TargetDef {
     stack_commit_from:  Origin;
     ext:                [resolved.MAX_ADDED]mach.base.intern.StrId;
     ext_count:          u32;
+    facts:              [resolved.MAX_FACTS]mach.base.intern.StrId;
+    fact_count:         u32;
     runner:             *mach.base.intern.StrId;
     runner_count:       u32;
     runner_at:          *mach.base.source.Location;
@@ -147,6 +149,8 @@ the manifest text, unvalidated against the target registry
 | `stack_commit` | `u64` | the `stack_commit` byte count, 0 when absent |
 | `ext` | `[resolved.MAX_ADDED]mach.base.intern.StrId` | the `ext` names, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves |
 | `ext_count` | `u32` | how many of `ext` are set |
+| `facts` | `[resolved.MAX_FACTS]mach.base.intern.StrId` | the `facts` names, the optional facts of the host the target's consumer holds; mink refuses a name the host does not offer, or one named twice, when the target resolves |
+| `fact_count` | `u32` | how many of `facts` are set |
 | `runner` | `*mach.base.intern.StrId` | the `runner` argv templates the target's programs are launched through; nil when absent. freed by `dnit` |
 | `runner_count` | `u32` | length of `runner` |
 | `runner_at` | `*mach.base.source.Location` | where each `runner` entry is written |

@@ -34,6 +34,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`target_env`](#target_env) | a target's `env`: the environments its system runs its architecture under |
 | [`target_code_model`](#target_code_model) | a target's `code_model`: the models its host offers under its environment and convention |
 | [`target_format`](#target_format) | a target's `of`: the object formats its system writes |
+| [`target_facts`](#target_facts) | a target's `facts`: the optional facts its host offers, as mink's catalog lists them for the host its system, architecture, environment and convention select |
 | [`declared_targets`](#declared_targets) | an artifact's or a family's `targets`: `*` for every declared target, and each one by name |
 | [`declared_links`](#declared_links) | an artifact's or a family's `link`: the `[link.<name>]` tables the manifest declares |
 | [`declared_needs`](#declared_needs) | an artifact's `need`: the artifacts and steps the manifest declares, as `artifact.<name>` and `step.<name>` |
@@ -197,6 +198,16 @@ pub fun target_format(p: *Place, d: *Domain) err[mach.base.fail.Fail]
 ```
 
 a target's `of`: the object formats its system writes
+
+### target_facts
+
+```mach
+pub fun target_facts(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a target's `facts`: the optional facts its host offers, as mink's catalog lists them for the
+host its system, architecture, environment and convention select. open and empty until
+those resolve
 
 ### declared_targets
 

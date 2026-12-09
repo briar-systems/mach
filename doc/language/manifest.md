@@ -301,6 +301,7 @@ to whichever *declared* target matches the host.
 | `default` | removed | Refused as a removed key, with its removal as the fix `mach migrate` applies. A target has no default: with no `-t` a command takes the declared target matching the host. See [`native` target resolution](build.md#native-target-resolution). |
 | `os`, `baseline`, `extensions` | removed | v6's names of `sys`, `isa` and `ext`, refused with the rename `mach migrate` writes. |
 | `ext` | absent: none selected | Array of instruction-set extension names the target may assume, such as `["sha", "ssse3"]`. Each name must be in the architecture's vocabulary. See [Instruction-set extensions](#instruction-set-extensions). |
+| `facts` | absent: the host's own facts, and none it leaves optional | Array of the optional facts of the target's host that the consumer of its modules holds, such as `["scalarBlockLayout"]` for a Vulkan device that enables that feature. A host offers some facts it cannot state of every module, a feature its system leaves optional in every version, and a target declares those its consumer enables by name. A name the host does not offer is refused at the key naming those it does, and a name written twice is refused. `mach project info` lists the facts the target's host offers. See [Declared facts](#declared-facts). |
 | `runner` | absent: the host runs its own programs, and no other target's | Array of argv templates the target's programs are launched through by `mach run` and `mach test`, whether or not the target is the host. See [Execution command](#execution-command). |
 | `env` | absent: the system's default | The environment the target's system runs it under (string), such as `macos` on `darwin`, `msvc` on `windows`, `vulkan1.2` on `vulkan` or `preview1` on `wasi`. Any target may state it. The values are the system's, owned by mink's host rows and mirl's target record, and an `env` the system does not list is a manifest error. Absent, the target takes the environment mink's catalog names as the system's default, which `mach info targets` lists first and marks `*`: `macos` on `darwin`, `msvc` on `windows` and `preview1` on `wasi`, and none on a system whose hosts need none, such as `linux`. An architecture that defines its own environments, today only `spirv`, also checks the value against them. See [Finished-module targets](#finished-module-targets). |
 
@@ -509,6 +510,31 @@ whose only packed row is gated scalarizes without the extension, and a build wit
 debug information warns at each such site (`vector.scalarize`), or every build
 refuses it under `simd = "require"` (see `simd` below). SSE2 is the x86_64 baseline. A build never infers the build machine's features: what the binary
 assumes is what the manifest declares.
+
+### Declared facts
+
+A host states facts of every module it runs: a Vulkan 1.2 device holds
+`uniformBufferStandardLayout`, so every uniform block on `vulkan1.2` takes the
+storage buffer's rules. Some features a system leaves optional in every version,
+so no host can state them of every module, and mink's catalog lists them as facts
+the host offers. A target whose consumer enables one declares it in `facts`:
+
+```toml
+[target.gpu]
+arch  = "spirv"
+sys   = "vulkan"
+abi   = "shader"
+env   = "vulkan1.2"
+facts = ["scalarBlockLayout"]
+```
+
+Every Vulkan host offers `scalarBlockLayout`, Vulkan 1.2's core but optional
+`VK_EXT_scalar_block_layout`, and `maintenance8`. A declared fact is a promise
+about the device a module runs on, which the build cannot check: a module built
+with one is valid only on a device that enables the feature. What each fact
+changes is the code generator's, as [gpu.md](gpu.md#gpuinputn--gpuoutputn--gpubuiltinstr--gpuuniformset-binding--gpustorageset-binding--gpusamplerset-binding--gpupush--gpuspecid--gpushared--shader-interface)
+describes for block layout. The declared facts are part of the target's identity, so
+two targets that differ only in `facts` never share cached products.
 
 ### Image stack size
 

@@ -48,6 +48,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `MAX_ADDED` | `u32` | `64` | the most extensions a target adds over its baseline |
+| `MAX_FACTS` | `u32` | `32` | the most optional facts a target declares |
 | `FACT_COUNT` | `usize` | `7` | the parts facts lists |
 
 ## Types
@@ -75,6 +76,8 @@ pub rec Target {
     target:        mink.catalog.target.Target;
     added:         [MAX_ADDED]str;
     added_count:   u32;
+    facts:         [MAX_FACTS]str;
+    fact_count:    u32;
     selected:      Selected;
     code_model:    opt[*CodeModel];
     output:        opt[*mink.catalog.output.Kind];
@@ -91,6 +94,8 @@ a target mink resolved and masc checked
 | `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` is borrowed from the narrowing, which a resolved target outlives, so it is cleared and the names are held in `added` |
 | `added` | `[MAX_ADDED]str` | the names of masc's catalog the target adds over its baseline |
 | `added_count` | `u32` | how many |
+| `facts` | `[MAX_FACTS]str` | the optional facts of its host the target declares its consumer holds, by name. mink's `facts` borrows the narrowing too, so it is cleared and the names are held here, given back to mink where the target is assembled |
+| `fact_count` | `u32` | how many |
 | `selected` | `Selected` | masc's closed selection of the instruction set with what the target adds |
 | `code_model` | `opt[*CodeModel]` | the code model the narrowing names, none where the target takes its host's default, which mirl reads as unpicked |
 | `output` | `opt[*mink.catalog.output.Kind]` | the output kind of the artifact under build, which mirl's address model reads: a shared object's exported definitions another image may preempt. none where no artifact selected the target |
