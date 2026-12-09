@@ -21,10 +21,12 @@ The directory's root module is [`mach.cli.cmd`](../cmd.md).
 | [`init`](init.md) | `mach init`, which scaffolds a project: its manifest, entry file and std dependency |
 | [`lsp`](lsp.md) | `mach lsp`, which serves the Language Server Protocol over stdin and stdout, where the host can: both members export one `run`, and the command line holds the command on every host |
 | [`migrate`](migrate.md) | `mach migrate`, which rewrites a project's manifest and source to this major's spelling |
+| [`project`](project.md) | `mach project`: a project's manifest shown and changed from the command line, each action a thin reading of its operands into the operations of mach.manifest.operation, rendered as a page for a person or, under `--report json` and `--report lines`, as the `project` and `key` records (doc/language/report-records.md) |
 | [`run`](run.md) | `mach run`, which launches an already built executable with the arguments after `--` |
 | [`testing`](testing.md) | `mach test`, which builds the selection's test dispatchers and runs their tests |
 
 | Directory | |
 | :--- | :--- |
 | [`lsp/`](lsp/README.md) | `mach lsp`, which serves the Language Server Protocol over stdin and stdout, where the host can: both members export one `run`, and the command line holds the command on every host |
+| [`project/`](project/README.md) | `mach project`: a project's manifest shown and changed from the command line, each action a thin reading of its operands into the operations of mach.manifest.operation, rendered as a page for a person or, under `--report json` and `--report lines`, as the `project` and `key` records (doc/language/report-records.md) |
 

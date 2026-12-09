@@ -76,6 +76,7 @@ doc with grammar, examples, and neighboring links. Start from the index below.
 ## Build system
 
 - [manifest.md](manifest.md) - the `mach.toml` manifest reference
+- [project.md](project.md) - `mach project`, which shows and changes a manifest from the command line
 - [dependencies.md](dependencies.md) - how dependencies are resolved, pinned and verified
 - [build.md](build.md) - which targets, profiles and artifacts a command builds
 - [ir-output.md](ir-output.md) - `--emit ir` and `--emit ir-opt`, which write mirl's text of each module before and after its passes

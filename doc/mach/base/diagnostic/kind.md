@@ -340,7 +340,6 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `DEP_ID_MISMATCH` | `Kind` | `308` |  |
 | `DEP_INDEX_CONFLICT` | `Kind` | `309` |  |
 | `DEP_LIMIT` | `Kind` | `311` |  |
-| `DEP_MANUAL_EDIT` | `Kind` | `312` |  |
 | `DEP_NESTED` | `Kind` | `313` |  |
 | `DEP_NO_PROJECT_ID` | `Kind` | `314` |  |
 | `DEP_NO_RELEASE` | `Kind` | `315` |  |
@@ -406,7 +405,6 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `LINK_SYMBOL_CLAIM_CONFLICT` | `Kind` | `378` |  |
 | `LINK_UNKNOWN_TABLE` | `Kind` | `379` |  |
 | `MACH_VERSION_UNACCEPTED` | `Kind` | `381` |  |
-| `MANIFEST_CHANGED` | `Kind` | `382` |  |
 | `MANIFEST_DUPLICATE_ENTRY` | `Kind` | `383` |  |
 | `MANIFEST_INVALID_NAME` | `Kind` | `384` |  |
 | `MANIFEST_INVALID_VALUE` | `Kind` | `385` |  |
@@ -557,7 +555,17 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `RUNTIME_ARRAY_VALUE` | `Kind` | `554` | a value of a type holding a run-time array, which has no size: a local, a parameter, a result, a literal, an assignment, an array element, a nested field or `$size_of` |
 | `RUNTIME_ARRAY_TARGET` | `Kind` | `555` | a run-time array used on a target with no gpu storage buffer to hold one |
 | `RUNTIME_ARRAY_BINDING` | `Kind` | `556` | a module binding of a type holding a run-time array that is not bound as gpu storage |
-| `COUNT` | `usize` | `556` |  |
+| `MANIFEST_MANUAL_EDIT` | `Kind` | `557` | a manifest edit mach cannot make in place, as of a table written inline or by dotted keys |
+| `MANIFEST_KEY_ABSENT` | `Kind` | `558` | a manifest key or entry an edit or a read names, which the manifest does not write |
+| `MANIFEST_REFERENCED` | `Kind` | `559` | an entry a removal names, which other entries of the manifest still name |
+| `MANIFEST_EDITED` | `Kind` | `560` | what an edit of a manifest did to it, or would do under a dry run |
+| `MANIFEST_NOTE` | `Kind` | `561` | what an edit of a manifest did beyond what it was asked, as a reference it rewrote |
+| `MANIFEST_RACED` | `Kind` | `562` | a manifest that changed on disk while an edit of it was made, which the edit leaves as it is |
+| `PROJECT_EDIT_UNAVAILABLE` | `Kind` | `563` | `mach project edit` where no terminal ui can be drawn and the environment names no editor |
+| `PROJECT_EDITOR` | `Kind` | `564` | the editor `mach project edit` opens the manifest in, which could not run or did not exit 0 |
+| `PROJECT_EDIT_DISCARDED` | `Kind` | `565` | a manifest edit made in an editor, refused by the check and discarded at the person's word |
+| `PROJECT_TERMINAL` | `Kind` | `566` | the terminal `mach project edit` draws on, lost while it ran |
+| `COUNT` | `usize` | `566` |  |
 
 ## Types
 

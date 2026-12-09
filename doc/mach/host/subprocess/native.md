@@ -36,6 +36,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`expired`](#expired) | whether the child was terminated for outliving its deadline |
 | [`dnit`](#dnit) | release what `p` owns: its pathname, and its capture file and identity |
 | [`spawn`](#spawn) | start a child under `p`, which must be fresh from init: an owner spawns at most once, even when the spawn fails |
+| [`spawn_shell`](#spawn_shell) | start the host shell under `p`, which must be fresh from init, on `command`, shell text, with each of `operands` appended as one literal word quoted in that shell's grammar: `/bin/sh -c` on posix and `%ComSpec% /s /c` on windows, the interpreter std's shell spawn names |
 | [`spawn_native`](#spawn_native) | spawn with the child's environment in native units, so an inherited variable with no UTF-8 spelling reaches it unit for unit |
 | [`running`](#running) | whether `p` holds a child that has not ended, which a cancel or a timeout can stop |
 | [`wait`](#wait) | block until the running child of `p` ends, and reap it |
@@ -231,6 +232,28 @@ its errors. on failure the owner is in STATE_SPAWN_FAILURE and owns nothing.
 | `envp` | the child's environment, given entries or this process's inherited |
 | `options` | directory, stdin, grouping and capture (see SpawnOptions) |
 | **returns** | nothing, or the refusal named by the pathname |
+
+### spawn_shell
+
+```mach
+pub fun spawn_shell(a: *std.allocator.Allocator, p: *OwnedSubprocess, command: str, operands: **u8, envp: std.system.os.Environment, cwd: str) err[Error]
+```
+
+start the host shell under `p`, which must be fresh from init, on `command`, shell text, with
+each of `operands` appended as one literal word quoted in that shell's grammar: `/bin/sh -c`
+on posix and `%ComSpec% /s /c` on windows, the interpreter std's shell spawn names. this is
+git's `sh -c '<command> "$@"' <command> <operands>`, so a command may carry its own quoted
+words and arguments. the child inherits this process's standard streams and group
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocator for the owner's copy of the line, which dnit releases |
+| `p` | the owner, from init |
+| `command` | shell text, borrowed |
+| `operands` | nil-terminated words, each passed through verbatim |
+| `envp` | the child's environment, given entries or this process's inherited |
+| `cwd` | working directory for the child, or nil to inherit |
+| **returns** | nothing, or the refusal named by the command |
 
 ### spawn_native
 

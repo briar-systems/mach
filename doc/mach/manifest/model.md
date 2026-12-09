@@ -34,6 +34,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Functions | |
 | :--- | :--- |
 | [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it; none for any other name |
+| [`simd_name`](#simd_name) | the name of the mode at `i`, for a walk over every mode |
 | [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
 | [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
@@ -44,7 +45,8 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
 | [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
 | [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
-| [`free_strarr`](#free_strarr) | release an array of `count` ids, nothing when it is nil or empty |
+| [`names_free`](#names_free) | release an array of `count` ids, nothing when it is nil or empty give back an array of names a target definition owns |
+| [`free_strarr`](#free_strarr) | |
 | [`choices_dnit`](#choices_dnit) | release what a name list owns give back the keys of a `passes` table |
 | [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
 | [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
@@ -60,7 +62,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | :--- | :--- | :--- | :--- |
 | `SIMD_SCALARIZE` | `SimdMode` | `0` | `simd = "scalarize"`: emit the scalar expansion |
 | `SIMD_REQUIRE` | `SimdMode` | `1` | `simd = "require"`: a missing packed instruction is a build error |
-| `TARGET_PART_KEYS` | `usize` | `8` | how many keys of a target a resolution refuses by the part they state |
+| `TARGET_PART_KEYS` | `usize` | `9` | how many keys of a target a resolution refuses by the part they state |
 | `LINK_LOCAL` | `LinkSource` | `0` | `source = "local"`: a file at a project-relative `path` |
 | `LINK_SYSTEM` | `LinkSource` | `1` | `source = "system"`: a system library found by `name` |
 | `LINK_FRAMEWORK` | `LinkSource` | `2` | `source = "framework"`: a macOS framework found by `name` |
@@ -117,8 +119,10 @@ pub rec TargetDef {
     base_from:          Origin;
     stack_reserve_from: Origin;
     stack_commit_from:  Origin;
-    ext:                [resolved.MAX_ADDED]mach.base.intern.StrId;
+    ext:                *str;
     ext_count:          u32;
+    facts:              *str;
+    fact_count:         u32;
     runner:             *mach.base.intern.StrId;
     runner_count:       u32;
     runner_at:          *mach.base.source.Location;
@@ -144,8 +148,10 @@ the manifest text, unvalidated against the target registry
 | `base` | `u64` | the `base` load address, 0 when absent |
 | `stack_reserve` | `u64` | the `stack_reserve` byte count, 0 when absent |
 | `stack_commit` | `u64` | the `stack_commit` byte count, 0 when absent |
-| `ext` | `[resolved.MAX_ADDED]mach.base.intern.StrId` | the `ext` names, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves |
-| `ext_count` | `u32` | how many of `ext` are set |
+| `ext` | `*str` | the `ext` names, interned, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves. nil when absent, else exactly `ext_count`, freed by `dnit`, and borrowed by every target resolved from the definition |
+| `ext_count` | `u32` | length of `ext` |
+| `facts` | `*str` | the `facts` names, interned, the optional facts of the host the target's consumer holds; mink refuses a name the host does not offer, or one named twice, when the target resolves. owned as `ext` is |
+| `fact_count` | `u32` | length of `facts` |
 | `runner` | `*mach.base.intern.StrId` | the `runner` argv templates the target's programs are launched through; nil when absent. freed by `dnit` |
 | `runner_count` | `u32` | length of `runner` |
 | `runner_at` | `*mach.base.source.Location` | where each `runner` entry is written |
@@ -636,6 +642,19 @@ pub fun simd_named(name: str) opt[SimdMode]
 the mode `name` names, as a manifest and the command line write it; none for
 any other name
 
+### simd_name
+
+```mach
+pub fun simd_name(i: usize) str
+```
+
+the name of the mode at `i`, for a walk over every mode
+
+| Parameter | |
+| :--- | :--- |
+| `i` | the place, from 0 |
+| **returns** | the name, nil past the last mode |
+
 ### target_def
 
 ```mach
@@ -743,13 +762,20 @@ pub fun step_dnit(alloc: *std.allocator.Allocator, s: *StepDef)
 free every array a step owns, its entries and the places they are written at;
 the step itself is its owner's
 
+### names_free
+
+```mach
+pub fun names_free(alloc: *std.allocator.Allocator, names: *str, count: usize)
+```
+
+release an array of `count` ids, nothing when it is nil or empty
+give back an array of names a target definition owns
+
 ### free_strarr
 
 ```mach
 pub fun free_strarr(alloc: *std.allocator.Allocator, items: *mach.base.intern.StrId, count: u32)
 ```
-
-release an array of `count` ids, nothing when it is nil or empty
 
 ### choices_dnit
 

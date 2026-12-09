@@ -44,7 +44,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`word_in`](#word_in) | the offset of `word` standing as a word in `text` from `at` to `end`, `end` when it does not: after a quote, a space or a path's `/`, and before a quote, a space or an `=` |
 | [`export_candidates`](#export_candidates) | how many artifacts of the `[artifact]` table `artifacts` are default libraries a previous major made the export surface, 0 when one states `export`, as this major's manifest does |
 | [`spirv_mixed`](#spirv_mixed) | whether the `bin` artifact `row` of the manifest `doc` lists a spir-v target beside another, which no one kind builds |
-| [`table_heading`](#table_heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a change there; the text's length where none stands above it |
 | [`runs_mach`](#runs_mach) | whether a step's `argv`, its literals in `text`, runs mach |
 | [`source`](#source) | a source's text in this major's spelling: each comptime path whose leading segments a previous major named, each decorator it named, each `asm` head and each `#` comment of a body whose dialect comments otherwise, each truth alias over a width and each bare use of a project rewritten |
 
@@ -156,15 +155,6 @@ pub fun spirv_mixed(doc: *toml.value.Table, row: *toml.value.Table) bool
 
 whether the `bin` artifact `row` of the manifest `doc` lists a spir-v target beside another,
 which no one kind builds
-
-### table_heading
-
-```mach
-pub fun table_heading(text: str, at: usize) usize
-```
-
-the offset of the table header line above the byte `at` of a manifest's text, the line a
-diff names beside a change there; the text's length where none stands above it
 
 ### runs_mach
 

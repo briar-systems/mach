@@ -1,0 +1,791 @@
+# `mach project`: a project's manifest shown and changed from the command line, each action a
+# thin reading of its operands into the operations of mach.manifest.operation, rendered as a page
+# for a person or, under `--report json` and `--report lines`, as the `project` and `key` records
+# (doc/language/report-records.md)
+
+use mach.base.diagnostic;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use std_args: std.args;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std_format: std.format;
+use io_writer:  std.io.writer;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.StrError;
+use std.types.string.str;
+use std.types.string.str_copy_slice;
+use std.types.string.str_is_empty;
+use std.types.string.str_len;
+use toml_lookup: toml.lookup;
+use toml_value:  toml.value;
+
+use A: std.allocator;
+
+use mach.cli.args;
+use project_edit:   mach.cli.cmd.project.edit;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.exit;
+use mach.cli.util;
+use mach.manifest.domain;
+use manifest_operation: mach.manifest.operation;
+use mach.manifest.schema;
+use package_closure: mach.package.closure;
+use package_list:    mach.package.list;
+use mach.package.report;
+use mach.report.layout;
+use mach.report.record;
+use mach.session;
+
+# `--dry-run`
+val DRY_RUN: std_args.Flag = std_args.Flag{long: "dry-run", short: 0, value: nil, repeat: false, negatable: false, help: "print the change as a diff and write nothing"};
+# `--from <name>`
+val FROM: std_args.Flag = std_args.Flag{long: "from", short: 0, value: "name", repeat: false, negatable: false, help: "copy the entry from another of its section"};
+
+# the flags of an action that reads the manifest
+val READ_FLAGS: [2]*std_args.Flag = [2]*std_args.Flag{?args.HELP, ?args.REPORT};
+# the flags of an action that changes it
+val WRITE_FLAGS: [4]*std_args.Flag = [4]*std_args.Flag{?args.HELP, ?args.REPORT, ?args.QUIET, ?DRY_RUN};
+# the flags of `add`, which may copy its entry
+val ADD_FLAGS: [5]*std_args.Flag = [5]*std_args.Flag{?args.HELP, ?args.REPORT, ?args.QUIET, ?DRY_RUN, ?FROM};
+
+# `mach project info`
+pub val INFO: std_args.Command = std_args.Command{name: "info", aliases: args.NO_WORDS, help: "show the project, or what a key means and admits", usage: "<path> [key]", flags: Slice[*std_args.Flag]{data: ?READ_FLAGS[0], size: 2}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 2, passthrough: false};
+
+# `mach project get`
+pub val GET: std_args.Command = std_args.Command{name: "get", aliases: args.NO_WORDS, help: "print the value a key holds", usage: "<path> <key>", flags: Slice[*std_args.Flag]{data: ?READ_FLAGS[0], size: 2}, commands: args.NO_COMMANDS, operand_min: 2, operand_max: 2, passthrough: false};
+
+# `mach project set`
+pub val SET: std_args.Command = std_args.Command{name: "set", aliases: args.NO_WORDS, help: "set keys, or add to and take from lists with += and -=", usage: "<path> <key>=<value>...", flags: Slice[*std_args.Flag]{data: ?WRITE_FLAGS[0], size: 4}, commands: args.NO_COMMANDS, operand_min: 2, operand_max: std_args.OPERANDS_ANY, passthrough: false};
+
+# `mach project unset`
+pub val UNSET: std_args.Command = std_args.Command{name: "unset", aliases: args.NO_WORDS, help: "remove keys, so each takes its default", usage: "<path> <key>...", flags: Slice[*std_args.Flag]{data: ?WRITE_FLAGS[0], size: 4}, commands: args.NO_COMMANDS, operand_min: 2, operand_max: std_args.OPERANDS_ANY, passthrough: false};
+
+# `mach project add`
+pub val ADD: std_args.Command = std_args.Command{name: "add", aliases: args.NO_WORDS, help: "add an entry to a section, with its keys", usage: "<path> <section> <name> [--from <name>] [<key>=<value>...]", flags: Slice[*std_args.Flag]{data: ?ADD_FLAGS[0], size: 5}, commands: args.NO_COMMANDS, operand_min: 3, operand_max: std_args.OPERANDS_ANY, passthrough: false};
+
+# `mach project remove`
+pub val REMOVE: std_args.Command = std_args.Command{name: "remove", aliases: args.NO_WORDS, help: "remove an entry no other entry names", usage: "<path> <section> <name>", flags: Slice[*std_args.Flag]{data: ?WRITE_FLAGS[0], size: 4}, commands: args.NO_COMMANDS, operand_min: 3, operand_max: 3, passthrough: false};
+
+# `mach project rename`
+pub val RENAME: std_args.Command = std_args.Command{name: "rename", aliases: args.NO_WORDS, help: "rename an entry and every key that names it", usage: "<path> <section> <old> <new>", flags: Slice[*std_args.Flag]{data: ?WRITE_FLAGS[0], size: 4}, commands: args.NO_COMMANDS, operand_min: 4, operand_max: 4, passthrough: false};
+
+# `mach project keys`
+pub val KEYS: std_args.Command = std_args.Command{name: "keys", aliases: args.NO_WORDS, help: "list the keys a section, an entry or a key holds", usage: "<path> [section|key]", flags: Slice[*std_args.Flag]{data: ?READ_FLAGS[0], size: 2}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 2, passthrough: false};
+
+# the flags of `edit`, which reports nothing a record carries
+val EDIT_FLAGS: [1]*std_args.Flag = [1]*std_args.Flag{?args.HELP};
+
+# `mach project edit`
+pub val EDIT: std_args.Command = std_args.Command{name: "edit", aliases: args.NO_WORDS, help: "edit the manifest in a terminal ui, or in $VISUAL or $EDITOR", usage: "<path>", flags: Slice[*std_args.Flag]{data: ?EDIT_FLAGS[0], size: 1}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false};
+
+val ACTIONS_N: usize = 9;
+
+# the actions, in the order help lists them
+val ACTIONS: [ACTIONS_N]*std_args.Command = [ACTIONS_N]*std_args.Command{?INFO, ?GET, ?SET, ?UNSET, ?ADD, ?REMOVE, ?RENAME, ?KEYS, ?EDIT};
+
+# `mach project`, which takes one of its actions
+pub val COMMAND: std_args.Command = std_args.Command{name: "project", aliases: args.NO_WORDS, help: "show and change the project manifest", usage: "", flags: Slice[*std_args.Flag]{data: ?READ_FLAGS[0], size: 2}, commands: Slice[*std_args.Command]{data: ?ACTIONS[0], size: ACTIONS_N}, operand_min: 0, operand_max: 0, passthrough: false};
+
+# what every action refuses: nothing beyond its own flags
+pub val POLICY: args.Policy = args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS};
+
+# `mach project`: open the project the first operand names and run one action on it
+# ---
+# cx:  the call, its action read and its operands counted
+# ret: exit.OK, the code a rendered failure maps to, or the failure the action refused with
+pub fun run(cx: *args.Call) res[i64, fail.Fail] {
+    val action: *std_args.Command = cx.inv.command;
+    if (action == ?COMMAND) {
+        ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.CLI_UNKNOWN_ACTION, "mach project needs an action, one of info, get, set, unset, add, remove, rename, keys or edit")};
+    }
+
+    val shown:   str                                  = args.operand(cx.inv, 0)::str;
+    val res_loc: res[util.ProjectLocation, fail.Fail] = util.resolve_project_location(cx.a, shown);
+    if (sel res_loc.err) {
+        val res_said: res[str, std_format.FormatError] = std_format.sprint(cx.a, "mach project {} cannot find project '{}' ({})", action.name, shown, fail.describe(res_loc.err));
+        if (sel res_said.err) { ret res[i64, fail.Fail].err{res_loc.err}; }
+        ret res[i64, fail.Fail].err{fail.owning(fail.with_text(res_loc.err, res_said.ok))};
+    }
+
+    val res_project: res[manifest_operation.Project, fail.Fail] = manifest_operation.open(cx.a, cx.sources, res_loc.ok.root, shown);
+    if (sel res_project.err) { ret res[i64, fail.Fail].err{res_project.err}; }
+    var p: manifest_operation.Project = res_project.ok;
+
+    if (action == ?INFO) { ret info(cx, ?p); }
+    if (action == ?GET)  { ret get(cx, ?p); }
+    if (action == ?KEYS) { ret keys(cx, ?p); }
+    if (action == ?EDIT) { ret project_edit.run(cx, ?p); }
+
+    var err_edited: err[fail.Fail] = err[fail.Fail].ok{};
+    if (action == ?SET)     { err_edited = assign_all(cx, ?p, nil, 1); }
+    if (action == ?UNSET)   { err_edited = unset_all(cx, ?p); }
+    if (action == ?ADD)     { err_edited = add(cx, ?p); }
+    if (action == ?REMOVE)  { err_edited = manifest_operation.remove(cx.a, ?p, operand(cx, 1), operand(cx, 2)); }
+    if (action == ?RENAME)  { err_edited = manifest_operation.rename(cx.a, ?p, operand(cx, 1), operand(cx, 2), operand(cx, 3)); }
+    if (sel err_edited.err) { ret res[i64, fail.Fail].err{err_edited.err}; }
+
+    ret commit(cx, ?p);
+}
+
+fun operand(cx: *args.Call, n: usize) str {
+    ret args.operand(cx.inv, n)::str;
+}
+
+# apply every `<key>=<value>`, `<key>+=<value>` and `<key>-=<value>` operand from `first`, each
+# key read under `lead` where one is given, as `add` names the keys of its new entry
+fun assign_all(cx: *args.Call, p: *manifest_operation.Project, lead: str, first: usize) err[fail.Fail] {
+    var i: usize = first;
+    for {
+        val given: str = operand(cx, i);
+        if (given == nil) { brk; }
+        i = i + 1;
+
+        var eq: usize = 0;
+        for (given[eq] != 0 && given[eq] != '=') { eq = eq + 1; }
+        if (given[eq] == 0 || eq == 0) {
+            ret err[fail.Fail].err{fail.formatted_user(cx.a, diagnostic_kind.CLI_OPERAND, "'{}' is not <key>=<value>, <key>+=<value> or <key>-=<value>", given)};
+        }
+
+        var sign: u8    = 0;
+        var end:  usize = eq;
+        if (given[eq - 1] == '+' || given[eq - 1] == '-') {
+            sign = given[eq - 1];
+            end  = eq - 1;
+        }
+
+        val res_key: res[str, StrError] = str_copy_slice(cx.a, given, 0, end);
+        if (sel res_key.err) { ret err[fail.Fail].err{fail.str_refused(res_key.err)}; }
+        var key: str = res_key.ok;
+        if (lead != nil) {
+            val res_full: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}.{}", lead, key);
+            if (sel res_full.err) { ret err[fail.Fail].err{fail.format_refused(res_full.err)}; }
+            key = res_full.ok;
+        }
+
+        val value:        str            = ?given[eq + 1];
+        var err_assigned: err[fail.Fail] = err[fail.Fail].ok{};
+        if (sign == '+')          { err_assigned = manifest_operation.extend(cx.a, p, key, value); }
+        or (sign == '-')          { err_assigned = manifest_operation.reduce(cx.a, p, key, value); }
+        or                        { err_assigned = manifest_operation.set(cx.a, p, key, value); }
+        if (sel err_assigned.err) { ret err_assigned; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+fun unset_all(cx: *args.Call, p: *manifest_operation.Project) err[fail.Fail] {
+    var i: usize = 1;
+    for {
+        val key: str = operand(cx, i);
+        if (key == nil) { brk; }
+        i = i + 1;
+
+        val err_unset: err[fail.Fail] = manifest_operation.unset(cx.a, p, key);
+        if (sel err_unset.err) { ret err_unset; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# `add`: the entry, copied under `--from`, then each key given after its name
+fun add(cx: *args.Call, p: *manifest_operation.Project) err[fail.Fail] {
+    val section: str = operand(cx, 1);
+    val name:    str = operand(cx, 2);
+
+    var from:     str      = nil;
+    val opt_from: opt[*u8] = args.value(cx.inv, ?FROM);
+    if (sel opt_from.some) { from = opt_from.some::str; }
+
+    val err_added: err[fail.Fail] = manifest_operation.add(cx.a, p, section, name, from);
+    if (sel err_added.err) { ret err_added; }
+
+    val res_lead: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}.{}", section, name);
+    if (sel res_lead.err) { ret err[fail.Fail].err{fail.format_refused(res_lead.err)}; }
+
+    ret assign_all(cx, p, res_lead.ok, 3);
+}
+
+# hold the edits to the load path and write them, or under `--dry-run` print them as a diff,
+# then say what was done and every note the edits left
+fun commit(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    val dry:         bool                                       = std_args.given(cx.inv, ?DRY_RUN);
+    val res_outcome: res[manifest_operation.Outcome, fail.Fail] = manifest_operation.commit(cx.a, p, !dry);
+    if (sel res_outcome.err) { ret res[i64, fail.Fail].err{res_outcome.err}; }
+    val outcome: manifest_operation.Outcome = res_outcome.ok;
+
+    val r:     *cli_diagnostic.Report = cx.report;
+    val quiet: bool                   = std_args.given(cx.inv, ?args.QUIET);
+    if (!quiet) {
+        var i: usize = 0;
+        for (i < p.notes.len) {
+            cli_diagnostic.report_note(r, diagnostic_kind.MANIFEST_NOTE, p.notes.data[i]);
+            i = i + 1;
+        }
+    }
+
+    if (!outcome.changed) {
+        cli_diagnostic.report_said(r, diagnostic_kind.MANIFEST_EDITED, layout.UNCHANGED, p.path, nil, 0, nil, "the edit leaves mach.toml as it is");
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+    if (outcome.written) {
+        cli_diagnostic.report_said(r, diagnostic_kind.MANIFEST_EDITED, layout.UPDATED, p.path, nil, 0, nil, "updated mach.toml");
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+
+    # a dry run's diff is its result, on stdout whatever else is quiet
+    if (!cli_diagnostic.is_records(r)) {
+        std_format.write_str(cli_diagnostic.out(r), outcome.diff);
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+    val res_said: res[str, std_format.FormatError] = std_format.sprint(cx.a, "mach.toml would change:\n{}", outcome.diff);
+    if (sel res_said.err) { ret res[i64, fail.Fail].err{fail.format_refused(res_said.err)}; }
+    cli_diagnostic.report_note(r, diagnostic_kind.MANIFEST_EDITED, res_said.ok);
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+# the bytes a value's literal is written as in the text the project holds, nil for a table a
+# header or dotted keys open, which no literal writes
+fun literal(cx: *args.Call, p: *manifest_operation.Project, v: *toml_value.Value) str {
+    if (v == nil || v.span.len == 0)                                             { ret nil; }
+    if (v.tag == toml_value.TYPE_TABLE && v.origin != toml_value.ORIGIN_LITERAL) { ret nil; }
+
+    val res_text: res[str, StrError] = str_copy_slice(cx.a, p.text, v.span.at, v.span.len);
+    if (sel res_text.err) { ret nil; }
+
+    ret res_text.ok;
+}
+
+# a value as `get` prints it: a string as it reads, a list one element a line, and a table one
+# `<key> = <literal>` line for each value it holds, a key under it spelled from it
+fun printed(cx: *args.Call, p: *manifest_operation.Project, w: *io_writer.Writer, v: *toml_value.Value, lead: str) {
+    if (v.tag == toml_value.TYPE_TABLE) {
+        var i: usize = 0;
+        for (i < toml_lookup.table_len(?v.data.table)) {
+            val opt_key:   opt[str]               = toml_lookup.table_key(?v.data.table, i);
+            val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(?v.data.table, i);
+            i = i + 1;
+            if (sel opt_key.none)   { brk; }
+            if (sel opt_value.none) { brk; }
+
+            var key: str = opt_key.some;
+            if (lead != nil) {
+                val res_key: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}.{}", lead, key);
+                if (sel res_key.ok) { key = res_key.ok; }
+            }
+
+            val member: *toml_value.Value = opt_value.some;
+            if (member.tag == toml_value.TYPE_TABLE) {
+                printed(cx, p, w, member, key);
+                cnt;
+            }
+            std_format.format(w, "{} = {}\n", key, literal(cx, p, member));
+        }
+        ret;
+    }
+    if (v.tag == toml_value.TYPE_ARRAY) {
+        var i: usize = 0;
+        for (i < toml_lookup.array_len(?v.data.array)) {
+            val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, i);
+            i = i + 1;
+            if (sel opt_element.none) { brk; }
+
+            val e: *toml_value.Value = opt_element.some;
+            if (e.tag == toml_value.TYPE_STRING) { std_format.format(w, "{}\n", e.data.string); }
+            or                                   { std_format.format(w, "{}\n", literal(cx, p, e)); }
+        }
+        ret;
+    }
+    if (v.tag == toml_value.TYPE_STRING) {
+        std_format.format(w, "{}\n", v.data.string);
+        ret;
+    }
+
+    std_format.format(w, "{}\n", literal(cx, p, v));
+}
+
+# `get`: the value a key holds, refused where the manifest does not write it
+fun get(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    val key:      str                                        = operand(cx, 1);
+    val res_read: res[manifest_operation.Reading, fail.Fail] = manifest_operation.reading(cx.a, p, key);
+    if (sel res_read.err) { ret res[i64, fail.Fail].err{res_read.err}; }
+    var read: manifest_operation.Reading = res_read.ok;
+
+    if (read.value == nil) {
+        val note: str = read.key.row.note;
+        if (read.key.reach == schema.REACH_VALUE && read.key.row.rule == schema.RULE_OPTIONAL && !str_is_empty(note)) {
+            ret res[i64, fail.Fail].err{fail.formatted_user(cx.a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml does not write {}, which left out means: {}", key, note)};
+        }
+        ret res[i64, fail.Fail].err{fail.formatted_user(cx.a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml does not write {}", key)};
+    }
+
+    # under records, a key record for each key the manifest writes at or under the key
+    if (cli_diagnostic.is_records(cx.report)) {
+        var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](cx.a);
+        val err_described: err[fail.Fail]                       = manifest_operation.describe(cx.a, p, key, ?listed);
+        if (sel err_described.err) { ret res[i64, fail.Fail].err{err_described.err}; }
+
+        var i: usize = 0;
+        for (i < listed.len) {
+            val k: *manifest_operation.Described = ?listed.data[i];
+            i = i + 1;
+            if (k.value != nil) { key_record(cx, p, k.key, k.row, k.value, ?k.domain); }
+        }
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+
+    printed(cx, p, cli_diagnostic.out(cx.report), read.value, nil);
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+# a `key` record: the key, its shape and rule, what it states and means left out, what the
+# manifest writes under it, and the values it admits where it is edited
+fun key_record(cx: *args.Call, p: *manifest_operation.Project, key: str, row: *schema.KeyRow, value: *toml_value.Value, d: *domain.Domain) {
+    var o: record.Record;
+    cli_diagnostic.record_open(cx.report, ?o, "key");
+    record.text(?o, "key", key);
+    record.text(?o, "shape", schema.shape_name(row.shape));
+    record.text(?o, "rule", schema.rule_name(row.rule));
+    record.text_or_null(?o, "description", row.description);
+
+    var absent: str = nil;
+    if (row.rule == schema.RULE_OPTIONAL && !str_is_empty(row.note)) { absent = row.note; }
+    record.text_or_null(?o, "absent", absent);
+    record.flag(?o, "written", value != nil);
+    record.text_or_null(?o, "value", literal(cx, p, value));
+
+    record.flag(?o, "closed", d.closed);
+    var l: record.List;
+    record.list_begin(?o, "choices", ?l);
+    var i: usize = 0;
+    for (i < d.choices.len) {
+        var c: record.Record;
+        record.list_record_begin(?l, ?c);
+        record.text(?c, "name", d.choices.data[i].name);
+        record.flag(?c, "default", d.choices.data[i].default);
+        record.nested_end(?c);
+        i = i + 1;
+    }
+    record.list_end(?l);
+    record.end(?o);
+}
+
+# a domain as one line: its choices joined, and whether others are admitted
+fun admitted(cx: *args.Call, d: *domain.Domain) str {
+    if (d.choices.len == 0) {
+        if (d.closed) { ret "nothing here"; }
+        ret nil;
+    }
+
+    var line: str   = "";
+    var i:    usize = 0;
+    for (i < d.choices.len) {
+        var sep: str = ", ";
+        if (i == 0) { sep = ""; }
+        var mark: str = "";
+        if (d.choices.data[i].default) { mark = " (default)"; }
+
+        val res_line: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}{}{}{}", line, sep, d.choices.data[i].name, mark);
+        if (sel res_line.err) { ret line; }
+        line = res_line.ok;
+        i    = i + 1;
+    }
+    if (d.closed) { ret line; }
+
+    val res_open: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}, or another", line);
+    if (sel res_open.err) { ret line; }
+    ret res_open.ok;
+}
+
+# `keys`: the keys a scope holds, a line each with its value and what it states, and the values
+# it admits under it
+fun keys(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](cx.a);
+    val err_described: err[fail.Fail]                       = manifest_operation.describe(cx.a, p, operand(cx, 1), ?listed);
+    if (sel err_described.err) { ret res[i64, fail.Fail].err{err_described.err}; }
+
+    if (cli_diagnostic.is_records(cx.report)) {
+        var i: usize = 0;
+        for (i < listed.len) {
+            val k: *manifest_operation.Described = ?listed.data[i];
+            key_record(cx, p, k.key, k.row, k.value, ?k.domain);
+            i = i + 1;
+        }
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+
+    val w:    *io_writer.Writer = cli_diagnostic.out(cx.report);
+    var cols: [3]layout.Column  = [3]layout.Column{
+        layout.Column{width: 0, align: layout.LEFT, gap: 0},
+        layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP},
+        layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP},
+    };
+    var i: usize = 0;
+    for (i < listed.len) {
+        layout.fit(?cols[0], listed.data[i].key);
+        layout.fit(?cols[1], shown_value(cx, p, ?listed.data[i]));
+        i = i + 1;
+    }
+
+    i = 0;
+    for (i < listed.len) {
+        val k:     *manifest_operation.Described = ?listed.data[i];
+        var texts: [3]str                        = [3]str{k.key, shown_value(cx, p, k), k.row.description};
+        layout.row(w, ?cols[0], ?texts[0], 3);
+        i = i + 1;
+
+        val choices: str = admitted(cx, ?k.domain);
+        if (choices != nil) { std_format.format(w, "    admits {}\n", choices); }
+    }
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+# a key's value as a line of `keys` shows it: its literal, `-` where it is not written, and
+# `[table]` for a table a header or dotted keys open
+fun shown_value(cx: *args.Call, p: *manifest_operation.Project, k: *manifest_operation.Described) str {
+    if (k.value == nil) { ret "-"; }
+
+    val text: str = literal(cx, p, k.value);
+    if (text == nil) { ret "[table]"; }
+
+    ret text;
+}
+
+# the width of the key column of the project's page
+val KEY_W: usize = 10;
+
+fun fact(w: *io_writer.Writer, key: str, value: str) {
+    std_format.write_str(w, key);
+    var n: usize = str_len(key);
+    for (n < KEY_W) {
+        std_format.write_str(w, " ");
+        n = n + 1;
+    }
+    std_format.format(w, "{}\n", value);
+}
+
+# `info`: the project's page, or with a key what each key it names means, holds and admits
+fun info(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    val scope: str = operand(cx, 1);
+    if (scope != nil) { ret key_page(cx, p, scope); }
+
+    val res_summary: res[manifest_operation.Summary, fail.Fail] = manifest_operation.summary(cx.a, p);
+    if (sel res_summary.err) { ret res[i64, fail.Fail].err{res_summary.err}; }
+    var s: manifest_operation.Summary = res_summary.ok;
+
+    var deps: Vector[package_list.Row] = collections_vector.init[package_list.Row](cx.a);
+    val rc:   i64                      = dependencies(cx, p.root, ?deps);
+    if (rc != exit.OK) { ret res[i64, fail.Fail].ok{rc}; }
+
+    if (cli_diagnostic.is_records(cx.report)) {
+        project_record(cx, ?s, ?deps);
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+
+    val w: *io_writer.Writer = cli_diagnostic.out(cx.report);
+    fact(w, "id", s.id);
+    fact(w, "version", s.version);
+    var verdict: str = "does not admit";
+    if (s.admitted) { verdict = "admits"; }
+    val res_mach: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}, which {} this mach {}", s.mach, verdict, s.compiler);
+    if (sel res_mach.err) { ret res[i64, fail.Fail].err{fail.format_refused(res_mach.err)}; }
+    fact(w, "mach", res_mach.ok);
+    fact(w, "root", s.root);
+    fact(w, "src", s.src);
+    fact(w, "work", s.work);
+
+    std_format.write_str(w, "\n");
+    var theader: [5]str = [5]str{"target", "arch", "sys", "abi", ""};
+    var tcols:   [5]layout.Column;
+    var k:       usize  = 0;
+    for (k < 5) {
+        tcols[k] = layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP};
+        layout.fit(?tcols[k], theader[k]);
+        k = k + 1;
+    }
+    tcols[0].gap = 0;
+    var i: usize = 0;
+    for (i < s.targets.len) {
+        layout.fit(?tcols[0], s.targets.data[i].name);
+        layout.fit(?tcols[1], s.targets.data[i].arch);
+        layout.fit(?tcols[2], s.targets.data[i].sys);
+        layout.fit(?tcols[3], s.targets.data[i].abi);
+        i = i + 1;
+    }
+    layout.row(w, ?tcols[0], ?theader[0], 4);
+    i = 0;
+    for (i < s.targets.len) {
+        val t:    *manifest_operation.TargetLine = ?s.targets.data[i];
+        var mark: str                            = "";
+        if (t.host) { mark = "host"; }
+        var texts: [5]str = [5]str{t.name, t.arch, t.sys, t.abi, mark};
+        layout.row(w, ?tcols[0], ?texts[0], 5);
+        i = i + 1;
+    }
+
+    std_format.write_str(w, "\n");
+    var pheader: [2]str           = [2]str{"profile", ""};
+    var pcols:   [2]layout.Column = [2]layout.Column{layout.Column{width: 0, align: layout.LEFT, gap: 0}, layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP}};
+    layout.fit(?pcols[0], pheader[0]);
+    i = 0;
+    for (i < s.profiles.len) {
+        layout.fit(?pcols[0], s.profiles.data[i].name);
+        i = i + 1;
+    }
+    layout.row(w, ?pcols[0], ?pheader[0], 1);
+    i = 0;
+    for (i < s.profiles.len) {
+        val q:    *manifest_operation.ProfileLine = ?s.profiles.data[i];
+        var mark: str                             = "";
+        if (q.default) { mark = "default"; }
+        var texts: [2]str = [2]str{q.name, mark};
+        layout.row(w, ?pcols[0], ?texts[0], 2);
+        i = i + 1;
+    }
+
+    std_format.write_str(w, "\n");
+    var aheader: [6]str = [6]str{"artifact", "kind", "entry", "targets", "out", ""};
+    var acols:   [6]layout.Column;
+    k = 0;
+    for (k < 6) {
+        acols[k] = layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP};
+        layout.fit(?acols[k], aheader[k]);
+        k = k + 1;
+    }
+    acols[0].gap = 0;
+    var targets: Vector[str] = collections_vector.init[str](cx.a);
+    i = 0;
+    for (i < s.artifacts.len) {
+        val art:        *manifest_operation.ArtifactLine = ?s.artifacts.data[i];
+        val res_pushed: res[usize, A.Error]              = collections_vector.push[str](?targets, joined(cx, ?art.targets));
+        if (sel res_pushed.err) { ret res[i64, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        layout.fit(?acols[0], art.name);
+        layout.fit(?acols[1], art.kind);
+        layout.fit(?acols[2], art.entry);
+        layout.fit(?acols[3], targets.data[i]);
+        layout.fit(?acols[4], dash(art.out));
+        i = i + 1;
+    }
+    layout.row(w, ?acols[0], ?aheader[0], 5);
+    i = 0;
+    for (i < s.artifacts.len) {
+        val art:  *manifest_operation.ArtifactLine = ?s.artifacts.data[i];
+        var mark: str                              = "";
+        if (art.default) { mark = "default"; }
+        var texts: [6]str = [6]str{art.name, art.kind, art.entry, targets.data[i], dash(art.out), mark};
+        layout.row(w, ?acols[0], ?texts[0], 6);
+        i = i + 1;
+    }
+
+    std_format.write_str(w, "\n");
+    if (deps.len == 0) {
+        std_format.write_str(w, "no dependencies\n");
+        ret res[i64, fail.Fail].ok{exit.OK};
+    }
+    var dheader: [5]str = [5]str{"dependency", "version", "pin", "state", "source"};
+    var dcols:   [5]layout.Column;
+    k = 0;
+    for (k < 5) {
+        dcols[k] = layout.Column{width: 0, align: layout.LEFT, gap: layout.GAP};
+        layout.fit(?dcols[k], dheader[k]);
+        k = k + 1;
+    }
+    dcols[0].gap = 0;
+    i            = 0;
+    for (i < deps.len) {
+        val d: *package_list.Row = ?deps.data[i];
+        i = i + 1;
+        if (d.text != nil) { cnt; }
+        layout.fit(?dcols[0], d.name);
+        layout.fit(?dcols[1], d.version);
+        layout.fit(?dcols[2], d.pin);
+        layout.fit(?dcols[3], d.state);
+    }
+    layout.row(w, ?dcols[0], ?dheader[0], 5);
+    i = 0;
+    for (i < deps.len) {
+        val d: *package_list.Row = ?deps.data[i];
+        i = i + 1;
+        if (d.text != nil) {
+            var over: [2]str = [2]str{"", d.text};
+            layout.row(w, ?dcols[0], ?over[0], 2);
+            cnt;
+        }
+        var texts: [5]str = [5]str{d.name, d.version, d.pin, d.state, d.source};
+        layout.row(w, ?dcols[0], ?texts[0], 5);
+    }
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+fun dash(text: str) str {
+    if (text == nil || str_is_empty(text)) { ret "-"; }
+
+    ret text;
+}
+
+fun joined(cx: *args.Call, list: *Vector[str]) str {
+    var line: str   = "";
+    var i:    usize = 0;
+    for (i < list.len) {
+        var sep: str = ", ";
+        if (i == 0) { sep = ""; }
+
+        val res_line: res[str, std_format.FormatError] = std_format.sprint(cx.a, "{}{}{}", line, sep, list.data[i]);
+        if (sel res_line.err) { ret line; }
+        line = res_line.ok;
+        i    = i + 1;
+    }
+
+    ret line;
+}
+
+# `info <path> <key>`: each key the scope names, with what it states, its shape and rule, what
+# the manifest writes and what it admits
+fun key_page(cx: *args.Call, p: *manifest_operation.Project, scope: str) res[i64, fail.Fail] {
+    var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](cx.a);
+    val err_described: err[fail.Fail]                       = manifest_operation.describe(cx.a, p, scope, ?listed);
+    if (sel err_described.err) { ret res[i64, fail.Fail].err{err_described.err}; }
+
+    val records: bool              = cli_diagnostic.is_records(cx.report);
+    val w:       *io_writer.Writer = cli_diagnostic.out(cx.report);
+    var i:       usize             = 0;
+    for (i < listed.len) {
+        val k: *manifest_operation.Described = ?listed.data[i];
+        i = i + 1;
+        if (records) {
+            key_record(cx, p, k.key, k.row, k.value, ?k.domain);
+            cnt;
+        }
+
+        if (i > 1) { std_format.write_str(w, "\n"); }
+        fact(w, "key", k.key);
+        fact(w, "means", dash(k.row.description));
+        fact(w, "shape", schema.shape_text(k.row.shape));
+        fact(w, "rule", schema.rule_name(k.row.rule));
+        if (k.row.rule == schema.RULE_OPTIONAL && !str_is_empty(k.row.note)) { fact(w, "absent", k.row.note); }
+        if (k.row.rule == schema.RULE_DERIVED)                               { fact(w, "decided", k.row.note); }
+        fact(w, "value", shown_value(cx, p, k));
+
+        val choices: str = admitted(cx, ?k.domain);
+        if (choices != nil) { fact(w, "admits", choices); }
+    }
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+# the rows `mach dep list` shows, for the project's page, the failure that keeps them from being
+# read rendered as `mach dep list` renders it
+fun dependencies(cx: *args.Call, root: str, out: *Vector[package_list.Row]) i64 {
+    val res_session: res[session.Session, fail.Fail] = session.init_in(cx.a, cx.report.sources);
+    if (sel res_session.err) { ret cli_diagnostic.report_fail(cx.report, res_session.err, diagnostic.ORIGIN_NONE); }
+    var s: session.Session = res_session.ok;
+    s.environ = cx.environ;
+    fin { session.dnit(?s); }
+
+    var rep: report.Report = cli_diagnostic.dependency_report(cx.a, cx.report);
+    fin { report.dnit(?rep); }
+
+    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, cx.a, root, ?rep);
+    if (sel res_opened.err) { ret cli_diagnostic.dependency_outcome(?rep, err[fail.Fail].err{res_opened.err}); }
+    var op: package_closure.Operation = res_opened.ok;
+
+    ret cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, package_list.lines(?op, out)));
+}
+
+# the `project` record: the project's page, its dependencies as `mach dep list` reads them
+fun project_record(cx: *args.Call, s: *manifest_operation.Summary, deps: *Vector[package_list.Row]) {
+    var o: record.Record;
+    cli_diagnostic.record_open(cx.report, ?o, "project");
+    record.text(?o, "id", s.id);
+    record.text(?o, "version", s.version);
+    record.text(?o, "mach", s.mach);
+    record.text(?o, "compiler", s.compiler);
+    record.flag(?o, "admitted", s.admitted);
+    record.text(?o, "root", s.root);
+    record.text(?o, "src", s.src);
+    record.text(?o, "work", s.work);
+
+    var l: record.List;
+    record.list_begin(?o, "targets", ?l);
+    var i: usize = 0;
+    for (i < s.targets.len) {
+        val t: *manifest_operation.TargetLine = ?s.targets.data[i];
+        var c: record.Record;
+        record.list_record_begin(?l, ?c);
+        record.text(?c, "name", t.name);
+        record.text(?c, "arch", t.arch);
+        record.text(?c, "sys", t.sys);
+        record.text(?c, "abi", t.abi);
+        record.flag(?c, "host", t.host);
+        record.nested_end(?c);
+        i = i + 1;
+    }
+    record.list_end(?l);
+
+    record.list_begin(?o, "profiles", ?l);
+    i = 0;
+    for (i < s.profiles.len) {
+        val q: *manifest_operation.ProfileLine = ?s.profiles.data[i];
+        var c: record.Record;
+        record.list_record_begin(?l, ?c);
+        record.text(?c, "name", q.name);
+        record.flag(?c, "default", q.default);
+        record.flag(?c, "optimize", q.optimize);
+        record.flag(?c, "debug", q.debug);
+        record.nested_end(?c);
+        i = i + 1;
+    }
+    record.list_end(?l);
+
+    record.list_begin(?o, "artifacts", ?l);
+    i = 0;
+    for (i < s.artifacts.len) {
+        val art: *manifest_operation.ArtifactLine = ?s.artifacts.data[i];
+        var c:   record.Record;
+        record.list_record_begin(?l, ?c);
+        record.text(?c, "name", art.name);
+        record.text(?c, "kind", art.kind);
+        record.text(?c, "entry", art.entry);
+        record.flag(?c, "default", art.default);
+        var tl: record.List;
+        record.list_begin(?c, "targets", ?tl);
+        var j: usize = 0;
+        for (j < art.targets.len) {
+            record.list_text(?tl, art.targets.data[j]);
+            j = j + 1;
+        }
+        record.list_end(?tl);
+        record.text_or_null(?c, "out", art.out);
+        record.nested_end(?c);
+        i = i + 1;
+    }
+    record.list_end(?l);
+
+    record.list_begin(?o, "deps", ?l);
+    i = 0;
+    for (i < deps.len) {
+        val d: *package_list.Row = ?deps.data[i];
+        i = i + 1;
+        if (d.text != nil) { cnt; }
+
+        var c: record.Record;
+        record.list_record_begin(?l, ?c);
+        record.text(?c, "name", d.name);
+        record.text(?c, "version", d.version);
+        record.text(?c, "pin", d.pin);
+        record.text(?c, "state", d.state);
+        record.text(?c, "source", d.source);
+        record.nested_end(?c);
+    }
+    record.list_end(?l);
+    record.end(?o);
+}

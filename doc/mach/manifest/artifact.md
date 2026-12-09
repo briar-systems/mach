@@ -25,6 +25,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`expand_artifact_output`](#expand_artifact_output) | expand an artifact's `out` for the target `vars` names, a family member's with its own path as `{member}` |
 | [`artifact_word`](#artifact_word) | the alignment an artifact's output needs for its bytes to be read in place on the target `t`, its format's word, as an embed of the output is aligned to it |
 | [`artifact_supports_target`](#artifact_supports_target) | whether an artifact's `targets` lists a target name or "*" |
+| [`scaffolded_out`](#scaffolded_out) | the `out` a new artifact is given, where its kind has a conventional place: an executable under the work directory's bin, a library named lib\<name> under its lib |
 
 ---
 
@@ -159,4 +160,21 @@ whether an artifact's `targets` lists a target name or "*"
 | `a` | the artifact |
 | `tname` | the target name |
 | **returns** | true when listed |
+
+### scaffolded_out
+
+```mach
+pub fun scaffolded_out(a: *std.allocator.Allocator, kind: str, name: str) res[str, std.format.FormatError]
+```
+
+the `out` a new artifact is given, where its kind has a conventional place: an executable under
+the work directory's bin, a library named lib\<name> under its lib. the one rule `mach init`
+scaffolds a project's artifact by and `mach project edit` fills a new artifact by
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the template |
+| `kind` | the artifact's `kind` |
+| `name` | the artifact's name, the file's stem |
+| **returns** | the template, nil for a kind with no conventional place, or the format's refusal |
 

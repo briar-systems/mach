@@ -276,6 +276,15 @@ member may sit at any multiple of its lane's size that keeps it within one 16-by
 line. `vulkan1.0` holds no relaxed layout. The refusal names the
 first byte the layout places where the rules would not.
 
+A target that declares `scalarBlockLayout` in its `facts`
+([manifest.md](manifest.md#declared-facts)) holds both block classes to Vulkan's
+scalar alignment instead: a scalar at its own size and a vector at its lane's, with
+no 16-byte line to keep a vector within and no rounding of an array's stride. So
+`rec { a: f32; b: f32; c: f32; d: f32x2; }`, whose `d` mach places at byte 12, is
+refused without the fact, where std430 puts `d` at 16, and accepted with it. The
+module is then valid only on a device that enables the `scalarBlockLayout`
+feature, and `spirv-val` checks it under `--scalar-block-layout`.
+
 A compute stage's data path is `gpu.storage`: Vulkan forbids the `Output` storage class
 in a compute execution model, so a compute shader reads and writes buffers rather
 than varyings.

@@ -1,0 +1,1538 @@
+# `mach project edit`: a project's manifest edited in a terminal ui, every action one of the
+# operations of mach.manifest.operation and shown as the `mach project` command that makes it,
+# the edits held until `w` writes them. where no terminal ui can be drawn, the manifest opens
+# in `$VISUAL` or `$EDITOR` and is checked when the editor closes
+
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std_format: std.format;
+use std.input;
+use io_error: std.io.error;
+use std.process.env;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.OwnedString;
+use std.types.string.StrError;
+use std.types.string.str;
+use std.types.string.str_copy_slice;
+use std.types.string.str_equals;
+use std.types.string.str_is_empty;
+use std.types.string.str_len;
+use std.types.string.str_starts_with;
+use toml_lookup: toml.lookup;
+use toml_value:  toml.value;
+
+use A: std.allocator;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use base_diff:       mach.base.diff;
+use mach.base.fail;
+use mach.cli.args;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.exit;
+use mach.host;
+use mach.host.interrupt;
+use mach.host.output;
+use mach.host.subprocess;
+use host_terminal: mach.host.terminal;
+use mach.manifest.domain;
+use manifest_edit:      mach.manifest.edit;
+use manifest_load:      mach.manifest.load;
+use manifest_operation: mach.manifest.operation;
+use mach.manifest.schema;
+use system_os: std.system.os;
+
+use loom.core.cell;
+use loom.core.color;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use loom.core.session;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.confirm;
+use loom.widgets.field;
+use loom.widgets.label;
+use loom.widgets.modal;
+use loom.widgets.panel;
+use loom.widgets.picker;
+use loom.widgets.table;
+use loom.widgets.tree;
+use loom.widgets.view;
+
+# the compiler's accent, as near as the terminal's depth allows
+val ACCENT: u32 = 0xFF00FF;
+
+# bytes the text field holds
+val FIELD_CAP: usize = 1024;
+
+# what a node of the section tree stands for
+def Node: u8;
+
+# a section written as one table, such as `[project]`
+val NODE_SECTION: Node = 0;
+# a section of named entries, such as `[target.*]`
+val NODE_GROUP: Node = 1;
+# one entry of a group, such as `[target.linux-x86_64]`
+val NODE_ENTRY: Node = 2;
+
+# one node of the section tree
+# ---
+# key:     the tree key, never 0
+# parent:  the parent's key, 0 for a section
+# kind:    what it stands for
+# section: the section's key
+# name:    the entry's name, nil for a section or a group
+pub rec Branch {
+    key:     u64;
+    parent:  u64;
+    kind:    Node;
+    section: str;
+    name:    str;
+}
+
+# one key of the selected scope, as the table shows it
+# ---
+# full:    the key, every segment written
+# short:   the key under the scope
+# value:   its literal, "-" where the manifest does not write it
+# meaning: what it states, or for an unwritten key what leaving it out means
+# about:   the schema's description of it
+pub rec Row {
+    full:    str;
+    short:   str;
+    value:   str;
+    meaning: str;
+    about:   *manifest_operation.Described;
+}
+
+# what the text field is asking for
+def Ask: u8;
+
+# a key's new value
+val ASK_VALUE: Ask = 0;
+# a string to add to a list, or with a leading `-` one to take from it
+val ASK_LIST: Ask = 1;
+# a `<member>=<value>` of a table of the author's own keys
+val ASK_MEMBER: Ask = 2;
+# the name of a new entry
+val ASK_ADD: Ask = 3;
+# the name of a copy of the selected entry
+val ASK_CLONE: Ask = 4;
+# the new name of the selected entry
+val ASK_RENAME: Ask = 5;
+
+# what the picker chooses
+def Pick: u8;
+
+# a key's value from its domain
+val PICK_VALUE: Pick = 0;
+# a string a list holds or not, chosen to add or take it
+val PICK_LIST: Pick = 1;
+# a member of a table of booleans, chosen to turn it the other way
+val PICK_MEMBER: Pick = 2;
+
+# the editor's whole state
+# ---
+# cx:       the call
+# p:        the project, holding every edit made since the last write
+# branches: the section tree
+# selected: the selected branch's key
+# rows:     the keys of the selected scope
+# row:      the selected row
+# shown:    the branch the rows were read for
+# asking:   the text field is open
+# ask:      what it asks for
+# ask_key:  the key it edits
+# buffer:   the field's bytes
+# text:     the text over buffer
+# choices:  the completions or the picker's labels
+# values:   the picker's values, one a label
+# picking:  the picker is open
+# pick:     what it chooses
+# pick_key: the key it edits
+# choice:   the picker's choice
+# deleting: the delete dialog is open
+# quitting: the quit dialog is open
+# writing:  the diff of the edits is open, asking to write them
+# diff:     that diff
+# problem:  why the manifest as edited is refused, "" while it checks
+# command:  the `mach project` command the last action is
+# status:   what the last action did, or why it was refused
+# noted:    how many of the project's notes are shown
+# quit:     the loop ends after this frame
+# tree:     the section tree's id, which holds the focus while the tree is the pane in use
+# keys:     the keys table's id
+# other:    the picker's last choice opens the text field, for a list that takes any value
+# chain:    the entry whose required keys are asked for in turn after it was added, nil for none
+# next:     the row of that entry the next one is looked for from
+# want:     the pane to give the focus to on the next frame, WANT_ for none
+# reveal:   open the group of the selected entry on the next frame, as an add selects one
+# helping:  the key reference is open
+# help:     its text, joined from HELP when first shown
+# jumping:  the find picker is open
+# jumps:    the branch each find choice selects, its key in values, "" for the branch itself
+pub rec App {
+    cx:       *args.Call;
+    p:        *manifest_operation.Project;
+    branches: Vector[Branch];
+    selected: u64;
+    rows:     Vector[Row];
+    row:      usize;
+    shown:    u64;
+    asking:   bool;
+    ask:      Ask;
+    ask_key:  str;
+    buffer:   [1024]u8;
+    text:     field.Text;
+    choices:  Vector[str];
+    values:   Vector[str];
+    picking:  bool;
+    pick:     Pick;
+    pick_key: str;
+    choice:   usize;
+    deleting: bool;
+    quitting: bool;
+    writing:  bool;
+    diff:     str;
+    problem:  str;
+    command:  str;
+    status:   str;
+    noted:    usize;
+    quit:     bool;
+    tree:     u64;
+    keys:     u64;
+    other:    bool;
+    chain:    str;
+    next:     usize;
+    want:     u8;
+    reveal:   bool;
+    helping:  bool;
+    help:     str;
+    jumping:  bool;
+    jumps:    Vector[u64];
+}
+
+# no pane asked for, the tree, the keys
+val WANT_NONE: u8 = 0;
+val WANT_TREE: u8 = 1;
+val WANT_KEYS: u8 = 2;
+
+# `mach project edit`: the terminal ui where one can be drawn, else the manifest in an editor
+# ---
+# cx:  the call
+# p:   the project opened for editing
+# ret: exit.OK, or the status of an interrupt that ended it; a refusal of the terminal, of the
+#      editor, or of a discarded edit
+pub fun run(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    val can: err[session.Unsupported] = session.supported();
+    if (sel can.err) { ret in_editor(cx, p, session.reason(can.err)); }
+
+    ret in_terminal(cx, p);
+}
+
+fun said(made: res[str, std_format.FormatError]) str {
+    if (sel made.err) { ret ""; }
+    ret made.ok;
+}
+
+# a word for a shell: as it is where every byte is plain, else in single quotes
+fun shell(a: *A.Allocator, s: str) str {
+    var plain: bool  = !str_is_empty(s);
+    var i:     usize = 0;
+    for (s[i] != 0) {
+        val c: u8 = s[i];
+        i = i + 1;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))                                                       { cnt; }
+        if (c == '.' || c == '_' || c == '-' || c == '/' || c == ':' || c == '^' || c == '*' || c == '+' || c == '=' || c == ',' || c == '@') { cnt; }
+        plain = false;
+    }
+    if (plain) { ret s; }
+
+    var quoted: Vector[u8] = collections_vector.init[u8](a);
+    push_byte(?quoted, '\'');
+    i = 0;
+    for (s[i] != 0) {
+        if (s[i] == '\'') {
+            push_byte(?quoted, '\'');
+            push_byte(?quoted, '\\');
+            push_byte(?quoted, '\'');
+        }
+        push_byte(?quoted, s[i]);
+        i = i + 1;
+    }
+    push_byte(?quoted, '\'');
+    push_byte(?quoted, 0);
+
+    ret quoted.data::str;
+}
+
+fun push_byte(v: *Vector[u8], b: u8) {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[u8](v, b);
+    if (sel res_pushed.err) { ret; }
+}
+
+fun push_str(v: *Vector[str], s: str) {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[str](v, s);
+    if (sel res_pushed.err) { ret; }
+}
+
+# the bytes a value's literal is written as in the edited text, nil for a table a header or
+# dotted keys open
+fun literal(app: *App, v: *toml_value.Value) str {
+    if (v == nil || v.span.len == 0)                                             { ret nil; }
+    if (v.tag == toml_value.TYPE_TABLE && v.origin != toml_value.ORIGIN_LITERAL) { ret nil; }
+
+    val res_text: res[str, StrError] = str_copy_slice(app.cx.a, app.p.text, v.span.at, v.span.len);
+    if (sel res_text.err) { ret nil; }
+
+    ret res_text.ok;
+}
+
+fun branch(app: *App, key: u64) *Branch {
+    var i: usize = 0;
+    for (i < app.branches.len) {
+        if (app.branches.data[i].key == key) { ret ?app.branches.data[i]; }
+        i = i + 1;
+    }
+
+    ret nil;
+}
+
+fun add_branch(app: *App, b: Branch) {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Branch](?app.branches, b);
+    if (sel res_pushed.err) { ret; }
+}
+
+# read the section tree again from the edited text, keeping the selection where it still is
+fun rebuild(app: *App) {
+    var section: str     = nil;
+    var name:    str     = nil;
+    val old:     *Branch = branch(app, app.selected);
+    if (old != nil) {
+        section = old.section;
+        name    = old.name;
+    }
+
+    app.branches.len = 0;
+    var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](app.cx.a);
+    val err_described: err[fail.Fail]                       = manifest_operation.describe(app.cx.a, app.p, "", ?listed);
+    if (sel err_described.err) { app.status = fail.describe(err_described.err); }
+
+    var next: u64   = 1;
+    var i:    usize = 0;
+    for (i < listed.len) {
+        val d: *manifest_operation.Described = ?listed.data[i];
+        i = i + 1;
+        if (d.row.rule == schema.RULE_REMOVED) { cnt; }
+
+        if (d.row.shape == schema.SHAPE_SECTION) {
+            add_branch(app, Branch{key: next, parent: 0, kind: NODE_SECTION, section: d.key, name: nil});
+            next = next + 1;
+            cnt;
+        }
+        if (d.row.shape != schema.SHAPE_ENTRIES) { cnt; }
+
+        val group: u64 = next;
+        add_branch(app, Branch{key: group, parent: 0, kind: NODE_GROUP, section: d.key, name: nil});
+        next = next + 1;
+        if (d.value == nil || d.value.tag != toml_value.TYPE_TABLE) { cnt; }
+
+        var j: usize = 0;
+        for (j < toml_lookup.table_len(?d.value.data.table)) {
+            val opt_key: opt[str] = toml_lookup.table_key(?d.value.data.table, j);
+            j = j + 1;
+            if (sel opt_key.none) { brk; }
+            add_branch(app, Branch{key: next, parent: group, kind: NODE_ENTRY, section: d.key, name: opt_key.some});
+            next = next + 1;
+        }
+    }
+
+    app.selected = 0;
+    i            = 0;
+    for (i < app.branches.len) {
+        val b: *Branch = ?app.branches.data[i];
+        i = i + 1;
+        if (section == nil || !str_equals(b.section, section)) { cnt; }
+        if ((name == nil) != (b.name == nil))                  { cnt; }
+        if (name != nil && !str_equals(b.name, name))          { cnt; }
+        app.selected = b.key;
+    }
+    if (app.selected == 0 && app.branches.len != 0) { app.selected = app.branches.data[0].key; }
+
+    app.shown = 0;
+    refresh(app);
+    validate(app);
+}
+
+# the scope a branch's keys are read under, nil for a group, which holds entries and no keys
+fun scope_of(app: *App, b: *Branch) str {
+    if (b == nil || b.kind == NODE_GROUP) { ret nil; }
+    if (b.kind == NODE_SECTION)           { ret b.section; }
+
+    ret said(std_format.sprint(app.cx.a, "{}.{}", b.section, b.name));
+}
+
+# read the selected branch's keys again
+fun refresh(app: *App) {
+    # the selected key stays selected while its scope is shown again
+    var kept: str = nil;
+    if (app.shown == app.selected && app.row < app.rows.len) { kept = app.rows.data[app.row].full; }
+
+    app.rows.len = 0;
+    app.shown    = app.selected;
+    val scope: str = scope_of(app, branch(app, app.selected));
+    if (scope == nil) { ret; }
+
+    var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](app.cx.a);
+    val err_described: err[fail.Fail]                       = manifest_operation.describe(app.cx.a, app.p, scope, ?listed);
+    if (sel err_described.err) {
+        app.status = fail.describe(err_described.err);
+        ret;
+    }
+
+    val lead: usize = str_len(scope) + 1;
+    var i:    usize = 0;
+    for (i < listed.len) {
+        val d: *manifest_operation.Described = ?listed.data[i];
+        i = i + 1;
+        if (d.row.rule == schema.RULE_REMOVED) { cnt; }
+
+        var short: str = d.key;
+        if (str_len(d.key) > lead && str_starts_with(d.key, scope)) { short = ?d.key[lead]; }
+
+        var value:   str = "-";
+        var meaning: str = d.row.description;
+        if (d.value != nil) {
+            val text: str = literal(app, d.value);
+            if (text == nil) { value = "[table]"; }
+            or               { value = text; }
+        }
+        or (d.row.rule == schema.RULE_REQUIRED) {
+            value   = "missing";
+            meaning = "required: a build refuses the manifest without it";
+        }
+        or (!str_is_empty(d.row.note)) { meaning = said(std_format.sprint(app.cx.a, "left out: {}", d.row.note)); }
+
+        val res_pushed: res[usize, A.Error] = collections_vector.push[Row](?app.rows, Row{full: d.key, short: short, value: value, meaning: meaning, about: d});
+        if (sel res_pushed.err) { ret; }
+    }
+    if (kept != nil) {
+        var j: usize = 0;
+        for (j < app.rows.len) {
+            if (str_equals(app.rows.data[j].full, kept)) { app.row = j; }
+            j = j + 1;
+        }
+    }
+    if (app.row >= app.rows.len) { app.row = 0; }
+}
+
+# hold the edited text to the check a build makes, keeping why it is refused
+fun validate(app: *App) {
+    app.problem = "";
+    if (str_equals(app.p.read, app.p.text)) { ret; }
+
+    val res_model: res[manifest_operation.Model, fail.Fail] = manifest_operation.check(app.cx.a, app.p);
+    if (sel res_model.err) { app.problem = one_line(app, fail.describe(res_model.err)); }
+}
+
+# an operation's outcome: on a refusal the text as it was before it, else its command shown
+# and the tree read again
+fun done(app: *App, before: str, made: err[fail.Fail], command: str) {
+    if (sel made.err) {
+        app.p.text = before;
+        app.status = said(std_format.sprint(app.cx.a, "refused: {}", one_line(app, fail.describe(made.err))));
+        ret;
+    }
+
+    app.command = command;
+    app.status  = "";
+    for (app.noted < app.p.notes.len) {
+        app.status = app.p.notes.data[app.noted];
+        app.noted  = app.noted + 1;
+    }
+    rebuild(app);
+}
+
+# a refusal's text on one line, its line breaks spaces
+fun one_line(app: *App, s: str) str {
+    var out: Vector[u8] = collections_vector.init[u8](app.cx.a);
+    var i:   usize      = 0;
+    for (s[i] != 0) {
+        if (s[i] == '\n' || s[i] == '\r') { push_byte(?out, ' '); }
+        or                                { push_byte(?out, s[i]); }
+        i = i + 1;
+    }
+    push_byte(?out, 0);
+
+    ret out.data::str;
+}
+
+fun shown(app: *App) str {
+    ret shell(app.cx.a, app.p.shown);
+}
+
+fun apply_set(app: *App, key: str, value: str) {
+    val before:  str = app.p.text;
+    val command: str = said(std_format.sprint(app.cx.a, "mach project set {} {}", shown(app), shell(app.cx.a, said(std_format.sprint(app.cx.a, "{}={}", key, value)))));
+    done(app, before, manifest_operation.set(app.cx.a, app.p, key, value), command);
+}
+
+fun apply_extend(app: *App, key: str, value: str) {
+    val before:  str = app.p.text;
+    val command: str = said(std_format.sprint(app.cx.a, "mach project set {} {}", shown(app), shell(app.cx.a, said(std_format.sprint(app.cx.a, "{}+={}", key, value)))));
+    done(app, before, manifest_operation.extend(app.cx.a, app.p, key, value), command);
+}
+
+fun apply_reduce(app: *App, key: str, value: str) {
+    val before:  str = app.p.text;
+    val command: str = said(std_format.sprint(app.cx.a, "mach project set {} {}", shown(app), shell(app.cx.a, said(std_format.sprint(app.cx.a, "{}-={}", key, value)))));
+    done(app, before, manifest_operation.reduce(app.cx.a, app.p, key, value), command);
+}
+
+fun apply_unset(app: *App, key: str) {
+    val before:  str = app.p.text;
+    val command: str = said(std_format.sprint(app.cx.a, "mach project unset {} {}", shown(app), shell(app.cx.a, key)));
+    done(app, before, manifest_operation.unset(app.cx.a, app.p, key), command);
+}
+
+fun apply_add(app: *App, section: str, name: str, from: str) {
+    val before:  str = app.p.text;
+    var command: str = said(std_format.sprint(app.cx.a, "mach project add {} {} {}", shown(app), section, shell(app.cx.a, name)));
+    if (from != nil) { command = said(std_format.sprint(app.cx.a, "{} --from {}", command, shell(app.cx.a, from))); }
+
+    # a new entry has its required keys filled where the manifest and the catalogs give them, the
+    # assignments named in the command as `add` takes them
+    var filled: Vector[str]    = collections_vector.init[str](app.cx.a);
+    var made:   err[fail.Fail] = manifest_operation.add(app.cx.a, app.p, section, name, from);
+    if (sel made.ok && from == nil) { made = manifest_operation.prefill(app.cx.a, app.p, section, name, ?filled); }
+    var told: str   = "";
+    var k:    usize = 0;
+    for (k < filled.len) {
+        command = said(std_format.sprint(app.cx.a, "{} {}", command, shell(app.cx.a, filled.data[k])));
+        if (str_is_empty(told)) { told = filled.data[k]; }
+        or                      { told = said(std_format.sprint(app.cx.a, "{}, {}", told, filled.data[k])); }
+        k = k + 1;
+    }
+    done(app, before, made, command);
+    if (str_equals(app.p.text, before))              { ret; }
+    if (filled.len != 0 && str_is_empty(app.status)) { app.status = said(std_format.sprint(app.cx.a, "filled in {}", told)); }
+
+    var i: usize = 0;
+    for (i < app.branches.len) {
+        val b: *Branch = ?app.branches.data[i];
+        i = i + 1;
+        if (b.kind == NODE_ENTRY && str_equals(b.section, section) && str_equals(b.name, name)) { app.selected = b.key; }
+    }
+    refresh(app);
+
+    # the keys nothing filled are asked for in turn, from the keys pane
+    if (from == nil) {
+        app.chain = said(std_format.sprint(app.cx.a, "{}.{}", section, name));
+        app.next  = 0;
+    }
+    app.want   = WANT_KEYS;
+    app.reveal = true;
+}
+
+fun apply_rename(app: *App, section: str, old: str, new: str) {
+    val before:  str     = app.p.text;
+    val command: str     = said(std_format.sprint(app.cx.a, "mach project rename {} {} {} {}", shown(app), section, shell(app.cx.a, old), shell(app.cx.a, new)));
+    val b:       *Branch = branch(app, app.selected);
+    if (b != nil) { b.name = new; }
+    done(app, before, manifest_operation.rename(app.cx.a, app.p, section, old, new), command);
+}
+
+fun apply_remove(app: *App, section: str, name: str) {
+    val before:  str = app.p.text;
+    val command: str = said(std_format.sprint(app.cx.a, "mach project remove {} {} {}", shown(app), section, shell(app.cx.a, name)));
+    done(app, before, manifest_operation.remove(app.cx.a, app.p, section, name), command);
+}
+
+fun current_row(app: *App) *Row {
+    if (app.row >= app.rows.len) { ret nil; }
+    ret ?app.rows.data[app.row];
+}
+
+# what a key reads as a string to edit: a string's own text, any other value's literal, "" where
+# it is not written
+fun editable(app: *App, d: *manifest_operation.Described) str {
+    if (d.value == nil)                        { ret ""; }
+    if (d.value.tag == toml_value.TYPE_STRING) { ret d.value.data.string; }
+
+    val text: str = literal(app, d.value);
+    if (text == nil) { ret ""; }
+
+    ret text;
+}
+
+fun open_field(app: *App, ask: Ask, key: str, initial: str) {
+    app.ask     = ask;
+    app.ask_key = key;
+    app.text    = field.text(?app.buffer[0], FIELD_CAP, nil);
+    field.set(?app.text, initial, str_len(initial));
+    app.asking = true;
+}
+
+fun choices_of(app: *App, d: *domain.Domain) {
+    app.choices.len = 0;
+    app.values.len  = 0;
+    var i: usize = 0;
+    for (i < d.choices.len) {
+        push_str(?app.choices, d.choices.data[i].name);
+        push_str(?app.values, d.choices.data[i].name);
+        i = i + 1;
+    }
+}
+
+# whether a list value holds a string
+fun holds(v: *toml_value.Value, s: str) bool {
+    if (v == nil || v.tag != toml_value.TYPE_ARRAY) { ret false; }
+    var i: usize = 0;
+    for (i < toml_lookup.array_len(?v.data.array)) {
+        val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, i);
+        i = i + 1;
+        if (sel opt_element.none)                                                                          { brk; }
+        if (opt_element.some.tag == toml_value.TYPE_STRING && str_equals(opt_element.some.data.string, s)) { ret true; }
+    }
+
+    ret false;
+}
+
+# the boolean a table of booleans holds under a member, false where it holds none
+fun member_on(v: *toml_value.Value, member: str) bool {
+    if (v == nil || v.tag != toml_value.TYPE_TABLE) { ret false; }
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(?v.data.table)) {
+        val opt_key:   opt[str]               = toml_lookup.table_key(?v.data.table, i);
+        val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(?v.data.table, i);
+        i = i + 1;
+        if (sel opt_key.none)   { brk; }
+        if (sel opt_value.none) { brk; }
+        val name: str               = opt_key.some;
+        val held: *toml_value.Value = opt_value.some;
+        if (str_equals(name, member) && held.tag == toml_value.TYPE_BOOL) { ret held.data.boolean; }
+    }
+
+    ret false;
+}
+
+# a many-choice picker's labels: each value checked where the key holds it, and for a list that
+# takes values beyond its choices a last row opening the text field
+fun marked(app: *App, d: *manifest_operation.Described, pick: Pick) {
+    choices_of(app, ?d.domain);
+    var i: usize = 0;
+    for (i < app.values.len) {
+        var on: bool = holds(d.value, app.values.data[i]);
+        if (pick == PICK_MEMBER) { on = member_on(d.value, app.values.data[i]); }
+        if (on)                  { app.choices.data[i] = said(std_format.sprint(app.cx.a, "[x] {}", app.values.data[i])); }
+        or                       { app.choices.data[i] = said(std_format.sprint(app.cx.a, "[ ] {}", app.values.data[i])); }
+        i = i + 1;
+    }
+    app.other = pick == PICK_LIST && !d.domain.closed;
+    if (app.other) {
+        push_str(?app.choices, "    another value...");
+        push_str(?app.values, "");
+    }
+}
+
+fun open_picker(app: *App, pick: Pick, key: str) {
+    app.pick     = pick;
+    app.pick_key = key;
+    app.choice   = 0;
+    app.picking  = app.choices.len != 0;
+    if (!app.picking) { app.status = "the key admits nothing to choose from"; }
+}
+
+# begin editing the selected key by its shape and its domain
+fun edit_row(app: *App) {
+    val r: *Row = current_row(app);
+    if (r == nil) { ret; }
+    val d:     *manifest_operation.Described = r.about;
+    val shape: schema.Shape                  = d.row.shape;
+
+    if (shape == schema.SHAPE_BOOL) {
+        if (d.value != nil && d.value.tag == toml_value.TYPE_BOOL && d.value.data.boolean) { apply_set(app, r.full, "false"); }
+        or                                                                                 { apply_set(app, r.full, "true"); }
+        ret;
+    }
+    if (shape == schema.SHAPE_BOOLS) {
+        marked(app, d, PICK_MEMBER);
+        open_picker(app, PICK_MEMBER, r.full);
+        ret;
+    }
+    if (shape == schema.SHAPE_STRINGS) {
+        if (d.domain.choices.len == 0) {
+            choices_of(app, ?d.domain);
+            open_field(app, ASK_LIST, r.full, "");
+            ret;
+        }
+        marked(app, d, PICK_LIST);
+        open_picker(app, PICK_LIST, r.full);
+        ret;
+    }
+    if (shape == schema.SHAPE_TABLE) {
+        open_field(app, ASK_MEMBER, r.full, "");
+        ret;
+    }
+    if (d.domain.closed && d.domain.choices.len != 0) {
+        choices_of(app, ?d.domain);
+        val now: str   = editable(app, d);
+        var i:   usize = 0;
+        for (i < app.values.len) {
+            if (str_equals(app.values.data[i], now)) { app.choice = i; }
+            i = i + 1;
+        }
+        val keep: usize = app.choice;
+        open_picker(app, PICK_VALUE, r.full);
+        app.choice = keep;
+        ret;
+    }
+
+    choices_of(app, ?d.domain);
+    open_field(app, ASK_VALUE, r.full, editable(app, d));
+}
+
+# the field's text as a string the app owns
+fun field_text(app: *App) str {
+    val res_text: res[str, StrError] = str_copy_slice(app.cx.a, app.text.data::str, 0, app.text.len);
+    if (sel res_text.err) { ret ""; }
+
+    ret res_text.ok;
+}
+
+# what the field asked for, made with the text it holds
+fun answered(app: *App) {
+    val given: str     = field_text(app);
+    val b:     *Branch = branch(app, app.selected);
+
+    if (app.ask == ASK_VALUE) {
+        apply_set(app, app.ask_key, given);
+        ret;
+    }
+    if (app.ask == ASK_LIST) {
+        if (str_len(given) > 1 && given[0] == '-') { apply_reduce(app, app.ask_key, ?given[1]); }
+        or (!str_is_empty(given))                  { apply_extend(app, app.ask_key, given); }
+        ret;
+    }
+    if (app.ask == ASK_MEMBER) {
+        var eq: usize = 0;
+        for (given[eq] != 0 && given[eq] != '=') { eq = eq + 1; }
+        if (given[eq] == 0 || eq == 0) {
+            app.status = "write <member>=<value>";
+            ret;
+        }
+        val res_member: res[str, StrError] = str_copy_slice(app.cx.a, given, 0, eq);
+        if (sel res_member.err) { ret; }
+        apply_set(app, said(std_format.sprint(app.cx.a, "{}.{}", app.ask_key, res_member.ok)), ?given[eq + 1]);
+        ret;
+    }
+    if (b == nil || str_is_empty(given))               { ret; }
+    if (app.ask == ASK_ADD)                            { apply_add(app, b.section, given, nil); }
+    or (app.ask == ASK_CLONE && b.kind == NODE_ENTRY)  { apply_add(app, b.section, given, b.name); }
+    or (app.ask == ASK_RENAME && b.kind == NODE_ENTRY) { apply_rename(app, b.section, b.name, given); }
+}
+
+# what the picker chose, made
+fun picked(app: *App) {
+    if (app.choice >= app.values.len) { ret; }
+    val value: str  = app.values.data[app.choice];
+    val r:     *Row = current_row(app);
+
+    if (app.pick == PICK_VALUE) {
+        apply_set(app, app.pick_key, value);
+        ret;
+    }
+    if (r == nil) { ret; }
+    if (app.pick == PICK_LIST && app.other && app.choice + 1 == app.values.len) {
+        app.picking = false;
+        choices_of(app, ?r.about.domain);
+        open_field(app, ASK_LIST, app.pick_key, "");
+        ret;
+    }
+
+    val key:  str   = app.pick_key;
+    val at:   usize = app.choice;
+    val pick: Pick  = app.pick;
+    if (pick == PICK_LIST) {
+        if (holds(r.about.value, value)) { apply_reduce(app, key, value); }
+        or                               { apply_extend(app, key, value); }
+    }
+    or {
+        val member: str = said(std_format.sprint(app.cx.a, "{}.{}", key, value));
+        if (member_on(r.about.value, value)) { apply_set(app, member, "false"); }
+        or                                   { apply_set(app, member, "true"); }
+    }
+
+    # the checklist stays open on the row toggled, its marks read again, until escape
+    val again: *Row = current_row(app);
+    if (again == nil || !str_equals(again.full, key)) {
+        app.picking = false;
+        ret;
+    }
+    marked(app, again.about, pick);
+    app.choice = at;
+}
+
+# the completion source over the field's choices: those starting with the text
+fun complete_count(self: ptr, p: *u8, n: usize) usize {
+    val app: *App  = self::*App;
+    var m:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.choices.len) {
+        if (starts(app.choices.data[i], p, n)) { m = m + 1; }
+        i = i + 1;
+    }
+
+    ret m;
+}
+
+# the completion source: the choice at an index among those starting with the text
+fun complete_item(self: ptr, p: *u8, n: usize, at: usize) str {
+    val app: *App  = self::*App;
+    var m:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.choices.len) {
+        if (starts(app.choices.data[i], p, n)) {
+            if (m == at) { ret app.choices.data[i]; }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+
+    ret nil;
+}
+
+fun starts(s: str, p: *u8, n: usize) bool {
+    var i: usize = 0;
+    for (i < n) {
+        if (s[i] == 0 || s[i] != p[i]) { ret false; }
+        i = i + 1;
+    }
+
+    ret true;
+}
+
+# the tree source: how many branches sit under a parent
+fun kids(self: ptr, parent: u64) usize {
+    val app: *App  = self::*App;
+    var n:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.branches.len) {
+        if (app.branches.data[i].parent == parent) { n = n + 1; }
+        i = i + 1;
+    }
+
+    ret n;
+}
+
+# the tree source: the branch at an index under a parent
+fun kid(self: ptr, parent: u64, at: usize) tree.Node {
+    val app: *App  = self::*App;
+    var n:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.branches.len) {
+        val b: *Branch = ?app.branches.data[i];
+        i = i + 1;
+        if (b.parent != parent) { cnt; }
+        if (n == at) {
+            var label: str = b.section;
+            if (b.kind == NODE_ENTRY) { label = b.name; }
+            ret tree.Node{key: b.key, label: label, leaf: b.kind != NODE_GROUP};
+        }
+        n = n + 1;
+    }
+
+    ret tree.Node{};
+}
+
+# the diff's line styles: additions in the success color, removals in danger, hunk heads in the accent
+fun tint_diff(self: ptr, t: *th.Theme, s: *u8, n: usize) cell.Style {
+    if (n > 1 && s[0] == '@' && s[1] == '@') { ret cell.style(t.primary, t.background, cell.BOLD); }
+    if (n > 0 && s[0] == '+')                { ret th.tint(t, t.success); }
+    if (n > 0 && s[0] == '-')                { ret th.tint(t, t.danger); }
+
+    ret th.muted(t);
+}
+
+fun edited(app: *App) bool {
+    ret !str_equals(app.p.read, app.p.text);
+}
+
+# the sections and keys panels
+fun panels(u: *ui.Ui, app: *App, body: geom.Rect) {
+    layout.push(u, body, ui.Axis.row{}, 0);
+
+    var src: tree.Source = tree.Source{self: app::ptr, count: kids, child: kid};
+    layout.width(u, layout.cells(geom.clamp(body.w / 3, 18, 32)));
+    val left:  panel.Panel = panel.begin_panel(u, "sections");
+    val shown: ui.Response = tree.view(u, "sections", ?src, ?app.selected, layout.fill());
+    app.tree = shown.id;
+    if (app.selected != app.shown) {
+        app.row = 0;
+        refresh(app);
+    }
+    # enter on an entry or a section, and right on one, go to its keys
+    if (shown.activated)                           { app.want = WANT_KEYS; }
+    if (shown.focused && ui.take(u, io.KEY_RIGHT)) { app.want = WANT_KEYS; }
+    panel.end_panel(u, left);
+
+    val b:     *Branch = branch(app, app.selected);
+    var title: str     = "keys";
+    val scope: str     = scope_of(app, b);
+    if (scope != nil) { title = scope; }
+    val right: panel.Panel = panel.begin_panel(u, title);
+
+    var cols: [3]table.Column;
+    cols[0] = table.Column{title: "key", width: layout.cells(16)};
+    cols[1] = table.Column{title: "value", width: layout.frac(0.4)};
+    cols[2] = table.Column{title: "meaning", width: layout.fill()};
+
+    var t: table.Table = table.begin(u, "keys", ?cols[0], 3, app.rows.len, layout.fill());
+    app.keys = t.rows.id;
+    for (table.next(u, ?t)) {
+        val rs: ui.Response = table.select(u, ?t, ?app.row);
+        val r:  *Row        = ?app.rows.data[table.index(?t)];
+        val on: bool        = app.row == table.index(?t);
+        val st: cell.Style  = table.style(u, ?t, app.row);
+        # a written key in the body text, a left-out one dimmed, a required one left out in danger
+        var mu: cell.Style = th.muted(?u.theme);
+        var ky: cell.Style = st;
+        if (r.about.value == nil) {
+            ky = mu;
+            if (r.about.row.rule == schema.RULE_REQUIRED) {
+                mu = th.tint(?u.theme, u.theme.danger);
+                ky = mu;
+            }
+        }
+        if (on) {
+            mu = st;
+            ky = st;
+        }
+        table.text(u, ?t, 0, r.short, ky);
+        if (r.about.value == nil) { table.text(u, ?t, 1, r.value, mu); }
+        or                        { table.text(u, ?t, 1, r.value, st); }
+        table.text(u, ?t, 2, r.meaning, mu);
+        if (rs.activated) { edit_row(app); }
+    }
+    table.end(u, ?t);
+
+    if (app.rows.len == 0 && b != nil && b.kind == NODE_GROUP) {
+        layout.put(u, geom.pad(right.rect, geom.Edges{top: 2, right: 2, bottom: 1, left: 2}));
+        label.hint(u, "no entries");
+    }
+    panel.end_panel(u, right);
+
+    layout.pop(u);
+}
+
+fun field_title(app: *App) str {
+    if (app.ask == ASK_LIST)   { ret said(std_format.sprint(app.cx.a, "add to {}", app.ask_key)); }
+    if (app.ask == ASK_MEMBER) { ret said(std_format.sprint(app.cx.a, "{}.<member>=<value>", app.ask_key)); }
+    if (app.ask == ASK_ADD)    { ret said(std_format.sprint(app.cx.a, "new {}", app.ask_key)); }
+    if (app.ask == ASK_CLONE)  { ret said(std_format.sprint(app.cx.a, "copy as {}", app.ask_key)); }
+    if (app.ask == ASK_RENAME) { ret said(std_format.sprint(app.cx.a, "rename {}", app.ask_key)); }
+
+    ret said(std_format.sprint(app.cx.a, "set {}", app.ask_key));
+}
+
+# the dialogs, each drawn while its flag is set
+fun dialogs(u: *ui.Ui, app: *App) {
+    val r: *Row    = current_row(app);
+    val b: *Branch = branch(app, app.selected);
+
+    if (app.asking) {
+        val m:  modal.Modal     = modal.begin(u, "ask", field_title(app), geom.min(u.screen.w - 4, 72), 3);
+        var c:  field.Complete  = field.Complete{self: app::ptr, count: complete_count, item: complete_item};
+        var cp: *field.Complete = nil;
+        if (completes(app)) { cp = ?c; }
+        val rs: ui.Response = field.field(u, "value", ?app.text, "", cp);
+        if (rs.activated) {
+            app.asking = false;
+            answered(app);
+        }
+        or (modal.dismissed(u)) { app.asking = false; }
+        modal.end(u, m);
+    }
+
+    if (app.picking && app.pick == PICK_VALUE) {
+        val rs: ui.Response = picker.picker(u, "pick", app.pick_key, app.choices.data, app.choices.len, ?app.choice, ?app.picking);
+        if (rs.activated) { picked(app); }
+    }
+    or (app.picking) {
+        val rs: ui.Response = picker.checklist(u, "check", app.pick_key, app.choices.data, app.choices.len, ?app.choice, ?app.picking);
+        if (rs.activated) { picked(app); }
+    }
+
+    if (app.jumping) {
+        val rs: ui.Response = picker.picker(u, "find", "find", app.choices.data, app.choices.len, ?app.choice, ?app.jumping);
+        if (rs.activated) { jumped(app); }
+    }
+
+    if (app.helping) {
+        if (app.help == nil) { app.help = joined(app); }
+        val w: i32         = geom.min(u.screen.w - 4, 80);
+        val h: i32         = geom.min(u.screen.h - 2, HELP_LINES::i32 + 2);
+        val m: modal.Modal = modal.begin(u, "help", "keys", w, h);
+        view.view(u, "help", app.help, str_len(app.help), nil, layout.fill());
+        if (modal.dismissed(u) || ui.take(u, '?') || ui.take(u, io.KEY_F1)) { app.helping = false; }
+        modal.end(u, m);
+    }
+
+    if (app.deleting && b != nil && b.kind == NODE_ENTRY) {
+        val q:   str            = said(std_format.sprint(app.cx.a, "remove [{}.{}]?", b.section, b.name));
+        val got: confirm.Answer = confirm.confirm(u, "delete", "remove", q, ?app.deleting);
+        if (sel got.yes) { apply_remove(app, b.section, b.name); }
+    }
+
+    if (app.writing) {
+        val w:    i32         = geom.min(u.screen.w - 4, 96);
+        val h:    i32         = geom.min(u.screen.h - 2, 28);
+        val m:    modal.Modal = modal.begin(u, "write", "write mach.toml?", w, h);
+        var tint: view.Tint   = view.Tint{self: nil, style: tint_diff};
+        view.view(u, "diff", app.diff, str_len(app.diff), ?tint, layout.fill());
+        if (ui.take(u, 'y')) {
+            app.writing = false;
+            write(app);
+        }
+        or (modal.dismissed(u) || ui.take(u, 'q') || ui.take(u, 'n')) { app.writing = false; }
+        modal.end(u, m);
+    }
+
+    if (app.quitting) {
+        val got: confirm.Answer = confirm.confirm(u, "quit", "quit", "quit and drop every edit not written?", ?app.quitting);
+        if (sel got.yes) { app.quit = true; }
+    }
+}
+
+# show the edits as a diff to write, or why the manifest as edited is refused
+fun review(app: *App) {
+    val res_outcome: res[manifest_operation.Outcome, fail.Fail] = manifest_operation.commit(app.cx.a, app.p, false);
+    if (sel res_outcome.err) {
+        app.status = said(std_format.sprint(app.cx.a, "not written: {}", fail.describe(res_outcome.err)));
+        ret;
+    }
+    if (!res_outcome.ok.changed) {
+        app.status = "nothing to write";
+        ret;
+    }
+
+    app.diff    = res_outcome.ok.diff;
+    app.writing = true;
+}
+
+fun write(app: *App) {
+    val res_outcome: res[manifest_operation.Outcome, fail.Fail] = manifest_operation.commit(app.cx.a, app.p, true);
+    if (sel res_outcome.err) {
+        app.status = said(std_format.sprint(app.cx.a, "not written: {}", fail.describe(res_outcome.err)));
+        ret;
+    }
+
+    app.status = "wrote mach.toml";
+    validate(app);
+}
+
+# whether a dialog is open, which takes the keys
+fun dialog(app: *App) bool {
+    ret app.asking || app.picking || app.deleting || app.writing || app.quitting || app.helping || app.jumping;
+}
+
+# leave, asking first while there are edits not written
+fun leave(app: *App) {
+    if (edited(app)) { app.quitting = true; }
+    or               { app.quit = true; }
+}
+
+fun begin_add(app: *App, b: *Branch) {
+    if (b != nil && b.kind != NODE_SECTION) { open_field(app, ASK_ADD, b.section, ""); }
+}
+
+fun begin_clone(app: *App, b: *Branch) {
+    if (b != nil && b.kind == NODE_ENTRY) { open_field(app, ASK_CLONE, b.section, ""); }
+}
+
+fun begin_rename(app: *App, b: *Branch) {
+    if (b != nil && b.kind == NODE_ENTRY) { open_field(app, ASK_RENAME, b.section, b.name); }
+}
+
+fun begin_remove(app: *App, b: *Branch) {
+    if (b != nil && b.kind == NODE_ENTRY) { app.deleting = true; }
+}
+
+fun unset_row(app: *App) {
+    val r: *Row = current_row(app);
+    if (r != nil && r.about.value != nil) { apply_unset(app, r.full); }
+}
+
+# the editor's own keys, after the widgets took theirs: a letter for each action, the ctrl
+# chords and function keys conventional elsewhere as aliases the help bar leaves to the reference
+fun shortcuts(u: *ui.Ui, app: *App) {
+    val b:      *Branch = branch(app, app.selected);
+    val inkeys: bool    = ui.focused(u, app.keys);
+
+    if (ui.take(u, 'q') || ui.take_chord(u, 'q', io.MOD_CTRL) || ui.take_chord(u, 'c', io.MOD_CTRL) || ui.take(u, io.KEY_F1 + 9)) { leave(app); }
+    if (ui.take(u, 'w') || ui.take_chord(u, 's', io.MOD_CTRL))                                                                    { review(app); }
+    if (ui.take(u, '?') || ui.take(u, io.KEY_F1))                                                                                 { app.helping = true; }
+    if (ui.take(u, '/'))                                                                                                          { begin_jump(app); }
+
+    if (inkeys) {
+        if (ui.take(u, io.KEY_LEFT) || ui.take(u, io.KEY_ESCAPE))                         { app.want = WANT_TREE; }
+        if (ui.take(u, 'u') || ui.take(u, io.KEY_BACKSPACE) || ui.take(u, io.KEY_DELETE)) { unset_row(app); }
+    }
+    or {
+        if (ui.take(u, io.KEY_ESCAPE))                                                 { leave(app); }
+        if (ui.take(u, 'd') || ui.take(u, io.KEY_DELETE) || ui.take(u, io.KEY_F1 + 7)) { begin_remove(app, b); }
+        if (ui.take(u, 'u'))                                                           { unset_row(app); }
+    }
+    if (ui.take(u, 'a') || ui.take_chord(u, 'n', io.MOD_CTRL) || ui.take(u, io.KEY_F1 + 6) || ui.take(u, io.KEY_INSERT)) { begin_add(app, b); }
+    if (ui.take(u, 'c') || ui.take(u, io.KEY_F1 + 4))                                                                    { begin_clone(app, b); }
+    if (ui.take(u, 'r') || ui.take(u, io.KEY_F1 + 1))                                                                    { begin_rename(app, b); }
+    if (ui.take(u, 'd'))                                                                                                 { begin_remove(app, b); }
+}
+
+# whether the open field completes from choices
+fun completes(app: *App) bool {
+    ret (app.ask == ASK_VALUE || app.ask == ASK_LIST) && app.choices.len != 0;
+}
+
+fun push_jump(app: *App, label: str, at: u64, key: str) {
+    push_str(?app.choices, label);
+    push_str(?app.values, key);
+    val res_pushed: res[usize, A.Error] = collections_vector.push[u64](?app.jumps, at);
+    if (sel res_pushed.err) { ret; }
+}
+
+# open the find picker over every section and entry and every key under each
+fun begin_jump(app: *App) {
+    app.choices.len = 0;
+    app.values.len  = 0;
+    app.jumps.len   = 0;
+    var i: usize = 0;
+    for (i < app.branches.len) {
+        val b: *Branch = ?app.branches.data[i];
+        i = i + 1;
+        val scope: str = scope_of(app, b);
+        if (scope == nil) { cnt; }
+        push_jump(app, scope, b.key, "");
+
+        var listed:        Vector[manifest_operation.Described] = collections_vector.init[manifest_operation.Described](app.cx.a);
+        val err_described: err[fail.Fail]                       = manifest_operation.describe(app.cx.a, app.p, scope, ?listed);
+        if (sel err_described.err) { cnt; }
+        var j: usize = 0;
+        for (j < listed.len) {
+            val d: *manifest_operation.Described = ?listed.data[j];
+            j = j + 1;
+            if (d.row.rule != schema.RULE_REMOVED) { push_jump(app, d.key, b.key, d.key); }
+        }
+    }
+    app.choice  = 0;
+    app.jumping = app.choices.len != 0;
+}
+
+# select what the find picker chose, in the tree and, for a key, in the keys
+fun jumped(app: *App) {
+    if (app.choice >= app.jumps.len) { ret; }
+    val key: str = app.values.data[app.choice];
+    app.selected = app.jumps.data[app.choice];
+    app.shown    = 0;
+    app.row      = 0;
+    refresh(app);
+    app.reveal = true;
+    app.want   = WANT_TREE;
+    if (str_is_empty(key)) { ret; }
+
+    var j: usize = 0;
+    for (j < app.rows.len) {
+        if (str_equals(app.rows.data[j].full, key)) { app.row = j; }
+        j = j + 1;
+    }
+    app.want = WANT_KEYS;
+}
+
+# the key reference: every key and alias, by where it applies
+val HELP_LINES: usize   = 37;
+val HELP:       [37]str = [37]str{
+    "everywhere",
+    "  w        ctrl+s               review and write mach.toml",
+    "  q        ctrl+q  f10          quit, asking first if edits are unwritten",
+    "  /                             find a section, entry or key by name",
+    "  ?        f1                   this reference",
+    "  tab                           the other pane",
+    "",
+    "sections",
+    "  arrows   pgup pgdn home end   move",
+    "  right    enter                open, or go to the keys",
+    "  left                          close, or go to the parent",
+    "  a        ctrl+n  f7  insert   add an entry",
+    "  c        f5                   copy the entry",
+    "  r        f2                   rename the entry",
+    "  d        delete  f8           remove the entry",
+    "  esc                           quit",
+    "",
+    "keys",
+    "  arrows   pgup pgdn home end   move",
+    "  enter                         edit the key",
+    "  u        backspace  delete    unset the key",
+    "  left     esc                  back to the sections",
+    "",
+    "text field",
+    "  enter                         accept",
+    "  tab                           complete",
+    "  esc                           cancel",
+    "",
+    "picker and find",
+    "  type     backspace            narrow, widen",
+    "  enter                         choose, or toggle in a list",
+    "  esc                           close",
+    "",
+    "review and confirm",
+    "  y        n                    yes, no",
+    "  enter                         the selected button",
+    "  esc                           back",
+};
+
+# the reference as one text
+fun joined(app: *App) str {
+    var v: Vector[u8] = collections_vector.init[u8](app.cx.a);
+    var i: usize      = 0;
+    for (i < HELP_LINES) {
+        val line: str   = HELP[i];
+        var j:    usize = 0;
+        for (line[j] != 0) {
+            push_byte(?v, line[j]);
+            j = j + 1;
+        }
+        push_byte(?v, '\n');
+        i = i + 1;
+    }
+    push_byte(?v, 0);
+
+    ret v.data::str;
+}
+
+# ask for the next required key the added entry leaves out, while no dialog is open
+fun chained(app: *App) {
+    if (app.chain == nil || dialog(app)) { ret; }
+
+    val b:     *Branch = branch(app, app.selected);
+    val scope: str     = scope_of(app, b);
+    if (scope == nil || !str_equals(scope, app.chain)) {
+        app.chain = nil;
+        ret;
+    }
+
+    for (app.next < app.rows.len) {
+        val r: *Row = ?app.rows.data[app.next];
+        app.next = app.next + 1;
+        if (r.about.value != nil || r.about.row.rule != schema.RULE_REQUIRED) { cnt; }
+
+        app.row = app.next - 1;
+        edit_row(app);
+        if (dialog(app)) { ret; }
+    }
+    app.chain = nil;
+}
+
+# the keys the help bar names for what has the focus: in the panes the letters, never an alias
+fun hint(h: *label.Hint, n: *usize, key: str, said: str) {
+    h[@n] = label.Hint{key: key, label: said};
+    @n    = @n + 1;
+}
+
+fun hints(u: *ui.Ui, app: *App) {
+    var h: [10]label.Hint;
+    var n: usize   = 0;
+    val b: *Branch = branch(app, app.selected);
+    val r: *Row    = current_row(app);
+
+    if (app.asking) {
+        hint(?h[0], ?n, "enter", "accept");
+        if (completes(app)) { hint(?h[0], ?n, "tab", "complete"); }
+        hint(?h[0], ?n, "esc", "cancel");
+    }
+    or (app.picking && app.pick == PICK_VALUE) {
+        hint(?h[0], ?n, "enter", "choose");
+        hint(?h[0], ?n, "esc", "cancel");
+    }
+    or (app.picking) {
+        hint(?h[0], ?n, "enter", "toggle");
+        hint(?h[0], ?n, "esc", "done");
+    }
+    or (app.jumping) {
+        hint(?h[0], ?n, "enter", "go");
+        hint(?h[0], ?n, "esc", "cancel");
+    }
+    or (app.helping) { hint(?h[0], ?n, "esc", "close"); }
+    or (app.writing) {
+        hint(?h[0], ?n, "y", "write");
+        hint(?h[0], ?n, "esc", "back");
+    }
+    or (app.deleting || app.quitting) {
+        hint(?h[0], ?n, "y", "yes");
+        hint(?h[0], ?n, "n", "no");
+    }
+    or (ui.focused(u, app.keys)) {
+        if (r != nil && r.about.value != nil) { hint(?h[0], ?n, "u", "unset"); }
+        hint(?h[0], ?n, "/", "find");
+        hint(?h[0], ?n, "w", "write");
+        hint(?h[0], ?n, "?", "keys");
+        hint(?h[0], ?n, "q", "quit");
+    }
+    or {
+        if (b != nil && b.kind != NODE_SECTION) { hint(?h[0], ?n, "a", "add"); }
+        if (b != nil && b.kind == NODE_ENTRY) {
+            hint(?h[0], ?n, "c", "copy");
+            hint(?h[0], ?n, "r", "rename");
+            hint(?h[0], ?n, "d", "delete");
+        }
+        hint(?h[0], ?n, "/", "find");
+        hint(?h[0], ?n, "w", "write");
+        hint(?h[0], ?n, "?", "keys");
+        hint(?h[0], ?n, "q", "quit");
+    }
+    label.keys(u, ?h[0], n);
+}
+
+# one frame of the editor
+fun frame(u: *ui.Ui, app: *App) {
+    var body: geom.Rect = u.screen;
+    val keys: geom.Rect = geom.cut_bottom(?body, 1);
+    val bar:  geom.Rect = geom.cut_bottom(?body, 1);
+    val note: geom.Rect = geom.cut_bottom(?body, 1);
+    # a refusal of the text as edited and what the last action said are both shown, each on its line
+    val both: bool      = !str_is_empty(app.problem) && !str_is_empty(app.status);
+    var told: geom.Rect = note;
+    if (both) { told = geom.cut_bottom(?body, 1); }
+    val desc: geom.Rect = geom.cut_bottom(?body, 1);
+
+    if (app.reveal && app.tree != 0) {
+        val b: *Branch = branch(app, app.selected);
+        if (b != nil && b.parent != 0) { tree.set_open(u, app.tree, b.parent, true); }
+        app.reveal = false;
+    }
+
+    # a pane asked for takes the focus once no dialog is open, at the start of a frame, after the
+    # ui gave the base layer back the focus it held there when a dialog closed
+    if (!dialog(app) && app.want != WANT_NONE) {
+        if (app.want == WANT_TREE) { ui.focus(u, app.tree); }
+        or                         { ui.focus(u, app.keys); }
+        app.want = WANT_NONE;
+    }
+
+    panels(u, app, body);
+
+    val r: *Row = current_row(app);
+    layout.put(u, desc);
+    # the selected key's value in full, which its column may cut short, then what it is
+    if (r != nil && r.about.value != nil) { label.hint(u, said(std_format.sprint(app.cx.a, "{} = {}   {}", r.full, r.value, r.about.row.description))); }
+    or (r != nil)                         { label.hint(u, said(std_format.sprint(app.cx.a, "{}: {}", r.full, r.about.row.description))); }
+    or                                    { label.hint(u, ""); }
+
+    if (both) {
+        layout.put(u, told);
+        label.label_styled(u, app.status, th.tint(?u.theme, u.theme.warning));
+    }
+    layout.put(u, note);
+    if (!str_is_empty(app.problem)) { label.label_styled(u, said(std_format.sprint(app.cx.a, "refused as edited: {}", app.problem)), th.tint(?u.theme, u.theme.danger)); }
+    or (!str_is_empty(app.status))  { label.label_styled(u, app.status, th.tint(?u.theme, u.theme.warning)); }
+    or (edited(app))                { label.hint(u, "edited, not written"); }
+    or                              { label.hint(u, ""); }
+
+    layout.put(u, bar);
+    if (str_is_empty(app.command)) { label.bar(u, "mach project edit"); }
+    or                             { label.bar(u, app.command); }
+
+    layout.put(u, keys);
+    hints(u, app);
+
+    dialogs(u, app);
+    if (!dialog(app)) { shortcuts(u, app); }
+    chained(app);
+}
+
+# the terminal ui, the terminal restored on every way out, an interrupt included
+fun in_terminal(cx: *args.Call, p: *manifest_operation.Project) res[i64, fail.Fail] {
+    # the signals that would end the process are caught so the terminal is restored, and a resize
+    # wakes the wait for input, which then needs no timeout
+    val err_held: err[io_error.Error] = interrupt.hold();
+    if (sel err_held.err) { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.PROJECT_TERMINAL, "mach project edit could not catch the signals that would leave the terminal unrestored")}; }
+    fin {
+        val err_released: err[io_error.Error] = interrupt.release();
+        if (sel err_released.err) {}
+    }
+    val err_watched: err[io_error.Error] = interrupt.watch_resize();
+    if (sel err_watched.err) { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.PROJECT_TERMINAL, "mach project edit could not watch the terminal for a resize")}; }
+
+    var s:  session.Session;
+    val on: err[session.Error] = session.enter(?s, cx.a, session.Options{paste: true});
+    if (sel on.err) { ret in_editor(cx, p, "the terminal refused to start the ui"); }
+    fin { session.leave(?s); }
+    val opt_wake: opt[system_os.Waitable] = interrupt.waitable();
+    if (sel opt_wake.some) { session.watch(?s, opt_wake.some); }
+
+    var u: ui.Ui;
+    ui.init(?u, cx.a);
+    fin {
+        val err_freed: err[A.Error] = ui.free(?u);
+        if (sel err_freed.err) {}
+    }
+    u.theme.primary = color.hex(ACCENT);
+    if (!s.caps.unicode) { u.theme = th.ascii(u.theme); }
+
+    var app: App;
+    app.cx       = cx;
+    app.p        = p;
+    app.branches = collections_vector.init[Branch](cx.a);
+    app.rows     = collections_vector.init[Row](cx.a);
+    app.choices  = collections_vector.init[str](cx.a);
+    app.values   = collections_vector.init[str](cx.a);
+    app.jumps    = collections_vector.init[u64](cx.a);
+    app.help     = nil;
+    app.problem  = "";
+    app.command  = "";
+    app.status   = "";
+    app.diff     = "";
+    app.noted    = p.notes.len;
+    app.chain    = nil;
+    app.want     = WANT_NONE;
+    app.reveal   = false;
+    app.tree     = 0;
+    app.keys     = 0;
+    rebuild(?app);
+
+    var wait: i64 = 0;
+    for (!app.quit) {
+        if (interrupt.taken()) { brk; }
+        val got: res[io.Input, session.Error] = session.poll(?s, wait);
+        # take what woke the wait; the poll read the size again, so a resize draws at its new size
+        interrupt.woken();
+        if (interrupt.taken()) { brk; }
+        if (sel got.err)       { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.PROJECT_TERMINAL, "mach project edit lost the terminal while reading it")}; }
+
+        ui.begin(?u, got.ok);
+        frame(?u, ?app);
+        val out: io.Output = ui.end(?u);
+
+        val drawn: err[session.Error] = session.draw(?s, ui.cells(?u), out.cursor);
+        if (sel drawn.err) { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.PROJECT_TERMINAL, "mach project edit lost the terminal while drawing to it")}; }
+
+        # a frame that moved state runs again at once, otherwise wait for input, a resize or a signal
+        wait = -1;
+        if (out.redraw) { wait = 0; }
+    }
+
+    val opt_status: opt[i64] = interrupt.status();
+    if (sel opt_status.some) { ret res[i64, fail.Fail].ok{opt_status.some}; }
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
+
+# the editor the environment names: `$VISUAL`, else `$EDITOR`, nil when it names none
+fun editor_named(a: *A.Allocator) str {
+    val visual: str = variable(a, "VISUAL");
+    if (visual != nil) { ret visual; }
+
+    ret variable(a, "EDITOR");
+}
+
+# an environment variable's value, nil where it is unset or empty
+fun variable(a: *A.Allocator, name: str) str {
+    val res_value: res[opt[OwnedString], env.EnvError] = env.value(a, name);
+    if (sel res_value.err) { ret nil; }
+    val held: opt[OwnedString] = res_value.ok;
+    if (sel held.none)                { ret nil; }
+    if (str_is_empty(held.some.data)) { ret nil; }
+
+    ret held.some.data;
+}
+
+# run the editor on the manifest through the host shell, as git does, so the command may quote
+# its program and carry arguments, and wait for it
+# ---
+# ret: ok when it exited 0; a refusal when it could not start or ended any other way
+fun edit_once(cx: *args.Call, command: str, path: str) err[fail.Fail] {
+    var operands: [2]*u8;
+    operands[0] = path::*u8;
+    operands[1] = nil;
+
+    var child: subprocess.OwnedSubprocess;
+    subprocess.init(?child);
+    fin { subprocess.dnit(cx.a, ?child); }
+    val err_spawned: err[subprocess.Error] = subprocess.spawn_shell(cx.a, ?child, command, ?operands[0], cx.environ, nil);
+    if (sel err_spawned.err) { ret err[fail.Fail].err{subprocess.refusal_of(cx.a, diagnostic_kind.PROJECT_EDITOR, fail.Op{verb: "run", role: "the editor", path: command}, err_spawned.err)}; }
+
+    val res_waited: res[*subprocess.OwnedSubprocess, subprocess.Error] = subprocess.wait_any(cx.a, ?child, 1, false);
+    if (sel res_waited.err) { ret err[fail.Fail].err{subprocess.refusal_of(cx.a, diagnostic_kind.PROJECT_EDITOR, fail.Op{verb: "wait for", role: "the editor", path: command}, res_waited.err)}; }
+
+    if (child.terminal.kind != subprocess.STATE_EXITED || child.terminal.code != 0) {
+        ret err[fail.Fail].err{fail.formatted_user(cx.a, diagnostic_kind.PROJECT_EDITOR, "the editor `{}` did not exit 0, so its edit is not kept", command)};
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# put the manifest back as it was read
+fun restore(cx: *args.Call, path: str, original: str) err[fail.Fail] {
+    ret output.replace(cx.a, path, original::*u8, str_len(original), 0o644);
+}
+
+# where no terminal ui can be drawn: the manifest in the environment's editor, checked when it
+# closes, reopened or put back as it was when the check refuses it
+fun in_editor(cx: *args.Call, p: *manifest_operation.Project, why: str) res[i64, fail.Fail] {
+    val command: str = editor_named(cx.a);
+    if (command == nil) {
+        ret res[i64, fail.Fail].err{fail.formatted_user(cx.a, diagnostic_kind.PROJECT_EDIT_UNAVAILABLE,
+            "mach project edit cannot draw here: {}. set VISUAL or EDITOR to edit mach.toml in an editor, or use `mach project keys` and `mach project set`", why)};
+    }
+
+    # the text as read, put back on a discard; the project holds what the editor saved, which is
+    # on disk, so a refusal of it points at the file as it is
+    val original: str = p.read;
+    for {
+        val err_edited: err[fail.Fail] = edit_once(cx, command, p.path);
+        if (sel err_edited.err) {
+            val err_put: err[fail.Fail] = restore(cx, p.path, original);
+            if (sel err_put.err) { ret res[i64, fail.Fail].err{err_put.err}; }
+            ret res[i64, fail.Fail].err{err_edited.err};
+        }
+
+        val res_doc: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_read(cx.a, cx.sources, p.path);
+        if (sel res_doc.err) { ret res[i64, fail.Fail].err{res_doc.err}; }
+        p.text = res_doc.ok.text;
+        p.read = p.text;
+
+        if (str_equals(original, p.text)) {
+            cli_diagnostic.report_note(cx.report, diagnostic_kind.MANIFEST_EDITED, "the edit leaves mach.toml as it is");
+            ret res[i64, fail.Fail].ok{exit.OK};
+        }
+
+        val res_model: res[manifest_operation.Model, fail.Fail] = manifest_operation.check(cx.a, p);
+        if (sel res_model.ok) {
+            cli_diagnostic.report_note(cx.report, diagnostic_kind.MANIFEST_EDITED, "updated mach.toml");
+            ret res[i64, fail.Fail].ok{exit.OK};
+        }
+
+        var refusal: fail.Fail = res_model.err;
+        cli_diagnostic.render_fail(cx.sources, ?refusal);
+        std_format.write_str(cli_diagnostic.out(cx.report), "mach.toml as edited is refused. reopen the editor, or discard the edit? [r/d] ");
+
+        var line:     [16]u8;
+        val res_read: res[usize, input.InputError] = input.read_line(?line[0], 16);
+        var answer:   str                          = "";
+        if (sel res_read.ok) { answer = (?line[0])::str; }
+        # a terminal echoes the answer and its newline, input from elsewhere is not echoed
+        if (!host_terminal.is_terminal(0))        { std_format.format(cli_diagnostic.out(cx.report), "{}\n", answer); }
+        if (answer[0] == 'r' || answer[0] == 'R') { cnt; }
+
+        val err_put: err[fail.Fail] = restore(cx, p.path, original);
+        if (sel err_put.err) { ret res[i64, fail.Fail].err{err_put.err}; }
+        ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.PROJECT_EDIT_DISCARDED, "the edit was discarded, and mach.toml is as it was")};
+    }
+
+    ret res[i64, fail.Fail].ok{exit.OK};
+}

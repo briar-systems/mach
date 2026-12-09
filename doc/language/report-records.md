@@ -210,6 +210,8 @@ command did as that command's result, as `mach init` writes `created` for
 | `dep.effect` | a dependency command that failed, once for each change it made before the failure, after the failure's record |
 | `project.created` | `mach init`, for the project it made, the id it chose, and under `--no-deps` the command that declares each dependency the entry uses |
 | `dep.realized` | `mach init`, for each dependency it declared and realized, naming the commit it realized |
+| `manifest.edited` | `mach project`, for the change it made to `mach.toml`, or under `--dry-run` would make, holding the diff |
+| `manifest.note` | `mach project`, for each thing a change did beyond what it was asked, as a reference it rewrote or a `default` it took off another entry |
 
 ```json
 {"schema":3,"record":"diagnostic","severity":"note","code":"project.created","message":"created project 'app'","primary":null,"related":[],"notes":[],"help":[],"fixes":[]}
@@ -348,6 +350,57 @@ A target that runs no executable and has no code model lists neither:
 ```json
 {"schema":3,"record":"target","name":"vulkan-spirv","sys":"vulkan","arch":"spirv","envs":[{"default":true,"name":null,"linkages":[]},{"default":false,"name":"vulkan1.0","linkages":[]},{"default":false,"name":"vulkan1.1","linkages":[]},{"default":false,"name":"vulkan1.2","linkages":[]},{"default":false,"name":"vulkan1.3","linkages":[]}],"abis":[{"default":true,"name":"shader"}],"code_models":[],"needs_isa":false}
 ```
+
+## Project records
+
+Under `mach project info` the page is one `project` record, and under
+`mach project info <key>`, `mach project keys` and `mach project get` each key
+is one `key` record, in the order the text lists them. `get` writes a record for
+each key the manifest writes at or under the key it names. The text is not
+written. A change made by `set`, `unset`, `add`, `remove` or `rename` is a
+`manifest.edited` note, and each thing it did beyond what it was asked, as a
+reference it rewrote, a `manifest.note` note. Under `--dry-run` the
+`manifest.edited` note's message holds the diff.
+
+```json
+{"schema":3,"record":"project","id":"app","version":"0.1.0","mach":"^7","compiler":"7.12.0","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug","targets":[{"name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}],"profiles":[{"name":"debug","default":true,"optimize":false,"debug":true},{"name":"release","default":false,"optimize":true,"debug":false}],"artifacts":[{"name":"app","kind":"bin","entry":"bin/main.mach","default":true,"targets":["*"],"out":"out/linux-x86_64/debug/bin/app"}],"deps":[{"name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}]}
+```
+
+A **project** record is the project as its manifest and the running compiler
+read it:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `id` | string | the project id |
+| `version` | string | the project's version |
+| `mach` | string | the range of compilers `[project].mach` states |
+| `compiler` | string | the running compiler's version |
+| `admitted` | boolean | whether the range holds the running compiler |
+| `root` | string | the project's root, as the command was given it |
+| `src` | string | the source directory under the root |
+| `work` | string | the work directory for the default target and profile |
+| `targets` | array of object | each declared target: `name`, `arch`, `sys`, `abi` and `host`, `true` for the one the host resolves to |
+| `profiles` | array of object | each profile: `name`, `default`, `optimize` and `debug` |
+| `artifacts` | array of object | each artifact: `name`, `kind`, `entry`, `default`, `targets`, the target names it lists as written, and `out`, the file it delivers for the default target and profile, `null` where it delivers none there |
+| `deps` | array of object | each dependency as `mach dep list` shows it: `name`, `version`, the range or selector it is declared at, `pin`, `state` and `source` |
+
+```json
+{"schema":3,"record":"key","key":"target.linux-x86_64.abi","shape":"string","rule":"required","description":"the calling convention the target's code follows","absent":null,"written":true,"value":"\"sysv64\"","closed":true,"choices":[{"name":"sysv64","default":true}]}
+```
+
+A **key** record is one key of the schema at one place in the manifest:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `key` | string | the key, spelled as `mach project` and `--set` take it |
+| `shape` | string | what it holds: `string`, `integer`, `boolean`, `strings`, `table`, `section`, `entries`, `address` or `booleans` |
+| `rule` | string | `required`, `optional`, `derived` or `removed` |
+| `description` | string or `null` | what the key states |
+| `absent` | string or `null` | what an optional key means left out, `null` for any other |
+| `written` | boolean | whether the manifest writes the key |
+| `value` | string or `null` | the value as the manifest writes it, a TOML literal, `null` where it writes none or opens a table with a header or dotted keys |
+| `closed` | boolean | whether `choices` is every value the key admits there. `false` where it admits others too, or where its values are not known and `choices` is empty |
+| `choices` | array of choice | the values the key admits at its place, each a `name` and whether it is the `default` the key takes left out |
 
 ## Readout records
 
@@ -573,6 +626,8 @@ summary	schema=3	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us
 - `rebuilt` in a `built` object is a compatible addition under schema 3.
 - The `host` and `target` records of `mach info`, and the boolean members they
   carry, are compatible additions under schema 3.
+- The `project` and `key` records of `mach project` are compatible additions
+  under schema 3.
 - The `removed` record is a compatible addition under schema 3.
 - **Compatible changes keep the version:** a new member in a record or a span,
   a new record type, and a new value of an enumerated member (`severity`,

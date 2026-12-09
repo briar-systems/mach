@@ -39,6 +39,9 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`refusal`](#refusal) | mink's failure `f` as mach's: an allocation it was refused is the machine's, and anything else the compiler's, in mink's words |
 | [`refused`](#refused-1) | mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words; a failure that refuses no part is mink's own, as `refusal` words it |
 | [`spec_of`](#spec_of) | the system and the architecture named `sys` and `arch`, each a row's name, refused as mink refuses them, as a user failure of `kind` |
+| [`dnit`](#dnit) | give back the names a resolved target owns, leaving it with none |
+| [`names_copy`](#names_copy) | a copy of the `n` names at `names`, exactly `n` long, nil for none |
+| [`names_free`](#names_free) | give back an array of `n` names `names_copy` made |
 | [`resolve`](#resolve) | the target `s` narrowed by `n` resolves to, with the image keys `image` states |
 
 ---
@@ -47,7 +50,6 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `MAX_ADDED` | `u32` | `64` | the most extensions a target adds over its baseline |
 | `FACT_COUNT` | `usize` | `7` | the parts facts lists |
 
 ## Types
@@ -73,8 +75,10 @@ a closed selection of masc's catalog of the target's architecture, held by value
 ```mach
 pub rec Target {
     target:        mink.catalog.target.Target;
-    added:         [MAX_ADDED]str;
+    added:         *str;
     added_count:   u32;
+    facts:         *str;
+    fact_count:    u32;
     selected:      Selected;
     code_model:    opt[*CodeModel];
     output:        opt[*mink.catalog.output.Kind];
@@ -88,9 +92,11 @@ a target mink resolved and masc checked
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` is borrowed from the narrowing, which a resolved target outlives, so it is cleared and the names are held in `added` |
-| `added` | `[MAX_ADDED]str` | the names of masc's catalog the target adds over its baseline |
+| `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` and `facts` are cleared, so masc checks the baseline alone, and the names are held in `added` and `facts`, given back where the target is assembled |
+| `added` | `*str` | the names of masc's catalog the target adds over its baseline, a copy of exactly `added_count` the target owns, given back by `dnit`; nil for none |
 | `added_count` | `u32` | how many |
+| `facts` | `*str` | the optional facts of its host the target declares its consumer holds, by name, owned as `added` is |
+| `fact_count` | `u32` | how many |
 | `selected` | `Selected` | masc's closed selection of the instruction set with what the target adds |
 | `code_model` | `opt[*CodeModel]` | the code model the narrowing names, none where the target takes its host's default, which mirl reads as unpicked |
 | `output` | `opt[*mink.catalog.output.Kind]` | the output kind of the artifact under build, which mirl's address model reads: a shared object's exported definitions another image may preempt. none where no artifact selected the target |
@@ -264,6 +270,31 @@ pub fun spec_of(a: *std.allocator.Allocator, kind: mach.base.diagnostic.kind.Kin
 the system and the architecture named `sys` and `arch`, each a row's name, refused as mink
 refuses them, as a user failure of `kind`
 
+### dnit
+
+```mach
+pub fun dnit(a: *std.allocator.Allocator, t: *Target)
+```
+
+give back the names a resolved target owns, leaving it with none. a target with none, as
+`none` and an unnarrowed resolution give, owns nothing
+
+### names_copy
+
+```mach
+pub fun names_copy(a: *std.allocator.Allocator, names: *str, n: usize) res[*str, std.allocator.Error]
+```
+
+a copy of the `n` names at `names`, exactly `n` long, nil for none
+
+### names_free
+
+```mach
+pub fun names_free(a: *std.allocator.Allocator, names: *str, n: usize)
+```
+
+give back an array of `n` names `names_copy` made
+
 ### resolve
 
 ```mach
@@ -273,5 +304,6 @@ pub fun resolve(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, n: *mi
 the target `s` narrowed by `n` resolves to, with the image keys `image` states. mink
 resolves every part, the object format included, and masc checks the instruction set and
 the extensions the narrowing adds. the target holds the names of the extensions, and
-borrows the narrowing's other text
+borrows the narrowing's other text. the names are copied, so the target outlives the
+narrowing and whatever owns its names. given back by `dnit`
 

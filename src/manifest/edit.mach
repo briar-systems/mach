@@ -1,11 +1,22 @@
-# editing a manifest's text in place: adding and removing a `[dep.<name>]`
-# table, leaving every other byte as it was written
+# editing a manifest's text in place: setting and removing keys, adding, copying, renaming and
+# removing tables, and adding and removing the elements of arrays, leaving every byte an edit
+# does not concern as it was written
+#
+# the engine knows TOML and nothing of the schema. a key is a path of segments as the parsed
+# tree holds them, unquoted, from the document root. each edit parses the text, finds what it
+# changes by the spans the parse records, splices the change in and parses the result again,
+# and refuses what it cannot change in place, so the text it hands back always parses.
+# comments, blank lines and the order of keys stay as written. a comment directly above a key
+# or a header leaves with it, a new key takes the indentation and the `=` alignment of the
+# keys around it, and a new table follows the last table of its section. every text the
+# engine returns, and all it allocates on the way, is owned by the allocator it is handed,
+# which is meant to be an arena the caller releases whole
 use mach.base.fail;
 use std_format: std.format;
-use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
@@ -13,9 +24,7 @@ use types_string: std.types.string;
 use std.types.string.str;
 use std.types.string.str_copy_slice;
 use std.types.string.str_equals;
-use std.types.string.str_is_empty;
 use std.types.string.str_len;
-use std.types.string.str_region_equals;
 use toml_error:  toml.error;
 use toml_lookup: toml.lookup;
 use toml_parse:  toml.parse;
@@ -24,285 +33,1341 @@ use toml_value:  toml.value;
 use toml_write:  toml.write;
 
 use A: std.allocator;
+use std.allocator.page;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
 
 use diagnostic_kind: mach.base.diagnostic.kind;
 
 use base_catalog: mach.base.catalog;
+use mach.base.textbuild;
 use mach.manifest.refusal.refuse;
 use mach.manifest.refusal.sfmt;
-use mach.manifest.schema.dep_name_refused;
-use mach.manifest.schema.is_project_id;
-use mach.manifest.schema.is_valid_id;
+use mach.manifest.schema.toml_key;
 
-# the source key a `mach dep add` writes
-pub def DepSource: u8;
+# the most segments a key the engine edits spells
+val DEPTH: usize = 8;
 
-# a `git = "<url>"` dependency, with an optional `ref`
-pub val DEP_SOURCE_GIT: DepSource = 1;
-# a `path = "<dir>"` dependency
-pub val DEP_SOURCE_PATH: DepSource = 2;
-
-# a `[dep.<name>]` table to append to a manifest's text
+# manifest text read for one edit
 # ---
-# name:    the dependency name, a project id
-# source:  which key `value` is written under
-# value:   the git URL or the path; escaped as a TOML basic string
-# ref:     the `ref` value; written only for a git source and only when non-empty
-# version: the `version` range; written only for a git source, only when set, and never with a ref
-pub rec DepTableSpec {
-    name:    str;
-    source:  DepSource;
-    value:   str;
-    ref:     str;
-    version: str;
+# text: the text as written
+# len:  its length
+# nl:   the line ending its lines use, which a new line takes
+# tree: the text parsed, its spans pointing into `text`
+rec Doc {
+    text: str;
+    len:  usize;
+    nl:   str;
+    tree: toml_value.Table;
 }
 
-val DEP_LOOKUP_ABSENT:    u8 = 0;
-val DEP_LOOKUP_TABLE:     u8 = 1;
-val DEP_LOOKUP_NON_TABLE: u8 = 2;
+# the values a key passes through, from its first segment
+# ---
+# values: the value each resolved segment names
+# count:  how many leading segments resolve
+rec Walk {
+    values: [DEPTH]*toml_value.Value;
+    count:  usize;
+}
 
-fun source_uses_crlf(source: str) bool {
-    val n: usize = str_len(source);
+# a table header of the text
+# ---
+# at:    the offset of its `[`
+# end:   the offset past its `]`
+# path:  the segments it names
+# count: how many
+# many:  it is a `[[header]]`, one element of an array of tables
+rec Header {
+    at:    usize;
+    end:   usize;
+    path:  [DEPTH]str;
+    count: usize;
+    many:  bool;
+}
+
+# where the keys written in a table's own lines stand
+# ---
+# end:    the offset past the line of the last, 0 when it writes none
+# line:   the offset of that line
+# column: the column every key's `=` stands at, when they share one and one is padded to it,
+#         else 0
+# set:    `column` has been read from a first key
+# mixed:  the keys' `=` stand at different columns
+rec Members {
+    end:    usize;
+    line:   usize;
+    column: usize;
+    set:    bool;
+    mixed:  bool;
+    padded: bool;
+}
+
+fun uses_crlf(text: str) bool {
     var i: usize = 0;
-    for (i < n) {
-        if (source[i] == '\n'::u8) { ret i > 0 && source[i - 1] == '\r'::u8; }
+    for (text[i] != 0) {
+        if (text[i] == '\n') { ret i > 0 && text[i - 1] == '\r'; }
         i = i + 1;
     }
+
     ret false;
 }
 
-fun source_ends_with_newline(source: str) bool {
-    val n: usize = str_len(source);
-    ret n > 0 && source[n - 1] == '\n'::u8;
+fun line_start(text: str, at: usize) usize {
+    var i: usize = at;
+    for (i > 0 && text[i - 1] != '\n') { i = i - 1; }
+
+    ret i;
 }
 
-# how `name` is declared under `[dep]` in `source_text`: absent, as a table, or as another
-# value, err when the text is not TOML
-fun dep_entry_kind(alloc: *A.Allocator, source_text: str, name: str) res[u8, fail.Fail] {
-    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(alloc, source_text);
-    if (sel res_parse.err) { ret res[u8, fail.Fail].err{fail.toml_refused(res_parse.err)}; }
-    var tbl:      toml_value.Table       = res_parse.ok;
-    val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?tbl, "dep");
-    var kind:     u8                     = DEP_LOOKUP_ABSENT;
-    if (sel opt_deps.some) {
-        val deps: *toml_value.Table = opt_deps.some;
-        val len:  usize             = toml_lookup.table_len(deps);
-        var i:    usize             = 0;
-        for (i < len) {
-            val opt_key: opt[str] = toml_lookup.table_key(deps, i);
-            if (sel opt_key.none) { brk; }
-            if (str_equals(opt_key.some, name)) {
-                val opt_table_value: opt[*toml_value.Value] = toml_lookup.table_value(deps, i);
-                if (sel opt_table_value.none)                          { brk; }
-                if (opt_table_value.some.tag == toml_value.TYPE_TABLE) { kind = DEP_LOOKUP_TABLE; }
-                or                                                     { kind = DEP_LOOKUP_NON_TABLE; }
-            }
-            i = i + 1;
-        }
+# the offset of the end of the line holding `at`, before its line ending
+fun line_end(text: str, at: usize) usize {
+    var i: usize = at;
+    for (text[i] != 0 && text[i] != '\n') { i = i + 1; }
+    if (i > at && text[i] == '\n' && text[i - 1] == '\r') { ret i - 1; }
+
+    ret i;
+}
+
+# the offset of the line after the one holding `at`, the text's length past the last
+fun next_line(text: str, at: usize) usize {
+    var i: usize = at;
+    for (text[i] != 0 && text[i] != '\n') { i = i + 1; }
+    if (text[i] == '\n') { ret i + 1; }
+
+    ret i;
+}
+
+# the offset of the first byte of a line past its indentation
+fun first_char(text: str, line: usize) usize {
+    var i: usize = line;
+    for (text[i] == ' ' || text[i] == '\t') { i = i + 1; }
+
+    ret i;
+}
+
+fun is_blank(text: str, line: usize) bool {
+    val c: u8 = text[first_char(text, line)];
+    ret c == 0 || c == '\n' || c == '\r';
+}
+
+fun is_comment(text: str, line: usize) bool {
+    ret text[first_char(text, line)] == '#';
+}
+
+fun is_header_line(text: str, line: usize) bool {
+    ret text[first_char(text, line)] == '[';
+}
+
+# the offset of the first of the comment lines directly above the line at `line`, `line`
+# itself when none is
+fun comment_lead(text: str, line: usize) usize {
+    var at: usize = line;
+    for (at > 0) {
+        val above: usize = line_start(text, at - 1);
+        if (!is_comment(text, above)) { brk; }
+        at = above;
     }
-    toml_tree.dnit(alloc, ?tbl);
-    ret res[u8, fail.Fail].ok{kind};
+
+    ret at;
 }
 
-# where a top-level table header line sits in manifest text
-# ---
-# found:     a line is exactly the header
-# ambiguous: more than one line is
-# start:     the offset of the last such line
-# body_end:  the offset of the next header line after it, or the text's end
-rec HeaderSpan {
-    found:     bool;
-    ambiguous: bool;
-    start:     usize;
-    body_end:  usize;
+# where the comments a header owns begin: those directly above it, unless they open the text
+fun header_lead(text: str, line: usize) usize {
+    val at: usize = comment_lead(text, line);
+    if (at == 0) { ret line; }
+
+    ret at;
 }
 
-fun find_top_level_table(source: str, header: str) HeaderSpan {
-    var hs:            HeaderSpan;
-    val n:             usize = str_len(source);
-    var pending_start: usize = 0;
-    var in_target:     bool  = false;
-    var i:             usize = 0;
-    for (i <= n) {
-        val at_end: bool = i == n;
-        val at_nl:  bool = !at_end && source[i] == '\n'::u8;
-        if (at_end || at_nl) {
-            val line_start: usize = pending_start;
-            var line_end:   usize = i;
-            if (line_end > line_start && source[line_end - 1] == '\r'::u8) { line_end = line_end - 1; }
-            val is_header: bool = line_end > line_start && source[line_start] == '['::u8;
-            if (is_header) {
-                val matches: bool = str_region_equals(source, line_start, line_end - line_start, header);
-                if (in_target) {
-                    hs.body_end = line_start;
-                    in_target   = false;
-                }
-                if (matches) {
-                    if (hs.found) { hs.ambiguous = true; }
-                    hs.found  = true;
-                    hs.start  = line_start;
-                    in_target = true;
-                }
-            }
-            pending_start = i + 1;
-        }
+# where the comments a key owns begin: those directly above it, unless they open the text or
+# follow a header directly, where they read as the table's own
+fun key_lead(text: str, line: usize) usize {
+    val at: usize = comment_lead(text, line);
+    if (at == 0 || at == line)                          { ret line; }
+    if (is_header_line(text, line_start(text, at - 1))) { ret line; }
+
+    ret at;
+}
+
+# the offset past the last line between `from` and `to` that is not blank, `from` when every
+# one is
+fun content_end(text: str, from: usize, to: usize) usize {
+    var end:  usize = from;
+    var line: usize = from;
+    for (line < to) {
+        val after: usize = next_line(text, line);
+        if (!is_blank(text, line)) { end = after; }
+        if (after == line)         { brk; }
+        line = after;
+    }
+
+    if (end > to) { ret to; }
+    ret end;
+}
+
+# `text` with the `len` bytes at `at` replaced by `insert`
+fun cut(a: *A.Allocator, text: str, at: usize, len: usize, insert: str) res[str, fail.Fail] {
+    val total: usize = str_len(text);
+    val n:     usize = str_len(insert);
+    val size:  usize = total - len + n;
+
+    val res_buf: res[*u8, A.Error] = A.allocate[u8](a, size + 1);
+    if (sel res_buf.err) { ret res[str, fail.Fail].err{fail.refused(res_buf.err)}; }
+
+    val buf: *u8   = res_buf.ok;
+    var i:   usize = 0;
+    for (i < at) {
+        buf[i] = text[i];
+        i      = i + 1;
+    }
+    i = 0;
+    for (i < n) {
+        buf[at + i] = insert[i];
+        i           = i + 1;
+    }
+    i = at + len;
+    for (i < total) {
+        buf[i - len + n] = text[i];
+        i                = i + 1;
+    }
+    buf[size] = 0;
+
+    ret res[str, fail.Fail].ok{buf};
+}
+
+# the bytes of `text` from `at` up to `end`
+fun slice(a: *A.Allocator, text: str, at: usize, end: usize) res[str, fail.Fail] {
+    val res_copy: res[str, types_string.StrError] = str_copy_slice(a, text, at, end - at);
+    if (sel res_copy.err) { ret res[str, fail.Fail].err{fail.str_refused(res_copy.err)}; }
+
+    ret res[str, fail.Fail].ok{res_copy.ok};
+}
+
+# the segments of `path` from `from` up to `to`, each as a TOML key, joined by dots
+fun keys(a: *A.Allocator, path: Slice[str], from: usize, to: usize) res[str, fail.Fail] {
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    var i: usize = from;
+    for (i < to) {
+        if (i > from) { textbuild.tb_append(?b, "."); }
+        toml_key(?b, path.data[i]);
         i = i + 1;
     }
-    if (in_target) { hs.body_end = n; }
-    ret hs;
+
+    val res_made: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_made.err) { ret res[str, fail.Fail].err{fail.message(textbuild.text(res_made.err))}; }
+
+    ret res[str, fail.Fail].ok{res_made.ok};
 }
 
-# the manifest key a dependency source is written under; absent for a tag
-# outside the catalog
-fun dep_key_name(source: DepSource) opt[str] {
-    if (source == DEP_SOURCE_GIT)  { ret opt[str].some{"git"}; }
-    if (source == DEP_SOURCE_PATH) { ret opt[str].some{"path"}; }
-    ret opt[str].none{};
+# the key `path` names, as a person reads it in a message
+pub fun spelled(a: *A.Allocator, path: Slice[str]) res[str, fail.Fail] {
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    var i: usize = 0;
+    for (i < path.size) {
+        if (i > 0) { textbuild.tb_append(?b, "."); }
+        textbuild.tb_append(?b, path.data[i]);
+        i = i + 1;
+    }
+
+    val res_made: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_made.err) { ret res[str, fail.Fail].err{fail.message(textbuild.text(res_made.err))}; }
+
+    ret res[str, fail.Fail].ok{res_made.ok};
 }
 
-# the text of a `[dep.<name>]` table for `spec`, each line ended by `nl`, owned by `alloc`
-fun build_dep_block(alloc: *A.Allocator, nl: str, spec: *DepTableSpec) res[str, fail.Fail] {
-    val res_esc_value: res[str, A.Error] = toml_write.escape(alloc, spec.value);
-    if (sel res_esc_value.err) { ret res[str, fail.Fail].err{fail.refused(res_esc_value.err)}; }
-    val esc_value: str = res_esc_value.ok;
-    fin { str_free(alloc, esc_value); }
+# the refusal of an edit the engine cannot make in place
+fun by_hand(a: *A.Allocator, path: Slice[str], why: str) fail.Fail {
+    val res_key: res[str, fail.Fail] = spelled(a, path);
+    if (sel res_key.err) { ret res_key.err; }
 
-    val has_version: bool = spec.source == DEP_SOURCE_GIT && spec.version != nil && !str_is_empty(spec.version);
-    val has_ref:     bool = spec.source == DEP_SOURCE_GIT && (has_version || !str_is_empty(spec.ref));
-    var esc_ref:     str  = nil;
-    fin { str_free(alloc, esc_ref); }
-    if (has_ref) {
-        var selector: str = spec.ref;
-        if (has_version) { selector = spec.version; }
-        val res_esc_ref: res[str, A.Error] = toml_write.escape(alloc, selector);
-        if (sel res_esc_ref.err) { ret res[str, fail.Fail].err{fail.refused(res_esc_ref.err)}; }
-        esc_ref = res_esc_ref.ok;
-    }
-
-    val opt_key: opt[str] = dep_key_name(spec.source);
-    if (sel opt_key.none) { ret res[str, fail.Fail].err{base_catalog.unknown_catalog(alloc, "DepSource", spec.source::u32)}; }
-    val key:       str = opt_key.some;
-    var res_block: res[str, std_format.FormatError];
-    if (has_ref) {
-        var selector_key: str = "ref";
-        if (has_version) { selector_key = "version"; }
-        res_block = std_format.sprint(alloc, "[dep.{}]{}{} = \"{}\"{}{} = \"{}\"{}", spec.name, nl, key, esc_value, nl, selector_key, esc_ref, nl);
-    }
-    or {
-        res_block = std_format.sprint(alloc, "[dep.{}]{}{} = \"{}\"{}", spec.name, nl, key, esc_value, nl);
-    }
-    if (sel res_block.err) { ret res[str, fail.Fail].err{fail.format_refused(res_block.err)}; }
-    ret res[str, fail.Fail].ok{res_block.ok};
+    ret refuse(a, diagnostic_kind.MANIFEST_MANUAL_EDIT, "mach cannot edit {} in place: {}. edit mach.toml by hand", res_key.ok, why);
 }
 
-# append a `[dep.<name>]` table to manifest text, leaving every existing byte in
-# place. the block uses the file's line ending and is separated by one blank
-# line (two when the text lacks a trailing newline)
-# ---
-# alloc:       owns the returned text
-# source_text: the current `mach.toml`
-# spec:        the table to add
-# ret:         the new text; err when the name is not a project id, the source is not
-#              git or path, the text is not valid TOML, the dependency is already declared
-#              in any form, or the result does not reparse with the table present
-pub fun dep_table_add(alloc: *A.Allocator, source_text: str, spec: *DepTableSpec) res[str, fail.Fail] {
-    if (!is_project_id(spec.name))                                       { ret res[str, fail.Fail].err{dep_name_refused(alloc, spec.name)}; }
-    if (spec.source != DEP_SOURCE_GIT && spec.source != DEP_SOURCE_PATH) { ret res[str, fail.Fail].err{fail.message("unrecognized dependency source")}; }
+# the refusal of an edit of a key the text does not write
+fun absent(a: *A.Allocator, path: Slice[str]) fail.Fail {
+    val res_key: res[str, fail.Fail] = spelled(a, path);
+    if (sel res_key.err) { ret res_key.err; }
 
-    val res_kind: res[u8, fail.Fail] = dep_entry_kind(alloc, source_text, spec.name);
-    if (sel res_kind.err) { ret res[str, fail.Fail].err{not_toml(alloc, res_kind.err)}; }
-    if (res_kind.ok != DEP_LOOKUP_ABSENT) {
-        ret res[str, fail.Fail].err{refuse(alloc, diagnostic_kind.DEP_ALREADY_DECLARED, "dependency '{}' is already declared in mach.toml", spec.name)};
-    }
-
-    val nl:        str                 = if_crlf(source_text);
-    val res_block: res[str, fail.Fail] = build_dep_block(alloc, nl, spec);
-    if (sel res_block.err) { ret res_block; }
-    val block: str = res_block.ok;
-    fin { str_free(alloc, block); }
-
-    var sep: str = nl;
-    fin {
-        if (sep != nl) { str_free(alloc, sep); }
-    }
-    if (!source_ends_with_newline(source_text)) {
-        val res_doubled: res[str, fail.Fail] = sfmt(alloc, "{}{}", nl, nl);
-        if (sel res_doubled.err) { ret res_doubled; }
-        sep = res_doubled.ok;
-    }
-
-    val res_candidate: res[str, std_format.FormatError] = std_format.sprint(alloc, "{}{}{}", source_text, sep, block);
-    if (sel res_candidate.err) { ret res[str, fail.Fail].err{fail.format_refused(res_candidate.err)}; }
-    val candidate: str  = res_candidate.ok;
-    var handed:    bool = false;
-    fin {
-        if (!handed) { str_free(alloc, candidate); }
-    }
-
-    val res_verify: res[u8, fail.Fail] = dep_entry_kind(alloc, candidate, spec.name);
-    if (sel res_verify.err)                { ret res[str, fail.Fail].err{fail.message("added dependency table did not verify after reparse")}; }
-    if (res_verify.ok != DEP_LOOKUP_TABLE) { ret res[str, fail.Fail].err{fail.message("added dependency table did not verify after reparse")}; }
-    handed = true;
-    ret res[str, fail.Fail].ok{candidate};
-}
-
-# cut a `[dep.<name>]` table out of manifest text, from its header line to the
-# next header, leaving everything else byte for byte
-# ---
-# alloc:       owns the returned text
-# source_text: the current `mach.toml`
-# name:        the dependency name
-# ret:         the new text; err when the name is not an identifier, the text is not
-#              valid TOML, the dependency is absent, is declared but not as a table, is
-#              declared more than once, or its header is not spelled exactly `[dep.<name>]`
-#              at the start of a line
-pub fun dep_table_remove(alloc: *A.Allocator, source_text: str, name: str) res[str, fail.Fail] {
-    if (!is_valid_id(name)) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.MANIFEST_INVALID_NAME, "dependency name must be a portable identifier (letters, digits, '_', '-')")}; }
-
-    val res_kind: res[u8, fail.Fail] = dep_entry_kind(alloc, source_text, name);
-    if (sel res_kind.err) { ret res[str, fail.Fail].err{not_toml(alloc, res_kind.err)}; }
-    val kind: u8 = res_kind.ok;
-    if (kind == DEP_LOOKUP_ABSENT)    { ret res[str, fail.Fail].err{refuse(alloc, diagnostic_kind.DEP_NOT_DECLARED, "dependency '{}' is not declared in mach.toml", name)}; }
-    if (kind == DEP_LOOKUP_NON_TABLE) { ret res[str, fail.Fail].err{refuse(alloc, diagnostic_kind.DEP_MANUAL_EDIT, "dependency '{}' in mach.toml is not a table. edit it by hand", name)}; }
-
-    val res_header: res[str, fail.Fail] = sfmt(alloc, "[dep.{}]", name);
-    if (sel res_header.err) { ret res_header; }
-    val hs: HeaderSpan = find_top_level_table(source_text, res_header.ok);
-    str_free(alloc, res_header.ok);
-    if (hs.ambiguous) { ret res[str, fail.Fail].err{refuse(alloc, diagnostic_kind.DEP_MANUAL_EDIT, "dependency '{}' is declared more than once in mach.toml. edit it by hand", name)}; }
-    if (!hs.found)    { ret res[str, fail.Fail].err{refuse(alloc, diagnostic_kind.DEP_MANUAL_EDIT, "'[dep.{}]' is not written as a plain table header that mach can edit. edit it by hand", name)}; }
-
-    val res_before: res[str, types_string.StrError] = str_copy_slice(alloc, source_text, 0, hs.start);
-    if (sel res_before.err) { ret res[str, fail.Fail].err{fail.str_refused(res_before.err)}; }
-    val before: str = res_before.ok;
-    fin { str_free(alloc, before); }
-    val res_after: res[str, types_string.StrError] = str_copy_slice(alloc, source_text, hs.body_end, str_len(source_text) - hs.body_end);
-    if (sel res_after.err) { ret res[str, fail.Fail].err{fail.str_refused(res_after.err)}; }
-    val after: str = res_after.ok;
-    fin { str_free(alloc, after); }
-
-    val res_candidate: res[str, std_format.FormatError] = std_format.sprint(alloc, "{}{}", before, after);
-    if (sel res_candidate.err) { ret res[str, fail.Fail].err{fail.format_refused(res_candidate.err)}; }
-    val candidate: str  = res_candidate.ok;
-    var handed:    bool = false;
-    fin {
-        if (!handed) { str_free(alloc, candidate); }
-    }
-
-    val res_verify: res[u8, fail.Fail] = dep_entry_kind(alloc, candidate, name);
-    if (sel res_verify.err)                 { ret res[str, fail.Fail].err{fail.message("removed dependency table still verifies after reparse")}; }
-    if (res_verify.ok != DEP_LOOKUP_ABSENT) { ret res[str, fail.Fail].err{fail.message("removed dependency table still verifies after reparse")}; }
-    handed = true;
-    ret res[str, fail.Fail].ok{candidate};
-}
-
-fun if_crlf(source: str) str {
-    if (source_uses_crlf(source)) { ret "\r\n"; }
-    ret "\n";
+    ret refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "mach.toml does not write {}", res_key.ok);
 }
 
 # the refusal of manifest text that is not TOML; a refused allocation stays itself
-fun not_toml(alloc: *A.Allocator, f: fail.Fail) fail.Fail {
+fun not_toml(a: *A.Allocator, f: fail.Fail) fail.Fail {
     if (fail.is_message(f)) { ret f; }
-    ret refuse(alloc, diagnostic_kind.TOML_MALFORMED, "mach.toml is not valid TOML ({})", fail.describe(f));
+
+    ret refuse(a, diagnostic_kind.TOML_MALFORMED, "mach.toml is not valid TOML ({})", fail.describe(f));
+}
+
+fun read(a: *A.Allocator, text: str) res[Doc, fail.Fail] {
+    val res_parsed: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(a, text);
+    if (sel res_parsed.err) { ret res[Doc, fail.Fail].err{not_toml(a, fail.toml_refused(res_parsed.err))}; }
+
+    var nl: str = "\n";
+    if (uses_crlf(text)) { nl = "\r\n"; }
+
+    ret res[Doc, fail.Fail].ok{Doc{text: text, len: str_len(text), nl: nl, tree: res_parsed.ok}};
+}
+
+# the edited text once it parses again, else the refusal of the edit
+fun verified(a: *A.Allocator, d: *Doc, path: Slice[str], out: res[str, fail.Fail]) res[str, fail.Fail] {
+    toml_tree.dnit(a, ?d.tree);
+    if (sel out.err) { ret out; }
+
+    val res_parsed: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(a, out.ok);
+    if (sel res_parsed.err) { ret res[str, fail.Fail].err{by_hand(a, path, "the edit would not leave TOML")}; }
+
+    var tree: toml_value.Table = res_parsed.ok;
+    toml_tree.dnit(a, ?tree);
+    ret out;
+}
+
+fun walk(doc: *toml_value.Table, path: Slice[str]) Walk {
+    var w:   Walk;
+    var tab: *toml_value.Table = doc;
+    for (w.count < path.size && w.count < DEPTH && tab != nil) {
+        val v: *toml_value.Value = toml_lookup.table_find(tab, path.data[w.count]);
+        if (v == nil) { brk; }
+
+        w.values[w.count] = v;
+        w.count           = w.count + 1;
+        tab               = nil;
+        if (v.tag == toml_value.TYPE_TABLE) { tab = ?v.data.table; }
+    }
+
+    ret w;
+}
+
+# the value a key names, nil when the text does not write it
+fun named(d: *Doc, path: Slice[str]) *toml_value.Value {
+    val w: Walk = walk(?d.tree, path);
+    if (w.count == 0 || w.count != path.size) { ret nil; }
+
+    ret w.values[w.count - 1];
+}
+
+# whether the text writes the key `path`
+pub fun has(a: *A.Allocator, text: str, path: Slice[str]) res[bool, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[bool, fail.Fail].err{res_doc.err}; }
+
+    var d:     Doc  = res_doc.ok;
+    val found: bool = named(?d, path) != nil;
+    toml_tree.dnit(a, ?d.tree);
+    ret res[bool, fail.Fail].ok{found};
+}
+
+fun collect(a: *A.Allocator, tab: *toml_value.Table, prefix: *Header, out: *Vector[Header]) err[fail.Fail] {
+    if (prefix.count == DEPTH) { ret err[fail.Fail].ok{}; }
+
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(tab)) {
+        val opt_key:   opt[str]               = toml_lookup.table_key(tab, i);
+        val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+        i = i + 1;
+        if (sel opt_key.none)   { brk; }
+        if (sel opt_value.none) { brk; }
+
+        val v: *toml_value.Value = opt_value.some;
+        var h: Header            = @prefix;
+        h.path[h.count] = opt_key.some;
+        h.count         = h.count + 1;
+        h.many          = false;
+
+        if (v.tag == toml_value.TYPE_ARRAY && v.origin == toml_value.ORIGIN_DEFINED) {
+            var j: usize = 0;
+            for (j < toml_lookup.array_len(?v.data.array)) {
+                val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, j);
+                j = j + 1;
+                if (sel opt_element.none) { brk; }
+
+                h.at   = opt_element.some.span.at;
+                h.end  = h.at + opt_element.some.span.len;
+                h.many = true;
+                val res_pushed: res[usize, A.Error] = collections_vector.push[Header](out, h);
+                if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+            }
+            cnt;
+        }
+        if (v.tag != toml_value.TYPE_TABLE)                                                  { cnt; }
+        if (v.origin != toml_value.ORIGIN_DEFINED && v.origin != toml_value.ORIGIN_IMPLICIT) { cnt; }
+
+        if (v.origin == toml_value.ORIGIN_DEFINED) {
+            h.at  = v.span.at;
+            h.end = v.span.at + v.span.len;
+            val res_pushed: res[usize, A.Error] = collections_vector.push[Header](out, h);
+            if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        }
+
+        val err_inner: err[fail.Fail] = collect(a, ?v.data.table, ?h, out);
+        if (sel err_inner.err) { ret err_inner; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# every table header of the text, in the order written
+fun headers(a: *A.Allocator, d: *Doc, out: *Vector[Header]) err[fail.Fail] {
+    var root:          Header;
+    val err_collected: err[fail.Fail] = collect(a, ?d.tree, ?root, out);
+    if (sel err_collected.err) { ret err_collected; }
+
+    var i: usize = 1;
+    for (i < out.len) {
+        val h: Header = out.data[i];
+        var j: usize  = i;
+        for (j > 0 && out.data[j - 1].at > h.at) {
+            out.data[j] = out.data[j - 1];
+            j           = j - 1;
+        }
+        out.data[j] = h;
+        i           = i + 1;
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# whether a header names `path` or a table below it
+fun under(h: *Header, path: Slice[str], count: usize) bool {
+    if (h.count < count) { ret false; }
+
+    var i: usize = 0;
+    for (i < count) {
+        if (!str_equals(h.path[i], path.data[i])) { ret false; }
+        i = i + 1;
+    }
+
+    ret true;
+}
+
+fun block_start(d: *Doc, h: *Header) usize {
+    ret header_lead(d.text, line_start(d.text, h.at));
+}
+
+# the offset where the header at `i` stops owning lines: the comments of the next one
+fun block_end(d: *Doc, hs: *Vector[Header], i: usize) usize {
+    if (i + 1 < hs.len) { ret block_start(d, ?hs.data[i + 1]); }
+
+    ret d.len;
+}
+
+# the members of `tab` written in its own lines, and those of the tables dotted keys open in it
+fun members(d: *Doc, tab: *toml_value.Table, m: *Members) {
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(tab)) {
+        val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+        i = i + 1;
+        if (sel opt_value.none) { brk; }
+
+        val v: *toml_value.Value = opt_value.some;
+        if (v.tag == toml_value.TYPE_TABLE && v.origin == toml_value.ORIGIN_DOTTED) {
+            members(d, ?v.data.table, m);
+            cnt;
+        }
+        if (v.tag == toml_value.TYPE_TABLE && v.origin != toml_value.ORIGIN_LITERAL) { cnt; }
+        if (v.tag == toml_value.TYPE_ARRAY && v.origin == toml_value.ORIGIN_DEFINED) { cnt; }
+        if (v.key.len == 0)                                                          { cnt; }
+
+        val line: usize = line_start(d.text, v.key.at);
+        val end:  usize = next_line(d.text, v.span.at + v.span.len);
+        if (end > m.end) {
+            m.end  = end;
+            m.line = line;
+        }
+
+        # the `=` after the key, and whether spaces beyond one pad the key to it
+        var eq: usize = v.key.at + v.key.len;
+        for (d.text[eq] == ' ' || d.text[eq] == '\t') { eq = eq + 1; }
+        if (d.text[eq] != '=')               { cnt; }
+        if (eq - (v.key.at + v.key.len) > 1) { m.padded = true; }
+
+        val column: usize = eq - line;
+        if (!m.set) {
+            m.column = column;
+            m.set    = true;
+        }
+        or (m.column != column) { m.mixed = true; }
+    }
+}
+
+# a line writing `key = literal` as the members `m` write theirs
+fun key_line(a: *A.Allocator, d: *Doc, m: *Members, key: str, literal: str) res[str, fail.Fail] {
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    if (m.end != 0) {
+        val at: usize = first_char(d.text, m.line);
+        var i:  usize = m.line;
+        for (i < at) {
+            if (d.text[i] == '\t') { textbuild.tb_append(?b, "\t"); }
+            or                     { textbuild.tb_append(?b, " "); }
+            i = i + 1;
+        }
+    }
+    textbuild.tb_append(?b, key);
+    if (m.padded && !m.mixed) {
+        for (textbuild.tb_len(?b) + 1 < m.column) { textbuild.tb_append(?b, " "); }
+    }
+    textbuild.tb_append(?b, " = ");
+    textbuild.tb_append(?b, literal);
+    textbuild.tb_append(?b, d.nl);
+
+    val res_made: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_made.err) { ret res[str, fail.Fail].err{fail.message(textbuild.text(res_made.err))}; }
+
+    ret res[str, fail.Fail].ok{res_made.ok};
+}
+
+# `piece` placed at `at`, a line ending put first where `at` follows a line with none
+fun placed(a: *A.Allocator, d: *Doc, at: usize, piece: str) res[str, fail.Fail] {
+    if (at > 0 && d.text[at - 1] != '\n') {
+        val res_led: res[str, fail.Fail] = sfmt(a, "{}{}", d.nl, piece);
+        if (sel res_led.err) { ret res_led; }
+        ret cut(a, d.text, at, 0, res_led.ok);
+    }
+
+    ret cut(a, d.text, at, 0, piece);
+}
+
+# a new table block placed after the last table under `parent`, the first `count` segments of
+# a key, or at the end of the text when none is
+# ---
+# block: the block's text, from its header line, each line ended
+fun table_placed(a: *A.Allocator, d: *Doc, parent: Slice[str], count: usize, block: str) res[str, fail.Fail] {
+    var hs:         Vector[Header] = collections_vector.init[Header](a);
+    val err_listed: err[fail.Fail] = headers(a, d, ?hs);
+    if (sel err_listed.err) { ret res[str, fail.Fail].err{err_listed.err}; }
+
+    var at: usize = content_end(d.text, 0, d.len);
+    var i:  usize = hs.len;
+    for (i > 0) {
+        i = i - 1;
+        if (under(?hs.data[i], parent, count)) {
+            at = content_end(d.text, block_start(d, ?hs.data[i]), block_end(d, ?hs, i));
+            brk;
+        }
+    }
+
+    var sep: str = d.nl;
+    if (at == 0) { sep = ""; }
+    val res_piece: res[str, fail.Fail] = sfmt(a, "{}{}", sep, block);
+    if (sel res_piece.err) { ret res_piece; }
+
+    ret placed(a, d, at, res_piece.ok);
+}
+
+# a key inserted where the text does not write it
+fun inserted(a: *A.Allocator, d: *Doc, w: *Walk, path: Slice[str], literal: str) res[str, fail.Fail] {
+    var holder: *toml_value.Value = nil;
+    if (w.count > 0) { holder = w.values[w.count - 1]; }
+
+    if (holder != nil && holder.tag != toml_value.TYPE_TABLE) { ret res[str, fail.Fail].err{by_hand(a, path, "a key it passes through holds no keys")}; }
+
+    # an inline table takes the key among its members
+    if (holder != nil && holder.origin == toml_value.ORIGIN_LITERAL) {
+        val res_rel: res[str, fail.Fail] = keys(a, path, w.count, path.size);
+        if (sel res_rel.err) { ret res_rel; }
+
+        val tab: *toml_value.Table = ?holder.data.table;
+        val n:   usize             = toml_lookup.table_len(tab);
+        if (n == 0) {
+            val res_whole: res[str, fail.Fail] = sfmt(a, "{ {} = {} }", res_rel.ok, literal);
+            if (sel res_whole.err) { ret res_whole; }
+            ret cut(a, d.text, holder.span.at, holder.span.len, res_whole.ok);
+        }
+
+        val opt_last: opt[*toml_value.Value] = toml_lookup.table_value(tab, n - 1);
+        if (sel opt_last.none) { ret res[str, fail.Fail].err{by_hand(a, path, "its inline table could not be read")}; }
+
+        val res_member: res[str, fail.Fail] = sfmt(a, ", {} = {}", res_rel.ok, literal);
+        if (sel res_member.err) { ret res_member; }
+        ret cut(a, d.text, opt_last.some.span.at + opt_last.some.span.len, 0, res_member.ok);
+    }
+
+    # a table a header or dotted keys opened takes it in a line after its last member
+    if (holder != nil && (holder.origin == toml_value.ORIGIN_DEFINED || holder.origin == toml_value.ORIGIN_DOTTED)) {
+        # keys are written from the nearest table a header opens, the root where none does
+        var base:  usize             = 0;
+        var table: *toml_value.Table = ?d.tree;
+        var j:     usize             = w.count;
+        for (j > 0) {
+            j = j - 1;
+            if (w.values[j].origin == toml_value.ORIGIN_DEFINED) {
+                base  = j + 1;
+                table = ?w.values[j].data.table;
+                brk;
+            }
+        }
+
+        # the new line follows the holder's last, in the indentation and alignment of the table
+        var style: Members;
+        members(d, table, ?style);
+        var own: Members;
+        members(d, ?holder.data.table, ?own);
+        style.end  = own.end;
+        style.line = own.line;
+
+        var at: usize = own.end;
+        if (at == 0) { at = next_line(d.text, holder.span.at + holder.span.len); }
+
+        val res_rel: res[str, fail.Fail] = keys(a, path, base, path.size);
+        if (sel res_rel.err) { ret res_rel; }
+        val res_line: res[str, fail.Fail] = key_line(a, d, ?style, res_rel.ok, literal);
+        if (sel res_line.err) { ret res_line; }
+
+        ret placed(a, d, at, res_line.ok);
+    }
+
+    # under the root or a table only headers name, a key of the root's own lines goes before
+    # the first header, and any deeper key in a new table of its own
+    if (path.size == 1) {
+        var root: Members;
+        members(d, ?d.tree, ?root);
+
+        val res_rel: res[str, fail.Fail] = keys(a, path, 0, 1);
+        if (sel res_rel.err) { ret res_rel; }
+        val res_line: res[str, fail.Fail] = key_line(a, d, ?root, res_rel.ok, literal);
+        if (sel res_line.err) { ret res_line; }
+
+        ret placed(a, d, root.end, res_line.ok);
+    }
+
+    val res_header: res[str, fail.Fail] = keys(a, path, 0, path.size - 1);
+    if (sel res_header.err) { ret res_header; }
+    val res_rel: res[str, fail.Fail] = keys(a, path, path.size - 1, path.size);
+    if (sel res_rel.err) { ret res_rel; }
+
+    val res_block: res[str, fail.Fail] = sfmt(a, "[{}]{}{} = {}{}", res_header.ok, d.nl, res_rel.ok, literal, d.nl);
+    if (sel res_block.err) { ret res_block; }
+
+    ret table_placed(a, d, path, path.size - 2, res_block.ok);
+}
+
+# set a key to a value: rewrite its value where the text writes it, else write it after the
+# last key of its table, opening the table under a header of its own where nothing opens it
+# ---
+# a:       owns the returned text and what the edit allocates
+# text:    the manifest text
+# path:    the key's segments, unquoted
+# literal: the value as TOML writes it
+# ret:     the new text; a refusal when the text is not TOML, the key names a table a header
+#          or dotted keys open, a key it passes through holds no keys, or the result would not
+#          parse
+pub fun set(a: *A.Allocator, text: str, path: Slice[str], literal: str) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d: Doc  = res_doc.ok;
+    var w: Walk = walk(?d.tree, path);
+    if (w.count < path.size) { ret verified(a, ?d, path, inserted(a, ?d, ?w, path, literal)); }
+
+    val v: *toml_value.Value = w.values[w.count - 1];
+    if (v.tag == toml_value.TYPE_TABLE && v.origin != toml_value.ORIGIN_LITERAL) { ret verified(a, ?d, path, res[str, fail.Fail].err{by_hand(a, path, "it is a table, whose keys are set one by one")}); }
+    if (v.tag == toml_value.TYPE_ARRAY && v.origin == toml_value.ORIGIN_DEFINED) { ret verified(a, ?d, path, res[str, fail.Fail].err{by_hand(a, path, "it is an array of tables")}); }
+
+    ret verified(a, ?d, path, cut(a, text, v.span.at, v.span.len, literal));
+}
+
+# the extent of a key's line, and of the comments it owns
+fun key_extent(d: *Doc, v: *toml_value.Value, at: *usize, end: *usize) {
+    @at  = key_lead(d.text, line_start(d.text, v.key.at));
+    @end = next_line(d.text, v.span.at + v.span.len);
+}
+
+# the extents of every line a table dotted keys open writes, last first
+fun dotted_extents(d: *Doc, tab: *toml_value.Table, out: *Vector[usize]) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(tab)) {
+        val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+        i = i + 1;
+        if (sel opt_value.none) { brk; }
+
+        val v: *toml_value.Value = opt_value.some;
+        if (v.tag == toml_value.TYPE_TABLE && v.origin == toml_value.ORIGIN_DOTTED) {
+            val err_inner: err[fail.Fail] = dotted_extents(d, ?v.data.table, out);
+            if (sel err_inner.err) { ret err_inner; }
+            cnt;
+        }
+
+        var at:  usize = 0;
+        var end: usize = 0;
+        key_extent(d, v, ?at, ?end);
+        val res_at: res[usize, A.Error] = collections_vector.push[usize](out, at);
+        if (sel res_at.err) { ret err[fail.Fail].err{fail.refused(res_at.err)}; }
+        val res_end: res[usize, A.Error] = collections_vector.push[usize](out, end);
+        if (sel res_end.err) { ret err[fail.Fail].err{fail.refused(res_end.err)}; }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# `text` with each extent of `ranges`, pairs of start and end, cut out, the latest first
+fun cut_all(a: *A.Allocator, text: str, ranges: *Vector[usize]) res[str, fail.Fail] {
+    var out:  str   = text;
+    var done: usize = 0;
+    for (done < ranges.len / 2) {
+        # the latest extent not yet cut
+        var best: usize = 0;
+        var k:    usize = 0;
+        var seen: bool  = false;
+        for (k < ranges.len / 2) {
+            if (ranges.data[2 * k] != str_len(text) + 1 && (!seen || ranges.data[2 * k] > ranges.data[2 * best])) {
+                best = k;
+                seen = true;
+            }
+            k = k + 1;
+        }
+
+        val res_cut: res[str, fail.Fail] = cut(a, out, ranges.data[2 * best], ranges.data[2 * best + 1] - ranges.data[2 * best], "");
+        if (sel res_cut.err) { ret res_cut; }
+        out                   = res_cut.ok;
+        ranges.data[2 * best] = str_len(text) + 1;
+        done                  = done + 1;
+    }
+
+    ret res[str, fail.Fail].ok{out};
+}
+
+# the extent of the item `i` of a bracketed list, an array's elements or an inline table's
+# members, which removes it with the separator that joins it to its neighbours
+# ---
+# starts:    each item's first byte
+# ends:      the offset past each item's last
+# open:      the offset of the list's opening bracket
+# multiline: the list spans lines, where an item alone on its line leaves with the line
+fun item_extent(d: *Doc, starts: *Vector[usize], ends: *Vector[usize], i: usize, multiline: bool, at: *usize, end: *usize) {
+    val first: usize = starts.data[i];
+    val last:  usize = ends.data[i];
+
+    if (multiline) {
+        val line: usize = line_start(d.text, first);
+        var j:    usize = last;
+        for (d.text[j] == ' ' || d.text[j] == '\t') { j = j + 1; }
+        if (d.text[j] == ',') { j = j + 1; }
+        for (d.text[j] == ' ' || d.text[j] == '\t') { j = j + 1; }
+
+        val alone_after: bool = d.text[j] == 0 || d.text[j] == '\n' || d.text[j] == '\r' || d.text[j] == '#';
+        if (first_char(d.text, line) == first && alone_after) {
+            @at  = line;
+            @end = next_line(d.text, first);
+            ret;
+        }
+    }
+
+    if (i + 1 < starts.len) {
+        @at  = first;
+        @end = starts.data[i + 1];
+        ret;
+    }
+
+    @at  = ends.data[i - 1];
+    @end = last;
+}
+
+fun spans_lines(d: *Doc, v: *toml_value.Value) bool {
+    var i: usize = v.span.at;
+    for (i < v.span.at + v.span.len) {
+        if (d.text[i] == '\n') { ret true; }
+        i = i + 1;
+    }
+
+    ret false;
+}
+
+# remove a key, a table with every table under it, or a member of an inline table, with the
+# comments directly above it
+# ---
+# a:    owns the returned text and what the edit allocates
+# text: the manifest text
+# path: the key's segments, unquoted
+# ret:  the new text; a refusal when the text is not TOML, does not write the key, writes it as
+#       an array of tables, or the result would not parse
+pub fun unset(a: *A.Allocator, text: str, path: Slice[str]) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d: Doc  = res_doc.ok;
+    var w: Walk = walk(?d.tree, path);
+    if (w.count < path.size) { ret verified(a, ?d, path, res[str, fail.Fail].err{absent(a, path)}); }
+
+    val v:      *toml_value.Value = w.values[w.count - 1];
+    var parent: *toml_value.Value = nil;
+    if (w.count > 1) { parent = w.values[w.count - 2]; }
+
+    if (v.tag == toml_value.TYPE_ARRAY && v.origin == toml_value.ORIGIN_DEFINED)                                             { ret verified(a, ?d, path, res[str, fail.Fail].err{by_hand(a, path, "it is an array of tables")}); }
+    if (v.tag == toml_value.TYPE_TABLE && (v.origin == toml_value.ORIGIN_DEFINED || v.origin == toml_value.ORIGIN_IMPLICIT)) { ret verified(a, ?d, path, tables_cut(a, ?d, path)); }
+
+    if (parent != nil && parent.origin == toml_value.ORIGIN_LITERAL) {
+        var starts: Vector[usize]     = collections_vector.init[usize](a);
+        var ends:   Vector[usize]     = collections_vector.init[usize](a);
+        var index:  usize             = 0;
+        val tab:    *toml_value.Table = ?parent.data.table;
+        var i:      usize             = 0;
+        for (i < toml_lookup.table_len(tab)) {
+            val opt_member: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+            if (sel opt_member.none)  { brk; }
+            if (opt_member.some == v) { index = i; }
+            val res_start: res[usize, A.Error] = collections_vector.push[usize](?starts, opt_member.some.key.at);
+            if (sel res_start.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{fail.refused(res_start.err)}); }
+            val res_end: res[usize, A.Error] = collections_vector.push[usize](?ends, opt_member.some.span.at + opt_member.some.span.len);
+            if (sel res_end.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{fail.refused(res_end.err)}); }
+            i = i + 1;
+        }
+        if (starts.len == 1) { ret verified(a, ?d, path, cut(a, text, parent.span.at, parent.span.len, "{}")); }
+
+        var at:  usize = 0;
+        var end: usize = 0;
+        item_extent(?d, ?starts, ?ends, index, false, ?at, ?end);
+        ret verified(a, ?d, path, cut(a, text, at, end - at, ""));
+    }
+
+    if (v.tag == toml_value.TYPE_TABLE && v.origin == toml_value.ORIGIN_DOTTED) {
+        var ranges:     Vector[usize]  = collections_vector.init[usize](a);
+        val err_listed: err[fail.Fail] = dotted_extents(?d, ?v.data.table, ?ranges);
+        if (sel err_listed.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{err_listed.err}); }
+        ret verified(a, ?d, path, cut_all(a, text, ?ranges));
+    }
+
+    var at:  usize = 0;
+    var end: usize = 0;
+    key_extent(?d, v, ?at, ?end);
+    ret verified(a, ?d, path, cut(a, text, at, end - at, ""));
+}
+
+# the text with the blocks of every header naming `path` or a table under it cut out
+fun tables_cut(a: *A.Allocator, d: *Doc, path: Slice[str]) res[str, fail.Fail] {
+    var hs:         Vector[Header] = collections_vector.init[Header](a);
+    val err_listed: err[fail.Fail] = headers(a, d, ?hs);
+    if (sel err_listed.err) { ret res[str, fail.Fail].err{err_listed.err}; }
+
+    var ranges: Vector[usize] = collections_vector.init[usize](a);
+    var tail:   bool          = false;
+    var i:      usize         = 0;
+    for (i < hs.len) {
+        if (under(?hs.data[i], path, path.size)) {
+            if (hs.data[i].many) { ret res[str, fail.Fail].err{by_hand(a, path, "it holds an array of tables")}; }
+
+            val end: usize = block_end(d, ?hs, i);
+            if (end == d.len) { tail = true; }
+            val res_at: res[usize, A.Error] = collections_vector.push[usize](?ranges, block_start(d, ?hs.data[i]));
+            if (sel res_at.err) { ret res[str, fail.Fail].err{fail.refused(res_at.err)}; }
+            val res_end: res[usize, A.Error] = collections_vector.push[usize](?ranges, end);
+            if (sel res_end.err) { ret res[str, fail.Fail].err{fail.refused(res_end.err)}; }
+        }
+        i = i + 1;
+    }
+    if (ranges.len == 0) { ret res[str, fail.Fail].err{by_hand(a, path, "no header of its own opens it")}; }
+
+    val res_cut: res[str, fail.Fail] = cut_all(a, d.text, ?ranges);
+    if (sel res_cut.err) { ret res_cut; }
+    if (!tail)           { ret res_cut; }
+
+    # the last block gone, the blank lines that parted it from the one before go too
+    val out: str   = res_cut.ok;
+    val end: usize = content_end(out, 0, str_len(out));
+    if (end == str_len(out)) { ret res_cut; }
+
+    ret slice(a, out, 0, end);
+}
+
+# open a table under a header of its own, empty, after the last table of its section
+# ---
+# a:    owns the returned text and what the edit allocates
+# text: the manifest text
+# path: the table's segments, unquoted
+# ret:  the new text; a refusal when the text is not TOML, already writes the table, or the
+#       result would not parse
+pub fun add_table(a: *A.Allocator, text: str, path: Slice[str]) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d:     Doc               = res_doc.ok;
+    val found: *toml_value.Value = named(?d, path);
+    if (found != nil && !(found.tag == toml_value.TYPE_TABLE && found.origin == toml_value.ORIGIN_IMPLICIT)) { ret verified(a, ?d, path, res[str, fail.Fail].err{by_hand(a, path, "the text already writes it")}); }
+
+    val res_header: res[str, fail.Fail] = keys(a, path, 0, path.size);
+    if (sel res_header.err) { ret verified(a, ?d, path, res_header); }
+    val res_block: res[str, fail.Fail] = sfmt(a, "[{}]{}", res_header.ok, d.nl);
+    if (sel res_block.err) { ret verified(a, ?d, path, res_block); }
+
+    ret verified(a, ?d, path, table_placed(a, ?d, path, path.size - 1, res_block.ok));
+}
+
+# the table `from` names, checked to be one headers alone open, so its blocks can be moved
+fun headed(a: *A.Allocator, d: *Doc, from: Slice[str], to: Slice[str]) err[fail.Fail] {
+    val found: *toml_value.Value = named(d, from);
+    if (found == nil)                                                                            { ret err[fail.Fail].err{absent(a, from)}; }
+    if (found.tag != toml_value.TYPE_TABLE)                                                      { ret err[fail.Fail].err{by_hand(a, from, "it is not a table")}; }
+    if (found.origin != toml_value.ORIGIN_DEFINED && found.origin != toml_value.ORIGIN_IMPLICIT) { ret err[fail.Fail].err{by_hand(a, from, "it is written inline or by dotted keys, not under a header of its own")}; }
+    if (named(d, to) != nil)                                                                     { ret err[fail.Fail].err{by_hand(a, to, "the text already writes it")}; }
+
+    ret err[fail.Fail].ok{};
+}
+
+# a header naming `to` in place of the first `from` segments of `h`
+fun header_moved(a: *A.Allocator, h: *Header, from: usize, to: Slice[str]) res[str, fail.Fail] {
+    var segs: [DEPTH]str;
+    var n:    usize = 0;
+    for (n < to.size && n < DEPTH) {
+        segs[n] = to.data[n];
+        n       = n + 1;
+    }
+    var i: usize = from;
+    for (i < h.count && n < DEPTH) {
+        segs[n] = h.path[i];
+        n       = n + 1;
+        i       = i + 1;
+    }
+
+    val res_keys: res[str, fail.Fail] = keys(a, Slice[str]{data: ?segs[0], size: n}, 0, n);
+    if (sel res_keys.err) { ret res_keys; }
+
+    ret sfmt(a, "[{}]", res_keys.ok);
+}
+
+# rename a table a header opens: rewrite its header and that of every table under it
+# ---
+# a:    owns the returned text and what the edit allocates
+# text: the manifest text
+# from: the table's segments, unquoted
+# to:   the segments it takes
+# ret:  the new text; a refusal when the text is not TOML, does not write `from` under a header
+#       of its own, already writes `to`, or the result would not parse
+pub fun rename_table(a: *A.Allocator, text: str, from: Slice[str], to: Slice[str]) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d:          Doc            = res_doc.ok;
+    val err_headed: err[fail.Fail] = headed(a, ?d, from, to);
+    if (sel err_headed.err) { ret verified(a, ?d, from, res[str, fail.Fail].err{err_headed.err}); }
+
+    var hs:         Vector[Header] = collections_vector.init[Header](a);
+    val err_listed: err[fail.Fail] = headers(a, ?d, ?hs);
+    if (sel err_listed.err) { ret verified(a, ?d, from, res[str, fail.Fail].err{err_listed.err}); }
+
+    var out: str   = text;
+    var i:   usize = hs.len;
+    for (i > 0) {
+        i = i - 1;
+        val h: *Header = ?hs.data[i];
+        if (!under(h, from, from.size)) { cnt; }
+        if (h.many)                     { ret verified(a, ?d, from, res[str, fail.Fail].err{by_hand(a, from, "it holds an array of tables")}); }
+
+        val res_header: res[str, fail.Fail] = header_moved(a, h, from.size, to);
+        if (sel res_header.err) { ret verified(a, ?d, from, res_header); }
+        val res_cut: res[str, fail.Fail] = cut(a, out, h.at, h.end - h.at, res_header.ok);
+        if (sel res_cut.err) { ret verified(a, ?d, from, res_cut); }
+        out = res_cut.ok;
+    }
+
+    ret verified(a, ?d, from, res[str, fail.Fail].ok{out});
+}
+
+# copy a table a header opens under a new name, with every table under it, after the last table
+# of its section. the comments above the blocks stay with the originals
+# ---
+# a:    owns the returned text and what the edit allocates
+# text: the manifest text
+# from: the table's segments, unquoted
+# to:   the segments the copy takes
+# ret:  the new text; a refusal as `rename_table` refuses
+pub fun copy_table(a: *A.Allocator, text: str, from: Slice[str], to: Slice[str]) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d:          Doc            = res_doc.ok;
+    val err_headed: err[fail.Fail] = headed(a, ?d, from, to);
+    if (sel err_headed.err) { ret verified(a, ?d, from, res[str, fail.Fail].err{err_headed.err}); }
+
+    var hs:         Vector[Header] = collections_vector.init[Header](a);
+    val err_listed: err[fail.Fail] = headers(a, ?d, ?hs);
+    if (sel err_listed.err) { ret verified(a, ?d, from, res[str, fail.Fail].err{err_listed.err}); }
+
+    var b: textbuild.TextBuilder = textbuild.tb_init(a);
+    fin { textbuild.tb_dnit(?b); }
+
+    var i: usize = 0;
+    for (i < hs.len) {
+        val h: *Header = ?hs.data[i];
+        i = i + 1;
+        if (!under(h, from, from.size)) { cnt; }
+        if (h.many)                     { ret verified(a, ?d, from, res[str, fail.Fail].err{by_hand(a, from, "it holds an array of tables")}); }
+
+        val line:       usize               = line_start(d.text, h.at);
+        val end:        usize               = content_end(d.text, line, block_end(?d, ?hs, i - 1));
+        val res_header: res[str, fail.Fail] = header_moved(a, h, from.size, to);
+        if (sel res_header.err) { ret verified(a, ?d, from, res_header); }
+        val res_lead: res[str, fail.Fail] = slice(a, d.text, line, h.at);
+        if (sel res_lead.err) { ret verified(a, ?d, from, res_lead); }
+        val res_body: res[str, fail.Fail] = slice(a, d.text, h.end, end);
+        if (sel res_body.err) { ret verified(a, ?d, from, res_body); }
+
+        if (textbuild.tb_len(?b) > 0) { textbuild.tb_append(?b, d.nl); }
+        textbuild.tb_append(?b, res_lead.ok);
+        textbuild.tb_append(?b, res_header.ok);
+        textbuild.tb_append(?b, res_body.ok);
+        if (end > 0 && d.text[end - 1] != '\n') { textbuild.tb_append(?b, d.nl); }
+    }
+
+    val res_block: res[str, textbuild.Error] = textbuild.tb_finish(?b);
+    if (sel res_block.err) { ret verified(a, ?d, from, res[str, fail.Fail].err{fail.message(textbuild.text(res_block.err))}); }
+
+    ret verified(a, ?d, from, table_placed(a, ?d, to, to.size - 1, res_block.ok));
+}
+
+# the array a key names, checked to be one written as a value
+fun array_at(a: *A.Allocator, d: *Doc, path: Slice[str]) res[*toml_value.Value, fail.Fail] {
+    val v: *toml_value.Value = named(d, path);
+    if (v == nil)                              { ret res[*toml_value.Value, fail.Fail].err{absent(a, path)}; }
+    if (v.tag != toml_value.TYPE_ARRAY)        { ret res[*toml_value.Value, fail.Fail].err{by_hand(a, path, "it is not an array")}; }
+    if (v.origin == toml_value.ORIGIN_DEFINED) { ret res[*toml_value.Value, fail.Fail].err{by_hand(a, path, "it is an array of tables")}; }
+
+    ret res[*toml_value.Value, fail.Fail].ok{v};
+}
+
+# add an element after the last of an array, in its style: on the same line in a one-line
+# array, and on a line of its own, indented as the last, in one that spans lines
+# ---
+# a:       owns the returned text and what the edit allocates
+# text:    the manifest text
+# path:    the array's segments, unquoted
+# literal: the element as TOML writes it
+# ret:     the new text; a refusal when the text is not TOML, does not write the array, writes
+#          something else under its key, or the result would not parse
+pub fun append(a: *A.Allocator, text: str, path: Slice[str], literal: str) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d:         Doc                               = res_doc.ok;
+    val res_array: res[*toml_value.Value, fail.Fail] = array_at(a, ?d, path);
+    if (sel res_array.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{res_array.err}); }
+
+    val v: *toml_value.Value = res_array.ok;
+    val n: usize             = toml_lookup.array_len(?v.data.array);
+    if (n == 0) {
+        val res_whole: res[str, fail.Fail] = sfmt(a, "[{}]", literal);
+        if (sel res_whole.err) { ret verified(a, ?d, path, res_whole); }
+        ret verified(a, ?d, path, cut(a, text, v.span.at, v.span.len, res_whole.ok));
+    }
+
+    val opt_last: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, n - 1);
+    if (sel opt_last.none) { ret verified(a, ?d, path, res[str, fail.Fail].err{by_hand(a, path, "its last element could not be read")}); }
+
+    val last_end: usize = opt_last.some.span.at + opt_last.some.span.len;
+    var j:        usize = last_end;
+    for (d.text[j] == ' ' || d.text[j] == '\t') { j = j + 1; }
+    val comma: bool = d.text[j] == ',';
+
+    if (!spans_lines(?d, v)) {
+        val res_element: res[str, fail.Fail] = sfmt(a, ", {}", literal);
+        if (sel res_element.err) { ret verified(a, ?d, path, res_element); }
+        ret verified(a, ?d, path, cut(a, text, last_end, 0, res_element.ok));
+    }
+
+    val line:  usize = line_start(d.text, opt_last.some.span.at);
+    val close: usize = v.span.at + v.span.len - 1;
+    var stop:  usize = line_end(d.text, last_end);
+    if (close < stop) { stop = close; }
+
+    val res_indent: res[str, fail.Fail] = slice(a, d.text, line, first_char(d.text, line));
+    if (sel res_indent.err) { ret verified(a, ?d, path, res_indent); }
+
+    var trail: str = "";
+    if (comma) { trail = ","; }
+    val res_element: res[str, fail.Fail] = sfmt(a, "{}{}{}{}", d.nl, res_indent.ok, literal, trail);
+    if (sel res_element.err) { ret verified(a, ?d, path, res_element); }
+
+    val res_added: res[str, fail.Fail] = cut(a, text, stop, 0, res_element.ok);
+    if (sel res_added.err) { ret verified(a, ?d, path, res_added); }
+    if (comma)             { ret verified(a, ?d, path, res_added); }
+
+    ret verified(a, ?d, path, cut(a, res_added.ok, last_end, 0, ","));
+}
+
+# the index of the first element of `v` that is the string `value`, the length when none is
+fun element_index(v: *toml_value.Value, value: str) usize {
+    val n: usize = toml_lookup.array_len(?v.data.array);
+    var i: usize = 0;
+    for (i < n) {
+        val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, i);
+        if (sel opt_element.none) { brk; }
+
+        val e: *toml_value.Value = opt_element.some;
+        if (e.tag == toml_value.TYPE_STRING && str_equals(e.data.string, value)) { ret i; }
+        i = i + 1;
+    }
+
+    ret n;
+}
+
+# the text with the element `i` of the array `v` cut out
+fun element_cut(a: *A.Allocator, d: *Doc, v: *toml_value.Value, i: usize) res[str, fail.Fail] {
+    val n: usize = toml_lookup.array_len(?v.data.array);
+    if (n == 1) { ret cut(a, d.text, v.span.at, v.span.len, "[]"); }
+
+    var starts: Vector[usize] = collections_vector.init[usize](a);
+    var ends:   Vector[usize] = collections_vector.init[usize](a);
+    var k:      usize         = 0;
+    for (k < n) {
+        val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, k);
+        k = k + 1;
+        if (sel opt_element.none) { brk; }
+
+        val res_start: res[usize, A.Error] = collections_vector.push[usize](?starts, opt_element.some.span.at);
+        if (sel res_start.err) { ret res[str, fail.Fail].err{fail.refused(res_start.err)}; }
+        val res_end: res[usize, A.Error] = collections_vector.push[usize](?ends, opt_element.some.span.at + opt_element.some.span.len);
+        if (sel res_end.err) { ret res[str, fail.Fail].err{fail.refused(res_end.err)}; }
+    }
+
+    var at:  usize = 0;
+    var end: usize = 0;
+    item_extent(d, ?starts, ?ends, i, spans_lines(d, v), ?at, ?end);
+    ret cut(a, d.text, at, end - at, "");
+}
+
+# remove every element of an array that is the string `value`, each with the separator that
+# joins it to its neighbours, and its line where it stands alone on one
+# ---
+# a:     owns the returned text and what the edit allocates
+# text:  the manifest text
+# path:  the array's segments, unquoted
+# value: the string the elements removed hold
+# ret:   the new text; a refusal when the text is not TOML, does not write the array or the
+#        element, or the result would not parse
+pub fun drop(a: *A.Allocator, text: str, path: Slice[str], value: str) res[str, fail.Fail] {
+    var out:     str  = text;
+    var dropped: bool = false;
+    for {
+        val res_doc: res[Doc, fail.Fail] = read(a, out);
+        if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+        var d:         Doc                               = res_doc.ok;
+        val res_array: res[*toml_value.Value, fail.Fail] = array_at(a, ?d, path);
+        if (sel res_array.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{res_array.err}); }
+
+        val v: *toml_value.Value = res_array.ok;
+        val i: usize             = element_index(v, value);
+        if (i == toml_lookup.array_len(?v.data.array)) {
+            toml_tree.dnit(a, ?d.tree);
+            brk;
+        }
+
+        val res_cut: res[str, fail.Fail] = verified(a, ?d, path, element_cut(a, ?d, v, i));
+        if (sel res_cut.err) { ret res_cut; }
+        out     = res_cut.ok;
+        dropped = true;
+    }
+
+    if (!dropped) {
+        val res_key: res[str, fail.Fail] = spelled(a, path);
+        if (sel res_key.err) { ret res_key; }
+        ret res[str, fail.Fail].err{refuse(a, diagnostic_kind.MANIFEST_KEY_ABSENT, "{} holds no \"{}\"", res_key.ok, value)};
+    }
+
+    ret res[str, fail.Fail].ok{out};
+}
+
+# rewrite every element of an array that is the string `value` as `literal`, in place
+# ---
+# a:       owns the returned text and what the edit allocates
+# text:    the manifest text
+# path:    the array's segments, unquoted
+# value:   the string the elements rewritten hold
+# literal: what each is rewritten as, as TOML writes it
+# ret:     the new text, the text itself when no element holds `value`; a refusal when the text
+#          is not TOML, does not write the array, or the result would not parse
+pub fun replace(a: *A.Allocator, text: str, path: Slice[str], value: str, literal: str) res[str, fail.Fail] {
+    val res_doc: res[Doc, fail.Fail] = read(a, text);
+    if (sel res_doc.err) { ret res[str, fail.Fail].err{res_doc.err}; }
+
+    var d:         Doc                               = res_doc.ok;
+    val res_array: res[*toml_value.Value, fail.Fail] = array_at(a, ?d, path);
+    if (sel res_array.err) { ret verified(a, ?d, path, res[str, fail.Fail].err{res_array.err}); }
+
+    val v:   *toml_value.Value = res_array.ok;
+    var out: str               = text;
+    var i:   usize             = toml_lookup.array_len(?v.data.array);
+    for (i > 0) {
+        i = i - 1;
+        val opt_element: opt[*toml_value.Value] = toml_lookup.array_get(?v.data.array, i);
+        if (sel opt_element.none) { cnt; }
+
+        val e: *toml_value.Value = opt_element.some;
+        if (e.tag != toml_value.TYPE_STRING || !str_equals(e.data.string, value)) { cnt; }
+
+        val res_cut: res[str, fail.Fail] = cut(a, out, e.span.at, e.span.len, literal);
+        if (sel res_cut.err) { ret verified(a, ?d, path, res_cut); }
+        out = res_cut.ok;
+    }
+
+    ret verified(a, ?d, path, res[str, fail.Fail].ok{out});
+}
+
+# the offset of the table header line above the byte `at` of a manifest's text, the line a
+# diff names beside a hunk that begins there; the text's length where none stands above it, and
+# where the line at `at` is a header, which names its own hunk
+pub fun heading(text: str, at: usize) usize {
+    var head: usize = str_len(text);
+    if (text[at] != 0 && is_header_line(text, at)) { ret head; }
+
+    var line: usize = 0;
+    for (line < at && text[line] != 0) {
+        if (is_header_line(text, line)) { head = line; }
+        line = next_line(text, line);
+    }
+
+    ret head;
+}
+
+# a dotted key split into the segments the engine reads, for a test
+fun segments(a: *A.Allocator, text: str) Slice[str] {
+    val res_segs: res[*str, A.Error] = A.allocate[str](a, DEPTH);
+    if (sel res_segs.err) { ret Slice[str]{data: nil, size: 0}; }
+
+    val segs: *str  = res_segs.ok;
+    var n:    usize = 0;
+    var at:   usize = 0;
+    var i:    usize = 0;
+    for {
+        if (text[i] == '.' || text[i] == 0) {
+            val res_seg: res[str, types_string.StrError] = str_copy_slice(a, text, at, i - at);
+            if (sel res_seg.ok) {
+                segs[n] = res_seg.ok;
+                n       = n + 1;
+            }
+            if (text[i] == 0) { brk; }
+            at = i + 1;
+        }
+        i = i + 1;
+    }
+
+    ret Slice[str]{data: segs, size: n};
+}
+
+# whether an edit made exactly `want`
+fun made(r: res[str, fail.Fail], want: str) bool {
+    if (sel r.err) { ret false; }
+
+    ret str_equals(r.ok, want);
+}
+
+test set__rewrites_in_place {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[a]\n# kept\nx = 1 # trailing\ny = 2\n";
+    if (!made(set(?a, text, segments(?a, "a.x"), "5"), "[a]\n# kept\nx = 5 # trailing\ny = 2\n"))  { ret 1; }
+    if (!made(set(?a, "[a]\r\nx = 1\r\n", segments(?a, "a.y"), "2"), "[a]\r\nx = 1\r\ny = 2\r\n")) { ret 2; }
+}
+
+test set__follows_alignment_and_last_key {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[t]\narch = \"x\"\nsys  = \"l\"\n\n[u]\nk = 1\n";
+    if (!made(set(?a, text, segments(?a, "t.env"), "\"g\""), "[t]\narch = \"x\"\nsys  = \"l\"\nenv  = \"g\"\n\n[u]\nk = 1\n")) { ret 1; }
+    if (!made(set(?a, "[a]\nx = 1", segments(?a, "a.y"), "2"), "[a]\nx = 1\ny = 2\n"))                                         { ret 2; }
+    if (!made(set(?a, "[a]\n", segments(?a, "a.y"), "2"), "[a]\ny = 2\n"))                                                     { ret 3; }
+}
+
+test set__nested_passes {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val res_dotted: res[str, fail.Fail] = set(?a, "[profile.r]\noptimize = true\n\n[x]\n", segments(?a, "profile.r.passes.licm"), "false");
+    if (!made(res_dotted, "[profile.r]\noptimize = true\npasses.licm = false\n\n[x]\n")) { ret 1; }
+    if (sel res_dotted.err)                                                              { ret 2; }
+
+    val res_more: res[str, fail.Fail] = set(?a, res_dotted.ok, segments(?a, "profile.r.passes.gvn"), "true");
+    if (!made(res_more, "[profile.r]\noptimize = true\npasses.licm = false\npasses.gvn = true\n\n[x]\n")) { ret 3; }
+
+    val headed: str = "[profile.r]\noptimize = true\n\n[profile.r.passes]\nlicm = false\n";
+    if (!made(set(?a, headed, segments(?a, "profile.r.passes.gvn"), "true"), "[profile.r]\noptimize = true\n\n[profile.r.passes]\nlicm = false\ngvn = true\n")) { ret 4; }
+
+    val inline: str = "[profile.r]\npasses = { licm = false }\n";
+    if (!made(set(?a, inline, segments(?a, "profile.r.passes.gvn"), "true"), "[profile.r]\npasses = { licm = false, gvn = true }\n")) { ret 5; }
+}
+
+test set__opens_a_table_after_its_section {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[project]\nid = \"m\"\n\n[dep.a]\ngit = \"u\"\n\n# other\n[other]\nk = 1\n";
+    val want: str = "[project]\nid = \"m\"\n\n[dep.a]\ngit = \"u\"\n\n[dep.b]\npath = \"p\"\n\n# other\n[other]\nk = 1\n";
+    if (!made(set(?a, text, segments(?a, "dep.b.path"), "\"p\""), want))                      { ret 1; }
+    if (!made(set(?a, "[a]\nx = 1", segments(?a, "b.y"), "2"), "[a]\nx = 1\n\n[b]\ny = 2\n")) { ret 2; }
+}
+
+test unset__key_with_its_comment {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[a]\n# about a\nx = 1\n# about y\ny = 2\n\n[b]\n";
+    if (!made(unset(?a, text, segments(?a, "a.y")), "[a]\n# about a\nx = 1\n\n[b]\n"))            { ret 1; }
+    if (!made(unset(?a, text, segments(?a, "a.x")), "[a]\n# about a\n# about y\ny = 2\n\n[b]\n")) { ret 2; }
+    if (!made(unset(?a, "p = { a = 1, b = 2 }\n", segments(?a, "p.a")), "p = { b = 2 }\n"))       { ret 3; }
+    if (!made(unset(?a, "p = { a = 1, b = 2 }\n", segments(?a, "p.b")), "p = { a = 1 }\n"))       { ret 4; }
+
+    val res_absent: res[str, fail.Fail] = unset(?a, text, segments(?a, "a.z"));
+    if (sel res_absent.ok) { ret 5; }
+}
+
+test unset__table_with_tables_under_it {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[a]\nx = 1\n\n# the b table\n[b]\ny = 2\n\n[b.c]\nz = 3\n\n[d]\n";
+    if (!made(unset(?a, text, segments(?a, "b")), "[a]\nx = 1\n\n[d]\n"))                        { ret 1; }
+    if (!made(unset(?a, "[a]\nx = 1\n\n[b]\ny = 2", segments(?a, "b")), "[a]\nx = 1\n"))         { ret 2; }
+    if (!made(unset(?a, "[p]\nk.a = 1\nk.b = 2\nz = 3\n", segments(?a, "p.k")), "[p]\nz = 3\n")) { ret 3; }
+}
+
+test append__in_the_array_style {
+    var a: A.Allocator;
+    page.make(?a);
+
+    if (!made(append(?a, "x = [\"a\"]\n", segments(?a, "x"), "\"c\""), "x = [\"a\", \"c\"]\n")) { ret 1; }
+    if (!made(append(?a, "x = []\n", segments(?a, "x"), "\"c\""), "x = [\"c\"]\n"))             { ret 2; }
+
+    val trailing: str = "x = [\n    \"a\",\n    \"b\",\n]\n";
+    if (!made(append(?a, trailing, segments(?a, "x"), "\"c\""), "x = [\n    \"a\",\n    \"b\",\n    \"c\",\n]\n")) { ret 3; }
+
+    val bare: str = "x = [\n  \"a\",\n  \"b\" # last\n]\n";
+    if (!made(append(?a, bare, segments(?a, "x"), "\"c\""), "x = [\n  \"a\",\n  \"b\", # last\n  \"c\"\n]\n")) { ret 4; }
+}
+
+test drop__every_match {
+    var a: A.Allocator;
+    page.make(?a);
+
+    if (!made(drop(?a, "x = [\"a\", \"b\", \"c\"]\n", segments(?a, "x"), "b"), "x = [\"a\", \"c\"]\n")) { ret 1; }
+    if (!made(drop(?a, "x = [\"a\", \"b\", \"c\"]\n", segments(?a, "x"), "c"), "x = [\"a\", \"b\"]\n")) { ret 2; }
+    if (!made(drop(?a, "x = [\"a\", \"a\"]\n", segments(?a, "x"), "a"), "x = []\n"))                    { ret 3; }
+
+    val lines: str = "x = [\n  \"a\", # first\n  \"b\",\n]\n";
+    if (!made(drop(?a, lines, segments(?a, "x"), "a"), "x = [\n  \"b\",\n]\n")) { ret 4; }
+
+    val res_absent: res[str, fail.Fail] = drop(?a, lines, segments(?a, "x"), "z");
+    if (sel res_absent.ok) { ret 5; }
+}
+
+test rename_table__and_copy_table {
+    var a: A.Allocator;
+    page.make(?a);
+
+    val text: str = "[artifact.a]\nk = 1\n\n[artifact.a.region.r] # ram\no = 1\n";
+    if (!made(rename_table(?a, text, segments(?a, "artifact.a"), segments(?a, "artifact.b")), "[artifact.b]\nk = 1\n\n[artifact.b.region.r] # ram\no = 1\n")) { ret 1; }
+
+    val profiles: str = "[profile.d]\n# opt\noptimize = false\n\n[x]\n";
+    if (!made(copy_table(?a, profiles, segments(?a, "profile.d"), segments(?a, "profile.e")), "[profile.d]\n# opt\noptimize = false\n\n[profile.e]\n# opt\noptimize = false\n\n[x]\n")) { ret 2; }
+
+    val res_dotted: res[str, fail.Fail] = rename_table(?a, "[target]\nl.arch = \"x\"\n", segments(?a, "target.l"), segments(?a, "target.m"));
+    if (sel res_dotted.ok) { ret 3; }
+
+    if (!made(add_table(?a, "[target.a]\nk = 1\n\n[x]\n", segments(?a, "target.b")), "[target.a]\nk = 1\n\n[target.b]\n\n[x]\n")) { ret 4; }
+    if (!made(replace(?a, "t = [\"a\", \"b\"]\n", segments(?a, "t"), "a", "\"c\""), "t = [\"c\", \"b\"]\n"))                      { ret 5; }
 }

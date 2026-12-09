@@ -29,6 +29,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 
 | Functions | |
 | :--- | :--- |
+| [`own_names`](#own_names) | give a configured entry its own copy of its declared target's extension and fact names, which the manifest it was made from owns, so the entry holds none of the manifest's arrays |
 | [`target_entry_of`](#target_entry_of) | the target entry a selected build unit describes: the one place a TargetEntry is built, so every field is carried wherever an entry is made |
 | [`closure_init`](#closure_init) | a closure that holds no dependency |
 | [`closure_dnit`](#closure_dnit) | free every entry of a closure, leaving it empty |
@@ -505,6 +506,16 @@ from the stage's current objects. the stage decides whether it runs
 | `run` | `fun(ptr, *Project, *mach.base.diagnostic.DiagnosticStore) res[mach.compile.backend.LinkRead, mach.base.fail.Fail]` | writes `artifact`, reporting what the link tells of itself to the store it is given, answering what the link read |
 
 ## Functions
+
+### own_names
+
+```mach
+pub fun own_names(a: *std.allocator.Allocator, te: *TargetEntry) err[std.allocator.Error]
+```
+
+give a configured entry its own copy of its declared target's extension and fact names, which
+the manifest it was made from owns, so the entry holds none of the manifest's arrays. the
+config gives them back with the entry. on a refused allocation the entry holds none
 
 ### target_entry_of
 
