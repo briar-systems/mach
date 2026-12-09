@@ -47,8 +47,6 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `MAX_ADDED` | `u32` | `64` | the most extensions a target adds over its baseline |
-| `MAX_FACTS` | `u32` | `32` | the most optional facts a target declares |
 | `FACT_COUNT` | `usize` | `7` | the parts facts lists |
 
 ## Types
@@ -74,9 +72,9 @@ a closed selection of masc's catalog of the target's architecture, held by value
 ```mach
 pub rec Target {
     target:        mink.catalog.target.Target;
-    added:         [MAX_ADDED]str;
+    added:         *str;
     added_count:   u32;
-    facts:         [MAX_FACTS]str;
+    facts:         *str;
     fact_count:    u32;
     selected:      Selected;
     code_model:    opt[*CodeModel];
@@ -91,10 +89,10 @@ a target mink resolved and masc checked
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` is borrowed from the narrowing, which a resolved target outlives, so it is cleared and the names are held in `added` |
-| `added` | `[MAX_ADDED]str` | the names of masc's catalog the target adds over its baseline |
+| `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` and `facts` are cleared, so masc checks the baseline alone, and the names are held in `added` and `facts`, given back where the target is assembled |
+| `added` | `*str` | the names of masc's catalog the target adds over its baseline, borrowed from the narrowing, whose owner outlives the target as a manifest's target definition does |
 | `added_count` | `u32` | how many |
-| `facts` | `[MAX_FACTS]str` | the optional facts of its host the target declares its consumer holds, by name. mink's `facts` borrows the narrowing too, so it is cleared and the names are held here, given back to mink where the target is assembled |
+| `facts` | `*str` | the optional facts of its host the target declares its consumer holds, by name, borrowed as `added` is |
 | `fact_count` | `u32` | how many |
 | `selected` | `Selected` | masc's closed selection of the instruction set with what the target adds |
 | `code_model` | `opt[*CodeModel]` | the code model the narrowing names, none where the target takes its host's default, which mirl reads as unpicked |

@@ -45,7 +45,8 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
 | [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
 | [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
-| [`free_strarr`](#free_strarr) | release an array of `count` ids, nothing when it is nil or empty |
+| [`names_free`](#names_free) | release an array of `count` ids, nothing when it is nil or empty give back an array of names a target definition owns |
+| [`free_strarr`](#free_strarr) | |
 | [`choices_dnit`](#choices_dnit) | release what a name list owns give back the keys of a `passes` table |
 | [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
 | [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
@@ -118,9 +119,9 @@ pub rec TargetDef {
     base_from:          Origin;
     stack_reserve_from: Origin;
     stack_commit_from:  Origin;
-    ext:                [resolved.MAX_ADDED]mach.base.intern.StrId;
+    ext:                *str;
     ext_count:          u32;
-    facts:              [resolved.MAX_FACTS]mach.base.intern.StrId;
+    facts:              *str;
     fact_count:         u32;
     runner:             *mach.base.intern.StrId;
     runner_count:       u32;
@@ -147,10 +148,10 @@ the manifest text, unvalidated against the target registry
 | `base` | `u64` | the `base` load address, 0 when absent |
 | `stack_reserve` | `u64` | the `stack_reserve` byte count, 0 when absent |
 | `stack_commit` | `u64` | the `stack_commit` byte count, 0 when absent |
-| `ext` | `[resolved.MAX_ADDED]mach.base.intern.StrId` | the `ext` names, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves |
-| `ext_count` | `u32` | how many of `ext` are set |
-| `facts` | `[resolved.MAX_FACTS]mach.base.intern.StrId` | the `facts` names, the optional facts of the host the target's consumer holds; mink refuses a name the host does not offer, or one named twice, when the target resolves |
-| `fact_count` | `u32` | how many of `facts` are set |
+| `ext` | `*str` | the `ext` names, interned, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves. nil when absent, else exactly `ext_count`, freed by `dnit`, and borrowed by every target resolved from the definition |
+| `ext_count` | `u32` | length of `ext` |
+| `facts` | `*str` | the `facts` names, interned, the optional facts of the host the target's consumer holds; mink refuses a name the host does not offer, or one named twice, when the target resolves. owned as `ext` is |
+| `fact_count` | `u32` | length of `facts` |
 | `runner` | `*mach.base.intern.StrId` | the `runner` argv templates the target's programs are launched through; nil when absent. freed by `dnit` |
 | `runner_count` | `u32` | length of `runner` |
 | `runner_at` | `*mach.base.source.Location` | where each `runner` entry is written |
@@ -761,13 +762,20 @@ pub fun step_dnit(alloc: *std.allocator.Allocator, s: *StepDef)
 free every array a step owns, its entries and the places they are written at;
 the step itself is its owner's
 
+### names_free
+
+```mach
+pub fun names_free(alloc: *std.allocator.Allocator, names: *str, count: usize)
+```
+
+release an array of `count` ids, nothing when it is nil or empty
+give back an array of names a target definition owns
+
 ### free_strarr
 
 ```mach
 pub fun free_strarr(alloc: *std.allocator.Allocator, items: *mach.base.intern.StrId, count: u32)
 ```
-
-release an array of `count` ids, nothing when it is nil or empty
 
 ### choices_dnit
 
