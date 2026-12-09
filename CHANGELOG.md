@@ -29,6 +29,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 - Duplicate artifact output paths are judged once per command across every declared target and profile, with `output.collision`, after `--work-dir` and `--set` apply. A collision under a cell the command did not select was missed, and a command over several cells repeated the refusal for each (#5191).
 - On SPIR-V a load, store, slot or global holding a PhysicalStorageBuffer pointer carries its layout alignment of 8, and a pointer is laid out in the space lowering holds it in, so a module-level `$size_of` or `$align_of` over a pointer agrees with the same intrinsic in a body. A refused layout intrinsic reports its reason once, at the intrinsic. A `val` holding a logical pointer binds to its value where it took a slot, and a pointer `var` with no initializer is declared at its first assignment when nothing can read its zero. `$mach.build.pointer_width` is the physical width under PhysicalStorageBuffer64, where it was 0 on every SPIR-V build (#5192).
 - A glob with no directory before its first wildcard, as `*.mach` or `**/day*.mach`, returned `./`-prefixed paths, so a `[family]` over the whole source directory refused every member. Its paths are bare, as `aoc.2026/day01` (#5197).
+- On windows a manifest glob reaching into a subdirectory returned `\`-separated paths, so a `[family]` over a subdirectory refused every member there. A match joins its path with `/` on every host (#5203).
 
 ## [7.12.0] - 2026-12-08
 
