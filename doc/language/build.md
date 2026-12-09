@@ -186,7 +186,19 @@ there is removed, whether this build or an earlier one wrote it, and so are the
 `ir/`, `ir-opt/` and `asm/` trees of its work directory when `--emit ir`,
 `--emit ir-opt` or `--emit asm` asked for them, since a refusal can come after a module's text was written. Its
 objects in `obj/` stay, as the object cache keys each one by everything that
-made it. The
+made it. The cell's result names each path the removal took something from, one
+`removed` field apiece, and a path that held nothing is not named, so a first
+build that fails reports no removal:
+
+```
+failed app
+  target   linux-x86_64 debug
+  errors   1
+  time     41ms
+  removed  out/linux-x86_64/debug/bin/app
+```
+
+The
 exit code is `0` when all cells succeeded, and otherwise the code of the worst failure
 among them: `2` when any cell failed internally, else `3` when any failed for the
 environment, and `1` otherwise.
