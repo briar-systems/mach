@@ -32,7 +32,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`resolve_build_unit`](#resolve_build_unit) | resolve one cell into a `BuildUnit` |
 | [`resolve_scoped_whole_unit`](#resolve_scoped_whole_unit) | the unit of a cell of no artifact, a target and a profile alone, for an analysis over every artifact: it has no entry, links nothing and delivers no file |
 | [`resolve_scoped_build_unit`](#resolve_scoped_build_unit) | `resolve_build_unit` for a cell of `s`: target, artifact and links resolve in `s.owner`, the profile and `[project].work` in `s.root`, and `{project.work}` in the artifact output names the scope's artifact root |
-| [`check_collisions`](#check_collisions) | reject two artifacts whose `out` expands to the same path under one set of template values |
+| [`check_collisions`](#check_collisions) | refuse two artifacts whose `out` resolves to one file in a cell both are built for, over every declared target and every profile |
 
 ---
 
@@ -341,18 +341,20 @@ the artifact output names the scope's artifact root
 ### check_collisions
 
 ```mach
-pub fun check_collisions(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest,
-    v: *mach.manifest.template.Values) err[mach.base.fail.Fail]
+pub fun check_collisions(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest) err[mach.base.fail.Fail]
 ```
 
-reject two artifacts whose `out` expands to the same path under one set of
-template values
+refuse two artifacts whose `out` resolves to one file in a cell both are built
+for, over every declared target and every profile. an output is judged as it
+resolves, so two templates that write one path collide, and a template naming
+a cell value apart, as `{member}` or `{target.name}`, collides with nothing.
+an output that does not resolve in a cell is left to that cell's build, which
+refuses it
 
 | Parameter | |
 | :--- | :--- |
-| `alloc` | owns temporary strings |
+| `alloc` | owns temporary strings and a refusal's text |
 | `itn` | resolves names |
-| `m` | the manifest; fewer than two artifacts always pass |
-| `v` | the template values |
-| **returns** | ok; err "mach.toml: artifacts 'a' and 'b' collide on output path '\<p>'", or an expansion error |
+| `m` | the manifest, its families realized; fewer than two artifacts always pass |
+| **returns** | ok; err "mach.toml: artifacts 'a' and 'b' both write '\<p>' for target '\<t>' and profile '\<q>'" pointing at b's `out`, or an expansion's failure that is not the input's |
 

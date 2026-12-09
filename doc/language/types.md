@@ -693,6 +693,34 @@ memory model (see [gpu.md](gpu.md)). The access decides by its path: one through
 `Inner`, no longer goes through `Table`, so an access through it is private unless
 `Inner` is decorated as well.
 
+A pointer `var` is logical or physical as its initializer is. One declared with no
+initializer starts at `nil`, as every `var` starts at zero, and `nil` is physical,
+since a logical pointer has no null to start at. Where the first statement of its
+block that names the `var` assigns the whole of it, from a value that does not read
+it, nothing can read that `nil`, so the `var` takes its kind from the assignment as
+it would from an initializer. Anywhere else the `nil` can be read, so the `var` is
+physical, and a logical pointer written to it is refused, saying that it holds `nil`:
+initialize it with the pointer where it is declared.
+
+```mach fragment
+rec Total { n: u32; }
+#[gpu.storage(0, 0)] var total: Total;
+
+#[gpu.stage("compute")]
+#[gpu.workgroup(1, 1, 1)]
+fun count() {
+    var sum: u32 = 0;
+    var p:   *u32;
+    p = ?sum;              # logical: nothing reads `p` before this
+    @p = @p + 1;
+    var q: *u32;
+    if (sum > 1) {
+        q = ?sum;          # refused: `q` is still `nil` where `sum > 1` is false
+    }
+    total.n = sum;
+}
+```
+
 A register that one path makes logical and another physical is refused, as is
 every operation a logical pointer has no form for, each naming why. Physical
 pointers need the `PhysicalStorageBufferAddresses` device feature (see

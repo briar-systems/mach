@@ -74,6 +74,9 @@ failed demo
 ```
 
 A count of warnings is a field the same way, `warnings  3`, after `errors`. A
+failed build that removed what an earlier build left at its output names each
+removed path in a `removed` field, after `time` (see
+[When one cell fails](build.md#when-one-cell-fails)). A
 field with nothing to say is left out, so a count that is zero is never
 printed and a result names only what happened. A path drops its leading `./`.
 
