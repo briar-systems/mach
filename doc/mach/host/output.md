@@ -2,15 +2,17 @@
 
 # mach.host.output
 
-output: how a compiler-controlled file reaches its final name. a build
-product under `out/` is regenerable by the next build or `mach clean`, so
-it is written in place with no staging, lock or journal, except an `obj/`
-object: the object cache reads it back, so it goes through
-`through_temporary`. a file in the source tree goes through `replace`. both
-write a sibling temporary and rename it over the destination, so an
-interrupted write leaves the original intact. the build owns its output
-layout: `directory` and `reserve` replace a stale entry of the wrong kind,
-and every failure names the path and the operation through `fail.refusal`
+output: how a compiler-controlled file reaches its final name. an artifact's
+image, an `obj/` object and every cache entry go through `through_temporary`,
+and a file in the source tree goes through `replace`. both write a sibling
+temporary and rename it over the destination, so a reader never sees a torn
+file and a failed or interrupted write leaves the previous one intact. the
+rest of what a build writes under `out/` is regenerable by the next build or
+`mach clean`, so `bytes` and `writer` write it in place with no staging, lock
+or journal: the `--emit` view texts, the object `-o` copies out and a build
+step's stamp. the build owns its output layout: `directory` and `reserve`
+replace a stale entry of the wrong kind, and every failure names the path and
+the operation through `fail.refusal`
 
 Source: [`src/host/output.mach`](../../../src/host/output.mach)
 
