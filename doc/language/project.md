@@ -183,19 +183,24 @@ browser does: right or enter on an entry goes to its keys, right on a section
 of entries opens it, left closes it, and left or escape in the keys goes back.
 Page up and down, home and end move by pages and to the ends. Escape backs out
 one level: a dialog, then the keys, then the editor itself. Tab moves between
-the panes too. The bar at the bottom names the keys that apply where the focus
-is, and every action has a key that is no letter, the letters beside them.
+the panes too. Each action has a letter, and the bar at the bottom names the
+letters that apply where the focus is. The ctrl chords and function keys other
+programs use for the same actions work as aliases, and `?` or f1 lists every
+key with its aliases by where it applies. In a text field or a picker the
+letters type, and the bar names only that dialog's keys.
 
-| key | action | the command it is |
-|---|---|---|
-| enter | edit the selected key: a boolean turns over, a key with a closed set of values opens a picker, a list a picker that checks and unchecks its values and stays open until escape, with a last row for a value beyond them where the list takes one, a table of booleans a picker of its members, and any other key a text field completing from the values the key admits. a picker narrows to what is typed | `set <key>=<value>`, `<key>+=<value>`, `<key>-=<value>` |
-| delete, backspace, u | take the selected key out | `unset <key>` |
-| insert, f7, a | add an entry to the selected section | `add <section> <name> <key>=<value>...` |
-| f5, c | copy the selected entry | `add <section> <name> --from <entry>` |
-| f2, r | rename the selected entry | `rename <section> <old> <new>` |
-| delete in the sections, f8, d | remove the selected entry, after a confirm | `remove <section> <name>` |
-| ctrl+s, w | show the edits as a diff, and write them on `y` | the edits, written once |
-| escape in the sections, ctrl+q, f10, q | quit, asking first only when there are edits not written | |
+| key | aliases | action | the command it is |
+|---|---|---|---|
+| enter | | edit the selected key: a boolean turns over, a key with a closed set of values opens a picker, a list a checklist that stays open until escape, with a last row for a value beyond them where the list takes one, a table of booleans a checklist of its members, and any other key a text field completing from the values the key admits. typing narrows a picker or a checklist, and the text stays as values are checked | `set <key>=<value>`, `<key>+=<value>`, `<key>-=<value>` |
+| u | backspace, delete in the keys | take the selected key out | `unset <key>` |
+| a | ctrl+n, f7, insert | add an entry to the selected section | `add <section> <name> <key>=<value>...` |
+| c | f5 | copy the selected entry | `add <section> <name> --from <entry>` |
+| r | f2 | rename the selected entry | `rename <section> <old> <new>` |
+| d | delete in the sections, f8 | remove the selected entry, after a confirm | `remove <section> <name>` |
+| w | ctrl+s | show the edits as a diff, and write them on `y` | the edits, written once |
+| / | | find a section, entry or key by any part of its name, and select it | |
+| ? | f1 | the key reference | |
+| q | ctrl+q, f10, escape in the sections | quit, asking first only when there are edits not written | |
 
 A new entry has its required keys filled where the manifest and the catalogs
 give them: a target named as a `<sys>-<arch>` the catalog spells takes that

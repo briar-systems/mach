@@ -107,6 +107,10 @@ pub rec App {
     next:     usize;
     want:     u8;
     reveal:   bool;
+    helping:  bool;
+    help:     str;
+    jumping:  bool;
+    jumps:    Vector[u64];
 }
 ```
 
@@ -148,6 +152,10 @@ the editor's whole state
 | `next` | `usize` | the row of that entry the next one is looked for from |
 | `want` | `u8` | the pane to give the focus to on the next frame, WANT_ for none |
 | `reveal` | `bool` | open the group of the selected entry on the next frame, as an add selects one |
+| `helping` | `bool` | the key reference is open |
+| `help` | `str` | its text, joined from HELP when first shown |
+| `jumping` | `bool` | the find picker is open |
+| `jumps` | `Vector[u64]` | the branch each find choice selects, its key in values, "" for the branch itself |
 
 ## Functions
 
