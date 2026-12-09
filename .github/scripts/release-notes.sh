@@ -5,8 +5,7 @@
 # `## Issues resolved (N)`, one line per issue of this repository resolved by a
 # pull request merged in <prev tag>..<tag>, ascending. a pull request resolves an
 # issue when it links it (closingIssuesReferences), names it on a
-# `Closes|Fixes|Resolves #N` line (the integration branch is not the default, so
-# github links nothing on merge), or when the issue's closing event or closing
+# `Closes|Fixes|Resolves #N` line, or when the issue's closing event or closing
 # comment names the pull request. a closing event with a pull request or a commit
 # as its closer decides alone; the references and the closing comment speak only
 # for an issue closed by hand. an issue counts only when it is closed and closed
@@ -45,7 +44,8 @@ section=$(git show "$tag:CHANGELOG.md" | awk -v h="## [$ver]" '
 section=${section%.}
 [ -n "${section//[[:space:]]/}" ] || die "CHANGELOG.md at $tag has no $ver section"
 
-numbers=$(git log --format=%s "$prev..$tag" | sed -n 's/^Merge pull request #\([0-9][0-9]*\) .*/\1/p' | sort -un)
+# a squash merge ends its subject with `(#N)`, a merge commit starts with `Merge pull request #N`
+numbers=$(git log --format=%s "$prev..$tag" | sed -n -e 's/^Merge pull request #\([0-9][0-9]*\) .*/\1/p' -e 's/.* (#\([0-9][0-9]*\))$/\1/p' | sort -un)
 [ -n "$numbers" ] || die "no pull requests merged in $prev..$tag"
 
 # each merged pull request: when it was opened and the issues it names as closed
