@@ -12,6 +12,8 @@
 use A:               std.allocator;
 use chrono_duration: std.chrono.duration;
 use std.chrono.time;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
 use fs:         std.filesystem;
 use std_format: std.format;
 use std.process.exec;
@@ -88,6 +90,7 @@ tag Cause: u8 {
     grace_large;
     deadline_done;
     deadline_invalid;
+    unquotable;
 }
 
 # a refusal of this module
@@ -127,6 +130,7 @@ fun cause_text(c: Cause) str {
     or (sel c.grace_negative)     { ret "subprocess termination grace cannot be negative"; }
     or (sel c.grace_large)        { ret "subprocess termination grace is too large"; }
     or (sel c.deadline_done)      { ret "subprocess deadline set on an owner that is done"; }
+    or (sel c.unquotable)         { ret "the host shell has no quoting that keeps the word as written"; }
     ret "subprocess deadline must lie a positive time ahead";
 }
 
@@ -542,6 +546,106 @@ pub fun spawn(a: *A.Allocator, p: *OwnedSubprocess, pathname: str, argv: **u8, e
     observe_spawn(p, res_spawn_with_options.ok);
     started = true;
     ret err[Error].ok{};
+}
+
+# start the host shell under `p`, which must be fresh from init, on `command`, shell text, with
+# each of `operands` appended as one literal word quoted in that shell's grammar: `/bin/sh -c`
+# on posix and `%ComSpec% /s /c` on windows, the interpreter std's shell spawn names. this is
+# git's `sh -c '<command> "$@"' <command> <operands>`, so a command may carry its own quoted
+# words and arguments. the child inherits this process's standard streams and group
+# ---
+# a:        allocator for the owner's copy of the line, which dnit releases
+# p:        the owner, from init
+# command:  shell text, borrowed
+# operands: nil-terminated words, each passed through verbatim
+# envp:     the child's environment, given entries or this process's inherited
+# cwd:      working directory for the child, or nil to inherit
+# ret:      nothing, or the refusal named by the command
+pub fun spawn_shell(a: *A.Allocator, p: *OwnedSubprocess, command: str, operands: **u8, envp: system_os.Environment, cwd: str) err[Error] {
+    val err_begun: err[Cause] = begin_spawn(p);
+    if (sel err_begun.err) { ret err[Error].err{failure(owner_identity(p), err_begun.err)}; }
+    var started: bool = false;
+    fin {
+        if (!started) {
+            observe_spawn_failure(p);
+            dnit(a, p);
+        }
+    }
+
+    var line: Vector[u8] = collections_vector.init[u8](a);
+    fin { collections_vector.dnit[u8](?line); }
+    val err_command: err[Cause] = line_append(?line, command);
+    if (sel err_command.err) { ret err[Error].err{failure(command, err_command.err)}; }
+    var i: usize = 0;
+    for (operands != nil && operands[i] != nil) {
+        val err_word: err[Cause] = shell_word(?line, operands[i]::str);
+        if (sel err_word.err) { ret err[Error].err{failure(command, err_word.err)}; }
+        i = i + 1;
+    }
+    val res_end: res[usize, A.Error] = collections_vector.push[u8](?line, 0);
+    if (sel res_end.err) { ret err[Error].err{failure(command, Cause.alloc{res_end.err})}; }
+
+    val res_identity: res[*u8, Error] = dup_cstr(a, line.data);
+    if (sel res_identity.err) { ret err[Error].err{res_identity.err}; }
+    val res_child: res[exec.Child, exec.Error] = exec.spawn_shell(line.data::str, cwd, envp);
+    if (sel res_child.err) {
+        free_cstr(a, res_identity.ok);
+        ret err[Error].err{failure(command, Cause.exec{res_child.err})};
+    }
+
+    p.pathname = res_identity.ok;
+    observe_spawn(p, res_child.ok);
+    started = true;
+    ret err[Error].ok{};
+}
+
+fun line_append(line: *Vector[u8], text: str) err[Cause] {
+    var i: usize = 0;
+    for (text[i] != 0) {
+        val res_pushed: res[usize, A.Error] = collections_vector.push[u8](line, text[i]);
+        if (sel res_pushed.err) { ret err[Cause].err{Cause.alloc{res_pushed.err}}; }
+        i = i + 1;
+    }
+    ret err[Cause].ok{};
+}
+
+$if ($mach.build.sys == $mach.sys.windows) {
+    # ` "<word>"`: cmd.exe keeps a double-quoted word whole, and has no escape inside one for
+    # a quote, nor for the % that expands a variable, so a word holding either is refused
+    fun shell_word(line: *Vector[u8], word: str) err[Cause] {
+        var i: usize = 0;
+        for (word[i] != 0) {
+            if (word[i] == '"' || word[i] == '%') { ret err[Cause].err{Cause.unquotable{}}; }
+            i = i + 1;
+        }
+        val err_open: err[Cause] = line_append(line, " \"");
+        if (sel err_open.err) { ret err_open; }
+        val err_word: err[Cause] = line_append(line, word);
+        if (sel err_word.err) { ret err_word; }
+        ret line_append(line, "\"");
+    }
+}
+$or {
+    # ` '<word>'`: sh keeps a single-quoted word as written, and a quote inside it is closed,
+    # escaped and reopened as '\''
+    fun shell_word(line: *Vector[u8], word: str) err[Cause] {
+        val err_open: err[Cause] = line_append(line, " '");
+        if (sel err_open.err) { ret err_open; }
+        var i: usize = 0;
+        for (word[i] != 0) {
+            var err_put: err[Cause] = err[Cause].ok{};
+            if (word[i] == '\'') {
+                err_put = line_append(line, "'\\''");
+            }
+            or {
+                val res_pushed: res[usize, A.Error] = collections_vector.push[u8](line, word[i]);
+                if (sel res_pushed.err) { err_put = err[Cause].err{Cause.alloc{res_pushed.err}}; }
+            }
+            if (sel err_put.err) { ret err_put; }
+            i = i + 1;
+        }
+        ret line_append(line, "'");
+    }
 }
 
 # open the capture `options` asks for and point the child's stdout, and stderr

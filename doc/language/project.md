@@ -200,11 +200,16 @@ with the signal's status.
 Where no terminal ui can be drawn (standard input or output is not a
 terminal, `TERM` is `dumb`, the console refuses VT sequences, or the target has
 no terminal), `edit` opens `mach.toml` in the editor `VISUAL` names, else
-`EDITOR`, its words split at spaces with the manifest's path added. When the
+`EDITOR`. The variable is shell text run through the host shell, as git runs
+it: `/bin/sh -c` on unix and `%ComSpec% /s /c` on windows, with the manifest's
+path appended as one quoted word. So `VISUAL="'/opt/my editor/bin/ed' --wait"`
+names a program whose path holds a space and passes it an argument. On windows
+a manifest path holding `"` or `%` cannot be quoted for cmd.exe and is refused
+with `project.editor`. When the
 editor exits 0 the manifest is checked as a build reads it. A refusal is shown
 and `edit` asks whether to reopen the editor or discard the edit, which puts
 the manifest back as it was read and ends with `project.edit_discarded`. An
-editor that cannot be found or does not exit 0 also leaves the manifest as it
+editor that cannot be started or does not exit 0 also leaves the manifest as it
 was, refused with `project.editor`. With neither variable set, `edit` is
 refused with `project.edit_unavailable`, naming why no ui can be drawn.
 
