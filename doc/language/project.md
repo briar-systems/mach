@@ -43,7 +43,7 @@ shows them.
 ```
 id        app
 version   0.1.0
-mach      ^7, which admits this mach 7.15.0
+mach      ^7, which admits this mach 7.16.0
 root      .
 src       src
 work      out/linux-x86_64/debug
