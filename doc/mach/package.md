@@ -19,10 +19,9 @@ new source is a new member and not a new engine:
 - source.mach: where a dependency's releases and files come from
 - report.mach: where results, notes, fetches and failures go while it works
 
-git, under package/git, is the member of the first and the one outside tool mach runs;
-path.mach realizes a dependency declared by a local path, and scratch.mach makes the
-temporary storage every part writes, released when the command ends. this module holds what
-every part shares: the slot layout under dep/, the realization record and the identity rule
+git, under package/git, is the member of the first, reaching its sources through mach-git;
+path.mach realizes a dependency declared by a local path. this module holds what every part
+shares: the slot layout under dep/, the realization record and the identity rule
 
 Source: [`src/package.mach`](../../src/package.mach)
 

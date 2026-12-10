@@ -3,9 +3,8 @@
 # mach.package.path
 
 path: the member that realizes a dependency declared by a local `path`. it has no
-releases and no pin: every pull syncs dep/\<id> with its source, copying what the source's
-git keeps when the source is in a work tree, and leaving behind the build output and the
-realized dependencies of every project inside it
+releases and no pin: every pull syncs dep/\<id> with its source, copying the whole source
+but its `.git`, its `dep/` and its manifest's work directory
 
 Source: [`src/package/path.mach`](../../../src/package/path.mach)
 

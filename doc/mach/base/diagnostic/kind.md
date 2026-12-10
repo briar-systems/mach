@@ -334,6 +334,7 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `DEP_CONFLICT` | `Kind` | `301` |  |
 | `DEP_CYCLE` | `Kind` | `302` |  |
 | `DEP_DESTINATION_EXISTS` | `Kind` | `303` |  |
+| `DEP_FETCH` | `Kind` | `306` |  |
 | `DEP_ID_MISMATCH` | `Kind` | `308` |  |
 | `DEP_LIMIT` | `Kind` | `311` |  |
 | `DEP_NESTED` | `Kind` | `313` |  |
@@ -376,9 +377,6 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `FS_STAT` | `Kind` | `357` |  |
 | `FS_TEMP` | `Kind` | `358` |  |
 | `FS_WRITE` | `Kind` | `359` |  |
-| `GIT_COMMAND` | `Kind` | `360` |  |
-| `GIT_MISSING` | `Kind` | `361` |  |
-| `GIT_OUTPUT_MALFORMED` | `Kind` | `362` |  |
 | `GLOB_INACCESSIBLE` | `Kind` | `363` |  |
 | `GLOB_NO_MATCH` | `Kind` | `364` |  |
 | `GLOB_SHAPE` | `Kind` | `365` |  |
