@@ -448,7 +448,14 @@ def steps(path):
 
 
 def one_project(cfg, path):
-    # a project's steps run in order in one fresh copy of it: why the first that failed did, or None
+    # a project's steps run in order in one fresh copy of it: why the first that failed did, or None,
+    # and the steps skipped for a tool that is absent or not asked for
+    skipped = []
+    why = project_steps(cfg, path, skipped)
+    return why, skipped
+
+
+def project_steps(cfg, path, skipped):
     rel = os.path.relpath(path, HERE)
     work = os.path.join(HERE, 'out', rel.replace(os.sep, '-'))
     shutil.rmtree(work, ignore_errors=True)
@@ -456,6 +463,7 @@ def one_project(cfg, path):
     shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
     for n, code, argv, text, absent, tools in steps(path):
         if tools and (not cfg.local or not all(shutil.which(t) for t in tools)):
+            skipped.append(f'{rel} step {n} (@{",".join(tools)})')
             continue
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
@@ -543,9 +551,12 @@ def main():
             name, built, ran, refused, f = j.result()
             fails += f
             print(f'{name}: {built} built, {ran} ran, {refused} refused, {len(f)} failed')
-        failed = [why for why in (j.result() for j in sequences) if why]
+        failed = [why for why, _ in (j.result() for j in sequences) if why]
+        skipped = [step for _, s in (j.result() for j in sequences) for step in s]
         fails += failed
-        print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed')
+        print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed, {len(skipped)} steps skipped')
+        for step in skipped:
+            print(f'  skipped {step}: its tool is absent or --local is not given')
         broken = [why for why in (j.result() for j in loads) if why]
         fails += broken
         print(f'manifests: {len(loads) - len(broken)} loaded or refused, {len(broken)} failed')
