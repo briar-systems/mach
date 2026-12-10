@@ -26,6 +26,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`has_test_object`](#has_test_object) | the module gets a test object in this build: a test build, and a module whose source declares a test or a `#[testing]` declaration |
 | [`test_build`](#test_build) | whether this build's goal builds tests |
 | [`prepare_codegen_pass`](#prepare_codegen_pass) | the import libraries the declarations name and the symbols the link entries list, which every unit's claims read, pinned before any unit runs |
+| [`module_bin_reads`](#module_bin_reads) | the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body of every instance of its templates the last operation typed |
 | [`run_test_pass`](#run_test_pass) | the test stage's computation: each test object's typed inputs, then each test object |
 | [`run_codegen_pass`](#run_codegen_pass) | each module in topological order, its front-end products given back once its own unit is done |
 | [`codegen_modules_reached`](#codegen_modules_reached) | how many modules, in topological order, the codegen pass lowered or would have: every one for an artifact taken whole, whose one unit lowers them all, else those up to the unit it reached |
@@ -173,6 +174,15 @@ pub fun prepare_codegen_pass(p: *mach.compile.project.Project) err[mach.base.fai
 
 the import libraries the declarations name and the symbols the link entries list, which every
 unit's claims read, pinned before any unit runs
+
+### module_bin_reads
+
+```mach
+pub fun module_bin_reads(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId) res[u8, mach.base.fail.Fail]
+```
+
+the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body
+of every instance of its templates the last operation typed. what was not typed adds nothing
 
 ### run_test_pass
 

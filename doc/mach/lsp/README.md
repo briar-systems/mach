@@ -30,6 +30,7 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`positions`](positions.md) | byte-offset \<-> LSP position conversions and span helpers |
 | [`progress`](progress.md) | telling the person that analysis is running |
 | [`project`](project.md) | retained per-root compiler snapshots for cross-module language features |
+| [`published`](published.md) | the URIs the client is shown diagnostics on, as the supervisor relayed them |
 | [`render`](render.md) | the LSP value emit layer: one spelling per protocol value |
 | [`selection`](selection.md) | selection ranges: expanding a cursor outward through the syntax around it |
 | [`server`](server.md) | top-level server state, lifecycle, message loop, and dispatch |

@@ -11,7 +11,7 @@ report placed nowhere goes out at the module's first call site leading there
 
 Source: [`src/compile/demand.mach`](../../../src/compile/demand.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session`](../session.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -26,6 +26,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`registry_init`](#registry_init) | a registry holding nothing yet: its set is made on the first instance it keeps |
 | [`registry_dnit`](#registry_dnit) | free everything the registry holds |
 | [`registered`](#registered) | the symbol of the instance `item` describes, named in `s`'s interner, which a typing registered before: a lowering reads the registry and never writes it, since every instance it reaches was registered by the typing that decided its module's instances, so it names each as that typing did |
+| [`names_from`](#names_from) | the symbol of every instance the registry describes of a template module `origin` declares |
 | [`described`](#described) | the instance the symbol `name` names, none when nothing described it |
 | [`init`](#init) | an empty demand |
 | [`dnit`](#dnit) | free the demand's own storage, never the typings its entries point to |
@@ -151,6 +152,22 @@ registered is a failure of the lowering
 | `s` | session as the lowering sees it, whose interner names the symbol |
 | `item` | instance the lowering reached |
 | **returns** | the instance's symbol, or a failure when no typing registered it |
+
+### names_from
+
+```mach
+pub fun names_from(r: *Registry, s: *mach.session.Session, origin: mach.session.module.ModuleId, out: *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail]
+```
+
+the symbol of every instance the registry describes of a template module `origin` declares
+
+| Parameter | |
+| :--- | :--- |
+| `r` | registry the typings filled, read only |
+| `s` | session whose interner names the symbols |
+| `origin` | the declaring module |
+| `out` | receives the symbols |
+| **returns** | ok, or the failure to name one |
 
 ### described
 

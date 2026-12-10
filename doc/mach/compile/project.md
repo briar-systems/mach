@@ -378,6 +378,9 @@ pub rec Project {
 
     union_entries:     *ArtifactEntry;
     union_entry_count: u32;
+    # the artifact whose entry the union loads first, so a module it reaches is its, STR_NIL
+    # for the union's own order
+    union_lead: mach.base.intern.StrId;
 
     # the entries of artifacts this target does not build, loaded so the modules only they
     # reach are known and left out of the compiled set
