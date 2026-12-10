@@ -168,6 +168,7 @@ pub rec Image {
     symbols:       bool;
     headers:       bool;
     unwind:        bool;
+    fold:          *mink.link.options.Folding;
     plan:          *Plan;
     stated:        Stated;
 }
@@ -188,6 +189,7 @@ what the build states of the image it links, beyond its kind and format
 | `symbols` | `bool` | the image keeps its symbol table |
 | `headers` | `bool` | an executable keeps its section header table |
 | `unwind` | `bool` | the image keeps its unwind tables |
+| `fold` | `*mink.link.options.Folding` | how far the link folds identical code |
 | `plan` | `*Plan` | the layout the artifact states, nil where it states none |
 | `stated` | `Stated` | where the build stated each option it hands mink |
 

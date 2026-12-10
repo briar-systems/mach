@@ -40,6 +40,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`declared_needs`](#declared_needs) | an artifact's `need`: the artifacts and steps the manifest declares, as `artifact.<name>` and `step.<name>` |
 | [`declared_steps`](#declared_steps) | a step's `need`: the steps the manifest declares, as `step.<name>` |
 | [`simd`](#simd) | a profile's `simd`: the modes the profile decoder reads |
+| [`fold`](#fold) | a profile's `fold`: the folding modes mink's link takes |
 | [`passes`](#passes) | the keys of a profile's `passes`: the optimization passes mirl schedules |
 | [`warnings`](#warnings) | a profile's `allow`: every warning key a profile can silence |
 | [`kind`](#kind) | an artifact's `kind`: what mink's output catalog spells a product as |
@@ -250,6 +251,14 @@ pub fun simd(p: *Place, d: *Domain) err[mach.base.fail.Fail]
 ```
 
 a profile's `simd`: the modes the profile decoder reads
+
+### fold
+
+```mach
+pub fun fold(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a profile's `fold`: the folding modes mink's link takes
 
 ### passes
 
