@@ -33,6 +33,7 @@ Version 7.14.0.
 | [`lower`](lower.md) | lowering of checked modules into one mirl module |
 | [`package`](package.md) | the dependency manager behind `mach dep` and `mach init` |
 | [`session`](session.md) | the compiler session: the state one process keeps across its builds |
+| [`skill`](skill.md) | the agent skills the compiler carries: what an agent reads to use the language and the compiler, each a Markdown file beside this module embedded into the executable, so an agent reads the skills of the compiler it runs |
 | [`target`](target.md) | what a target builds: the host the compiler names, mink's output kinds as an artifact and a linkage select them, the name an artifact's file takes and what the target's object format holds |
 | [`type`](type.md) | the type table: every type interned once, with its facts and its field tables |
 

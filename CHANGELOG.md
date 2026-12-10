@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- `mach skill` serves the agent skills the compiler carries, embedded from `src/skill/`: with no topic the core skill and the index of topics, with a topic that topic, and with `--export <dir>` every skill written as `<dir>/<name>/SKILL.md` with `name` and `description` frontmatter. An agent reads the skills of the compiler it runs, and an integration needs no release of its own when a skill changes. The skill text is the one `doc/skills/mach` held, with its commands as the `cli` topic (#5232).
+
 ## [7.14.0] - 2026-12-10
 
 ### Added

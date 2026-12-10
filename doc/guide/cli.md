@@ -32,6 +32,7 @@ mach build . -t linux-aarch64 -p release
 | `doc` | Write reference documentation from the doc comments |
 | `info` | Show the host target, or every target with `mach info targets` |
 | `lsp` | Serve the Language Server Protocol to an editor |
+| `skill` | Show the agent skills this compiler carries |
 | `help` | Show a command's help |
 
 ## Selection
@@ -123,6 +124,16 @@ mach lsp
 ```
 
 The language server, on stdin and stdout. It takes no path: an editor starts it and names the workspace itself. [Editor support](editor.md) covers its configuration and tracing.
+
+## `skill`
+
+```sh
+mach skill                   # the core skill and the index of topics
+mach skill cli               # one topic
+mach skill --export skills   # every skill as skills/<name>/SKILL.md
+```
+
+The skills an agent reads to use the language and this compiler. They are part of the compiler, so they always describe the release that prints them. `--export` writes each as an agent skill directory with `name` and `description` frontmatter: the core as `mach`, and each topic as `mach-<topic>`. An unknown topic is refused naming the topics there are.
 
 ## `dep`
 
