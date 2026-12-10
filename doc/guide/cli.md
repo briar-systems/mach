@@ -151,14 +151,16 @@ mach dep pull .
 mach init demo
 ```
 
-`init` creates the directory with a complete `mach.toml`, the entry `src/bin/main.mach`, a Git repository, and std pinned in `mach.toml` and realized under `dep/std`. The result builds and runs with no edits.
+`init` creates the directory with a complete `mach.toml`, the entry `src/bin/main.mach`, and std pinned in `mach.toml` and realized under `dep/std`. The result builds and runs with no edits. It makes no git repository and no git file unless `--git` asks for one.
 
 | Flag | Effect |
 |---|---|
-| `--lib` | Make a library: a `static` artifact with the entry `src/lib/<id>.mach` |
+| `--kind <bin\|lib>` | `bin` (the default) makes an executable with the entry `src/bin/main.mach`. `lib` makes a `static` library with the entry `src/lib/<id>.mach` |
 | `--name <id>` | The project id. The default is the directory name |
-| `--no-deps` | Declare no dependency, so nothing is read from the network |
-| `--no-git` | Skip Git initialization |
+| `--no-std` | Declare no std, so nothing is read from the network, and write an empty entry. Only with `--kind lib` |
+| `--git` | Make the directory a git repository with a `.gitignore` of `/out/` and `/dep/` |
+
+The flags compose: `mach init mylib --kind lib --no-std --git` makes a library with no dependency in a new repository.
 
 ## Reports
 

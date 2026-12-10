@@ -84,7 +84,7 @@ What `mach dep add` writes:
 std, so it never searches every release. The selection is a version range,
 written as the caret range of the newest release in it, or a ref, written as it
 is. For mach 7 it is the `^10` release range. std is an ordinary dependency, with no std-specific
-command. `mach init --no-deps` declares no dependency and reads
+command. `mach init --kind lib --no-std` declares no dependency and reads
 nothing from the network (see [files.md](files.md#what-mach-init-does)). A tool
 that needs the std for a given
 compiler runs `mach init` and `mach dep pull` in a scratch project and takes
@@ -101,7 +101,7 @@ macOS, and a distribution's CA bundle on Linux. `SSL_CERT_FILE` names a PEM
 bundle that replaces them on every OS. A host with no anchors refuses every
 `https://` source as `dep.fetch`. Each source is opened once per command. A
 host that cannot run mach-git, such as `wasi-wasm32`, reaches no source: every
-command there behaves as under `--offline`, and `mach init` cannot make a repository there.
+command there behaves as under `--offline`, and `mach init --git` is refused.
 
 **`--offline`.** `add`, `update` and `outdated` read candidates from each
 dependency's repository: one listing of its tags per URL and command, shown on

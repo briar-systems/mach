@@ -25,16 +25,16 @@ demo/
 | `src/` | Every source file. The manifest's `src` key names it |
 | `src/bin/main.mach` | The entry of the executable |
 | `dep/std/` | The standard library's files at the pin `mach.toml` records. See [Dependencies](dependencies.md) |
-| `.gitignore` | Two lines, `/out/` and `/dep/` |
+| `.gitignore` | Under `--git` only: two lines, `/out/` and `/dep/` |
 
-The directory is made a git repository unless it is already inside one.
+With `--git` the directory is made a git repository unless it is already inside one. Without it, nothing of git is written.
 
 | Flag | Effect |
 |---|---|
-| `--lib` | Write a library project |
+| `--kind <bin\|lib>` | Write an executable (`bin`, the default) or a library (`lib`) |
 | `--name <id>` | Set the project id. The default is the directory's name, with each `-` written as `_` |
-| `--no-git` | No repository and no `.gitignore` |
-| `--no-deps` | No `dep/`, and nothing read from the network |
+| `--git` | Make a repository and a `.gitignore` |
+| `--no-std` | No std, no `dep/`, nothing read from the network, and an empty entry. Only for a library |
 
 ## Build output
 
@@ -76,7 +76,7 @@ An entry is the file a build starts from. Each artifact in the manifest names on
 | Entry | Written by | Builds |
 |---|---|---|
 | `src/bin/main.mach` | `mach init` | An executable, under `bin/` |
-| `src/lib/<id>.mach` | `mach init --lib` | A static library, under `lib/` |
+| `src/lib/<id>.mach` | `mach init --kind lib` | A static library, under `lib/` |
 
 - The names are conventions. The compiler gives no meaning to `bin`, `lib` or `main`.
 - A build compiles the entry and every module it reaches through imports. A file no entry reaches is not compiled, so an error in it goes unreported.
