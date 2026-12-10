@@ -95,6 +95,7 @@ the record of one import declaration, which resolve binds from rather than readi
 
 ```mach
 pub rec Tuple {
+    name:          mach.base.intern.StrId;
     target:        mach.target.facts.Facts;
     os_name:       mach.base.intern.StrId;
     isa_name:      mach.base.intern.StrId;
@@ -104,6 +105,10 @@ pub rec Tuple {
 ```
 
 one target a union build decides every gate under
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `name` | `mach.base.intern.StrId` | the declared target's name |
 
 ### Module
 

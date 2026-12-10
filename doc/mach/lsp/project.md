@@ -14,6 +14,18 @@ ModuleId, FileId, interner, type, and query identities never cross Root
 boundaries. Documents inside an already-loaded ancestor dependency graph route
 to that graph; otherwise the nearest manifest owns them.
 
+A root is one world: a project read under one target, its modules attributed
+to one artifact where several reach them (#5151). The world a project's
+documents route to first is its own, under the target the `target` setting
+names when the manifest declares it, else the one matching the host, else the
+first the manifest declares. Its load decides every gate under every declared
+target, so it knows the module of a document its own target leaves unchecked
+is checked by another, and the document is served by the world of that
+target. A document whose module reads `$bin` where artifacts that disagree on
+it reach it is checked once more in a world led by each other artifact, and
+what those say beside its own world is published with it. Every world but a
+project's own is loaded when first needed and held to the `maxWorlds` bound.
+
 A root that already has a snapshot rebuilds off the analysis thread. The
 incoming snapshot is built into a SECOND Session, from a BuildInput captured
 on the analysis thread, so the two never share mutable state and the old
@@ -31,6 +43,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | :--- | :--- | :--- |
 | [`Site`](#site) | `rec` | where a resolved symbol's declaration lives - the Ast and SourceFile to read its spans from, and the document URI to report |
 | [`Root`](#root) | `rec` | one project root and its compiler-owned semantic snapshot |
+| [`Splits`](#splits) | `rec` | the artifacts whose worlds check one module besides the world it belongs to |
 | [`Workspace`](#workspace) | `rec` | project roots and the standalone-editor fallback |
 | [`ModuleView`](#moduleview) | `rec` | a borrowed view of one loaded module for the workspace-wide use-site walk - its parsed Ast, resolve side tables, and backing source file |
 | [`DocumentView`](#documentview) | `rec` | compiler-owned snapshot of one open document |
@@ -40,6 +53,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | construct an empty workspace over the server's sessions |
+| [`configure`](#configure) | apply what the client configured: the target a project's own world reads, and how many worlds of another target stay loaded |
 | [`attach_documents`](#attach_documents) | attach the live document store after the mutually referring server fields are initialized |
 | [`start_builder`](#start_builder) | start the build worker and say how it should wake the analysis thread |
 | [`type_interner`](#type_interner) | the governing root's type interner, or the standalone fallback when root is nil |
@@ -49,6 +63,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`dnit`](#dnit) | release every retained project and its stable per-root Session |
 | [`root_for`](#root_for) | the root governing the document at `uri`, loading it on first use, or nil when the document resolves single-file (no ancestor `mach.toml`, or a remembered failed load) |
 | [`root_for_loaded`](#root_for_loaded) | the root governing the document at `uri` ONLY when it is already loaded - never triggering a build |
+| [`load_splits`](#load_splits) | load every world, besides the document's own, that checks the document `d` as another artifact and is not tracked yet |
+| [`splits_of`](#splits_of) | the loaded worlds, besides `own`, that check the document `d` as another artifact |
+| [`document_file`](#document_file) | the file id the document `d` has in world `r`, or nil when `r` did not load it or its snapshot predates the document's text, whose spans it would misplace |
 | [`free_build_output`](#free_build_output) | release a build result that was never installed |
 | [`pump`](#pump) | collect a finished rebuild and start the next one |
 | [`retry_failed`](#retry_failed) | load every root whose last load failed and whose files have changed since |
@@ -83,7 +100,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`diagnostics_of`](#diagnostics_of) | the diagnostics a root's live snapshot recorded, located through the root's Session sources; nil when no snapshot is live |
 | [`root_session`](#root_session) | the session a root's types and interners belong to |
 | [`root_count`](#root_count) | how many root slots the workspace holds |
-| [`root_at`](#root_at) | the root in slot `i`, or nil when the slot is empty |
+| [`root_at`](#root_at) | the own world in slot `i`, or nil when the slot is empty or holds a world of another target, whose modules its own world holds too |
+| [`world_target`](#world_target) | the declared target a world of another target reads, or nil for a project's own world and a world led by an artifact |
+| [`world_lead`](#world_lead) | the artifact whose entry a world loads first, or nil |
 | [`root_is_loaded`](#root_is_loaded) | whether `r` holds a live snapshot that can be queried without rebuilding |
 | [`module_fqn`](#module_fqn) | the interned FQN of a loaded module, or nil |
 | [`module_by_fqn`](#module_by_fqn) | the loaded module in `root` called `fqn`, or none |
@@ -131,6 +150,12 @@ dependency module's on-disk file
 ```mach
 pub rec Root {
     path:               str;
+    target:             str;
+    lead:               str;
+    read_target:        str;
+    mod_routes:         *str;
+    mod_splits:         *Splits;
+    used_ns:            i64;
     loaded:             bool;
     analyzed_once:      bool;
     snap:               mach.editor.ProjectSnapshot;
@@ -164,6 +189,12 @@ one project root and its compiler-owned semantic snapshot
 | Field | Type | |
 | :--- | :--- | :--- |
 | `path` | `str` | owned absolute directory containing mach.toml |
+| `target` | `str` | owned name of the declared target this world reads, nil for the project's own world |
+| `lead` | `str` | owned name of the artifact whose entry this world loads first, nil for the union's own order |
+| `read_target` | `str` | owned name of the declared target the snapshot read, nil while none has loaded |
+| `mod_routes` | `*str` | per module, the owned name of the declared target whose world checks it where this one does not, else nil |
+| `mod_splits` | `*Splits` | per module, the artifacts whose worlds check it besides this one, for the modules of open documents |
+| `used_ns` | `i64` | when a document was last routed to this world |
 | `loaded` | `bool` | whether snap is live |
 | `snap` | `mach.editor.ProjectSnapshot` | retained editor project snapshot, valid only while loaded |
 | `mod_paths` | `*str` | canonical source path per snapshot module index |
@@ -188,6 +219,22 @@ one project root and its compiler-owned semantic snapshot
 | `wins_rev` | `*u64` | per module, the document revision `wins` was computed for, 0 when none |
 | `wins_len` | `u32` | length of `wins` and `wins_rev` |
 
+### Splits
+
+```mach
+pub rec Splits {
+    names: *str;
+    len:   u32;
+}
+```
+
+the artifacts whose worlds check one module besides the world it belongs to
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `names` | `*str` | owned artifact names |
+| `len` | `u32` | how many |
+
 ### Workspace
 
 ```mach
@@ -202,6 +249,8 @@ pub rec Workspace {
     builder:       mach.lsp.build.Builder;
     building:      bool;
     building_root: u32;
+    target:        str;
+    max_worlds:    i64;
 }
 ```
 
@@ -219,6 +268,8 @@ project roots and the standalone-editor fallback
 | `builder` | `mach.lsp.build.Builder` | the worker rebuilds run on, one build at a time |
 | `building` | `bool` | a build is in flight or finished and uncollected |
 | `building_root` | `u32` | index of the root being built; Root slots move, so the build is tied to an index rather than a pointer |
+| `target` | `str` | owned name of the target a project's own world reads when its manifest declares it, nil for mach's own selection |
+| `max_worlds` | `i64` | how many worlds of another target stay loaded |
 
 ### ModuleView
 
@@ -342,6 +393,21 @@ construct an empty workspace over the server's sessions
 | `s` | compiler session the graphs load into |
 | `alloc` | allocator for all workspace-owned storage |
 | **returns** | an empty, rootless Workspace |
+
+### configure
+
+```mach
+pub fun configure(w: *Workspace, target: str, max_worlds: i64)
+```
+
+apply what the client configured: the target a project's own world reads, and
+how many worlds of another target stay loaded
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `target` | a declared target's name, borrowed, or nil for mach's own selection |
+| `max_worlds` | the bound on worlds of another target |
 
 ### attach_documents
 
@@ -483,6 +549,44 @@ elsewhere wins, else the document's own root when it is loaded
 | `w` | the workspace |
 | `uri` | the document's URI |
 | **returns** | a borrowed pointer to the governing loaded Root, or nil |
+
+### load_splits
+
+```mach
+pub fun load_splits(w: *Workspace, d: *mach.lsp.documents.Document)
+```
+
+load every world, besides the document's own, that checks the document `d` as
+another artifact and is not tracked yet. loading moves Root slots, so this
+runs before anything holds a Root for the request
+
+### splits_of
+
+```mach
+pub fun splits_of(w: *Workspace, own: *Root, d: *mach.lsp.documents.Document, out: **Root, cap: u32) u32
+```
+
+the loaded worlds, besides `own`, that check the document `d` as another
+artifact. what a world that is not loaded would say is not known, and it is
+left out
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `own` | the document's own world |
+| `d` | the document |
+| `out` | receives up to `cap` worlds |
+| `cap` | how many `out` holds |
+| **returns** | how many worlds were written |
+
+### document_file
+
+```mach
+pub fun document_file(r: *Root, d: *mach.lsp.documents.Document) mach.base.source.FileId
+```
+
+the file id the document `d` has in world `r`, or nil when `r` did not load it
+or its snapshot predates the document's text, whose spans it would misplace
 
 ### free_build_output
 
@@ -1048,7 +1152,25 @@ some slots are empty and some hold roots that failed to load.
 pub fun root_at(w: *Workspace, i: u32) *Root
 ```
 
-the root in slot `i`, or nil when the slot is empty
+the own world in slot `i`, or nil when the slot is empty or holds a world of
+another target, whose modules its own world holds too
+
+### world_target
+
+```mach
+pub fun world_target(r: *Root) str
+```
+
+the declared target a world of another target reads, or nil for a project's
+own world and a world led by an artifact
+
+### world_lead
+
+```mach
+pub fun world_lead(r: *Root) str
+```
+
+the artifact whose entry a world loads first, or nil
 
 ### root_is_loaded
 

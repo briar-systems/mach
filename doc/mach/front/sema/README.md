@@ -33,7 +33,7 @@
 | [`recipe`](recipe.md) | type recipes: the canonical encoding behind `$type_id` and the names of anonymous types |
 | [`stmt`](stmt.md) | typing statements, with the comptime `$if` and `$each` that stand among them |
 | [`surface`](surface.md) | the typed surface a module publishes to its importers: each public symbol's type and bound constant, and the field recipes of the types they reach |
-| [`template`](template.md) | the template part of a module's interface: what an importer's lowering reads to emit an instance of one of the module's generic, comptime-parameter or pack functions |
+| [`template`](template.md) | the template part of a module's interface: what an importer's lowering reads to emit an instance of one of the module's generic, comptime-parameter or pack functions, or a copy of one of its functions taking a pointer where pointers name a storage class |
 | [`typename`](typename.md) | a semantic type spelled as a program writes it, for diagnostics and debug names |
 | [`unsized`](unsized.md) | run-time arrays `[]T` and the records ending in one, which have no size |
 | [`variant`](variant.md) | the generic unions an annotation instantiates must have variants agreeing on secrecy under their arguments, which no check of the generic declaration can answer |

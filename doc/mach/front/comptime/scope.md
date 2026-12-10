@@ -35,6 +35,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`layer_set`](#layer_set) | read the bindings `b` an earlier stage made, beneath the scope's own |
 | [`layer_at`](#layer_at) | the bindings of the earlier stage `stage` the scope reads, nil where it reads none |
 | [`reader_init`](#reader_init) | a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in another stage's or another module's scope without writing to it |
+| [`note_bin_read`](#note_bin_read) | note that the scope's evaluation read the `$bin` fact `which`, a BIN_READ_ value |
+| [`bin_reads`](#bin_reads) | the `$bin` facts the module's evaluation read in the scope's own stage and every stage below it |
 | [`publish`](#publish) | hand the bindings the scope's stage made to its product; the scope keeps none |
 | [`set_source_context`](#set_source_context) | the module a context compiles, what `$mach.source.*` and `$mach.project.*` read |
 | [`dnit`](#dnit) | release the scope's own bindings; what it reads below belongs to the stages that made it |
@@ -76,6 +78,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `EMBED_PATH_NO_LOCATION` | `EmbedPathKind` | `1` |  |
 | `EMBED_PATH_REFUSED` | `EmbedPathKind` | `2` |  |
 | `EMBED_PATH_ESCAPED` | `EmbedPathKind` | `3` |  |
+| `BIN_READ_NAME` | `u8` | `1` | what `Bindings.bin_reads` records: `$bin.name` and `$bin.kind` were read |
+| `BIN_READ_KIND` | `u8` | `2` |  |
 
 ## Types
 
@@ -210,6 +214,7 @@ pub rec Bindings {
     gate_count:   u32;
     strings:      std.collections.map.Map[u32, mach.base.intern.StrId];
     embeds:       std.collections.map.Map[u32, EmbedPath];
+    bin_reads:    u8;
 }
 ```
 
@@ -224,6 +229,7 @@ what one stage binds over one module, which that stage alone writes and every la
 | `gate_states` | `*GateState` | the gates it decided, by condition |
 | `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each decorator argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
 | `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument; only the load records them |
+| `bin_reads` | `u8` | the `$bin` facts the stage's evaluation read, BIN_READ_NAME and BIN_READ_KIND or'd |
 
 ### ComptimeCtx
 
@@ -361,6 +367,22 @@ pub fun reader_init(c: *ComptimeCtx) ComptimeCtx
 
 a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in
 another stage's or another module's scope without writing to it
+
+### note_bin_read
+
+```mach
+pub fun note_bin_read(c: *ComptimeCtx, which: u8)
+```
+
+note that the scope's evaluation read the `$bin` fact `which`, a BIN_READ_ value
+
+### bin_reads
+
+```mach
+pub fun bin_reads(c: *ComptimeCtx) u8
+```
+
+the `$bin` facts the module's evaluation read in the scope's own stage and every stage below it
 
 ### publish
 

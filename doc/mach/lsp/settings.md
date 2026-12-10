@@ -4,7 +4,7 @@
 
 what a client configures at `initialize` (#264)
 
-The whole surface is three `initializationOptions` keys and the LSP trace
+The whole surface is five `initializationOptions` keys and the LSP trace
 value; nothing changes after `initialize` except the trace level, which
 `$/setTrace` moves. Each key has an environment variable behind it, and the
 precedence is: option, then environment, then default.
@@ -12,6 +12,13 @@ precedence is: option, then environment, then default.
   trace              "off" | "messages" | "bodies"    MACH_LSP_TRACE
   traceFile          path                             MACH_LSP_TRACE_FILE
   requestDeadlineMs  integer >= 1000                  MACH_LSP_REQUEST_DEADLINE_MS
+  target             a declared target's name         MACH_LSP_TARGET
+  maxWorlds          integer >= 0                     MACH_LSP_MAX_WORLDS
+
+`target` is the target a project is read under in place of the one matching
+the host, in every project that declares it (#5151). `maxWorlds` bounds how
+many projects read under another target, for the files their own target never
+reaches, stay loaded at once.
 
 The trace level has one more source, the LSP `initialize.trace` value, after
 the environment: an editor's default `trace: "off"` does not silence a trace
@@ -55,6 +62,7 @@ Source: [`src/lsp/settings.mach`](../../../src/lsp/settings.mach)
 | `TRACE_BODIES` | `u8` | `trace.LEVEL_BODIES` |  |
 | `MIN_DEADLINE_MS` | `i64` | `1000` | the smallest request deadline that may be configured, in milliseconds |
 | `DEFAULT_DEADLINE_MS` | `i64` | `120000` | the request deadline when nothing configures one |
+| `DEFAULT_MAX_WORLDS` | `i64` | `2` | how many worlds of another target stay loaded when nothing configures it |
 | `FROM_OPTION` | `str` | `"option"` | where an effective value came from, as the trace names it |
 | `FROM_ENV` | `str` | `"environment"` |  |
 | `FROM_LSP` | `str` | `"initialize.trace"` |  |
@@ -70,6 +78,8 @@ pub rec Settings {
     lsp_trace:   opt[u8];
     trace_file:  str;
     deadline_ms: opt[i64];
+    target:      str;
+    max_worlds:  opt[i64];
 }
 ```
 
@@ -81,6 +91,8 @@ the configuration one `initialize` carried
 | `lsp_trace` | `opt[u8]` | the LSP `initialize.trace` value, when valid |
 | `trace_file` | `str` | the `traceFile` option, owned, or nil |
 | `deadline_ms` | `opt[i64]` | the `requestDeadlineMs` option, when valid |
+| `target` | `str` | the `target` option, owned, or nil |
+| `max_worlds` | `opt[i64]` | the `maxWorlds` option, when valid |
 
 ### Effective
 
@@ -89,6 +101,8 @@ pub rec Effective {
     level:       u8;
     file:        str;
     deadline_ms: i64;
+    target:      str;
+    max_worlds:  i64;
 }
 ```
 
@@ -99,6 +113,8 @@ what the server runs with, once options, environment and defaults are applied
 | `level` | `u8` | the trace level |
 | `file` | `str` | the trace file, owned, or nil for stderr |
 | `deadline_ms` | `i64` | the request deadline |
+| `target` | `str` | the target a project is read under, owned, or nil for the host's |
+| `max_worlds` | `i64` | how many worlds of another target stay loaded |
 
 ## Functions
 
