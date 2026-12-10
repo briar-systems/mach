@@ -1,8 +1,8 @@
 # IR output
 
 `mach build --emit ir` writes mirl's text of each module in an `ir/` tree beside
-the `obj/` tree of its objects, as `<work>/ir/<module path>.ir`, the module's dotted
-name written as directories (`out/linux-x86_64/debug/ir/demo/main.ir` for `demo.main`,
+the `obj/` tree of its objects, as `<work>/ir/<module path>.mirl`, the module's dotted
+name written as directories (`out/linux-x86_64/debug/ir/demo/main.mirl` for `demo.main`,
 beside its object `out/linux-x86_64/debug/obj/demo/main.o`). The text is the module mach hands mirl,
 written before mirl compiles it, in mirl's text form: its grammar, its version
 statement and what each instruction means are mirl's to state, in
@@ -20,7 +20,7 @@ optimisation passes, `--pass <name>=off` turns one off, and the output goes to
 standard output unless `-o` names a file) and `mirl verify`:
 
 ```
-mirl compile out/linux-x86_64/debug/ir/demo/main.ir --emit obj -o main.o
+mirl compile out/linux-x86_64/debug/ir/demo/main.mirl --emit obj -o main.o
 ```
 
 An emitted build is never restored from the object cache, so every module's
@@ -32,8 +32,8 @@ compiles it and can stand beside a refusal (see
 ## Optimised IR
 
 `--emit ir-opt` writes mirl's text of each module after mirl's pass schedule has
-run on it and before its back end compiles it, as `<work>/ir-opt/<module path>.ir`
-beside the `ir/` tree (`out/linux-x86_64/release/ir-opt/demo/main.ir` for
+run on it and before its back end compiles it, as `<work>/ir-opt/<module path>.mirl`
+beside the `ir/` tree (`out/linux-x86_64/release/ir-opt/demo/main.mirl` for
 `demo.main`). It is the text `mirl compile -O --emit ir` prints for the module
 `--emit ir` wrote under the same settings, so `--emit ir --emit ir-opt` gives two
 trees to compare, before and after the passes:

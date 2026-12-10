@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+
+- `--emit ir` and `--emit ir-opt` write each module's text as `<module path>.mirl`, where they wrote `<module path>.ir`, so the files under `ir/` and `ir-opt/` move. The text is mirl source the mirl parser reads back, named as mirl's own corpus names it (#5252).
+
 ## [7.15.0] - 2026-12-10
 
 ### Added
