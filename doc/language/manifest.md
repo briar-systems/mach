@@ -1016,19 +1016,29 @@ computes in binary32 on 32-bit integers, so it needs neither `Int64` nor
 varying as it does an `f32` one, and only an integer or 64-bit fragment input is
 `Flat`.
 
-Under `Int8` and `Int16` an integer of that width computes at its own width.
-Without the feature, an integer of that width is carried, wherever it lives in a
-function, in a 32-bit integer, which needs no capability: a `u8`, `i8`, `u16` or
-`i16` local, and a `bool`, is wrapped and extended at its own width where the
-program can tell. A vector is carried lane by lane the same way, so a `u8x4`,
-`i16x4` or `u16x8` local, and without `Float16` an `f16x4`, needs no feature either,
-and its lanes are wrapped and extended at their own width where the program can
-tell, a reinterpret with `:~` included. A member of an aggregate keeps its declared
-width, so an 8-bit or 16-bit one, or a vector of them, in a local or in `#[gpu.shared]`
-memory needs its feature, and the module is refused, naming it, without. Memory the
-host shares keeps its width too, under the storage feature below rather than `Int8`
-or `Int16`, and a load from it or a store to it converts to and from the wider integer
-the function computes in.
+Under `Int8` and `Int16` an integer of that width computes at its own width. Without
+the feature, an integer of that width is carried in a 32-bit integer, which needs no
+capability: a `u8`, `i8`, `u16` or `i16` value, and a `bool`, is wrapped and
+extended at its own width where the program can tell. This holds wherever it lives
+in a function, and in module memory no host shares. A local is carried whether or
+not its address is taken or passed as a `*u8`. So is a module-level value read
+through memory, such as a `var V: u8`, the address of a `val` (`?B`), or the address
+of a `u1` (`?T`). Each is a 32-bit `Private` or `Function` variable, read and
+written as its carrier and narrowed where it is used. That memory has no layout a
+host or another invocation can read, so the carrier cannot be observed. A vector is
+carried lane by lane the same way, so a `u8x4`, `i16x4` or `u16x8` value, and
+without `Float16` an `f16x4`, needs no feature either, and its lanes are wrapped and
+extended at their own width where the program can tell, a reinterpret with `:~`
+included. A member of an aggregate keeps its declared width, since a pointer steps
+through an aggregate's members by their size and a carrier would show. So an 8-bit
+or 16-bit member, or a vector of them, in a local, in module memory or in
+`#[gpu.shared]` memory needs its feature. Without it the module is refused, naming
+it. A narrow array held in module memory, such as a module `[4]u8`, is refused this
+way whether or not its elements are addressed, the refusal naming the capability. So
+is a pointer stepped through a carried local or module value as bytes, whose
+carrier's bytes have no address of their own. Memory the host shares keeps its width
+too, under the storage feature below rather than `Int8` or `Int16`, and a load from
+it or a store to it converts to and from the wider integer the function computes in.
 Nothing carries a 64-bit type, so a module holding a `u64`, `i64` or `f64` anywhere
 needs `Int64` or `Float64`.
 
