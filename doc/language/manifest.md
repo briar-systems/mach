@@ -1285,8 +1285,7 @@ needs one of them:
   has no threads.
 - **No child process.** Nothing is started, and a command says so where it would start
   one, with the cause `this host cannot start a process`: a `[step]` as `step.spawn`, the
-  program or `runner` of `mach run` as `process.spawn`, and the git that `mach dep`
-  fetches a dependency through as `git.missing`. `mach test` refuses each selection whose
+  program or `runner` of `mach run` as `process.spawn`. `mach test` refuses each selection whose
   tests it would launch as `process.spawn`, before it builds one, and `mach test --list`
   builds and lists them. A path dependency, `mach check`, `mach build`, `mach fmt` and
   `mach info` need none.

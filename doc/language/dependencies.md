@@ -90,38 +90,42 @@ that needs the std for a given
 compiler runs `mach init` and `mach dep pull` in a scratch project and takes
 what resolution chose.
 
-**`--offline`.** `add`, `update` and `outdated` read candidates from each
-dependency's repository: one `git ls-remote --tags` per URL and command,
-shown on the live line while it runs and logged under `-v` as a `fetch` line
-(see [readout.md](readout.md#log-lines)), and the first time a
-release's manifest is needed, every listed release's manifest at once, in two
-fetches into a scratch repository, which every later resolution in the same
-command reads again (`add` resolves the new range and then the closure,
-init resolves std's range and then realizes it): the listed tags' commits and trees with no file contents, then each
-release's `mach.toml` by its object id. The cost follows the number of files in
-a release, not their size, and a release that is no candidate costs nothing
-more on the network. When no release fits, releases refused for the same
-reason are reported on one line with their count and versions, the reason
-named at the newest. With `--offline` nothing is read from a source: a command
-that needs a release listing, the identity a `tag/` or `branch/` names now, or
-the files of a pin `dep/<id>` does not hold is refused, naming the dependency
-and the source (`the releases of <url> are read from it, and --offline reads
-nothing from it`). What `dep/` already holds still serves: a pin `dep/<id>`
-holds is not fetched, its release is read from the manifest there, and a `tag/`
-or `branch/` that has a pin keeps it.
+**Reaching a source.** mach reads a Git source itself, through
+[mach-git](https://github.com/briar-systems/mach-git), and never runs a `git`
+program. A source is an `https://` or a `file://` URL. `ssh://`, `git://`,
+`host:path` and plain `http://` are refused, naming the transport they would
+need. An `https://` source is verified against the host's trust anchors, which
+[mach-tls](https://github.com/briar-systems/mach-tls) loads from where the OS
+keeps them: the `ROOT` certificate store on Windows, `/etc/ssl/cert.pem` on
+macOS, and a distribution's CA bundle on Linux. `SSL_CERT_FILE` names a PEM
+bundle that replaces them on every OS. A host with no anchors refuses every
+`https://` source as `dep.fetch`. Each source is opened once per command. A
+host that cannot run mach-git, such as `wasi-wasm32`, reaches no source: every
+command there behaves as under `--offline`, and `mach init` cannot make a repository there.
 
-**Scratch.** The scratch repository and the files git's output is read back
-from live in one directory per process under the system temporary directory,
-`mach_scratch_<16 hex digits>`, beside a lock file of the same name with
-`.lock` that the process holds locked while the directory exists. The command
-removes both when it ends. An interrupt, a termination or a hangup that
-arrives while the scratch exists is caught: the git command running is
-stopped, the scratch is removed, and `mach` writes the one line
-`interrupted by SIGINT` (or `SIGTERM`, `SIGHUP`) in place of anything the
-stopped operation would report and exits with 128 plus the signal's number
-(130 for an interrupt). A process killed outright leaves its scratch,
-and the next command that makes one removes every scratch whose lock no
-process holds. Nothing else in the temporary directory is touched.
+**`--offline`.** `add`, `update` and `outdated` read candidates from each
+dependency's repository: one listing of its tags per URL and command, shown on
+the live line while it runs and logged under `-v` as a `fetch` line (see
+[readout.md](readout.md#log-lines)), and the first time a release's manifest is
+needed, every listed release's manifest at once, in two fetches, which every
+later resolution in the same command reads again (`add` resolves the new range
+and then the closure, init resolves std's range and then realizes it): the
+listed tags' commits and trees with no file contents, then each release's
+`mach.toml`. The cost follows the number of files in a release, not their size,
+and a release that is no candidate costs nothing more on the network. A release
+that ships no `mach.toml` is no candidate. When no release fits, releases
+refused for the same reason are reported on one line with their count and
+versions, the reason named at the newest. With `--offline` nothing is read from
+a source: a command that needs a release listing, the identity a `tag/` or
+`branch/` names now, or the files of a pin `dep/<id>` does not hold is refused,
+naming the dependency and the source (`the releases of <url> are read from it,
+and --offline reads nothing from it`). What `dep/` already holds still serves:
+a pin `dep/<id>` holds is not fetched, its release is read from the manifest
+there, and a `tag/` or `branch/` that has a pin keeps it.
+
+A pin is realized by fetching its one commit at depth 1 and writing its tree
+into a directory beside `dep/<id>`, which then replaces it. Nothing of git is
+kept, and nothing is written outside `dep/`.
 
 **`--lowest`.** `mach dep update <path> --all --lowest` picks the lowest
 release every range accepts. A library's CI runs it in a scratch checkout and

@@ -1,0 +1,149 @@
+# remotes: the git sources one table reaches, each opened once through mach-git and kept until
+# the table closes. an https source is verified against the host's trust anchors, which
+# mach-tls loads once from wherever the OS keeps them
+use std.collections.vector;
+use std.collections.vector.Vector;
+use std_format: std.format;
+use std.process.env;
+use std.text.string.str_dup;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_starts_with;
+
+use A: std.allocator;
+
+use git_error:  git.error;
+use git_remote: git.remote;
+use tls.cert.bundle;
+use tls.cert.system;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use mach.session;
+
+# one source, opened
+rec Opened {
+    url:    str;
+    remote: git_remote.Remote;
+}
+
+# ---
+# s:        the session, whose allocator holds every remote
+# anchors:  the trust anchors, loaded at the first https source
+# anchored: whether anchors holds a loaded bundle
+# opened:   each source reached, by url
+pub rec Pool {
+    s:        *session.Session;
+    anchors:  bundle.Loaded;
+    anchored: bool;
+    opened:   Vector[*Opened];
+}
+
+pub fun init(s: *session.Session) Pool {
+    var p: Pool = Pool{s: s, anchored: false, opened: vector.init[*Opened](s.build_alloc)};
+    bundle.empty(?p.anchors);
+    ret p;
+}
+
+pub fun dnit(p: *Pool) {
+    val a: *A.Allocator = p.s.build_alloc;
+    var i: usize        = 0;
+    for (i < p.opened.len) {
+        val o: *Opened = p.opened.data[i];
+        git_remote.close(?o.remote);
+        str_free(a, o.url);
+        A.deallocate[Opened](a, o, 1);
+        i = i + 1;
+    }
+    vector.dnit[*Opened](?p.opened);
+    if (p.anchored) { bundle.release(a, ?p.anchors); }
+    p.anchored = false;
+}
+
+# the refusal of what mach-git reported reaching `url`, as `doing` words it
+pub fun refused(a: *A.Allocator, url: str, doing: str, e: git_error.Error) fail.Fail {
+    var said: [512]u8;
+    val text: str = git_error.describe(e, ?said[0], 512);
+    ret fail.formatted_user(a, diagnostic_kind.DEP_FETCH, "{} {} failed: {}", doing, url, text);
+}
+
+# the trust anchors, loaded once. a host with none refuses every https source
+fun anchors(p: *Pool) err[fail.Fail] {
+    if (p.anchored) { ret err[fail.Fail].ok{}; }
+    val a:      *A.Allocator  = p.s.build_alloc;
+    val status: bundle.Status = system.anchors(a, ?p.anchors);
+    if (status == bundle.OK) {
+        p.anchored = true;
+        ret err[fail.Fail].ok{};
+    }
+    if (status == bundle.NO_ANCHORS) { bundle.release(a, ?p.anchors); }
+    if (status == bundle.MISSING) {
+        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_FETCH,
+            "this host keeps its trust anchors nowhere mach-tls looks, so no https source can be verified. set SSL_CERT_FILE to a PEM bundle of them")};
+    }
+    var why: str = "cannot be read";
+    if (status == bundle.NO_ANCHORS) { why = "hold no anchor this build can use"; }
+    or (status == bundle.TOO_LARGE)  { why = "are past mach-tls's bounds"; }
+    or (status == bundle.STORAGE)    { why = "could not be held in memory"; }
+    ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_FETCH,
+        "this host's trust anchors {}, so no https source can be verified", why)};
+}
+
+# the source at `url`, opened at its first use and kept for the table's life
+pub fun reach(p: *Pool, url: str) res[*git_remote.Remote, fail.Fail] {
+    val a: *A.Allocator = p.s.build_alloc;
+    var i: usize        = 0;
+    for (i < p.opened.len) {
+        if (str_equals(p.opened.data[i].url, url)) { ret res[*git_remote.Remote, fail.Fail].ok{?p.opened.data[i].remote}; }
+        i = i + 1;
+    }
+    var options: git_remote.Options = git_remote.options(nil);
+    if (str_starts_with(url, "https://")) {
+        val err_trusted: err[fail.Fail] = anchors(p);
+        if (sel err_trusted.err) { ret res[*git_remote.Remote, fail.Fail].err{err_trusted.err}; }
+        options = git_remote.options(?p.anchors.bundle.store);
+    }
+    val res_opened: res[git_remote.Remote, git_error.Error] = git_remote.open(a, url, options);
+    if (sel res_opened.err) { ret res[*git_remote.Remote, fail.Fail].err{refused(a, url, "reaching", res_opened.err)}; }
+    var remote:  git_remote.Remote = res_opened.ok;
+    val res_url: res[str, A.Error] = str_dup(a, url);
+    if (sel res_url.err) {
+        git_remote.close(?remote);
+        ret res[*git_remote.Remote, fail.Fail].err{fail.refused(res_url.err)};
+    }
+    val res_held: res[*Opened, A.Error] = A.allocate[Opened](a, 1);
+    if (sel res_held.err) {
+        git_remote.close(?remote);
+        str_free(a, res_url.ok);
+        ret res[*git_remote.Remote, fail.Fail].err{fail.refused(res_held.err)};
+    }
+    val o: *Opened = res_held.ok;
+    o.url    = res_url.ok;
+    o.remote = remote;
+    val res_pushed: res[usize, A.Error] = vector.push[*Opened](?p.opened, o);
+    if (sel res_pushed.err) {
+        git_remote.close(?o.remote);
+        str_free(a, o.url);
+        A.deallocate[Opened](a, o, 1);
+        ret res[*git_remote.Remote, fail.Fail].err{fail.refused(res_pushed.err)};
+    }
+    ret res[*git_remote.Remote, fail.Fail].ok{?o.remote};
+}
+
+# whether `id` is a full object id in one of git's formats, sha-1 or sha-256, lowercase hex
+pub fun object_id_valid(id: str) bool {
+    var n: usize = 0;
+    for (id[n] != 0) {
+        val c: u8 = id[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { ret false; }
+        n = n + 1;
+    }
+    ret n == 40 || n == 64;
+}
