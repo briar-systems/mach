@@ -176,7 +176,10 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`building_constant_time`](#building_constant_time) | the function being built requires constant time |
 | [`reach_instance`](#reach_instance) | the instance `id` of the set being read, named `name`, is reached from the code being lowered: it is lowered into this object once the object's own code is, and when `local`, constant-time code calls it, its copy is local, since the walk that verifies the caller reads only the code its object holds |
 | [`localize`](#localize) | the instance this object defines under `name`, reached after it was lowered from constant-time code, bound local to the object |
-| [`ensure_extern_global`](#ensure_extern_global) | the module's global `name` of `ty`, of source type `sem` (TYPE_NIL for bytes no source type describes), declared here with `linkage` when another object defines it, which the program never writes where `constant` holds |
+| [`global_align`](#global_align) | the alignment every definition of a global of source type `sem` lowered as `ir` holds, and so the one a declaration of it may assume: the alignment its `#[align]` states, `stated`, 0 for none, the type's, and the floor the target's convention states for an array variable of its size, which a global `#[at]` places, `placed`, at the address its author states, keeps no floor of |
+| [`declared_align`](#declared_align) | the alignment every definition of the module global `declaration` declares holds, of source type `sem` lowered as `ir`, as its module's interface states it (`global_align`) |
+| [`origin_align`](#origin_align) | `declared_align` of the global `decl` of module `origin` |
+| [`ensure_extern_global`](#ensure_extern_global) | the module's global `name` of `ty`, of source type `sem` (TYPE_NIL for bytes no source type describes), declared here with `linkage` when another object defines it, which the program never writes where `constant` holds, and which every definition holds at `align`, stated where it passes the type's own |
 | [`thread_model`](#thread_model) | how a thread-local of this lowering's image is reached: an executable's own block sits at an offset the link fixes, and a shared library's at one its loader fixes at start, so a library that loads after start has no static block to hold it (no general-dynamic access is lowered) |
 | [`declared_thread`](#declared_thread) | the thread model a reference to the module binding `d` declares takes, none for one that is not thread-local |
 | [`add_global`](#add_global) | add a global to the module |
@@ -2195,15 +2198,45 @@ pub fun localize(lc: *LowerContext, name: mach.base.intern.StrId)
 the instance this object defines under `name`, reached after it was lowered from constant-time
 code, bound local to the object
 
+### global_align
+
+```mach
+pub fun global_align(lc: *LowerContext, stated: u64, placed: bool, sem: mach.type.kind.TypeId, ir: Type) res[u64, mach.base.fail.Fail]
+```
+
+the alignment every definition of a global of source type `sem` lowered as `ir` holds, and
+so the one a declaration of it may assume: the alignment its `#[align]` states, `stated`, 0
+for none, the type's, and the floor the target's convention states for an array variable of
+its size, which a global `#[at]` places, `placed`, at the address its author states, keeps
+no floor of
+
+### declared_align
+
+```mach
+pub fun declared_align(lc: *LowerContext, declaration: *mach.front.sema.interface.Declaration, sem: mach.type.kind.TypeId, ir: Type) res[u64, mach.base.fail.Fail]
+```
+
+the alignment every definition of the module global `declaration` declares holds, of
+source type `sem` lowered as `ir`, as its module's interface states it (`global_align`)
+
+### origin_align
+
+```mach
+pub fun origin_align(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId, sem: mach.type.kind.TypeId, ir: Type) res[u64, mach.base.fail.Fail]
+```
+
+`declared_align` of the global `decl` of module `origin`
+
 ### ensure_extern_global
 
 ```mach
-pub fun ensure_extern_global(lc: *LowerContext, name: mach.base.intern.StrId, ty: Type, tls: opt[mirl.ir.global.Tls], sem: mach.type.kind.TypeId, linkage: Linkage, constant: bool) res[u32, mach.base.fail.Fail]
+pub fun ensure_extern_global(lc: *LowerContext, name: mach.base.intern.StrId, ty: Type, tls: opt[mirl.ir.global.Tls], sem: mach.type.kind.TypeId, linkage: Linkage, constant: bool, align: u64) res[u32, mach.base.fail.Fail]
 ```
 
 the module's global `name` of `ty`, of source type `sem` (TYPE_NIL for bytes no source
 type describes), declared here with `linkage` when another object defines it, which the
-program never writes where `constant` holds
+program never writes where `constant` holds, and which every definition holds at `align`,
+stated where it passes the type's own
 
 ### thread_model
 
