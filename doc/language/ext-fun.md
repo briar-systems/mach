@@ -2,8 +2,10 @@
 
 `ext fun` declares a function with C ABI as a forward reference — body-less.
 The linker resolves the symbol at link time. Apart from an `#[intrinsic]`
-function (see [gpu.md](gpu.md)), this is the only body-less function form Mach
-allows.
+function, an instruction of a target (see [gpu.md](gpu.md)) or one of mirl's
+operations, atomics and fences included (see
+[decorators.md](decorators.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)),
+this is the only body-less function form Mach allows.
 
 ## Grammar
 

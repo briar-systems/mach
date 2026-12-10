@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- `#[intrinsic("mirl", "ir", ...)]` names mirl's atomic operations and its fence, their memory orderings stated after the name, as `#[intrinsic("mirl", "ir", "atomic.add", "seq_cst")]` and `#[intrinsic("mirl", "ir", "atomic.cmpxchg", "seq_cst", "acquire")]`. The orderings are checked against the operation's row, and a missing, extra, unknown or disallowed one is refused as `decorator.argument`, naming the operation and the orderings each of its slots takes. A compare and exchange returns the value it found, which is the one expected exactly where it succeeded. An architecture's intrinsic stating options is refused as `decorator.arity` (#5256).
+
 ### Changed
 
 - `--emit ir` and `--emit ir-opt` write each module's text as `<module path>.mirl`, where they wrote `<module path>.ir`, so the files under `ir/` and `ir-opt/` move. The text is mirl source the mirl parser reads back, named as mirl's own corpus names it (#5252).
