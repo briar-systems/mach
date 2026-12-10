@@ -18,6 +18,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Removed
 
 - **Breaking:** mach no longer writes gitlinks or `.gitmodules`, and reads none: a git dependency is no longer a submodule, and a pin recorded only as a gitlink is not a pin. Run `mach dep update <path> --all` once to write the pins into `mach.toml`, then delete the gitlinks and `.gitmodules` (`git rm --cached dep/<id>` for each, and `git rm .gitmodules`). The diagnostics that checked them are retired: `dep.dirty`, `dep.fetch`, `dep.gitmodules_mismatch`, `dep.ignored`, `dep.index_conflict`, `dep.no_repository`, `dep.not_gitlink`, `dep.not_repository_root`, `dep.slot_occupied`, `dep.tree_mismatch` and `dep.unstaged`, and the `fetched` result with them (#5260).
+- **Breaking:** a `[dep.X] git` source must be a URL: `scheme://...`, `file://` included. A local filesystem path, relative or absolute, is now refused as `manifest.invalid_value` at the key, in the root manifest and in every dependency's manifest, and `mach dep add --git` refuses one too. A manifest that declared `git = "../lib"` and built before is refused now. Declare the source as `path = "../lib"` for local development, or as `git = "file:///abs/path/lib"` to keep git selection. The rule that resolved a relative `git` against its manifest's directory is gone (#5258).
 
 ## [7.16.0] - 2026-12-10
 

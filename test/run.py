@@ -31,7 +31,9 @@
 # build with a tool CI lacks. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
-# std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency.
+# std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
+# words or in a manifest of the copy is the copy's absolute path, and each `<name>.bundle` in the copy
+# is cloned to a bare repository `<name>.git` beside it, so a `git` source can be a `file://` URL.
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
@@ -461,10 +463,29 @@ def project_steps(cfg, path, skipped):
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(path, work, ignore=shutil.ignore_patterns('steps', 'out', 'dep'))
     shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
+    for d, _, names in os.walk(work):
+        if os.path.join(work, 'dep') == d or d.startswith(os.path.join(work, 'dep') + os.sep):
+            continue
+        for name in names:
+            if name.endswith('.bundle'):
+                bare = os.path.join(d, name[:-len('.bundle')] + '.git')
+                c = subprocess.run(['git', 'clone', '-q', '--bare', '--mirror', os.path.join(d, name), bare], capture_output=True, text=True)
+                if c.returncode != 0:
+                    return f'{rel}: cloning {name} exited {c.returncode}: {c.stderr.strip()}'
+                continue
+            if name == 'mach.toml':
+                manifest = os.path.join(d, name)
+                with open(manifest, encoding='utf-8') as f:
+                    held = f.read()
+                if '{work}' in held:
+                    with open(manifest, 'w', encoding='utf-8') as f:
+                        f.write(held.replace('{work}', work))
     for n, code, argv, text, absent, tools in steps(path):
         if tools and (not cfg.local or not all(shutil.which(t) for t in tools)):
             skipped.append(f'{rel} step {n} (@{",".join(tools)})')
             continue
+        if not isinstance(code, str):
+            argv = [word.replace('{work}', work) for word in argv]
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
             if d.returncode != 0:

@@ -457,18 +457,17 @@ named, and a file whose content differs from the source is overwritten and named
 copy do not survive a pull. A `dep/<id>` that is a symlink is refused and left
 as it is.
 
-**Relative sources.** A relative `path`, and a `git` value that is a relative
-local path (neither a URL with `scheme://` nor git's `host:path` form), is
-resolved against the directory of the manifest that declares it, never against
-the directory `mach` runs in. The root's own declarations resolve against the
-project root, so `mach dep add app vlib --git ../vlib` run from anywhere names
-the `vlib` beside `app`, and `add`, `pull`, `update`, `outdated` and `verify`
-all read it the same way. A path dependency's manifest is its source's, so a
-relative source it declares names a place beside that source, not beside its
-copy under `dep/`. A Git dependency's own manifest is read from its files at
-`dep/<id>`, so a relative `git` in it names a place beside them, which a
-published package should never rely on. A relative `git` is resolved to an
-absolute path before Git sees it.
+**Sources.** A `git` source is a URL: `scheme://...`, `file://` included, or
+git's scp-like `host:path`. A local path, relative or absolute, is refused in
+every manifest, the root's and each dependency's alike, as is `mach dep add
+--git` given one. Local development side by side is what a `path` dependency
+is for. A relative `path` is resolved against the directory of the manifest that
+declares it, never against the directory `mach` runs in. The root's own
+declarations resolve against the project root, so `mach dep add app vlib --path
+../vlib` run from anywhere names the `vlib` beside `app`, and `add`, `pull`,
+`update`, `outdated` and `verify` all read it the same way. A path dependency's
+manifest is its source's, so a relative `path` it declares names a place beside
+that source, not beside its copy under `dep/`.
 
 A project root is identified by its own `mach.toml`, not by an enclosing git
 repository, and `dep/<id>` is resolved relative to the project root. A project
