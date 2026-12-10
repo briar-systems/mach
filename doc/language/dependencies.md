@@ -270,6 +270,13 @@ closure it is declared. A manifest with no pins at all, as one written before
 pins moved into the manifest, is pinned whole by one `mach dep update <root>
 --all`.
 
+A pin moves only when `mach dep add` or `mach dep update` writes it. Editing a
+`ref` or `version` by hand leaves the pin where it was: `pull` goes on
+realizing the old pin, a `commit/` that is not the pin and a range the pinned
+release is outside are refused by `verify`, and a `tag/` or `branch/`, which
+`verify` cannot check, passes as it is. `mach dep update <root> <id>` reads the
+edited selector and moves the pin to it.
+
 `dep/<id>` holds the files of its pin and nothing of the source's own: no
 `.git`, and a file `.mach-realized` naming the identity it holds, which is how
 `pull` knows a directory is already at its pin and `verify` checks it. That file
@@ -352,7 +359,10 @@ and `#[expect]`. A dependency's errors always fail the build. See
 nothing from any source, that:
 
 1. every dependency is plain files, with no repository metadata and no
-   symlink, and every dependency a source realizes holds its pin: the root
+   symlink that leaves it (one that resolves, followed to its end, to the
+   dependency's own directory or to an entry beneath it is allowed, and one
+   that resolves anywhere else or to nothing is refused, at `pull` as at
+   `verify`), and every dependency a source realizes holds its pin: the root
    manifest pins it, and its `.mach-realized` names that pin
    (`error[dep.ref_mismatch] dependency 'b' is realized at <identity>, not at
    its pin <pin>. run `mach dep pull <root>``);
