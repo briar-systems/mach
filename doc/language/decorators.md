@@ -49,6 +49,7 @@ uses generic words such as `input` and `shared`.
 #[at(offset)]        # place a module global at an offset in the image
 #[thread]            # one copy of a module var per thread (no arguments)
 #[constant_time("soft")] # constant-time boundary; the mode is "soft" or "hard"
+#[convention("platform")] # the calling convention a function or function type is called by: "mach" or "platform"
 #[vectorize("never")] # opt out of auto-vectorization
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[extension("a", "b")] # the function may use these instruction-set extensions
@@ -147,7 +148,7 @@ module loads: `symbol` and `weak` name what the link sees and `library` the
 import's library, all registered as the module loads, `embed` names a file the
 load reads, `deprecated` carries the notice every importer warns with,
 `expect` names the warnings it acknowledges, `constant_time` gives the mode a
-caller in another module relies on, and `gpu.storage` gives the access
+caller in another module relies on, `convention` the convention it calls by, and `gpu.storage` gives the access
 qualifiers a shader in another module is checked against. Such a string computed
 during type checking is refused with `decorator.not_constant`:
 
@@ -1004,6 +1005,35 @@ def Seal: fun(^Key, *u8) u64;
 v6 spelled it `#[oblivious]`, which is refused naming `constant_time` and its two
 modes (see [v6 spellings](#v6-spellings)).
 
+
+### `convention(name)` — calling convention
+
+States the calling convention a function, or the function type a `def` aliases,
+is called by. It takes one name from a table of two: `"mach"`, mach's own
+convention, and `"platform"`, the C convention the target's abi names. The
+convention is part of the function type, as a constant-time mode is, so
+`fun(*u8) *u8` and an alias of it marked `"platform"` are different types, and
+two aliases of one signature and one convention name the same type. A function
+or function type that states none is mach's, except one taking C variadic
+arguments, which is only ever the platform's: `"mach"` on one is refused
+(`decorator.argument`). On a `def` the alias must name a function type, or the
+mark is refused (`decorator.misplaced`).
+
+```mach fragment
+#[convention("platform")]
+pub def Entry: fun(*u8) *u8;
+```
+
+A function named where a function type of the other convention is expected
+converts to it, as the name of the function and not as a cast: a value of one
+convention never converts to the other.
+
+In 7.x the convention is carried by the type and the interface and changes no
+code. From 8.0 each function is called by its own convention, a symbol boundary
+(`ext fun`, `#[symbol]`, `#[export]`, `#[weak]`, `#[naked]` and the entry) is the
+platform's unless it states `"mach"`, and a platform signature naming a function
+type of mach's convention is refused. A function type handed to C, such as a
+callback, is marked `"platform"` now so it carries over unchanged.
 
 ### `vectorize("never")` — opt out of auto-vectorization
 

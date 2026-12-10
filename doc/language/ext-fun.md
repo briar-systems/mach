@@ -775,6 +775,20 @@ it is read. A file the link names that is for another architecture, a shared
 library among them, is refused. A static definition always wins over a
 same-named dynamic import.
 
+## Callbacks
+
+A function type C calls, such as a callback a C library takes, is the
+platform's convention, so its alias is marked `#[convention("platform")]`. A
+mach function named where it is expected converts to it. See
+[decorators.md](decorators.md#conventionname--calling-convention).
+
+```mach
+#[convention("platform")]
+def Compare: fun(ptr, ptr) i32;
+
+ext fun qsort(base: ptr, count: u64, size: u64, compare: Compare);
+```
+
 ## See also
 
 - [fun.md](fun.md) — regular function declarations
