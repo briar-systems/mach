@@ -90,7 +90,7 @@ class LspSession:
         self.next_id = 1
         self.message_count = 0
         # the manifests of the projects this session opened documents in. a load
-        # publishes what it says about the project on exactly these (#266)
+        # publishes what it says about the project on exactly these
         self.manifests: set[str] = set()
         # answer the server's progress token requests as they arrive, as an
         # editor does, so the client's own responses are on the wire too
@@ -314,7 +314,7 @@ class LspSession:
         """Whether a message publishes diagnostics for anything but an opened project's manifest.
 
         A load inside a request publishes what it says about the project on that
-        project's `mach.toml` (#266). Only those exact files are set aside: any
+        project's `mach.toml`. Only those exact files are set aside: any
         other publish during a request is still one too many.
         """
         if item.get("method") != "textDocument/publishDiagnostics":
@@ -1239,7 +1239,7 @@ def stale_request(session: LspSession, builds: BuildLog, edit: dict[str, Any],
 
 
 def run_stale_hover(server: Path, timeout: float) -> None:
-    """A snapshot behind the buffer answers through the edit window (#251).
+    """A snapshot behind the buffer answers through the edit window.
 
     Before the window an answer keeps its place, after it an answer moves with
     the text, and a cursor or a result touching the window answers nothing
@@ -1322,7 +1322,7 @@ def run_stale_hover(server: Path, timeout: float) -> None:
 
 
 def run_stale_fast_features(server: Path, timeout: float) -> None:
-    """Every positional feature but the strict ones answers behind the snapshot (#235).
+    """Every positional feature but the strict ones answers behind the snapshot.
 
     A request queued behind a keystroke burst is answered from the snapshot the
     root already holds, read through the edit window, and never waits for the
@@ -1638,7 +1638,7 @@ def run_path_launch(server: Path, timeout: float) -> None:
 
     The supervisor re-spawns its own image as the worker. argv[0] is then only
     `mach`, and a spawn does no PATH search, so the worker must be found from
-    the running image rather than from the name it was started under (#420).
+    the running image rather than from the name it was started under.
     """
     with tempfile.TemporaryDirectory(prefix="mach-lsp-path-") as directory:
         bin_dir = Path(directory) / "bin"
@@ -1769,7 +1769,7 @@ need = []
 
 
 def run_manifest_notes(server: Path, timeout: float) -> None:
-    """What a load says about the project itself shows on its mach.toml (#266).
+    """What a load says about the project itself shows on its mach.toml.
 
     A manifest without `[project].mach`, or with a range that excludes the
     compiler, refuses the load with a complaint that belongs to no source file.
@@ -1951,7 +1951,7 @@ def edit_manifest(session: LspSession, uri: str, version: int) -> None:
 
 
 def run_manifest_document(server: Path, timeout: float) -> None:
-    """A document named mach.toml is the manifest, never Mach source (#5162).
+    """A document named mach.toml is the manifest, never Mach source.
 
     A client may send the server its `mach.toml` buffers. The server reads a
     manifest from disk when it loads the project, so the buffer is nothing to
@@ -2006,7 +2006,7 @@ def run_manifest_document(server: Path, timeout: float) -> None:
 
 
 def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
-    """What a load published on mach.toml outlives the client's buffer of it (#5162).
+    """What a load published on mach.toml outlives the client's buffer of it.
 
     A refused manifest shows its refusal on the file. The refusal is the load's:
     opening, changing and closing the `mach.toml` buffer neither replaces nor
@@ -2070,7 +2070,7 @@ def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
 
 
 def run_replaced_worker_releases_refusal(server: Path, timeout: float) -> None:
-    """What a replaced worker published on mach.toml is not left behind (#5165).
+    """What a replaced worker published on mach.toml is not left behind.
 
     A replacement worker publishes over its own empty record, so it never takes
     back what the dead one left on a file that is not an open source document.
@@ -2141,7 +2141,7 @@ def run_replaced_worker_releases_refusal(server: Path, timeout: float) -> None:
 
 
 def run_manifest_document_requests(server: Path, timeout: float) -> None:
-    """A request on a mach.toml answers null: nothing Mach, and never an error (#5162).
+    """A request on a mach.toml answers null: nothing Mach, and never an error.
 
     Every request that names a document is asked of the manifest, open and
     closed. Formatting is asked again of a manifest that reads as Mach, comments
@@ -2211,7 +2211,7 @@ def run_manifest_document_requests(server: Path, timeout: float) -> None:
 
 
 def run_unreadable_entry(server: Path, timeout: float) -> None:
-    """An artifact whose entry cannot be read leaves the rest of the project served (#419).
+    """An artifact whose entry cannot be read leaves the rest of the project served.
 
     The load reports the artifact once, at its `entry` key in mach.toml, and
     every other artifact is analyzed: definition still crosses modules. Before,
@@ -2276,7 +2276,7 @@ def run_unreadable_entry(server: Path, timeout: float) -> None:
 
 
 def run_no_default_artifact(server: Path, timeout: float) -> None:
-    """A project of several artifacts and no default loads, by no order in mach.toml (#5144).
+    """A project of several artifacts and no default loads, by no order in mach.toml.
 
     The analysis is over every artifact's closure, so it selects none: a target
     and a profile are all it reads. A project of several artifacts with no
@@ -2403,7 +2403,7 @@ def write_worlds_project(parent: Path, name: str, targets: list[tuple[str, str, 
 
 
 def run_worlds(server: Path, timeout: float) -> None:
-    """Every open file is checked under a target that reaches it, as each artifact that disagrees (#5151).
+    """Every open file is checked under a target that reaches it, as each artifact that disagrees.
 
     A file only another target's artifact reaches is checked under that target,
     and its diagnostics name it. A project with no target for the host loads
@@ -2524,7 +2524,7 @@ def run_worlds(server: Path, timeout: float) -> None:
 
 
 def run_embed_required_artifact(server: Path, timeout: float) -> None:
-    """A non-default artifact's file embeds an output its own `need` requires (#371).
+    """A non-default artifact's file embeds an output its own `need` requires.
 
     A root's analysis selects no artifact, and each file belongs to whichever
     artifact's entry reaches it. `{artifact.<id>.out}` in an `embed` must
@@ -2644,13 +2644,13 @@ need = []
 
 
 def run_settings(server: Path, timeout: float) -> None:
-    """What a client configures at `initialize`, and how it combines (#264).
+    """What a client configures at `initialize`, and how it combines.
 
     The option wins over the environment, the environment over the LSP
     `initialize.trace`, and `$/setTrace` moves the level afterwards. A key the
     server does not know, or a value it cannot use, from an option or the
     environment, is noted and ignored; it never fails `initialize`. Nothing is
-    traced before `initialize` has decided where the trace goes (#285).
+    traced before `initialize` has decided where the trace goes.
     """
     SAMPLE = "pub fun sample(n: i32) i32 {\n    ret n;\n}\n"
 
@@ -2746,7 +2746,7 @@ def run_settings(server: Path, timeout: float) -> None:
             {"MACH_LSP_TRACE_FILE": str(envlog)}, lambda s, d, _: unrooted(s, d, envlog.parent))
 
         # a relative path means a path under the root: one that climbs out is
-        # refused the same way, and nothing is written beside the root (#300)
+        # refused the same way, and nothing is written beside the root
         def escaping(session: LspSession, doc: Path, root: Path) -> None:
             symbols(session, doc)
             text = read(envlog)
@@ -2783,7 +2783,7 @@ def run_settings(server: Path, timeout: float) -> None:
                                                     "initialize.trace off silenced MACH_LSP_TRACE")))
 
         # while the option does, entirely: nothing from before `initialize`
-        # reaches the environment's file either, bodies included (#285)
+        # reaches the environment's file either, bodies included
         envlog.unlink(missing_ok=True)
         run({"initializationOptions": {"trace": "off"}}, {"MACH_LSP_TRACE": "bodies", "MACH_LSP_TRACE_FILE": str(envlog)},
             lambda s, d, _: (symbols(s, d), require(read(envlog) == "",
@@ -2887,7 +2887,7 @@ def slow_project(parent: Path, project_id: str, value: int) -> SlowProject:
 
 
 def run_deadline_spares_load(server: Path, timeout: float) -> None:
-    """`requestDeadlineMs` bounds a request being handled, never a project load (#284).
+    """`requestDeadlineMs` bounds a request being handled, never a project load.
 
     A load is the worker doing the work a request waits on. Holding the load to
     the request deadline ended every worker a deadline shorter than the load
@@ -3026,7 +3026,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
 
 
 def run_spare_warmup_after_idle(server: Path, timeout: float) -> None:
-    """An idle root warms its cold spare, so the first edit after idle is not cold (#252).
+    """An idle root warms its cold spare, so the first edit after idle is not cold.
 
     A root serves from one session and keeps a spare to rebuild into. The spare's
     first build is cold: it has never analyzed the project, so the first edit that
@@ -3473,7 +3473,7 @@ def apply_workspace_edit(changes: dict[str, list[dict[str, Any]]]) -> None:
 
 
 def run_rename_validation(server: Path, timeout: float) -> None:
-    """A rename is refused when it would break the project or change what it means (#286).
+    """A rename is refused when it would break the project or change what it means.
 
     The property is checked end to end: every rename the server answers with
     edits is applied to a copy of the project, and the compiler must accept the
@@ -3579,7 +3579,7 @@ def run_rename_validation(server: Path, timeout: float) -> None:
 
 
 def run_cross_module_references(server: Path, timeout: float) -> None:
-    """References and rename reach every module that imports the symbol (#246).
+    """References and rename reach every module that imports the symbol.
 
     A `use`d binding carries its referent's origin but no declaration of its own,
     so an identity test by declaration alone stopped the walk at the open buffer.
@@ -3995,14 +3995,14 @@ def run_document_symbol_kinds(server: Path, timeout: float) -> None:
             require(isinstance(symbols, list) and symbols,
                     f"documentSymbol returned nothing: {symbols!r}")
             kinds = {entry["name"]: entry["kind"] for entry in symbols}
-            # a test is named by its identifier (#387)
+            # a test is named by its identifier
             expected = {"R": 23, "U": 10, "T": 10, "D": 26, "V": 14, "W": 13, "f": 12,
                         "f_passes_its_argument": 12}
             for name, kind in expected.items():
                 require(kinds.get(name) == kind,
                         f"{name} is SymbolKind {kinds.get(name)!r}, expected {kind}")
 
-            # a tag's cases are its members (#249)
+            # a tag's cases are its members
             tag = next(entry for entry in symbols if entry["name"] == "T")
             cases = [(child["name"], child["kind"]) for child in tag.get("children", [])]
             require(cases == [("one", 22), ("two", 22)],
@@ -4244,7 +4244,7 @@ def run_selection_range(server: Path, timeout: float) -> None:
                     node = node.get("parent")
 
             # a cursor on `x` in `p.x` walks out one level at a time, and a
-            # parenthesized group's step covers its parentheses (briar-systems/mach#3720)
+            # parenthesized group's step covers its parentheses
             steps = selection_texts(chains[0], SELECTION_BUFFER)
             require(steps[:4] == ["x", "p.x", "(p.x + p.y)", "(p.x + p.y) * scale"]
                     and steps[-1].startswith("pub fun area")
@@ -4267,7 +4267,7 @@ def run_selection_range(server: Path, timeout: float) -> None:
                 require(chains[index] == {"range": {"start": expected, "end": expected}},
                         f"a position nothing holds did not answer an empty range: {chains[index]!r}")
             # a grouped name or literal keeps a bare-token step inside its
-            # parentheses (#379)
+            # parentheses
             require(selection_texts(chains[6], SELECTION_BUFFER)[:3] == ["total", "(total)", "ret (total);"],
                     f"a grouped name lost its bare-token step: {selection_texts(chains[6], SELECTION_BUFFER)!r}")
             require(selection_texts(chains[7], SELECTION_BUFFER)[:2] == ["0", "(0)"],
@@ -4681,10 +4681,10 @@ def run_completion_freshness(server: Path, timeout: float) -> None:
 
 def run_completion_alias_while_behind(server: Path, timeout: float) -> None:
     """Completion after a module alias's `.` lists the module while the buffer
-    is ahead of the snapshot (#297).
+    is ahead of the snapshot.
 
-    An isolated editor analysis cannot resolve a `use`, so before this the
-    alias was not a symbol there and the answer was empty on every keystroke.
+    An isolated editor analysis cannot resolve a `use`, so the alias is not a
+    symbol there.
     The `use` names the module as text, and that text is found in the root's
     snapshot. An `isIncomplete` answer is the isolated path's signature: a
     fast machine that served this from a caught-up snapshot fails the check
@@ -4762,11 +4762,10 @@ def run_completion_alias_while_behind(server: Path, timeout: float) -> None:
 
 
 def run_completion_past_unresolved_use(server: Path, timeout: float) -> None:
-    """A `use` that names no module costs only its own names (#304).
+    """A `use` that names no module costs only its own names.
 
-    mach's loader ended a module's load at such a `use`, so the rebuilt
-    snapshot held nothing past it and every answer for the buffer was empty
-    until the `use` was fixed (briar-systems/mach#3722). Completion elsewhere
+    The loader carries on past such a `use`, so the rebuilt snapshot holds
+    everything after it. Completion elsewhere
     in the buffer answers while the buffer is ahead of the snapshot, where
     `isIncomplete` proves the answer is the buffer's and not a caught-up
     snapshot's, and again from the snapshot rebuilt with the bad `use` in it,
@@ -4867,19 +4866,17 @@ def run_completion_dependency_alias_while_behind(server: Path, timeout: float) -
 
     The reporter's exact shape: `use prt: std.print;` then `prt.` typed on a
     line the snapshot has not seen yet. The members are resolved from the loaded
-    snapshot read through the edit window (#235); the path that used to answer
-    this loaded the dependency's own sources into the editor session, growing
-    its source map and moving the backing array under a stale SourceFile pointer,
-    which faulted the worker on macOS (#297). A local module never triggered it
-    because its source is already resident.
+    snapshot read through the edit window, never by loading the dependency's
+    own sources into the editor session, which would grow its source map and
+    move the backing array under a stale SourceFile pointer. A local module
+    cannot show that fault because its source is already resident.
 
-    The members assertion is unconditional because a load barrier runs first
-    (#330): the `.` in `prt.println` is a caught-up receiver only a loaded root
+    The members assertion is unconditional because a load barrier runs
+    first: the `.` in `prt.println` is a caught-up receiver only a loaded root
     answers project-backed, so waiting for that settles exactly when the initial
     inline load has finished, on every leg and with no wall-clock wait. Without
-    it, a leg where the load had not finished answered from the not-loaded path
-    with empty members, and the assertion had to be skipped there - a check that
-    could pass without checking.
+    it, a leg where the load has not finished answers from the not-loaded path
+    with empty members, and the assertion would have to be skipped there.
     """
     if os.name != "posix":
         print("  completion dependency alias while behind: skipped (rebuild gate needs flock)")
@@ -4963,7 +4960,7 @@ need = []
             probe_line = next(i for i, v in enumerate(lines) if "prt.println" in v)
             probe_col = lines[probe_line].index("prt.") + len("prt.")
 
-            # the project-load barrier (#330): the initial dependency load runs
+            # the project-load barrier: the initial dependency load runs
             # inline on didOpen and is not gated by the turnstile, but whether it
             # has finished when the burst arrives is a timing question the gate
             # does not touch. The `.` in `prt.println` is a caught-up receiver;
@@ -4985,8 +4982,7 @@ need = []
             # each keystroke carries distinct text so a completed rebuild is always
             # for an older revision: the buffer stays ahead of the loaded snapshot,
             # so completion is answered from that snapshot read through the edit
-            # window (#235), the path that used to reload the dependency into the
-            # editor session (#297)
+            # window, never by loading the dependency into the editor session
             for keystroke in range(32):
                 version += 1
                 typed = "\n".join(ahead) + f"\n# keystroke {keystroke}\n"
@@ -5004,7 +5000,7 @@ need = []
             # the root is loaded (barrier above) and the buffer is held ahead of
             # it, so the answer is the loaded-but-behind one: incomplete, with the
             # aliased module's members resolved through the snapshot. no guard -
-            # the barrier makes this the state on every leg (#330)
+            # the barrier makes this the state on every leg
             require(isinstance(result, dict) and result.get("isIncomplete") is True,
                     f"a dependency-module alias was not answered from the loaded snapshot while behind: {answer!r}")
             labels = [item.get("label") for item in result.get("items", [])]
@@ -5021,7 +5017,7 @@ need = []
 
 
 def run_completion_type_position_and_imported_members(server: Path, timeout: float) -> None:
-    """Completion resolves a receiver by what it is, not where it sits (#321).
+    """Completion resolves a receiver by what it is, not where it sits.
 
     Two shapes were empty. A module alias used as a type qualifier
     (`var v: mod.`) offered nothing, because the receiver was found through an
@@ -5100,7 +5096,7 @@ def run_completion_type_position_and_imported_members(server: Path, timeout: flo
                     f"project-backed completion for {needle!r}")
                 return [item.get("label") for item in result.get("items", [])]
 
-            # #321.1 a module alias used as a type qualifier offers the module's symbols
+            # a module alias used as a type qualifier offers the module's symbols
             tp_lines = ["fun probe() i32 {", "    var a: rootmod.", "    ret 0;", "}"]
             tp = behind(tp_lines, "    var a: rootmod.")
             require("Box" in tp and "answer" in tp and "take" in tp,
@@ -5111,7 +5107,7 @@ def run_completion_type_position_and_imported_members(server: Path, timeout: flo
             require("Box" in tp_ready and "answer" in tp_ready,
                     f"a module alias in type position offered nothing caught up: {tp_ready!r}")
 
-            # #321.2 a value of an imported record type offers its fields while behind,
+            # a value of an imported record type offers its fields while behind,
             # for both a symbol import (`Box`) and an alias-qualified annotation (`rootmod.Box`)
             require(behind(["fun probe() i32 {", "    var c: Box[i32];", "    c.", "    ret 0;", "}"],
                            "    c.") == ["v"],
@@ -5139,15 +5135,14 @@ def run_completion_type_position_and_imported_members(server: Path, timeout: flo
 
 
 def run_completion_behind_from_snapshot(server: Path, timeout: float) -> None:
-    """Completion while the buffer is ahead answers from the snapshot (#235).
+    """Completion while the buffer is ahead answers from the snapshot.
 
-    The editor session used to answer this case from its own analysis of the
-    buffer, which the compiler answers by loading the project's closure into
-    the server's session again, on every keystroke: 65s and 475MB for the
-    first answer against this repository, then over a second each, for an
-    answer that was empty for a local whose type is imported. The snapshot the
-    root already holds answers instead, read against the buffer through the
-    text mapping (#251), with the live buffer contributing only bytes.
+    The editor session does not answer this case from its own analysis of the
+    buffer: the compiler would load the project's closure into the server's
+    session again on every keystroke, and still find nothing for a local whose
+    type is imported. The snapshot the root already holds answers, read against
+    the buffer through the text mapping, with the live buffer contributing
+    only bytes.
 
     Each probe here is a shape of receiver and where the snapshot stands to
     it: a local the snapshot declared, typed after on a new line; a chain
@@ -5285,17 +5280,14 @@ def run_completion_behind_from_snapshot(server: Path, timeout: float) -> None:
 
 def run_completion_members_from_ahead_document(server: Path, timeout: float) -> None:
     """Member completion reads a type's members from the live parse of its
-    declaring document while that document's buffer is ahead of the snapshot
-    (#367, reported as #366).
+    declaring document while that document's buffer is ahead of the snapshot.
 
-    The snapshot resolves the receiver and names the declaring module. The
-    member list used to come from the snapshot's parse of that module, so a
-    field typed into a record after the snapshot was built was invisible until
-    a rebuild that included the edit landed: one to two rebuilds later, up to
-    16s on the reporter's machine. When the declaring document is open and
-    ahead, the field names, written annotations and tag cases now come from the
-    parse of its buffer, text only, and the answer is `isIncomplete` until the
-    rebuild lands.
+    The snapshot resolves the receiver and names the declaring module. When
+    the declaring document is open and ahead, the field names, written
+    annotations and tag cases come from the parse of its buffer, text only, so
+    a field typed into a record after the snapshot was built is offered before
+    a rebuild that includes the edit lands, and the answer is `isIncomplete`
+    until it does.
 
     Four shapes are asserted with the rebuild held. A field added to a record
     declared in the edited document appears in `x.` at once. A case added to a
@@ -5444,21 +5436,19 @@ def run_completion_members_from_ahead_document(server: Path, timeout: float) -> 
 
 def run_completion_fwd_reexport_members(server: Path, timeout: float) -> None:
     """Completion after a `.` on a receiver whose type is reached through a `fwd`
-    re-export, while the buffer is ahead of the snapshot (#332, #334).
+    re-export, while the buffer is ahead of the snapshot.
 
     A `fwds` file re-exports another module's type (`use pkg.types; fwd
-    types.Rectangle;`). The isolated receiver resolver found the re-exporting
-    module by the buffer's `use` and stopped there, but that module only
-    forwards the type, it does not declare it, so the members were empty. The
-    resolver now follows the `fwd` to the declaring module, through as many hops
-    as the language allows.
+    types.Rectangle;`). The module the buffer's `use` names only forwards the
+    type, it does not declare it, so the receiver resolver follows the `fwd` to
+    the declaring module, through as many hops as the language allows.
 
     Three receiver shapes are covered, all resolved by the one receiver walk.
-    A value of a `rec` or `uni` type offers its fields or cases (#332). A `tag`
-    type named directly as the receiver offers its case selectors (#334): a
+    A value of a `rec` or `uni` type offers its fields or cases. A `tag`
+    type named directly as the receiver offers its case selectors: a
     tag's cases are reached through the type (`Color.red`), not through a
     value. And a chained receiver, `value.field.field.`, offers the members of
-    the last field's type however many hops it has (#336): each field's declared
+    the last field's type however many hops it has: each field's declared
     type is resolved to the next record, whether that field is declared in the
     buffer or in a loaded module. The chain asserted here crosses all three
     kinds in one receiver: a same-file record whose field is a fwd-reached
@@ -5574,7 +5564,7 @@ def run_completion_fwd_reexport_members(server: Path, timeout: float) -> None:
             same_file_tag = ["pub tag Local: u8 { red; green; blue; }"]
             import_tag = ["use fwd.types.Color;"]
 
-            # #332: a value whose type is reached through a fwd re-export
+            # a value whose type is reached through a fwd re-export
             # a rec re-exported one hop offers its fields
             require(behind(value_probe("one.Rectangle"), "one.Rectangle") == ["x", "y"],
                     "a rec re-exported through a fwds file offered no fields while behind")
@@ -5585,7 +5575,7 @@ def run_completion_fwd_reexport_members(server: Path, timeout: float) -> None:
             require(behind(value_probe("two.Rectangle"), "two.Rectangle") == ["x", "y"],
                     "a rec re-exported through two fwds files offered no fields while behind")
 
-            # #334: a tag type named directly as the receiver offers its cases
+            # a tag type named directly as the receiver offers its cases
             # same-file
             require(behind(type_probe("Local", same_file_tag), "Local") == ["red", "green", "blue"],
                     "a same-file tag type offered no cases while behind")
@@ -5596,7 +5586,7 @@ def run_completion_fwd_reexport_members(server: Path, timeout: float) -> None:
             require(behind(type_probe("one.Color", []), "one.Color") == ["red", "green", "blue"],
                     "a fwd-reached tag type offered no cases while behind")
 
-            # #336: a chained receiver resolves past the first hop
+            # a chained receiver resolves past the first hop
             # the report's shape: an imported record whose field is a record
             require(behind(chain_probe("one.Outer", "inner", []), "one.Outer.inner") == ["a", "b"],
                     "a chained receiver into an imported record offered nothing while behind")
@@ -5678,7 +5668,7 @@ def run_document_highlight(server: Path, timeout: float) -> None:
             require({item["kind"] for item in uses} <= {1, 2, 3},
                     f"unexpected highlight kinds: {uses!r}")
 
-            # a grouped name highlights the name alone, not its parentheses (#379)
+            # a grouped name highlights the name alone, not its parentheses
             ret_line = next(i for i, v in enumerate(lines) if "(watched);" in v)
             name_at = lines[ret_line].index("(watched)") + 1
             grouped = highlights("(watched)", "(watched);")
@@ -5853,7 +5843,7 @@ def run_inlay_hints(server: Path, timeout: float) -> None:
         # a two-parameter callee, called with one literal and one named value
         extra = ("pub fun pair(first: i32, second: i32) i32 { ret first + second; }\n")
         defs.write_text(defs.read_text(encoding="utf-8") + extra, encoding="utf-8")
-        # the literal is grouped, so its hint must sit at the token, not the parentheses (#379)
+        # the literal is grouped, so its hint must sit at the token, not the parentheses
         body = text.replace("ret take[i32](b)", "ret pair((1), watched) + take[i32](b)")
         body = body.replace("use hint.defs.watched;", "use hint.defs.watched;\nuse hint.defs.pair;")
         main.write_text(body, encoding="utf-8")
@@ -6031,7 +6021,7 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
                                                 for c in imported["i32"]),
                     f"a primitive is not a defaultLibrary type: {imported.get('i32')!r}")
 
-            # range answers exactly the tokens of full that touch the range (#225):
+            # range answers exactly the tokens of full that touch the range:
             # same classifications, a straddling token kept whole, nothing else
             full = decode_semantic_tokens(data)
             # the range starts one character into `head` and ends one character
@@ -6080,7 +6070,7 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
             require(missing.get("result") == {"data": []},
                     f"a range request without a range did not answer no tokens: {missing!r}")
 
-            # full/delta against the id just issued (#359): nothing changed, so
+            # full/delta against the id just issued: nothing changed, so
             # no edits, and a new id to continue from
             def delta(previous: str) -> dict:
                 reply = session.request(
@@ -6448,10 +6438,9 @@ def _run_doc_structure(server: Path, timeout: float, crlf: bool) -> None:
             "pub fun main() i32 { ret shapes(1) + tight(2) + plain(3); }\n"
         )
         # Both line endings, because a carriage return belongs to the line
-        # ending and not to the line: a file saved with CRLF used to drop a
+        # ending and not to the line: a file saved with CRLF must not drop a
         # stray control byte into the middle of the rendered prose, and on
-        # Windows `write_text` produces CRLF unless told otherwise, which is how
-        # this was found.
+        # Windows `write_text` produces CRLF unless told otherwise.
         eol = "\r\n" if crlf else "\n"
         main.write_text(text.replace("\n", eol), encoding="utf-8", newline="")
         lines = text.splitlines()
@@ -6578,12 +6567,9 @@ def _run_doc_components(server: Path, timeout: float, crlf: bool) -> None:
             "}\n"
         )
         # Written with the endings it is sent with, and run under both. A CRLF
-        # buffer used to get no component block at all: mach's doc parser trimmed
-        # only spaces and tabs before matching `# ---`, so the `\r` left the
-        # separator four characters wide and it never matched, taking every
-        # parameter, field and return description out of hover on the platform
-        # where editors write CRLF. Fixed in briar-systems/mach#3072, and pinned
-        # here because nothing in this repository would notice it coming back.
+        # buffer still gets its component block: the doc parser trims the `\r`
+        # before matching `# ---`, or every parameter, field and return
+        # description would leave hover on the platform where editors write CRLF.
         eol = "\r\n" if crlf else "\n"
         text = text.replace("\n", eol)
         main.write_text(text, encoding="utf-8", newline="")
@@ -6903,7 +6889,7 @@ def run_active_watcher_fallback(server: Path, timeout: float) -> None:
                 )
 
             # the edit must keep the project compiling: mach 5.0 releases a
-            # project whose sema phase is rejected (briar-systems/mach#3337)
+            # project whose sema phase is rejected
             changed = defs.read_text(encoding="utf-8").replace(
                 "pub val watched: i32 = 9;", "pub val watched: i32 = 99;")
             defs.write_text(changed, encoding="utf-8")
@@ -6919,7 +6905,7 @@ def run_active_watcher_fallback(server: Path, timeout: float) -> None:
                     f"active watcher suppressed source fingerprint fallback: {hover!r}")
 
             # a declaration the importer names goes away: a use that names no
-            # module no longer ends the load (briar-systems/mach#3722), so the
+            # module does not end the load, so the
             # break has to remove what the definition resolves to
             broken = changed.replace("pub val watched: i32 = 99;", "pub val unwatched: i32 = 99;")
             defs.write_text(broken, encoding="utf-8")
@@ -7416,7 +7402,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
         # a load slow enough to be interrupted part-way. The window scales with
         # how loaded the machine is, and so does the time to end the worker, so
         # this does not get tighter under CI contention. a load is never ended by
-        # the request deadline (#284), so the worker is killed outright
+        # the request deadline, so the worker is killed outright
         slow = slow_project(root, "progorphan", 5)
         main, body = slow.main, slow.text
         session = LspSession(server, root, timeout)
