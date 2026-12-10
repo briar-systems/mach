@@ -3,11 +3,11 @@
 # mach.package.git.tags
 
 tags: the git half of the source contract that lists releases. a release is a
-`v`-prefixed semver tag at a url, listed with one `ls-remote` each. the first manifest read
-at a url brings every listed release's manifest into a scratch bare repository at once:
-one shallow fetch of the listed tags without file contents, then one fetch of each
-release's mach.toml by its object id. offline, both come from a local repository, a
-realized checkout of the url, and nothing reaches the network
+`v`-prefixed semver tag at a url, published at the commit it names, listed with one
+`ls-remote` each. the first manifest read at a url brings every listed release's manifest
+into a scratch bare repository at once: one shallow fetch of the listed tags without file
+contents, then one fetch of each release's mach.toml by its object id. offline, nothing
+reaches the network, so no release is listed
 
 Source: [`src/package/git/tags.mach`](../../../../src/package/git/tags.mach)
 
@@ -21,10 +21,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.package.git`](../
 | :--- | :--- |
 | [`init`](#init) | open a releases table over git |
 | [`dnit`](#dnit) | release the table; a candidate scratch that stays is the failure, once everything else is released |
-| [`remember`](#remember) | the local repository offline resolution reads `url`'s releases from; the first existing one named wins, so a url with no checkout yet is refused by offline_dir and not by git |
 | [`releases`](#releases) | every `v`-prefixed semver tag at a url as a release, listed once per url and cached |
-| [`release_of`](#release_of) | the release of `url` whose commit is `commit`, as its version text owned by the caller, or an owned "" when no release tag names that commit: a dependency's committed gitlink is a commit, and resolution deals in releases |
-| [`shipped`](#shipped) | the manifest a release ships, read at its commit from the scratch, or offline from the local repository |
+| [`release_of`](#release_of) | the release of `url` published at commit `commit`, as its version text owned by the caller, or an owned "" when no release tag names that commit: a pin is a commit, and resolution deals in releases |
+| [`shipped`](#shipped) | the manifest a release ships, read at its commit from the scratch |
 
 ---
 
@@ -37,10 +36,8 @@ pub rec Remotes {
     s:             *mach.session.Session;
     gi:            mach.package.git.Inspector;
     listings:      Vector[CachedListing];
-    locals:        Vector[LocalRepo];
     fetched:       Vector[str];
     offline:       bool;
-    local:         str;
     scratch:       str;
     scratch_ready: bool;
     rep:           *mach.package.report.Report;
@@ -55,7 +52,7 @@ line before each url's releases are read from the network, nil for none
 ### init
 
 ```mach
-pub fun init(s: *mach.session.Session, offline: bool, local: str, rep: *mach.package.report.Report) res[Remotes, mach.base.fail.Fail]
+pub fun init(s: *mach.session.Session, offline: bool, rep: *mach.package.report.Report) res[Remotes, mach.base.fail.Fail]
 ```
 
 open a releases table over git
@@ -63,8 +60,7 @@ open a releases table over git
 | Parameter | |
 | :--- | :--- |
 | `s` | the session, whose allocator holds the table's state |
-| `offline` | read releases only from local repositories, reaching no network |
-| `local` | the repository a url with no remembered checkout is read from offline, or "" |
+| `offline` | refuse every listing, reaching no network |
 | `rep` | hears a line before a url's releases are read from the network, nil for none |
 | **returns** | the table, released with dnit, err when git is not on PATH |
 
@@ -76,15 +72,6 @@ pub fun dnit(c: *Remotes) err[mach.base.fail.Fail]
 
 release the table; a candidate scratch that stays is the failure, once
 everything else is released
-
-### remember
-
-```mach
-pub fun remember(c: *Remotes, url: str, dir: str) err[mach.base.fail.Fail]
-```
-
-the local repository offline resolution reads `url`'s releases from; the first existing one
-named wins, so a url with no checkout yet is refused by offline_dir and not by git
 
 ### releases
 
@@ -107,9 +94,9 @@ every `v`-prefixed semver tag at a url as a release, listed once per url and cac
 pub fun release_of(c: *Remotes, url: str, commit: str) res[str, mach.base.fail.Fail]
 ```
 
-the release of `url` whose commit is `commit`, as its version text owned by the
-caller, or an owned "" when no release tag names that commit: a dependency's committed
-gitlink is a commit, and resolution deals in releases
+the release of `url` published at commit `commit`, as its version text owned by the
+caller, or an owned "" when no release tag names that commit: a pin is a commit, and
+resolution deals in releases
 
 ### shipped
 
@@ -117,8 +104,7 @@ gitlink is a commit, and resolution deals in releases
 pub fun shipped(ctx: ptr, url: str, rel: *mach.package.source.Release) res[mach.package.source.Shipped, mach.base.fail.Fail]
 ```
 
-the manifest a release ships, read at its commit from the scratch, or offline from the local
-repository
+the manifest a release ships, read at its commit from the scratch
 
 | Parameter | |
 | :--- | :--- |

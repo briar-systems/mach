@@ -4,21 +4,25 @@
 
 the dependency manager behind `mach dep` and `mach init`. it reads a project's
 dependency closure from its manifests, resolves version ranges against the releases a
-source publishes, realizes every dependency flat under dep/ and records its pin, and
-checks a realized closure against all of it. a build never reaches it: the driver only
-locates what dep/ holds (compile/closure.mach).
+source publishes, records each dependency's pin in the root manifest, realizes every
+dependency flat under dep/ as plain files, and checks a realized closure against all of it.
+a build never reaches it: the driver only locates what dep/ holds (compile/closure.mach).
 
-the closure engine (closure, resolve, edit, list, verify) works through three contracts,
-so a new source is a new member and not a new engine:
+a pin is the `pin` key of a `[dep.<id>]` table, the identity its source realizes it at, and
+nothing else records one: no lock file and no repository metadata. dep/\<id> holds the files
+of that identity and the record of which identity it holds, so `mach dep pull` rebuilds dep/
+from the manifest alone, and a project may commit dep/ or leave it out of its repository.
 
-- source.mach: where a dependency's releases and content come from
-- pin.mach: where a project records the revision each dependency is held at
+the closure engine (closure, resolve, edit, list, verify) works through two contracts, so a
+new source is a new member and not a new engine:
+
+- source.mach: where a dependency's releases and files come from
 - report.mach: where results, notes, fetches and failures go while it works
 
-git, under package/git, is the member of the first two and the one outside tool mach
-runs; path.mach realizes a dependency declared by a local path, and scratch.mach makes the
+git, under package/git, is the member of the first and the one outside tool mach runs;
+path.mach realizes a dependency declared by a local path, and scratch.mach makes the
 temporary storage every part writes, released when the command ends. this module holds what
-every part shares: the slot layout under dep/ and the identity rule
+every part shares: the slot layout under dep/, the realization record and the identity rule
 
 Source: [`src/package.mach`](../../src/package.mach)
 
@@ -35,8 +39,16 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.manifest.model`](manife
 | [`dep_rel_of`](#dep_rel_of) | the path of a dependency's slot relative to the project root, `dep/<id>` |
 | [`dep_full_of`](#dep_full_of) | the path of a dependency's slot under a project root, `<root>/dep/<id>` |
 | [`realized_ids`](#realized_ids) | a dependency slot is a directory under dep/ named by a valid project id |
+| [`realized_at`](#realized_at) | the identity dep/\<id> at `dep_full` was realized from, owned by `a`, or an owned "" when it holds no realization record |
+| [`record_realized`](#record_realized) | record in `dir` that its files were realized from `identity` |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `REALIZED_FILE` | `str` | `".mach-realized"` | the file in dep/\<id> naming the identity the files beside it were realized from |
 
 ## Functions
 
@@ -103,9 +115,8 @@ pub fun refuse_nested_realization(s: *mach.session.Session, alias: str, dep_dir:
 ```
 
 a realized nested dependency (`dep/<id>/dep/<x>/mach.toml`) is refused: the
-root owns the flat closure and a dependency's own dep/ is never realized.
-an empty directory git materializes for a consumed dependency's gitlink is not
-a realization and passes
+root owns the flat closure and a dependency's own dep/ is never realized. a
+directory under it holding no manifest is not a realization and passes
 
 ### verify_dep_manifest_id
 
@@ -162,4 +173,34 @@ pub fun realized_ids(alloc: *std.allocator.Allocator, root: str) res[Vector[str]
 ```
 
 a dependency slot is a directory under dep/ named by a valid project id
+
+### realized_at
+
+```mach
+pub fun realized_at(a: *std.allocator.Allocator, dep_full: str) res[str, mach.base.fail.Fail]
+```
+
+the identity dep/\<id> at `dep_full` was realized from, owned by `a`, or an owned "" when it
+holds no realization record
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the identity |
+| `dep_full` | the dependency's directory |
+| **returns** | the identity, err when the record exists and cannot be read |
+
+### record_realized
+
+```mach
+pub fun record_realized(a: *std.allocator.Allocator, dir: str, identity: str) err[mach.base.fail.Fail]
+```
+
+record in `dir` that its files were realized from `identity`
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the record's path |
+| `dir` | the directory realized |
+| `identity` | the identity it holds |
+| **returns** | err when the record cannot be written |
 

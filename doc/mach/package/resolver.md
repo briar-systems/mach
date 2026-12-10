@@ -100,12 +100,11 @@ or path: that selection overrides them, so no requirement on them takes part in 
 
 ```mach
 pub rec Choice {
-    id:      str;
-    url:     str;
-    tag:     str;
-    commit:  str;
-    version: str;
-    chain:   str;
+    id:       str;
+    url:      str;
+    identity: str;
+    version:  str;
+    chain:    str;
 }
 ```
 
@@ -113,12 +112,11 @@ the release resolution selected for one identity, its texts owned by the caller'
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `id` | `str` | the identity |
+| `id` | `str` | the dependency identity |
 | `url` | `str` | the source it is listed at |
-| `tag` | `str` | the tag that names the release |
-| `commit` | `str` | the commit the tag points at |
+| `identity` | `str` | what the source publishes the release at, the pin it is realized from |
 | `version` | `str` | the release's version text |
-| `chain` | `str` | the projects from the root that require it, the root first and the identity last |
+| `chain` | `str` | the projects from the root that require it, the root first and the dependency last |
 
 ## Functions
 

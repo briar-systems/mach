@@ -334,22 +334,15 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `DEP_CONFLICT` | `Kind` | `301` |  |
 | `DEP_CYCLE` | `Kind` | `302` |  |
 | `DEP_DESTINATION_EXISTS` | `Kind` | `303` |  |
-| `DEP_DIRTY` | `Kind` | `304` |  |
-| `DEP_FETCH` | `Kind` | `306` |  |
-| `DEP_GITMODULES_MISMATCH` | `Kind` | `307` |  |
 | `DEP_ID_MISMATCH` | `Kind` | `308` |  |
-| `DEP_INDEX_CONFLICT` | `Kind` | `309` |  |
 | `DEP_LIMIT` | `Kind` | `311` |  |
 | `DEP_NESTED` | `Kind` | `313` |  |
 | `DEP_NO_PROJECT_ID` | `Kind` | `314` |  |
 | `DEP_NO_RELEASE` | `Kind` | `315` |  |
-| `DEP_NO_REPOSITORY` | `Kind` | `316` |  |
 | `DEP_NO_SOURCE` | `Kind` | `317` |  |
 | `DEP_NOT_DECLARED` | `Kind` | `318` |  |
 | `DEP_NOT_DIRECTORY` | `Kind` | `319` |  |
-| `DEP_NOT_GITLINK` | `Kind` | `320` |  |
 | `DEP_NOT_IN_CLOSURE` | `Kind` | `321` |  |
-| `DEP_NOT_REPOSITORY_ROOT` | `Kind` | `322` |  |
 | `DEP_OFFLINE` | `Kind` | `323` |  |
 | `DEP_PATH_EMPTY` | `Kind` | `324` |  |
 | `DEP_PATH_ESCAPE` | `Kind` | `325` |  |
@@ -359,16 +352,13 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `DEP_RELEASE_SELECTOR` | `Kind` | `330` |  |
 | `DEP_REPOSITORY_METADATA` | `Kind` | `331` |  |
 | `DEP_SHADOWS_PROJECT` | `Kind` | `332` |  |
-| `DEP_SLOT_OCCUPIED` | `Kind` | `333` |  |
 | `DEP_SOURCE_COUNT` | `Kind` | `334` |  |
 | `DEP_STILL_REQUIRED` | `Kind` | `335` |  |
 | `DEP_SYMLINK` | `Kind` | `336` |  |
-| `DEP_TREE_MISMATCH` | `Kind` | `337` |  |
 | `DEP_UNPINNED` | `Kind` | `338` |  |
 | `DEP_UNREALIZED` | `Kind` | `339` |  |
 | `DEP_UNREPRODUCIBLE` | `Kind` | `340` |  |
 | `DEP_UNSATISFIABLE` | `Kind` | `341` |  |
-| `DEP_UNSTAGED` | `Kind` | `342` |  |
 | `DEP_VERSION_UNMET` | `Kind` | `343` |  |
 | `EDITOR_NO_BUFFER` | `Kind` | `344` |  |
 | `EDITOR_TARGET_SELECTION` | `Kind` | `345` |  |
@@ -534,7 +524,6 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `FUN_BODYLESS` | `Kind` | `533` | a fun with no body that is neither ext nor intrinsic |
 | `EXT_GENERIC` | `Kind` | `534` | an ext fun with type or comptime parameters, whose instances no foreign library exports |
 | `PACK_NOT_LAST` | `Kind` | `535` | a parameter written after a variadic pack parameter |
-| `DEP_IGNORED` | `Kind` | `536` | a dependency slot under dep/ that an ignore rule of the enclosing repository ignores |
 | `EXT_SIGNATURE` | `Kind` | `537` | an `ext fun` and a definition, or two `ext fun`s, of one symbol in one module that state different signatures |
 | `NAME_CLASH` | `Kind` | `538` | a module's reference to another module's declaration under a symbol the module defines itself |
 | `NORETURN_RETURNS` | `Kind` | `539` | a `#[noreturn]` function whose body may return, or one that states a result |

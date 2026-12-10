@@ -16,7 +16,7 @@ of its unit: a size is exact bytes below a KiB, then KiB, MiB or GiB (`1.5 KiB`,
 measured duration is microseconds below a millisecond, milliseconds below a second (`1.5ms`,
 `468ms`), seconds to a tenth below a minute (`18.5s`), then minutes and whole seconds. a count
 of one takes the singular noun, and a count shown among others groups its digits by three
-(`30,634`). a commit is its first COMMIT_SHORT hex digits.
+(`30,634`). a pin is its first PIN_SHORT characters.
 
 a result is a verb from one closed table and what it acted on, on one line, then its fields
 beneath it, one a line, indented INDENT, each key padded to the block's widest and GAP before
@@ -49,7 +49,7 @@ Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 | [`nonzero`](#nonzero) | a count as a field's value: nil for none, which leaves the field out |
 | [`duration`](#duration) | a measured duration, rounded to the nearest of its last digit: a tenth below ten of microseconds or milliseconds and whole above, seconds to a tenth below a minute, then minutes and whole seconds |
 | [`size`](#size) | a size in bytes: exact below a KiB, then the largest binary unit it holds one of, rounded to the nearest tenth below ten of the unit and to the nearest whole above |
-| [`commit`](#commit) | a commit as it is shown: its first COMMIT_SHORT digits |
+| [`pin`](#pin) | a pin as it is shown: its first PIN_SHORT characters |
 | [`noun`](#noun) | the noun a count takes |
 | [`grouped`](#grouped) | a count with a comma between each group of three digits |
 | [`verb_word`](#verb_word) | the word a verb says, as `formatted` |
@@ -68,7 +68,7 @@ Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 | `GAP` | `usize` | `2` | the spaces between two columns, unless a column states its own |
 | `TEXT_CAP` | `usize` | `48` | the room one written number, duration, size or commit takes, its terminator included |
 | `VALUE_CAP` | `usize` | `256` | the room one field's value takes when it is written of parts, as `linux-x86_64 debug`, its terminator included |
-| `COMMIT_SHORT` | `usize` | `12` | the hex digits a commit is shown by, unless a listing asks for the whole of it |
+| `PIN_SHORT` | `usize` | `12` | the characters a pin is shown by, unless a listing asks for the whole of it |
 | `CREATED` | `Verb` | `0` |  |
 | `REALIZED` | `Verb` | `1` |  |
 | `UPDATED` | `Verb` | `2` |  |
@@ -81,11 +81,10 @@ Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 | `DIFFERS` | `Verb` | `9` |  |
 | `DOCUMENTED` | `Verb` | `10` |  |
 | `VERIFIED` | `Verb` | `11` |  |
-| `FETCHED` | `Verb` | `12` |  |
-| `PASSED` | `Verb` | `13` |  |
-| `FAILED` | `Verb` | `14` |  |
-| `SKIPPED` | `Verb` | `15` |  |
-| `MIGRATED` | `Verb` | `16` |  |
+| `PASSED` | `Verb` | `12` |  |
+| `FAILED` | `Verb` | `13` |  |
+| `SKIPPED` | `Verb` | `14` |  |
+| `MIGRATED` | `Verb` | `15` |  |
 | `INDENT` | `usize` | `2` | the spaces a result's fields are indented by |
 | `BAR` | `usize` | `24` | the room a bar may take |
 
@@ -289,13 +288,13 @@ pub fun size(t: *Text, bytes: u64) str
 a size in bytes: exact below a KiB, then the largest binary unit it holds one of, rounded to
 the nearest tenth below ten of the unit and to the nearest whole above
 
-### commit
+### pin
 
 ```mach
-pub fun commit(t: *Text, full: str) str
+pub fun pin(t: *Text, full: str) str
 ```
 
-a commit as it is shown: its first COMMIT_SHORT digits
+a pin as it is shown: its first PIN_SHORT characters
 
 ### noun
 

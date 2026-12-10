@@ -13,7 +13,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Functions | |
 | :--- | :--- |
-| [`verify`](#verify) | what `mach dep verify` checks of a path dependency's copy: no repository metadata and no symlink anywhere in it |
+| [`plain`](#plain) | what `mach dep verify` holds every realized dependency to, whatever its source: plain files, with no repository metadata and no symlink that leaves it |
+| [`verify`](#verify) | what `mach dep verify` checks of a path dependency's copy: plain files, as every realized dependency is |
 | [`realize`](#realize) | sync dep/\<id> with a path dependency's source, `chain` the projects from the root that require it |
 
 ---
@@ -28,14 +29,30 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 ## Functions
 
+### plain
+
+```mach
+pub fun plain(s: *mach.session.Session, dep_dir: str, shown: str) err[mach.base.fail.Fail]
+```
+
+what `mach dep verify` holds every realized dependency to, whatever its source: plain files,
+with no repository metadata and no symlink that leaves it
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `dep_dir` | the directory walked |
+| `shown` | the dependency's directory, which a refusal names, dep_dir itself unless dep_dir stages it |
+| **returns** | err naming what it holds that plain files do not |
+
 ### verify
 
 ```mach
 pub fun verify(s: *mach.session.Session, alias: str, dep_dir: str) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
-what `mach dep verify` checks of a path dependency's copy: no repository metadata and no
-symlink anywhere in it
+what `mach dep verify` checks of a path dependency's copy: plain files, as every realized
+dependency is
 
 | Parameter | |
 | :--- | :--- |
