@@ -108,7 +108,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_zext`](#emit_zext) | `x` resized to the integer width of `to`, truncated or zero extended |
 | [`emit_fp_trunc`](#emit_fp_trunc) | `x` demoted to the float type `to`, `x` itself when it already is one |
 | [`emit_fp_ext`](#emit_fp_ext) | `x` promoted to the float type `to`, `x` itself when it already is one |
-| [`emit_fp_resize`](#emit_fp_resize) | a float of `to`'s format from `x`, promoted or demoted |
 | [`emit_fp_to_si`](#emit_fp_to_si) | the float `x` converted to the signed integer type `to` |
 | [`emit_fp_to_ui`](#emit_fp_to_ui) | the float `x` converted to the unsigned integer type `to` |
 | [`emit_si_to_fp`](#emit_si_to_fp) | the signed integer `x` converted to the float type `to` |
@@ -1361,14 +1360,6 @@ pub fun emit_fp_ext(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.l
 | `x` | the float |
 | `to` | the wider float type |
 | **returns** | the result, or the failure mirl's builder kept |
-
-### emit_fp_resize
-
-```mach
-pub fun emit_fp_resize(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-a float of `to`'s format from `x`, promoted or demoted
 
 ### emit_fp_to_si
 
