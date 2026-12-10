@@ -9,8 +9,9 @@ the selected architecture is read against that catalog where a call to it is low
 mirl's verifier holds the instruction to its row, while one for any other architecture is an
 ordinary function, its body what that target runs. the reserved owner `mirl` names one of
 mirl's own operations of the set `ir`, on every target: the declaration has no body, takes
-no type, `$` or pack parameter, and names an operation OPERATIONS admits, and lowering holds
-its signature to the operation's row
+no type, `$` or pack parameter, and names an operation OPERATIONS admits, its options after
+the name the orderings of the row's ordering slots in slot order, and lowering holds its
+signature to the operation's row
 
 Source: [`src/front/sema/op.mach`](../../../../src/front/sema/op.mach)
 

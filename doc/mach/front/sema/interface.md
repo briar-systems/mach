@@ -14,6 +14,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | Type | | |
 | :--- | :--- | :--- |
 | [`Native`](#native) | `rec` | an instruction of the selected target's catalog |
+| [`Operation`](#operation) | `rec` | one of mirl's operations with the options its `#[intrinsic]` states after its name |
 | [`Intrinsic`](#intrinsic) | `tag` | what an `#[intrinsic]` of the build makes a call of its function |
 | [`Declaration`](#declaration) | `rec` | one module-level function, `val` or `var` |
 | [`Param`](#param) | `rec` | one parameter of a declared function, as an importer's lowering needs it |
@@ -68,13 +69,30 @@ an instruction of the selected target's catalog
 | `set` | `mach.base.intern.StrId` | its instruction set |
 | `name` | `mach.base.intern.StrId` | its name in the set |
 
+### Operation
+
+```mach
+pub rec Operation {
+    code:      Opcode;
+    orderings: [3]Ordering;
+    count:     u32;
+}
+```
+
+one of mirl's operations with the options its `#[intrinsic]` states after its name
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `code` | `Opcode` | the operation |
+| `orderings` | `[3]Ordering` | the ordering of each of its row's ordering slots, in slot order, `count` of them |
+
 ### Intrinsic
 
 ```mach
 pub tag Intrinsic: u8 {
     none;
     native:    Native;
-    operation: Opcode;
+    operation: Operation;
 }
 ```
 
@@ -84,7 +102,7 @@ what an `#[intrinsic]` of the build makes a call of its function
 | :--- | :--- | :--- |
 | `none` |  | no intrinsic of the build, so a call is of the function itself |
 | `native` | `Native` | the instruction of the selected target's catalog |
-| `operation` | `Opcode` | mirl's own operation, by its opcode, on every target |
+| `operation` | `Operation` | mirl's own operation, on every target |
 
 ### Declaration
 
