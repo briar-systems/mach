@@ -772,14 +772,16 @@ asm x86-64 {
 - **`jmp sel:off` and `call sel:off` are the direct forms**, the selector before the
   colon and the offset after it, at the width's offset size. They exist only in
   16-bit and 32-bit code, and under `.code64` they are refused as having no form at
-  that width. An offset that is a number too wide for the width's size takes the
-  other size's form, so `jmp 0x08:0x100000` under `.code16` assembles with `66`.
-- **`jmp far` and `call far` go through memory**, and the size word names the width
-  of the pointer's offset: `word` for m16:16, `dword` for m16:32 and `qword` for
-  m16:64. With no size word the pointer is the code width's, as for any `call` or
-  `jmp` through memory, so `jmp far [rax]` under `.code64` is m16:64. Only Intel
-  processors read the m16:64 form. AMD processors read `rex.w ff /5` as m16:32, so
-  code that must run on both writes `dword` in 64-bit code.
+  that width. `word` or `dword` before the selector names the other offset size, so
+  `jmp dword 0x08:pm_entry` under `.code16`, the jump into protected mode, assembles
+  with `66` and a 32-bit offset, relocated as one for a label. With no word, an
+  offset that is a number too wide for the width's size also takes the other size's
+  form, as `jmp 0x08:0x100000` under `.code16` does.
+- **`jmp far` and `call far` go through memory**, and the size word, which is never
+  left out, names the width of the pointer's offset: `word` for m16:16, `dword` for
+  m16:32 and `qword` for m16:64. `jmp far [rax]` is refused, naming the three words.
+  Only Intel processors read the m16:64 form. AMD processors read `rex.w ff /5` as
+  m16:32, so code that must run on both writes `dword` in 64-bit code.
 - **`retf` returns at the width's operand size and `retfq` at 64 bits** (`48 cb`),
   each with an optional count of bytes to release (`retfq 8`).
 
