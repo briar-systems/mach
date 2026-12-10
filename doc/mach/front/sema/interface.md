@@ -50,6 +50,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `DECLARATION_HARD` | `DeclarationFlags` | `32` |  |
 | `DECLARATION_WEAK` | `DeclarationFlags` | `64` | a `#[weak]` function, a link-time default another definition may replace |
 | `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
+| `DECLARATION_PLACED` | `DeclarationFlags` | `256` | a var `#[at]` places, at the address its author states, so no convention's floor holds of it |
 
 ## Types
 
@@ -118,6 +119,8 @@ pub rec Declaration {
     params_len:   u32;
     intrinsic:    Intrinsic;
     value:        mach.front.comptime.deep.Node;
+    align:        u32;
+    convention:   u8;
 }
 ```
 
@@ -131,6 +134,8 @@ one module-level function, `val` or `var`
 | `params_start` | `u32` | where a function's parameters start in `params` |
 | `intrinsic` | `Intrinsic` | what an `#[intrinsic]` of the build makes a call of the function |
 | `value` | `mach.front.comptime.deep.Node` | the node in `values` of a `val`'s constant value, or of the value a `var`'s initializer gives it, comptime_deep.NONE when it has none |
+| `align` | `u32` | the alignment a `var`'s `#[align]` states, 0 for none |
+| `convention` | `u8` | the calling convention a function is called by, one of `mach.type.CONVENTION_*` |
 
 ### Param
 

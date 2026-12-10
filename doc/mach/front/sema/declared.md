@@ -15,6 +15,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`timed_of`](#timed_of) | the constant-time mode `#[constant_time]` gives a declaration |
 | [`fun_value_type`](#fun_value_type) | the type of a function's value, its signature marked with the mode the function is declared constant time in, so it converts to a function type marked no stronger |
 | [`alias_type`](#alias_type) | the type an alias names for its written type: the function type marked with the mode its `#[constant_time]` states, the one alias that is not the type it is written as, else the written type itself |
+| [`stated_convention`](#stated_convention) | the convention `#[convention]` states on a declaration, none where it states none |
+| [`fun_convention`](#fun_convention) | the convention a function is called by: the one its `#[convention]` states, else the platform's for one taking C variadic arguments and mach's own for any other |
 | [`infer_fun_sig`](#infer_fun_sig) | the function type a declaration's signature declares, its comptime parameters left out and no constant-time mode stated, which `fun_value_type` adds for the function's value |
 | [`infer_nominal`](#infer_nominal) | the nominal type a record declaration declares, interned under this module and elaborated |
 | [`infer_nominal_uni`](#infer_nominal_uni) | the nominal type a union declaration declares, interned under this module and elaborated |
@@ -108,10 +110,34 @@ the written type
 | `written` | the type written after its colon |
 | **returns** | the type the alias names, or TYPE_ERROR when interning fails, which fails the phase as internal |
 
+### stated_convention
+
+```mach
+pub fun stated_convention(sc: *mach.front.sema.context.SemaContext, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[u8]
+```
+
+the convention `#[convention]` states on a declaration, none where it states none
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `c` | the decorator scope the convention's argument is read under |
+| `a` | the declaration's syntax |
+| `d` | the declaration |
+
+### fun_convention
+
+```mach
+pub fun fun_convention(sc: *mach.front.sema.context.SemaContext, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) u8
+```
+
+the convention a function is called by: the one its `#[convention]` states, else the platform's for one taking C
+variadic arguments and mach's own for any other
+
 ### infer_fun_sig
 
 ```mach
-pub fun infer_fun_sig(sc: *mach.front.sema.context.SemaContext, f: *mach.front.ast.decl.DeclFun) mach.type.kind.TypeId
+pub fun infer_fun_sig(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl) mach.type.kind.TypeId
 ```
 
 the function type a declaration's signature declares, its comptime parameters left out and
@@ -121,7 +147,7 @@ parameter that holds a secret is reported
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `f` | the function declaration |
+| `d` | the function declaration |
 | **returns** | the interned function type, or TYPE_ERROR when interning or allocation fails, which fails the phase as internal |
 
 ### infer_nominal
