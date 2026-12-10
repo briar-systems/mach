@@ -9,14 +9,27 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.16.0] - 2026-12-10
+
 ### Added
 
 - `#[intrinsic("mirl", "ir", ...)]` names mirl's atomic operations and its fence, their memory orderings stated after the name, as `#[intrinsic("mirl", "ir", "atomic.add", "seq_cst")]` and `#[intrinsic("mirl", "ir", "atomic.cmpxchg", "seq_cst", "acquire")]`. The orderings are checked against the operation's row, and a missing, extra, unknown or disallowed one is refused as `decorator.argument`, naming the operation and the orderings each of its slots takes. A compare and exchange returns the value it found, which is the one expected exactly where it succeeded. An architecture's intrinsic stating options is refused as `decorator.arity` (#5256).
+- `load = "delayed"` is accepted on a `source = "local"` link entry, so a vendor DLL's own import library can be delay-loaded. The file carries the delay in its own link request, and the link reads the DLL names from the library's members. A delayed static library is refused at its `load` key (#5254).
 
 ### Changed
 
+- Builds against mirl 0.15.0, mink 0.9.0 and masc 0.7.0. mirl adds unroll and jam, product-sum reductions with half products and truncated counters, mergeable literal sections, tail duplication, factored address forms, and a riscv vector configuration carried across blocks. The optimization pass lists in manifest.md name `jam`.
+- A record, union or tag literal assigned through a pointer (`@p = T{...}`, `l.host = Host{...}`) is built in place in the pointee where the literal makes no call, follows no pointer and reads nothing whose address exists, instead of through a stack temporary (#5228).
+- Literal addresses may be shared across modules, as in C: two equal literals, or one and the tail of a longer one, may have one address. The language reference says so (#996).
 - `--emit ir` and `--emit ir-opt` write each module's text as `<module path>.mirl`, where they wrote `<module path>.ir`, so the files under `ir/` and `ir-opt/` move. The text is mirl source the mirl parser reads back, named as mirl's own corpus names it (#5252).
 - `--emit asm` writes each module's listing as `<module path>.masc`, where it wrote `<module path>.s`, so the files under `asm/` move. The listing is masc's own assembly language, which masc reads back to the same object, and it is not a `.s` source for GNU as or llvm-mc (#5253).
+
+### Fixed
+
+- manifest.md's optimization pass list names `coalesce`, `strength` and `recurse`, and a unit test now holds both of the page's lists to mirl's passes in order (#5227).
+- A refused import, such as a member declared only in an unselected `$if` arm, no longer reports `name.unresolved` again at every use of its name (#5248).
+- A PE target's refusal of `sections = false` points at the value in mach.toml (#5225).
+- The language server's comments pass the doc-markers check (#5229).
 
 ## [7.15.0] - 2026-12-10
 

@@ -1,6 +1,6 @@
 # mach
 
-Version 7.15.0.
+Version 7.16.0.
 
 | Artifact | Kind | Entry |
 | :--- | :--- | :--- |
