@@ -800,7 +800,7 @@ vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader   
 value a line, the keys in a column of their own:
 
 ```
-mach        7.14.0
+mach        7.15.0
 host        linux-x86_64
 isa         cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2
 sys         linux
@@ -2203,7 +2203,7 @@ the same entries, so nothing behaves differently as a dependency.
 | `abi`     | yes | Filter axis over `abi`, same forms. |
 | `export`  | absent: not exported | `true` cascades this entry to consumers; `false` keeps it to this project's own builds. |
 | `include` | absent: `"always"` | `"always"` names the dynamic library in the linked image whether or not anything imports from it; `"referenced"` names it only when a live import references it, so an unused provider leaves no load command behind. A PE image loads no DLL it imports nothing from, so a windows link refuses an `"always"` entry nothing imports from, pointing at the entry, and an entry the program may not reference states `"referenced"`. Any other value is a manifest error (`[link.k].include must be "always" or "referenced"`). |
-| `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). Only a `source = "system"` entry of the shared kind takes `"delayed"`, since its `name` is the DLL the image loads. Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). |
+| `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). Only a `source = "system"` entry of the shared kind takes `"delayed"`, since its `name` is the DLL the image loads. Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). The key needs mach 7.15.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. |
 | `current_version`, `compatibility_version` | absent: `0.0.0` | The versions a Mach-O load command records for this library, each `X`, `X.Y` or `X.Y.Z` with `X` below 65536 and `Y` and `Z` below 256. Both or neither, and only on a `source = "system"` entry of the shared kind. dyld compares the compatibility version against the loaded library's current version. Other formats ignore them. |
 | `kind`    | absent: `"shared"` | What a `source = "system"` library named by a bare name must be: `"shared"` or `"static"`, with no fallback in either direction (see below), or `"module"`, an import module a wasm module's host supplies (see [Import modules](#import-modules)). Any other value is a manifest error (`[link.k].kind must be "shared", "static" or "module"`). Refused on any other source, and on a `name` that names a file, whose contents state its kind. |
 | `library` | removed | Refused as a removed key. The table key is the library's identity, and `#[library]` names the entry by that key. |
