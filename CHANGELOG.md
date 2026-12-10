@@ -16,6 +16,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Changed
 
 - `--emit ir` and `--emit ir-opt` write each module's text as `<module path>.mirl`, where they wrote `<module path>.ir`, so the files under `ir/` and `ir-opt/` move. The text is mirl source the mirl parser reads back, named as mirl's own corpus names it (#5252).
+- `--emit asm` writes each module's listing as `<module path>.masc`, where it wrote `<module path>.s`, so the files under `asm/` move. The listing is masc's own assembly language, which masc reads back to the same object, and it is not a `.s` source for GNU as or llvm-mc (#5253).
 
 ## [7.15.0] - 2026-12-10
 

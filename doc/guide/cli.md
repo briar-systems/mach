@@ -66,7 +66,7 @@ A build compiles every module the artifact's entry reaches and links the result 
 | `-O, --optimize`, `--no-optimize` | Override the profile's `optimize` |
 | `--debug`, `--no-debug` | Override the profile's `debug` |
 | `--checks`, `--no-checks` | Override the profile's `checks` |
-| `--emit <asm\|ir\|ir-opt\|obj\|exe>` | A product to write. The default is `exe`. `ir` and `ir-opt` write each module's mirl text as a `.mirl` file under `ir/` and `ir-opt/`, and `asm` its listing as a `.s` file under `asm/` |
+| `--emit <asm\|ir\|ir-opt\|obj\|exe>` | A product to write. The default is `exe`. `ir` and `ir-opt` write each module's mirl text as a `.mirl` file under `ir/` and `ir-opt/`, and `asm` its masc listing as a `.masc` file under `asm/` |
 | `--no-cache` | Rebuild without reusing cached objects |
 | `--plan` | Print the build plan without building |
 
