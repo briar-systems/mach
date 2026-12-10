@@ -5,22 +5,12 @@
 the LSP value emit layer: one spelling per protocol value
 
 Every feature answers with the same handful of LSP shapes - a Range, a
-Location, a TextEdit, a response envelope - and each one used to be spelled
-wherever it was needed. That produced two problems worth naming.
+Location, a TextEdit, a response envelope - and each is spelled here once.
 
-The first is duplication: a Location was rendered by `location_json` for
-definition, again inside `loc_len` to measure a references entry, and a third
-time inside `put_loc` to write it. The second is the pattern that duplication
-forced. A payload whose shape is data-dependent cannot be sized by summing
-constants, so the emitters ran the whole traversal twice - once with the
-output pointer nil to total lengths, once pointed at an exact allocation to
-fill it - and the two passes had to agree exactly. When they did not, the
-buffer was under-filled, `str_len` truncated the frame at the resulting NUL,
-and the client saw a valid Content-Length over a body that stopped mid-token.
-Silent, and shaped like a transport fault rather than a rendering one.
-
-`json.Buf` removes the sizing pass, so these are all single-traversal
-appenders. A failed allocation latches on the buffer and `json.buf_str`
+A payload whose shape is data-dependent cannot be sized by summing constants,
+so a sizing pass would walk the traversal twice and have to agree with the
+fill exactly, and a disagreement truncates the frame silently. `json.Buf`
+needs no sizing pass, so these are all single-traversal appenders. A failed allocation latches on the buffer and `json.buf_str`
 answers nil, so a response is either complete or absent - never truncated.
 
 Source: [`src/lsp/render.mach`](../../../src/lsp/render.mach)
@@ -97,8 +87,8 @@ pub fun span_range(b: *mach.lsp.json.Buf, t: mach.lsp.positions.Text, span: mach
 
 append an LSP Range for a span of `t`
 
-Nothing is written when the span cannot be carried into the client's buffer
-(#251), and the caller learns so. A caller that frames the range - a comma, an
+Nothing is written when the span cannot be carried into the client's buffer,
+and the caller learns so. A caller that frames the range - a comma, an
 enclosing object - asks `positions.maps` before writing the frame, so an
 unmapped span never leaves half an element behind.
 

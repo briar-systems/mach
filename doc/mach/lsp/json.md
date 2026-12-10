@@ -247,7 +247,7 @@ walking once to decide and again to write. A failed buffer stays failed.
 | Parameter | |
 | :--- | :--- |
 | `b` | the buffer |
-| `mark` | a length previously returned by `buf_len` |
+| `mark` | a length an earlier `buf_len` returned |
 
 ### buf_str
 

@@ -19,7 +19,7 @@ expressions, types, and import paths independently and in no particular order.
 
 A `full` answer is kept per open document so the next request can be a
 `full/delta`: the same array is computed again and only the span that changed
-is sent (#359). The retained state is released when the document closes, when
+is sent. The retained state is released when the document closes, when
 a fresh `full` replaces it, or when an answer carries no result id.
 
 Source: [`src/lsp/tokens.mach`](../../../src/lsp/tokens.mach)

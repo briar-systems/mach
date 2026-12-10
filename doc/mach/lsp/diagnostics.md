@@ -35,16 +35,15 @@ back to isolated editor diagnostics outside a project; a document under a
 manifest that failed to load shows the refusal and its own parse, never a
 fallback analysis that knows nothing of the project
 
-The analysis is DRIVEN here rather than merely read. Publishing used to take
-whatever snapshot a previous request happened to leave behind, so a file with
-a type error opened clean and only started reporting once some unrelated
-hover or definition request built the project - and stopped again when that
-snapshot was invalidated. Diagnostics are the one output that must not depend
+The analysis is DRIVEN here rather than merely read. Publishing whatever
+snapshot a previous request left behind would open a file with a type error
+clean until some unrelated hover or definition request built the project, and
+go quiet again when that snapshot was invalidated. Diagnostics are the one output that must not depend
 on what the user asked for, so they own the pipeline: `document_view` loads
 or refreshes the root, and the result is parse, resolve, and sema at the same
 fidelity `mach build` reports.
 
-While the root rebuilds, the snapshot describes earlier text (#251). What the
+While the root rebuilds, the snapshot describes earlier text. What the
 buffer can say about itself - its parse - is current and always wins: a buffer
 with syntax errors shows exactly those. A buffer that parses cleanly keeps the
 snapshot's semantic diagnostics, carried into its current text, when the

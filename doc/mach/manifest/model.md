@@ -343,6 +343,7 @@ pub rec ProfileDef {
     linker_relax: bool;
     symbols:      bool;
     sections:     bool;
+    sections_at:  mach.base.source.Location;
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
@@ -370,6 +371,7 @@ least one
 | `linker_relax` | `bool` | the optional `linker_relax` key: whether the linker may relax the code, true when the key is absent |
 | `symbols` | `bool` | the optional `symbols` key: whether the image keeps its symbol table, true when the key is absent |
 | `sections` | `bool` | the optional `sections` key: whether an executable keeps its section header table, true when the key is absent |
+| `sections_at` | `mach.base.source.Location` | where the `sections` value is written, the zero place when absent or `--set` |
 | `unwind` | `bool` | the optional `unwind` key: whether the image keeps its unwind tables, true when the key is absent |
 | `debug` | `bool` | the required `debug` key |
 | `simd` | `SimdMode` | the required `simd` key |

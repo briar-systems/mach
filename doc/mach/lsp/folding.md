@@ -8,7 +8,7 @@ Syntax-only, like documentSymbol: the buffer's own parse says where every
 declaration body, doc comment block and run of imports begins and ends, and
 nothing semantic is consulted. That is what lets it answer while the project's
 manifest cannot load, and in the time a parse of one file takes while the
-project snapshot is behind (#221).
+project snapshot is behind.
 
 A brace body folds from the line that opens it to the closing brace, with
 `endCharacter` at the brace itself so a client that folds by character keeps

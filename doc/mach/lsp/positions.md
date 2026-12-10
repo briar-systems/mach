@@ -18,7 +18,7 @@ encoding-agnostic (newlines are single-byte), so only the column is converted:
 inbound, a column walks the line's UTF-8 to a byte offset; outbound, a byte
 offset's line prefix is measured in the client's units.
 
-which units those are is negotiated at `initialize` (#269) and set through
+which units those are is negotiated at `initialize` and set through
 `use_encoding`. UTF-16 is the default and what 1.0 promised: a client that
 advertises no `positionEncoding` still gets it. A client that offers UTF-8
 gets UTF-8, where the column is the byte offset and no conversion is needed
@@ -127,7 +127,7 @@ only way to build one, so the pair is correct by construction.
 
 A Text may also be READ AGAINST a newer buffer. A project snapshot built before
 the client's latest edits indexes text the client no longer has, and answering
-from it is still better than not answering (#251), provided no position crosses
+from it is still better than not answering, provided no position crosses
 the boundary unmapped. So the analyzed file can carry the client's `live` file
 and the windows where the two differ (`textdiff`): every offset the analysis
 reports is carried into `live` on the way out, and every position the client

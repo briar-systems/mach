@@ -252,6 +252,7 @@ pub rec Stated {
     stack_reserve: mach.base.source.Location;
     stack_commit:  mach.base.source.Location;
     entry:         mach.base.source.Location;
+    headers:       mach.base.source.Location;
     sections:      *mach.base.source.Location;
     regions:       *mach.base.source.Location;
     entries:       *Entry;
@@ -275,6 +276,7 @@ option was not written or names no place
 | `stack_reserve` | `mach.base.source.Location` | the stack's reserve |
 | `stack_commit` | `mach.base.source.Location` | the stack's commit |
 | `entry` | `mach.base.source.Location` | the artifact's entry, the module the image's entry symbol is reached from |
+| `headers` | `mach.base.source.Location` | whether an executable keeps its section header table |
 | `sections` | `*mach.base.source.Location` | each section the plan places ahead of the rest, parallel to its sections |
 | `regions` | `*mach.base.source.Location` | each memory region, parallel to the plan's regions, which the plan's runs and loads name |
 | `entries` | `*Entry` | each link entry the link reads |

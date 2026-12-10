@@ -23,8 +23,8 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`json`](json.md) | JSON-RPC message reading and LSP payload construction |
 | [`language`](language.md) | the rich language-feature request handlers |
 | [`mirror`](mirror.md) | what the supervisor must remember to rebuild a worker |
-| [`names`](names.md) | whether a rename's new name keeps each file it touches meaning the same (#286) |
-| [`notes`](notes.md) | what a project says about itself rather than about one of its files (#266) |
+| [`names`](names.md) | whether a rename's new name keeps each file it touches meaning the same |
+| [`notes`](notes.md) | what a project says about itself rather than about one of its files |
 | [`parked`](parked.md) | requests held until the snapshot they need exists |
 | [`pending`](pending.md) | the client requests the worker still owes an answer, as the supervisor sees them |
 | [`positions`](positions.md) | byte-offset \<-> LSP position conversions and span helpers |
@@ -34,8 +34,8 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`render`](render.md) | the LSP value emit layer: one spelling per protocol value |
 | [`selection`](selection.md) | selection ranges: expanding a cursor outward through the syntax around it |
 | [`server`](server.md) | top-level server state, lifecycle, message loop, and dispatch |
-| [`settings`](settings.md) | what a client configures at `initialize` (#264) |
-| [`sideband`](sideband.md) | what the worker tells the supervisor about its own work (#284) |
+| [`settings`](settings.md) | what a client configures at `initialize` |
+| [`sideband`](sideband.md) | what the worker tells the supervisor about its own work |
 | [`signature`](signature.md) | parameter hints for the call being written |
 | [`supervisor`](supervisor.md) | crash containment and recovery: the client-facing half of the server |
 | [`textdiff`](textdiff.md) | where two versions of a buffer differ, as an ordered list of windows |

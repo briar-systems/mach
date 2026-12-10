@@ -2,7 +2,7 @@
 
 # mach.lsp.names
 
-whether a rename's new name keeps each file it touches meaning the same (#286)
+whether a rename's new name keeps each file it touches meaning the same
 
 A rename changes the spelling of some identifiers and nothing else. Two things
 can make that untrue, and each is checked on its own terms:
