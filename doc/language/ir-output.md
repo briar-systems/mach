@@ -49,7 +49,7 @@ makes no promise to read back: it already holds the target's legalised form. It
 is written for every target, a wasm or SPIR-V one included, since mirl prints it
 before any back end runs.
 
-`--emit asm` writes masc's listing of each module the same way, as `<work>/asm/<module path>.s`. A target whose objects mirl writes without masc's builder, wasm and SPIR-V, has no listing, and the flag is refused for it with `cli.flag_inapplicable` before anything compiles.
+`--emit asm` writes masc's listing of each module the same way, as `<work>/asm/<module path>.masc`. The listing is masc's own assembly language, which masc reads back to the same object, so its files are named for masc and not as `.s` sources a system assembler reads. A target whose objects mirl writes without masc's builder, wasm and SPIR-V, has no listing, and the flag is refused for it with `cli.flag_inapplicable` before anything compiles.
 
 ## See also
 
