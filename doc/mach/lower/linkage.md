@@ -10,7 +10,7 @@ pinned to
 
 Source: [`src/lower/linkage.mach`](../../../src/lower/linkage.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.session.module`](../session/module.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.session.module`](../session/module.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -27,6 +27,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`dnit`](#dnit) | release every table of `l` |
 | [`register_export_name`](#register_export_name) | record the name declaration `did` of `mid` is exported under, replacing an earlier one |
 | [`forget_names`](#forget_names) | drop every export name and linkage name of one module's declarations, before its syntax tree is replaced and its declaration ids no longer name the same declarations |
+| [`register_ext_site`](#register_ext_site) | record where the ext declaration `did` of `mid` names itself |
+| [`ext_site`](#ext_site) | where an ext declaration exported under the link name `name` names itself: the first such declaration by module, then by its place in the module, nil where none is |
 | [`export_name`](#export_name) | the name declaration `did` of `mid` is exported under, nil when it names none |
 | [`register_name`](#register_name) | record in `n` the name declaration `did` of `mid` links under, as the lowering first names it |
 | [`name`](#name) | the name `n` holds for declaration `did` of `mid`, nil before a lowering has named it there |
@@ -93,6 +95,7 @@ and a lowering that names its strings in an interner of its own keeps one of its
 ```mach
 pub rec Linkage {
     export_names:     std.collections.map.Map[u64, mach.base.intern.StrId];
+    ext_sites:        std.collections.map.Map[u64, mach.base.source.Location];
     named:            Named;
     export_libraries: std.collections.map.Map[u64, mach.base.intern.StrId];
     imports:          Vector[Import];
@@ -103,7 +106,8 @@ pub rec Linkage {
 keyed by declaration: a module's index in the high 32 bits, its declaration
 index in the low
 imports holds every pinned import in the order it was first pinned, and import_at its index
-there by link name
+there by link name. ext_sites holds where each ext declaration names itself, which a refusal of
+a name nothing defines points at
 
 ## Functions
 
@@ -187,6 +191,37 @@ declarations
 | :--- | :--- |
 | `mid` | the module whose names go |
 | `decl_count` | the declaration count of the syntax tree they were registered against |
+
+### register_ext_site
+
+```mach
+pub fun register_ext_site(l: *Linkage, mid: mach.session.module.ModuleId, did: u32, at: mach.base.source.Location) err[mach.base.fail.Fail]
+```
+
+record where the ext declaration `did` of `mid` names itself
+
+| Parameter | |
+| :--- | :--- |
+| `l` | the linkage |
+| `mid` | the declaration's module |
+| `did` | the declaration's index in that module |
+| `at` | where its name is written |
+| **returns** | ok, or the allocator's refusal |
+
+### ext_site
+
+```mach
+pub fun ext_site(l: *Linkage, itn: *mach.base.intern.Interner, name: str) mach.base.source.Location
+```
+
+where an ext declaration exported under the link name `name` names itself: the first such
+declaration by module, then by its place in the module, nil where none is
+
+| Parameter | |
+| :--- | :--- |
+| `l` | the linkage |
+| `itn` | the names the export names are held in |
+| `name` | the link name, spelled as the target's objects spell it |
 
 ### export_name
 

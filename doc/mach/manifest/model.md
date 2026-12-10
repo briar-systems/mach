@@ -38,7 +38,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
 | [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks and folding following optimize |
-| [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, and a shared library |
+| [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, loaded at start, and a shared library |
 | [`init`](#init) | a manifest with every array nil and every count 0 |
 | [`dnit`](#dnit) | free every array a parsed manifest owns and zero the counts |
 | [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns; a family's member owns none |
@@ -431,11 +431,13 @@ pub rec LinkDef {
     abi_count:          u32;
     export:             bool;
     include_referenced: bool;
+    delayed:            bool;
     kind:               mach.target.input.Kind;
     versions:           LinkVersions;
     at:                 mach.base.source.Location;
     path_at:            mach.base.source.Location;
     dir_at:             mach.base.source.Location;
+    load_at:            mach.base.source.Location;
 }
 ```
 
@@ -459,11 +461,13 @@ and freed by `dnit`
 | `abi_count` | `u32` | length of `abi` |
 | `export` | `bool` | the `export` key; false when absent |
 | `include_referenced` | `bool` | the `include` key: false for "always" (the default), true for "referenced" |
+| `delayed` | `bool` | the `load` key: false for "eager" (the default), true for "delayed", written only on a system source of the shared kind |
 | `kind` | `mach.target.input.Kind` | the `kind` key, written only on a system source that names a library by a bare name; SHARED when absent |
 | `versions` | `LinkVersions` | the `current_version` and `compatibility_version` keys, written only on a system source of the shared kind; unstated when absent |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 | `path_at` | `mach.base.source.Location` | where the `path` value is written, the zero place when absent |
 | `dir_at` | `mach.base.source.Location` | where the `dir` value is written, the zero place when absent |
+| `load_at` | `mach.base.source.Location` | where the `load` value is written, the zero place when absent |
 
 ### LinkVersions
 
@@ -695,7 +699,7 @@ pub fun link_def() LinkDef
 ```
 
 a link with every key a table may leave out at its default: no symbol or filter, not
-exported, always included, and a shared library. the caller sets the name, source and the
+exported, always included, loaded at start, and a shared library. the caller sets the name, source and the
 name or path its source takes
 
 ### init

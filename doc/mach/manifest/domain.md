@@ -53,6 +53,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`link_abis`](#link_abis) | a link entry's `abi`: `*`, then every calling convention of a target the catalog spells |
 | [`link_kind`](#link_kind) | a link entry's `kind`: what a system library named by a bare name must be, shared the default |
 | [`link_include`](#link_include) | a link entry's `include`: always the default, or only while a live import references it |
+| [`link_load`](#link_load) | a link entry's `load`: eager the default, or on the first call into the DLL |
 | [`region_access`](#region_access) | a region's `access`: each set of the letters r, w and x in their usual order |
 | [`source_entries`](#source_entries) | an artifact's or a family's `entry`: every Mach source file under the project's source directory, as a path beneath it |
 
@@ -357,6 +358,14 @@ pub fun link_include(p: *Place, d: *Domain) err[mach.base.fail.Fail]
 ```
 
 a link entry's `include`: always the default, or only while a live import references it
+
+### link_load
+
+```mach
+pub fun link_load(p: *Place, d: *Domain) err[mach.base.fail.Fail]
+```
+
+a link entry's `load`: eager the default, or on the first call into the DLL
 
 ### region_access
 

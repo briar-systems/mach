@@ -2203,6 +2203,7 @@ the same entries, so nothing behaves differently as a dependency.
 | `abi`     | yes | Filter axis over `abi`, same forms. |
 | `export`  | absent: not exported | `true` cascades this entry to consumers; `false` keeps it to this project's own builds. |
 | `include` | absent: `"always"` | `"always"` names the dynamic library in the linked image whether or not anything imports from it; `"referenced"` names it only when a live import references it, so an unused provider leaves no load command behind. A PE image loads no DLL it imports nothing from, so a windows link refuses an `"always"` entry nothing imports from, pointing at the entry, and an entry the program may not reference states `"referenced"`. Any other value is a manifest error (`[link.k].include must be "always" or "referenced"`). |
+| `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). Only a `source = "system"` entry of the shared kind takes `"delayed"`, since its `name` is the DLL the image loads. Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). |
 | `current_version`, `compatibility_version` | absent: `0.0.0` | The versions a Mach-O load command records for this library, each `X`, `X.Y` or `X.Y.Z` with `X` below 65536 and `Y` and `Z` below 256. Both or neither, and only on a `source = "system"` entry of the shared kind. dyld compares the compatibility version against the loaded library's current version. Other formats ignore them. |
 | `kind`    | absent: `"shared"` | What a `source = "system"` library named by a bare name must be: `"shared"` or `"static"`, with no fallback in either direction (see below), or `"module"`, an import module a wasm module's host supplies (see [Import modules](#import-modules)). Any other value is a manifest error (`[link.k].kind must be "shared", "static" or "module"`). Refused on any other source, and on a `name` that names a file, whose contents state its kind. |
 | `library` | removed | Refused as a removed key. The table key is the library's identity, and `#[library]` names the entry by that key. |
@@ -2425,6 +2426,134 @@ entry attributes comes from it, so a program on wasi names a module entry only f
 second module. A freestanding `wasm32` target's system supplies none, so an import
 nothing defines and no entry attributes is refused when the build links, naming
 each function (see [Freestanding wasm](#freestanding-wasm)).
+
+### Delay-loaded DLLs
+
+An entry with `load = "delayed"` has a PE image load its DLL on the first call into
+one of its imports rather than when the image starts. The image holds a delay import
+descriptor for the DLL in place of an import directory entry, and each import's slot
+holds a thunk until it is bound. The first call through any slot calls the binder,
+`__delayLoadHelper2`, with the DLL's descriptor and the slot. The binder loads the DLL,
+looks up the import the slot stands for, writes its address over the slot and returns
+it, and the call goes on to the import. A later call through that slot goes straight to
+the import.
+
+```toml
+[link.shlwapi]
+source = "system"
+name   = "shlwapi.dll"
+load   = "delayed"
+sys    = ["windows"]
+arch   = ["*"]
+abi    = ["*"]
+```
+
+The binder is the program's to supply, and std ships none. A link that delays a DLL
+and that no input defines `__delayLoadHelper2` for is refused at the first delayed
+entry's `load` key. There are two ways to supply it:
+
+- MSVC's `delayimp.lib`, named by a `local` entry the artifact links, as
+  `path = "lib/delayimp.lib"`. Its binder raises an exception the program can catch
+  when the DLL or the import is missing.
+- A Mach function exported under that name with `#[symbol("__delayLoadHelper2")]`,
+  which takes the descriptor and the slot and returns the import's address. The
+  program below holds one. The descriptor's addresses are offsets from the image base,
+  which the link defines as `__ImageBase`, so the binder also works inside a DLL.
+
+The binder's own imports, such as `LoadLibraryA` and `GetProcAddress`, come from
+entries the image loads at start. A delayed DLL that is absent fails the first call
+into it, in whatever way the binder fails. A program that runs where the DLL may be
+missing probes for it with `LoadLibraryA` first and takes another path when that
+returns nil, so it never calls into the DLL.
+
+```mach
+# a program that loads shlwapi.dll on its first call into it. the binder, __delayLoadHelper2, is
+# the program's own: it loads the DLL, finds the function the called slot stands for and writes
+# its address over the slot, so a second call goes straight to it
+use std.runtime;
+use std.system.panic.panic;
+use std.types.size.usize;
+
+#[library("kernel32")]
+ext fun LoadLibraryA(name: *u8) ptr;
+
+#[library("kernel32")]
+ext fun GetProcAddress(module: ptr, name: *u8) ptr;
+
+#[library("shlwapi")]
+ext fun StrToIntA(text: *u8) i32;
+
+# the start of the image, which the link defines
+#[symbol("__ImageBase")]
+ext var image_base: u8;
+
+# a delay import descriptor, which the image holds per delayed DLL, each address an offset from
+# the image base
+# ---
+# attributes: 1, the addresses are offsets
+# name:       the DLL's name
+# module:     the cell the DLL's module handle is kept in
+# slots:      the delay import address table, a slot per import
+# names:      the name table, an entry per slot: an offset of a hint and a name, or with the
+#             top bit set an ordinal
+# bound:      the bound import address table, none
+# unload:     the unload import address table, none
+# stamp:      the bound DLL's time stamp, none
+rec DelayDescriptor {
+    attributes: u32;
+    name:       u32;
+    module:     u32;
+    slots:      u32;
+    names:      u32;
+    bound:      u32;
+    unload:     u32;
+    stamp:      u32;
+}
+
+# how many times the binder ran
+var binds: i64;
+
+# the address of the import the slot `slot` of the DLL `d` stands for, written over the slot
+#[symbol("__delayLoadHelper2")]
+pub fun bind(d: *DelayDescriptor, slot: *ptr) ptr {
+    binds = binds + 1;
+    val base:     *u8  = ?image_base;
+    val held:     ptr  = ?base[d.module];
+    val module:   *ptr = held;
+    if (@module == nil) { @module = LoadLibraryA(?base[d.name]); }
+    if (@module == nil) { panic("a delayed DLL did not load"); }
+    val first:    ptr   = ?base[d.slots];
+    val index:    usize = (slot:~usize - first:~usize) / 8;
+    val listed:   ptr   = ?base[d.names];
+    val entries:  *u64  = listed;
+    val entry:    u64   = entries[index];
+    var name:     *u8   = (entry & 0xffff):~*u8;
+    if ((entry >> 63) == 0) { name = ?base[entry + 2]; }
+    val found: ptr = GetProcAddress(@module, name);
+    if (found == nil) { panic("a delayed import is not in its DLL"); }
+    @slot = found;
+    ret found;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    # a program that may run where the DLL is absent probes for it first
+    if (LoadLibraryA("shlwapi.dll") == nil) { ret 3; }
+    if (binds != 0) { ret 4; }
+    if (StrToIntA("42") != 42) { ret 5; }
+    if (StrToIntA("-7") != -7) { ret 6; }
+    if (binds != 1) { ret 7; }
+    ret 0;
+}
+```
+
+The image loads a DLL once, so two entries that name one DLL must agree on `load`,
+and a link that delays a DLL another of its entries loads at start is refused at the
+`load` key, comparing the names without regard to case, as the loader does. Only a
+PE image loads a library on the first call into it. A build for any other format,
+and for an ARM64EC image, which delay loads no DLL, refuses an entry with
+`load = "delayed"` that applies to it, at its `load` key. Keep such an entry to
+windows with its `sys`, and leave `arm64ec` out of its `arch`.
 
 See
 [ext-fun.md](ext-fun.md#linking-external-objects) for the `ext fun` workflow

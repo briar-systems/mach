@@ -43,6 +43,8 @@ pub rec LinkRequirement {
     symbols:            *mach.base.intern.StrId;
     symbol_count:       u32;
     include_referenced: bool;
+    delayed:            bool;
+    load_at:            mach.base.source.Location;
     kind:               mach.target.input.Kind;
     versions:           LinkVersions;
 }
@@ -61,6 +63,8 @@ the symbol array is owned; release it with `link_claims_dnit`
 | `symbols` | `*mach.base.intern.StrId` | an owned copy of the link's `symbols`, or nil when it has none |
 | `symbol_count` | `u32` | length of `symbols` |
 | `include_referenced` | `bool` | copied from the link |
+| `delayed` | `bool` | copied from the link |
+| `load_at` | `mach.base.source.Location` | copied from the link |
 | `kind` | `mach.target.input.Kind` | copied from the link |
 | `versions` | `LinkVersions` | copied from the link |
 
