@@ -40,6 +40,7 @@ Source: [`src/lsp/mirror.mach`](../../../src/lsp/mirror.mach)
 | [`dnit`](#dnit) | release every owned string and the slot array |
 | [`replay_id`](#replay_id) | the request id whose replayed response must not reach the client |
 | [`has_session`](#has_session) | whether there is anything to replay |
+| [`is_open`](#is_open) | whether the client holds `uri` open |
 | [`record`](#record) | fold one client frame into the mirror |
 | [`replay`](#replay) | write the session into a worker's input as a sequence of client frames |
 
@@ -117,6 +118,14 @@ pub fun has_session(m: *Mirror) bool
 ```
 
 whether there is anything to replay
+
+### is_open
+
+```mach
+pub fun is_open(m: *Mirror, uri: str) bool
+```
+
+whether the client holds `uri` open
 
 ### record
 

@@ -341,9 +341,10 @@ pub rec ModuleScope {
     subst:       *mach.type.kind.TypeId;
     subst_len:   u32;
     subst_owner: mach.type.GenericOwner;
-    # the typing frame of the lowering module's instance set its code is read through:
-    # the module's own typing, an instance's, or one of their iterations; NONE for another
-    # module's code read outside an instance
+    instances:   *mach.front.sema.instance.Set;
+    # the typing frame of the instance set its code is read through: a module's own typing,
+    # an instance's, or one of their iterations; NONE for another module's code read outside
+    # an instance or a class copy
     frame: u32;
 }
 ```
@@ -365,6 +366,7 @@ the module or template a lowering reads code from
 | `subst` | `*mach.type.kind.TypeId` | the type arguments an instance substitutes, nil for none |
 | `subst_len` | `u32` | how many there are |
 | `subst_owner` | `mach.type.GenericOwner` | the generic whose parameters they stand for |
+| `instances` | `*mach.front.sema.instance.Set` | the instance set holding the frames of its own typing, frame 0 the module's |
 | `frame` | `u32` | the typing frame, described in place |
 
 ### SpecClaim
@@ -494,7 +496,6 @@ pub rec LowerRequest {
     named:      *mach.lower.linkage.Named;
     interfaces: mach.front.sema.interface.Reader;
     typed:      InstanceReader;
-    instances:  *mach.front.sema.instance.Set;
     diags:      *mach.base.diagnostic.DiagnosticStore;
     s:          *mach.session.Session;
     facts:      *mach.target.facts.Facts;
@@ -525,7 +526,6 @@ the fields not listed here are described in place
 | :--- | :--- | :--- |
 | `interfaces` | `mach.front.sema.interface.Reader` | the reader of imported modules' interfaces |
 | `typed` | `InstanceReader` | the reader of typed instances |
-| `instances` | `*mach.front.sema.instance.Set` | the module's own instance set |
 | `diags` | `*mach.base.diagnostic.DiagnosticStore` | the store diagnostics are reported to |
 | `s` | `*mach.session.Session` | the session |
 | `facts` | `*mach.target.facts.Facts` | the target's facts |

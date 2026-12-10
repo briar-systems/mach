@@ -84,6 +84,9 @@ pub rec SemaResult {
     # why typing refused the module, if it did: a module-scope `$error` that only typing
     # decides fired in it, or a module it imports was refused
     refusal: mach.front.refusal.Refusal;
+    # the `$bin` facts its load, resolution and typing read, comptime_scope.BIN_READ_ values
+    # or'd, which no lowering trims
+    bin_reads: u8;
 }
 ```
 
@@ -108,10 +111,11 @@ what sema produced for one module, owned by the result and released with `result
 
 ```mach
 pub rec InstanceResult {
-    status: mach.report.phase.PhaseStatus;
-    set:    mach.front.sema.instance.Set;
-    values: mach.front.comptime.deep.Store;
-    diags:  mach.base.diagnostic.DiagnosticStore;
+    status:    mach.report.phase.PhaseStatus;
+    set:       mach.front.sema.instance.Set;
+    values:    mach.front.comptime.deep.Store;
+    diags:     mach.base.diagnostic.DiagnosticStore;
+    bin_reads: u8;
 }
 ```
 
@@ -123,6 +127,7 @@ one instance typed on its own, which every user of it reads
 | `set` | `mach.front.sema.instance.Set` | the instance at its head (id 0), its typing in the head's frames, and after it every instance its body asks for, with where each is asked |
 | `values` | `mach.front.comptime.deep.Store` | the constants its body builds, which answer to comptime_deep.INSTANCE_MODULE |
 | `diags` | `mach.base.diagnostic.DiagnosticStore` | what typing it reported; a report the instance raises where it is asked for is placed nowhere (base_source.FILE_NIL), for the demand of each module reaching it to place |
+| `bin_reads` | `u8` | the `$bin` facts its body read in its declaring module's scope, comptime_scope.BIN_READ_ values or'd |
 
 ### TypeExport
 

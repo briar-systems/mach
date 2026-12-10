@@ -41,6 +41,9 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 | [`project_module_by_fqn`](#project_module_by_fqn) | the module the snapshot loaded under the fully qualified name `fqn`, none when it loaded none |
 | [`project_module_fqn`](#project_module_fqn) | a module's fully qualified name, borrowed from the snapshot's Session |
 | [`project_module_file`](#project_module_file) | the source file a module was read from, whose version the snapshot analyzed |
+| [`project_module_routes`](#project_module_routes) | the declared target that checks each module the snapshot's own target leaves unchecked, by module index, in the snapshot's interner: the first target, in the order the manifest declares them, that the walk reached the module under and that the artifact it is attributed to builds |
+| [`project_target`](#project_target) | the name of the declared target the snapshot read the project under, in its interner, or STR_NIL when it selected none |
+| [`project_module_splits`](#project_module_splits) | the artifacts that would check module `index` otherwise than the snapshot does: those the snapshot's target builds whose entry reaches it and whose `$bin` it reads differently from the artifact it is attributed to |
 | [`project_ast_of`](#project_ast_of) | a module's AST, under ast_of's rules over the snapshot's Session; nil when the module has none |
 | [`project_resolve_of`](#project_resolve_of) | a module's resolve product, under resolve_of's rules; nil when the module did not reach resolution |
 | [`project_sema_of`](#project_sema_of) | a module's sema product, under sema_of's rules; nil when the module was not type checked |
@@ -163,17 +166,20 @@ taken in. release exactly once with analysis_dnit, never copy it as a second own
 
 ```mach
 pub rec ProjectSelection {
-    target:  str;
-    profile: str;
+    artifact: str;
+    target:   str;
+    profile:  str;
 }
 ```
 
 the build selection a project snapshot is analyzed under, over mach's own for the root; an
 empty field takes mach's choice for its axis, as the command line does when it names none.
-it names no artifact: the analysis is over every artifact's closure, so none is selected
+the analysis is over every artifact's closure whatever it names: a named artifact's entry
+loads first, so a module it reaches is its, and reads its `$bin`, where another's reaches it too
 
 | Field | Type | |
 | :--- | :--- | :--- |
+| `artifact` | `str` | the declared artifact name, or "" for the order the union loads entries in |
 | `target` | `str` | the declared target name, or "" |
 | `profile` | `str` | the declared profile name, or "" |
 
@@ -417,6 +423,52 @@ pub fun project_module_file(snap: *ProjectSnapshot, index: u32) res[mach.base.so
 ```
 
 the source file a module was read from, whose version the snapshot analyzed
+
+### project_module_routes
+
+```mach
+pub fun project_module_routes(snap: *ProjectSnapshot, out: *mach.base.intern.StrId, count: u32) err[mach.base.fail.Fail]
+```
+
+the declared target that checks each module the snapshot's own target leaves unchecked, by
+module index, in the snapshot's interner: the first target, in the order the manifest declares
+them, that the walk reached the module under and that the artifact it is attributed to builds.
+STR_NIL for a module the snapshot checks, and for one no other declared target checks
+
+| Parameter | |
+| :--- | :--- |
+| `snap` | a loaded snapshot |
+| `out` | one entry per module, `project_module_count(snap)` of them |
+| `count` | how many `out` holds |
+| **returns** | ok, or the failure to read the manifest |
+
+### project_target
+
+```mach
+pub fun project_target(snap: *ProjectSnapshot) mach.base.intern.StrId
+```
+
+the name of the declared target the snapshot read the project under, in its interner, or
+STR_NIL when it selected none
+
+### project_module_splits
+
+```mach
+pub fun project_module_splits(snap: *ProjectSnapshot, index: u32, out: *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail]
+```
+
+the artifacts that would check module `index` otherwise than the snapshot does: those the
+snapshot's target builds whose entry reaches it and whose `$bin` it reads differently from the
+artifact it is attributed to. every other one reaching it when its evaluation read
+`$bin.name`, those of another kind when it read only `$bin.kind`, none when it read neither or
+is not checked here. names are in the snapshot's interner, in the order the union loads entries
+
+| Parameter | |
+| :--- | :--- |
+| `snap` | a loaded snapshot |
+| `index` | the module |
+| `out` | receives the names |
+| **returns** | ok, or the failure to read the module or walk the entries |
 
 ### project_ast_of
 

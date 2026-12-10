@@ -3,19 +3,21 @@
 # mach.front.sema.template
 
 the template part of a module's interface: what an importer's lowering reads to emit an
-instance of one of the module's generic, comptime-parameter or pack functions. it holds an
-owned copy of the module's syntax, its resolution, its typing and the constants each stage
-bound, every node at the id it has in the module, so an importer's instance typing, keyed by
-those ids, reads against it. a module with no such function holds none
+instance of one of the module's generic, comptime-parameter or pack functions, or a copy of
+one of its functions taking a pointer where pointers name a storage class. it holds an owned
+copy of the module's syntax, its resolution, its typing, the frames of that typing and the
+constants each stage bound, every node at the id it has in the module, so an importer's
+instance typing, keyed by those ids, reads against it. a module with no such function holds
+none
 
 Source: [`src/front/sema/template.mach`](../../../../src/front/sema/template.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.instance`](instance.md), [`mach.type.kind`](../../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`Typing`](#typing) | `rec` | the module's own typing of its syntax, by node id |
-| [`Template`](#template) | `rec` | load, resolved, typed: the constants and decisions the load, resolve and sema stages bound env: the build and module the module's comptime reads |
+| [`Template`](#template) | `rec` | load, resolved, typed: the constants and decisions the load, resolve and sema stages bound env:       the build and module the module's comptime reads instances: the frames of the module's own typing and the instances they name, which a copy            of one of its plain functions is read through as the module's own lowering reads it |
 | [`Captured`](#captured) | `rec` | what a template is captured from, all of which it copies |
 
 | Functions | |
@@ -48,34 +50,38 @@ the module's own typing of its syntax, by node id
 
 ```mach
 pub rec Template {
-    alloc:    *std.allocator.Allocator;
-    present:  bool;
-    a:        mach.front.ast.Ast;
-    source:   str;
-    rr:       mach.front.resolve.ResolveResult;
-    typing:   Typing;
-    load:     mach.front.comptime.scope.Bindings;
-    resolved: mach.front.comptime.scope.Bindings;
-    typed:    mach.front.comptime.scope.Bindings;
-    env:      mach.front.comptime.scope.ComptimeEnv;
+    alloc:     *std.allocator.Allocator;
+    present:   bool;
+    a:         mach.front.ast.Ast;
+    source:    str;
+    rr:        mach.front.resolve.ResolveResult;
+    typing:    Typing;
+    instances: mach.front.sema.instance.Set;
+    load:      mach.front.comptime.scope.Bindings;
+    resolved:  mach.front.comptime.scope.Bindings;
+    typed:     mach.front.comptime.scope.Bindings;
+    env:       mach.front.comptime.scope.ComptimeEnv;
 }
 ```
 
 load, resolved, typed: the constants and decisions the load, resolve and sema stages bound
-env: the build and module the module's comptime reads
+env:       the build and module the module's comptime reads
+instances: the frames of the module's own typing and the instances they name, which a copy
+           of one of its plain functions is read through as the module's own lowering reads it
 
 ### Captured
 
 ```mach
 pub rec Captured {
-    a:        *mach.front.ast.Ast;
-    source:   str;
-    rr:       *mach.front.resolve.ResolveResult;
-    typing:   Typing;
-    load:     *mach.front.comptime.scope.Bindings;
-    resolved: *mach.front.comptime.scope.Bindings;
-    typed:    *mach.front.comptime.scope.Bindings;
-    env:      mach.front.comptime.scope.ComptimeEnv;
+    a:         *mach.front.ast.Ast;
+    source:    str;
+    rr:        *mach.front.resolve.ResolveResult;
+    typing:    Typing;
+    instances: *mach.front.sema.instance.Set;
+    load:      *mach.front.comptime.scope.Bindings;
+    resolved:  *mach.front.comptime.scope.Bindings;
+    typed:     *mach.front.comptime.scope.Bindings;
+    env:       mach.front.comptime.scope.ComptimeEnv;
 }
 ```
 

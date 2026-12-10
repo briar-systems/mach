@@ -33,6 +33,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`count`](#count) | how many instances `set` holds, zero for a nil set |
 | [`at`](#at) | the instance `id`, which must be below `count` |
 | [`add`](#add) | the instance `item` names, added when no instance has its key; the arrays it points at are copied, and its frame and chain are the set's to fill |
+| [`copy`](#copy) | an owned copy of `src`, every instance's arrays and every frame's tables its own, drawn from `alloc`: a set read where `src` is not, as an importer's lowering reads the set its module's template publishes |
 | [`find`](#find) | the instance with `item`'s key, if the set holds one |
 | [`iteration_at`](#iteration_at) | the frame of iteration `index` of the `$each` at `stmt` typed in frame `parent` |
 | [`iteration_add`](#iteration_add) | the frame of an iteration, made the first time it is typed |
@@ -254,6 +255,22 @@ pub fun add(set: *Set, item: Instance) res[Added, mach.base.fail.Fail]
 
 the instance `item` names, added when no instance has its key; the arrays it points at are
 copied, and its frame and chain are the set's to fill
+
+### copy
+
+```mach
+pub fun copy(src: *Set, alloc: *std.allocator.Allocator) res[Set, mach.base.fail.Fail]
+```
+
+an owned copy of `src`, every instance's arrays and every frame's tables its own, drawn from
+`alloc`: a set read where `src` is not, as an importer's lowering reads the set its module's
+template publishes
+
+| Parameter | |
+| :--- | :--- |
+| `src` | the set copied |
+| `alloc` | the allocator the copy is held in |
+| **returns** | the copy, released with `dnit`, or the failure of allocating it |
 
 ### find
 
