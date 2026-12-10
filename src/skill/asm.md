@@ -220,13 +220,14 @@ On aarch64 and RISC-V the system-call blocks load each name with `ldr`/`ld`, so 
 
 ## x86-64
 
-- Intel syntax as nasm and GNU as `.intel_syntax noprefix` read it: `mov dst, src`, registers bare, immediates bare, hex as `0x..`.
-- **Operand sizes.** A register states its width. A memory operand states none, so where the instruction does not settle it write `byte`, `word`, `dword` or `qword` (with or without GNU's `ptr`) before the bracket: `movzx eax, word [rcx]`, `movsxd rax, dword [rcx]`, `mov dword [rcx], 1`, `neg qword [rcx]`. A size on a register, a size that contradicts a register operand, two register widths in one instruction (`add rax, ecx`) and an unsized `movzx` source are all `asm.syntax`. A four-byte sign-extending load is `movsxd`, not `movsx`.
+- Blocks are masc, mach's own assembly, not nasm or GNU as: Intel operand order (`mov dst, src`), registers bare, immediates bare, hex as `0x..`, and one spelling per form. Text ported from another assembler may need respelling.
+- **Operand sizes.** A register states its width. A memory operand states none, so where the instruction does not settle it write `byte`, `word`, `dword` or `qword` (with or without `ptr`) before the bracket: `movzx eax, word [rcx]`, `movsxd rax, dword [rcx]`, `mov dword [rcx], 1`, `neg qword [rcx]`. A size on a register, a size that contradicts a register operand, two register widths in one instruction (`add rax, ecx`) and an unsized `movzx` source are all `asm.syntax`. A four-byte sign-extending load is `movsxd`, not `movsx`.
 - `[rip + sym]` is RIP-relative. A bare `[sym]` is the absolute address. `fs:[0x28]` and `gs:[rbx + 8]` are segment-relative (only on a bracketed operand, not on a `{name}`, not on `lea`).
 - `call`/`jmp` take a symbol, a 64-bit register, or memory. `jmp eax` is refused.
+- Far transfers: `jmp sel:off` and `call sel:off` (16- and 32-bit code only, refused under `.code64`), `jmp far word|dword|qword [mem]` and `call far ...` for an m16:16, m16:32 or m16:64 pointer (no size word means the code width's, and m16:64 is Intel only, so portable 64-bit code writes `dword`), `retf` and `retfq`. There is no `ljmp` or `lcall`.
 - String instructions take a width suffix and no operands: `rep movsb`, `rep stosq`, `repne scasb`. They read and write rsi, rdi, rcx as the manual says. The direction flag is assumed clear, so a block that sets it clears it with `cld` before it ends.
 - Privileged and system instructions are available: `cli`, `sti`, `hlt`, `in`/`out`, `rdmsr`/`wrmsr`, `lidt`, `swapgs`, `mov cr3, rax`, `mov eax, cs`. `iretq` is refused in a framed function like `ret`. Access rights are not checked.
-- `.code16`/`.code32`/`.code64` switch the width only inside a `#[naked]` function, and the block must end at the width it started. Elsewhere `asm.unsupported`.
+- `.code16`/`.code32`/`.code64` switch the width only inside a `#[naked]` function, and the block must end at the width it started. Elsewhere `asm.unsupported`. `lgdt`, `lidt`, `sgdt` and `sidt` are spelled the same at every width.
 - Vector registers `xmm0`-`xmm15` (and `ymm`/`zmm` under their extensions). A float or vector local is placed in an xmm register when every instruction naming it takes one: `addsd {o}, {x}` with `o, x: f64`, `mulps {o}, {x}` with `f32x4`.
 
 x86-64 only (`mach build .`):
