@@ -37,7 +37,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`simd_name`](#simd_name) | the name of the mode at `i`, for a walk over every mode |
 | [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
-| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks following optimize |
+| [`profile_def`](#profile_def) | a profile with every key a table may leave out at its default: not the default, no relax and no allow, the linker free to relax, vectors scalarized, and checks and folding following optimize |
 | [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, and a shared library |
 | [`init`](#init) | a manifest with every array nil and every count 0 |
 | [`dnit`](#dnit) | free every array a parsed manifest owns and zero the counts |
@@ -346,6 +346,7 @@ pub rec ProfileDef {
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
+    fold:         opt[*mink.link.options.Folding];
     checks:       opt[bool];
     checks_at:    mach.base.source.Location;
     allow:        mach.base.diagnostic.kind.KindSet;
@@ -372,6 +373,7 @@ least one
 | `unwind` | `bool` | the optional `unwind` key: whether the image keeps its unwind tables, true when the key is absent |
 | `debug` | `bool` | the required `debug` key |
 | `simd` | `SimdMode` | the required `simd` key |
+| `fold` | `opt[*mink.link.options.Folding]` | the optional `fold` key: how far the link folds identical code, none when the key is absent, and the build then folds as `safe` when it optimises and as `none` when it does not |
 | `checks` | `opt[bool]` | the optional `checks` key: whether the run-time checks are on, none when the key is absent, and the build then checks exactly when it does not optimise and its target can trap |
 | `checks_at` | `mach.base.source.Location` | where the `checks` value is written, the zero place when absent or `--set` |
 | `allow` | `mach.base.diagnostic.kind.KindSet` | the optional `allow` key: the warning kinds the profile silences, empty when the key is absent |
@@ -682,7 +684,8 @@ pub fun profile_def() ProfileDef
 ```
 
 a profile with every key a table may leave out at its default: not the default, no relax
-and no allow, the linker free to relax, vectors scalarized, and checks following optimize.
+and no allow, the linker free to relax, vectors scalarized, and checks and folding
+following optimize.
 the caller sets the name
 
 ### link_def

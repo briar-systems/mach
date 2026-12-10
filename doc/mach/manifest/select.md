@@ -126,6 +126,7 @@ pub rec ResolvedProfile {
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
+    fold:         opt[*mink.link.options.Folding];
     checks:       opt[bool];
     checks_at:    mach.base.source.Location;
     allow:        mach.base.diagnostic.kind.KindSet;
@@ -148,6 +149,7 @@ the profile a selection resolves to, copied out of its `ProfileDef`
 | `unwind` | `bool` | as `ProfileDef` |
 | `debug` | `bool` | as `ProfileDef` |
 | `simd` | `SimdMode` | as `ProfileDef` |
+| `fold` | `opt[*mink.link.options.Folding]` | as `ProfileDef` |
 | `checks` | `opt[bool]` | as `ProfileDef` |
 | `checks_at` | `mach.base.source.Location` | as `ProfileDef` |
 | `allow` | `mach.base.diagnostic.kind.KindSet` | as `ProfileDef` |

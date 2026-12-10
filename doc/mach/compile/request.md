@@ -153,6 +153,9 @@ pub rec BuildRequest {
     # the artifact's declared subsystem, none for the host's
     subsystem: opt[*mink.catalog.subsystem.Subsystem];
     simd:      mach.manifest.model.SimdMode;
+    # how far the link folds identical code: the profile's `fold`, else `safe` for a build that
+    # optimises and `none` for one that does not
+    fold: *mink.link.options.Folding;
     # the run-time checks the profile or a lever states, none where nothing does
     checks_stated: opt[bool];
     # where the stated `checks` is written, the zero place for a lever, `--set` or none

@@ -12,7 +12,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Functions | |
 | :--- | :--- |
 | [`default_validate`](#default_validate) | more than one `default = true` profile is refused, pointing at the first `default` value and naming the others as related |
-| [`profile_set`](#profile_set) | every key of a profile the table `sub` holds, decoded over `pf`: `optimize`, `debug`, `linker_relax`, `symbols`, `sections`, `unwind`, `relax`, `simd`, `checks` and `allow` |
+| [`profile_set`](#profile_set) | every key of a profile the table `sub` holds, decoded over `pf`: `optimize`, `debug`, `linker_relax`, `symbols`, `sections`, `unwind`, `relax`, `simd`, `fold`, `checks` and `allow` |
 | [`parse_profiles`](#parse_profiles) | the `[profile.*]` tables; the schema check admits no manifest without one |
 | [`profiles_check`](#profiles_check) | every profile's keys name what a build can hold, so a profile is refused where it is written whichever profile is selected: none names a relaxation mirl has no option for, or a pass that is no optimization pass of mirl's |
 | [`passes_of`](#passes_of) | the passes a profile's `passes` table turns on or off, as mirl's setting numbers them, the setting off otherwise |
@@ -38,7 +38,7 @@ pub fun profile_set(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Inte
 ```
 
 every key of a profile the table `sub` holds, decoded over `pf`: `optimize`, `debug`,
-`linker_relax`, `symbols`, `sections`, `unwind`, `relax`, `simd`, `checks` and `allow`. a key `sub` does not hold leaves `pf` as it is,
+`linker_relax`, `symbols`, `sections`, `unwind`, `relax`, `simd`, `fold`, `checks` and `allow`. a key `sub` does not hold leaves `pf` as it is,
 and `default`, which picks the profile a build selects, is read by the caller
 
 | Parameter | |
