@@ -33,7 +33,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.manifest.load`](.
 | [`observe_slot`](#observe_slot) | observe dep/\<id>: what the directory holds and, when the project records pins, its registration in .gitmodules, its module store and its committed gitlink |
 | [`realize_slot`](#realize_slot) | bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks |
 | [`acquire`](#acquire) | bring dep/\<id> to an acquisition: its slot is observed, refused where realizing it would replace or record work mach did not make, and realized |
-| [`fetch_and_checkout`](#fetch_and_checkout) | check dep/\<id>'s checkout out at the selector `ref` after fetching every ref; `offline` fetches nothing, so a selector the checkout does not hold is refused |
+| [`fetch_and_checkout`](#fetch_and_checkout) | check dep/\<id>'s checkout out at the selector `ref` after fetching it; `offline` fetches nothing, so a selector the checkout does not hold is refused |
 | [`gitlink_recorded`](#gitlink_recorded) | whether a moved checkout of dep/\<id> is to be staged: always in a repository root, where the gitlink is the pin, and in a subproject exactly when the enclosing repository already records a gitlink for it |
 
 ---
@@ -226,7 +226,7 @@ replace or record work mach did not make, and realized
 pub fun fetch_and_checkout(s: *mach.session.Session, id: str, dep_full: str, ref: str, offline: bool, rep: *mach.package.report.Report) err[mach.base.fail.Fail]
 ```
 
-check dep/\<id>'s checkout out at the selector `ref` after fetching every ref; `offline` fetches
+check dep/\<id>'s checkout out at the selector `ref` after fetching it; `offline` fetches
 nothing, so a selector the checkout does not hold is refused
 
 ### gitlink_recorded
