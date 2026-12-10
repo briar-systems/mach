@@ -2496,23 +2496,26 @@ def run_worlds(server: Path, timeout: float) -> None:
                 session.abort()
                 raise
 
-        # a module that reads `$bin` is checked as each artifact that reads it otherwise:
-        # every other artifact for `$bin.name`, one of another kind for `$bin.kind`
+        # a module whose evaluation read `$bin` is checked as each artifact that reads it
+        # otherwise: every other artifact for `$bin.name`, one of another kind for `$bin.kind`.
+        # a read in a template's body counts once an instance of it is typed
         shared = ('$if ($bin.name == "b") {\n    val X: i32 = only_in_b;\n}\n'
                   '$if ($bin.kind == "object") {\n    val Y: i32 = only_in_object;\n}\n'
-                  'pub fun s() i32 { ret missing_everywhere; }\n')
+                  'pub fun s() i32 { ret missing_everywhere; }\n'
+                  'pub fun g[T](v: T) T {\n    $if ($bin.name == "b") {\n        ret only_in_b_generic;\n    }\n    ret v;\n}\n')
         root = write_worlds_project(parent, "bin", [linux],
                                     [("a", "static", "a.mach", ["*"]), ("b", "static", "b.mach", ["*"]),
                                      ("c", "object", "c.mach", ["*"])],
-                                    {"a.mach": "use bin.shared;\npub fun fa() i32 { ret shared.s(); }\n",
+                                    {"a.mach": "use bin.shared;\npub fun fa() i32 { ret shared.s() + shared.g[i32](1); }\n",
                                      "b.mach": "use bin.shared;\npub fun fb() i32 { ret shared.s(); }\n",
                                      "c.mach": "use bin.shared;\npub fun fc() i32 { ret shared.s(); }\n",
                                      "shared.mach": shared})
         session, path, found = opened(root, "shared.mach")
         try:
-            until(session, path, found, [("mach", "unresolved identifier `missing_everywhere`"),
+            until(session, path, found, sorted([("mach", "unresolved identifier `missing_everywhere`"),
                                   ("mach (artifact b)", "unresolved identifier `only_in_b`"),
-                                  ("mach (artifact c)", "unresolved identifier `only_in_object`")],
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b_generic`"),
+                                  ("mach (artifact c)", "unresolved identifier `only_in_object`")]),
                   "the diagnostics of every artifact that reads `$bin` otherwise")
             session.finish()
         except BaseException:
