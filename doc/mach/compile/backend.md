@@ -15,8 +15,11 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Back`](#back) | `rec` | the back end a build opens once for its target, which sema and codegen both read |
 | [`Laying`](#laying) | `rec` | how the target's link names the output section each input section is laid into, by mink's own layout rules, so a layout the artifact states is held to the sections the link lays out |
+| [`Delaying`](#delaying) | `def` | how the target's image loads a library on the first call into it rather than at start |
 | [`Plan`](#plan) | `rec` | the layout an artifact states its image, which mink lays out as a linker script would |
 | [`Image`](#image) | `rec` | what the build states of the image it links, beyond its kind and format |
+| [`Declares`](#declares) | `def` | where the build declares the link name `name`, nil where it declares none, read from `at` |
+| [`Declarer`](#declarer) | `rec` | where the build declares a link name: the declaration of an `ext` the objects refer to by it, which a refusal of the name nothing defines points at |
 | [`Stated`](#stated) | `rec` | where the build stated each option of the link it hands mink, a location of the source map its diagnostics read, so mink's refusal of an option points there |
 | [`Entry`](#entry) | `rec` | a link entry the link reads |
 | [`LinkRead`](#linkread) | `rec` | what a link read beyond the objects and the files it was handed by path, and the optional entry it found absent, which a later build that leaves the artifact standing warns of again |
@@ -56,6 +59,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`archive_variant`](#archive_variant) | the variant mink writes a static library of the target's objects in, as its registry states it of the target's format |
 | [`c_prefix`](#c_prefix) | the prefix the target's format gives a C symbol's name on its architecture, empty for none, as mink's registry states it |
 | [`describes_claims`](#describes_claims) | whether the target's link makes a shared system library from the claim that names it, with no file, as a two-level namespace format does |
+| [`delaying`](#delaying-1) | how the target's image loads a library on the first call into it, as mink's link of its format and its architecture state |
 | [`takes_modules`](#takes_modules) | whether an import of the target's format names the module its host supplies it from, as a wasm module's does |
 | [`symbol_name`](#symbol_name) | the name of symbol `i` of `o` |
 | [`link_read_init`](#link_read_init) | an empty record of what a link read |
@@ -72,6 +76,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `RECORD_SECTION` | `str` | `".mach.cache"` | the section an object carries mach's cache record in |
 | `STACK_SECTION` | `str` | `".stack"` | the section an image no loader maps holds its main stack in, whose top std's entry reads through mink's bound name `__run_stop_.stack` |
 | `STACK_ALIGN` | `u64` | `16` | the alignment the laid stack keeps its base and size at, the strictest any target's psABI asks of its stack pointer |
+| `DELAYS_NONE` | `Delaying` | `0` | its format loads none so, as an ELF or Mach-O image |
+| `DELAYS_NOT_JOINED` | `Delaying` | `1` | its format loads one so, and its architecture's images do not, as an ARM64EC image, which holds the code of an architecture it joins, delay loads no DLL |
+| `DELAYS` | `Delaying` | `2` | its image loads one so, as a PE image of a single architecture |
 
 ## Types
 
@@ -119,6 +126,14 @@ own layout rules, so a layout the artifact states is held to the sections the li
 | `rules` | `*Rules` | the layout rules of the format the target's images link as |
 | `arch` | `*mink.catalog.arch.Arch` | the architecture the link is for |
 | `names` | `Interner` | the output section names, owned |
+
+### Delaying
+
+```mach
+pub def Delaying: u8
+```
+
+how the target's image loads a library on the first call into it rather than at start
 
 ### Plan
 
@@ -169,8 +184,11 @@ pub rec Image {
     headers:       bool;
     unwind:        bool;
     fold:          *mink.link.options.Folding;
+    delayed:       *str;
+    delayed_count: usize;
     plan:          *Plan;
     stated:        Stated;
+    undefined:     Declarer;
 }
 ```
 
@@ -190,8 +208,36 @@ what the build states of the image it links, beyond its kind and format
 | `headers` | `bool` | an executable keeps its section header table |
 | `unwind` | `bool` | the image keeps its unwind tables |
 | `fold` | `*mink.link.options.Folding` | how far the link folds identical code |
+| `delayed` | `*str` | the loader names of the libraries the image loads on the first call into one |
+| `delayed_count` | `usize` | how many |
 | `plan` | `*Plan` | the layout the artifact states, nil where it states none |
 | `stated` | `Stated` | where the build stated each option it hands mink |
+| `undefined` | `Declarer` | where the build declares a name the link may find nothing defines |
+
+### Declares
+
+```mach
+pub def Declares: fun(ptr, str) mach.base.source.Location
+```
+
+where the build declares the link name `name`, nil where it declares none, read from `at`
+
+### Declarer
+
+```mach
+pub rec Declarer {
+    at:       ptr;
+    declares: Declares;
+}
+```
+
+where the build declares a link name: the declaration of an `ext` the objects refer to by it,
+which a refusal of the name nothing defines points at
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `at` | `ptr` | what `declares` reads, nil for a build that declares no name |
+| `declares` | `Declares` | where `at` declares a name |
 
 ### Stated
 
@@ -210,6 +256,7 @@ pub rec Stated {
     regions:       *mach.base.source.Location;
     entries:       *Entry;
     entry_count:   usize;
+    delayed:       *mach.base.source.Location;
 }
 ```
 
@@ -232,6 +279,7 @@ option was not written or names no place
 | `regions` | `*mach.base.source.Location` | each memory region, parallel to the plan's regions, which the plan's runs and loads name |
 | `entries` | `*Entry` | each link entry the link reads |
 | `entry_count` | `usize` | how many `entries` holds |
+| `delayed` | `*mach.base.source.Location` | where each delayed library's entry states its `load`, parallel to the image's delayed names |
 
 ### Entry
 
@@ -572,6 +620,15 @@ pub fun describes_claims(b: *Back, a: *std.allocator.Allocator) res[bool, mach.b
 
 whether the target's link makes a shared system library from the claim that names it,
 with no file, as a two-level namespace format does
+
+### delaying
+
+```mach
+pub fun delaying(b: *Back, a: *std.allocator.Allocator) res[Delaying, mach.base.fail.Fail]
+```
+
+how the target's image loads a library on the first call into it, as mink's link of its format
+and its architecture state
 
 ### takes_modules
 
