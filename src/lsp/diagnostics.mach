@@ -75,6 +75,9 @@ val MAX_DIAGNOSTICS: usize = 200;
 # alloc: message allocator
 # d:     live document and version
 pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, d: *documents.Document) {
+    # the worlds that check this document as another artifact load before any
+    # Root is held, since loading one moves them
+    project.load_splits(w, d);
     var list:   *diag.DiagnosticStore = nil;
     var result: editor.AnalysisResult = editor.AnalysisResult{};
     result.alloc = nil;
@@ -82,6 +85,7 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
     refused.alloc = nil;
     var at:                Locator                        = Locator{w: w, root: nil, sources: nil};
     var own:               src.FileId                     = d.file_id;
+    var current:           bool                           = false;
     val res_document_view: res[project.DocumentView, str] = project.document_view(w, d);
     if (sel res_document_view.ok) {
         val v: project.DocumentView = res_document_view.ok;
@@ -104,6 +108,7 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
             at.sources = v.root.s.sources;
             at.root    = v.root;
             own        = v.file_id;
+            current    = true;
         }
     }
     or {
@@ -150,6 +155,7 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
         }
         i = i + 1;
     }
+    if (current) { written = push_splits(?b, ?at, list, own, d, alloc, written); }
     if (at.root == nil) {
         if (refused.alloc != nil) { push_refusal(?b, ?at, ?refused, own, alloc, written); }
         or                        { push_refusal(?b, ?at, ?result, own, alloc, written); }
@@ -161,6 +167,57 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
     json.buf_dnit(?b);
     editor.analysis_dnit(?refused);
     editor.analysis_dnit(?result);
+}
+
+# append what the worlds checking the document as another artifact say of it
+# and its own world does not, each naming its artifact (#5151). a module that
+# reads `$bin` is checked once per artifact that would read it differently, and
+# what holds under every one of them is already in the list once
+# ---
+# b:       the diagnostics array being written
+# at:      where the own world's file ids resolve
+# mine:    the own world's diagnostics
+# own:     the document's file id in its own world
+# d:       the document
+# alloc:   message allocator
+# written: entries already in the array
+# ret:     entries in the array after these
+fun push_splits(b: *json.Buf, at: *Locator, mine: *diag.DiagnosticStore, own: src.FileId, d: *documents.Document, alloc: *Allocator, written: usize) usize {
+    var worlds: [8]*project.Root;
+    val count:  u32   = project.splits_of(at.w, at.root, d, ?worlds[0], 8);
+    var n:      usize = written;
+    var k:      u32   = 0;
+    for (k < count) {
+        val world: *project.Root         = worlds[k];
+        val fid:   src.FileId            = project.document_file(world, d);
+        val list:  *diag.DiagnosticStore = project.diagnostics_of(world);
+        var there: Locator               = Locator{w: at.w, root: world, sources: world.s.sources};
+        var i:     usize                 = 0;
+        for (list != nil && !src.file_is_nil(fid) && i < list.items.len && n < MAX_DIAGNOSTICS) {
+            val item: *diag.Diagnostic = ?list.items.data[i];
+            if (src.file_same(item.loc.file, fid) && !said(mine, own, item)) {
+                if (push_entry(b, ?there, item, alloc, n > 0)) { n = n + 1; }
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    ret n;
+}
+
+# whether `mine` holds, on `own`, what `item` says at the same place
+fun said(mine: *diag.DiagnosticStore, own: src.FileId, item: *diag.Diagnostic) bool {
+    if (mine == nil) { ret false; }
+    var i: usize = 0;
+    for (i < mine.items.len) {
+        val d:    *diag.Diagnostic = ?mine.items.data[i];
+        val same: bool             = src.file_same(d.loc.file, own) && d.kind == item.kind
+            && d.loc.span.offset == item.loc.span.offset && d.loc.span.len == item.loc.span.len
+            && str_equals(d.message, item.message);
+        if (same) { ret true; }
+        i = i + 1;
+    }
+    ret false;
 }
 
 # the reason the buffer's project could not be loaded, shown on the buffer
@@ -314,11 +371,37 @@ fun push_entry(b: *json.Buf, at: *Locator, d: *diag.Diagnostic, alloc: *Allocato
     json.buf_push(b, ",\"severity\":");
     json.buf_push_i64(b, notes.lsp_severity(d));
     notes.push_kind(b, d.kind);
-    json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+    push_source(b, at);
     push_message(b, at, d);
     push_related(b, at, d, alloc, false);
     json.buf_push_byte(b, '}');
     ret true;
+}
+
+# the `source` member and the `message` key after it. a diagnostic from a world
+# other than its project's own names the target or the artifact that world is
+# of, since what it says holds there and not where the rest is read
+fun push_source(b: *json.Buf, at: *Locator) {
+    val target: str = project.world_target(at.root);
+    val lead:   str = project.world_lead(at.root);
+    if (target == nil && lead == nil) {
+        json.buf_push(b, ",\"source\":\"mach\",\"message\":");
+        ret;
+    }
+    var named: json.Buf = json.buf_init(at.w.alloc);
+    if (lead != nil) {
+        json.buf_push(?named, "mach (artifact ");
+        json.buf_push(?named, lead);
+    }
+    or {
+        json.buf_push(?named, "mach (target ");
+        json.buf_push(?named, target);
+    }
+    json.buf_push(?named, ")");
+    json.buf_push(b, ",\"source\":");
+    json.buf_push_quoted(b, json.buf_str(?named));
+    json.buf_push(b, ",\"message\":");
+    json.buf_dnit(?named);
 }
 
 # the client's range for a diagnostic span

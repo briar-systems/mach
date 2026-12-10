@@ -10,6 +10,18 @@
 # boundaries. Documents inside an already-loaded ancestor dependency graph route
 # to that graph; otherwise the nearest manifest owns them.
 #
+# A root is one world: a project read under one target, its modules attributed
+# to one artifact where several reach them (#5151). The world a project's
+# documents route to first is its own, under the target the `target` setting
+# names when the manifest declares it, else the one matching the host, else the
+# first the manifest declares. Its load decides every gate under every declared
+# target, so it knows the module of a document its own target leaves unchecked
+# is checked by another, and the document is served by the world of that
+# target. A document whose module reads `$bin` where artifacts that disagree on
+# it reach it is checked once more in a world led by each other artifact, and
+# what those say beside its own world is published with it. Every world but a
+# project's own is loaded when first needed and held to the `maxWorlds` bound.
+#
 # A root that already has a snapshot rebuilds off the analysis thread. The
 # incoming snapshot is built into a SECOND Session, from a BuildInput captured
 # on the analysis thread, so the two never share mutable state and the old
@@ -38,6 +50,8 @@ use std.allocator.Allocator;
 use std.allocator.allocate;
 use std.allocator.deallocate;
 use std.allocator.reallocate;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
 
 use chrono:      std.chrono.time;
 use fs:          std.filesystem;
@@ -122,6 +136,17 @@ rec SourceFingerprint {
 # one project root and its compiler-owned semantic snapshot
 # ---
 # path:              owned absolute directory containing mach.toml
+# target:            owned name of the declared target this world reads, nil for
+#                    the project's own world
+# lead:              owned name of the artifact whose entry this world loads
+#                    first, nil for the union's own order
+# read_target:       owned name of the declared target the snapshot read, nil
+#                    while none has loaded
+# mod_routes:        per module, the owned name of the declared target whose
+#                    world checks it where this one does not, else nil
+# mod_splits:        per module, the artifacts whose worlds check it besides
+#                    this one, for the modules of open documents
+# used_ns:           when a document was last routed to this world
 # loaded:            whether snap is live
 # snap:              retained editor project snapshot, valid only while loaded
 # mod_paths:         canonical source path per snapshot module index
@@ -151,6 +176,12 @@ rec SourceFingerprint {
 # wins_len:          length of `wins` and `wins_rev`
 pub rec Root {
     path:               str;
+    target:             str;
+    lead:               str;
+    read_target:        str;
+    mod_routes:         *str;
+    mod_splits:         *Splits;
+    used_ns:            i64;
     loaded:             bool;
     analyzed_once:      bool;
     snap:               editor.ProjectSnapshot;
@@ -178,6 +209,15 @@ pub rec Root {
     wins_len:           u32;
 }
 
+# the artifacts whose worlds check one module besides the world it belongs to
+# ---
+# names: owned artifact names
+# len:   how many
+pub rec Splits {
+    names: *str;
+    len:   u32;
+}
+
 # project roots and the standalone-editor fallback
 # ---
 # s:             fallback Session for documents outside projects
@@ -191,6 +231,9 @@ pub rec Root {
 # building:      a build is in flight or finished and uncollected
 # building_root: index of the root being built; Root slots move, so the build
 #                is tied to an index rather than a pointer
+# target:        owned name of the target a project's own world reads when its
+#                manifest declares it, nil for mach's own selection
+# max_worlds:    how many worlds of another target stay loaded
 pub rec Workspace {
     s:             *sess.Session;
     alloc:         *Allocator;
@@ -202,6 +245,8 @@ pub rec Workspace {
     builder:       build.Builder;
     building:      bool;
     building_root: u32;
+    target:        str;
+    max_worlds:    i64;
 }
 
 # construct an empty workspace over the server's sessions
@@ -220,8 +265,22 @@ pub fun init(s: *sess.Session, alloc: *Allocator) Workspace {
     w.docs          = nil;
     w.building      = false;
     w.building_root = 0;
+    w.target        = nil;
+    w.max_worlds    = 0;
     build.init(?w.builder, run_build, nil, nil);
     ret w;
+}
+
+# apply what the client configured: the target a project's own world reads, and
+# how many worlds of another target stay loaded
+# ---
+# w:          the workspace
+# target:     a declared target's name, borrowed, or nil for mach's own selection
+# max_worlds: the bound on worlds of another target
+pub fun configure(w: *Workspace, target: str, max_worlds: i64) {
+    if (w.target != nil) { strutil.str_free(w.alloc, w.target); }
+    w.target     = dup_str(w.alloc, target);
+    w.max_worlds = max_worlds;
 }
 
 # attach the live document store after the mutually referring server fields are
@@ -303,6 +362,8 @@ pub fun dnit(w: *Workspace) {
     }
     w.roots    = nil;
     w.root_cap = 0;
+    if (w.target != nil) { strutil.str_free(w.alloc, w.target); }
+    w.target = nil;
 }
 
 # the root governing the document at `uri`, loading it on first use,
@@ -316,6 +377,12 @@ pub fun dnit(w: *Workspace) {
 # uri: the document's URI
 # ret: a borrowed pointer to the governing Root, or nil
 pub fun root_for(w: *Workspace, uri: str) *Root {
+    ret world_for(w, project_for(w, uri), uri, true);
+}
+
+# the project's own world governing the document at `uri`, loading it on first
+# use, as `root_for` routes before it picks the world
+fun project_for(w: *Workspace, uri: str) *Root {
     if (uri == nil) { ret nil; }
     val doc_root: str   = document_root(w, uri);
     val twin:     *Root = containing_root(w, uri, doc_root);
@@ -357,6 +424,11 @@ pub fun root_for(w: *Workspace, uri: str) *Root {
 # uri: the document's URI
 # ret: a borrowed pointer to the governing loaded Root, or nil
 pub fun root_for_loaded(w: *Workspace, uri: str) *Root {
+    ret world_for(w, project_for_loaded(w, uri), uri, false);
+}
+
+# the load-free counterpart of `project_for`
+fun project_for_loaded(w: *Workspace, uri: str) *Root {
     if (uri == nil) { ret nil; }
     val twin: *Root = containing_root_loaded(w, uri);
     if (twin != nil) { ret twin; }
@@ -487,16 +559,172 @@ fun vendors_enclosing(w: *Workspace, root_path: str, dir: str) bool {
     ret found;
 }
 
-# the tracked slot whose path equals `root_path`, or nil
+# whether the manifest at `root_path` declares `[target.<name>]`. one that
+# cannot be read or parsed declares nothing, and its load says why
+fun declares_target(alloc: *Allocator, root_path: str, name: str) bool {
+    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, root_path, "mach.toml");
+    if (sel res_join.err) { ret false; }
+    val res_text: res[str, fs.FsError] = fs.read_string(alloc, res_join.ok);
+    strutil.str_free(alloc, res_join.ok);
+    if (sel res_text.err) { ret false; }
+    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(alloc, res_text.ok);
+    strutil.str_free(alloc, res_text.ok);
+    if (sel res_parse.err) { ret false; }
+    var t: toml_value.Table = res_parse.ok;
+    fin { toml_tree.dnit(alloc, ?t); }
+    val opt_targets: opt[*toml_value.Table] = toml_lookup.get_table(?t, "target");
+    if (sel opt_targets.none) { ret false; }
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(opt_targets.some)) {
+        val opt_key: opt[str] = toml_lookup.table_key(opt_targets.some, i);
+        if (sel opt_key.some) {
+            if (str_equals(opt_key.some, name)) { ret true; }
+        }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the tracked own world of the project at `root_path`, or nil
 fun find_root(w: *Workspace, root_path: str) *Root {
+    ret find_world(w, root_path, nil, nil);
+}
+
+# the tracked world of the project at `root_path` that reads `target` led by
+# `lead`, its own world for nil and nil, or nil
+fun find_world(w: *Workspace, root_path: str, target: str, lead: str) *Root {
     if (w.roots == nil) { ret nil; }
     var i: u32 = 0;
     for (i < w.root_cap) {
         val r: *Root = ?w.roots[i];
-        if (r.path != nil && str_equals(r.path, root_path)) { ret r; }
+        if (r.path != nil && str_equals(r.path, root_path) && same_name(r.target, target) && same_name(r.lead, lead)) { ret r; }
         i = i + 1;
     }
     ret nil;
+}
+
+fun same_name(a: str, b: str) bool {
+    if (a == nil || b == nil) { ret a == nil && b == nil; }
+    ret str_equals(a, b);
+}
+
+# the world that checks the document at `uri` in `own`'s project: `own` itself,
+# unless its target leaves the document's module unchecked and another declared
+# target checks it. then it is that target's world, loaded here when `load`
+# asks, and a world that is not loaded leaves the document with `own`
+fun world_for(w: *Workspace, own: *Root, uri: str, load: bool) *Root {
+    if (own == nil || !own.loaded || own.mod_routes == nil || w.max_worlds <= 0) { ret own; }
+    val norm: str = uris.path_of(w.alloc, uri);
+    if (norm == nil) { ret own; }
+    val opt_module_for_norm: opt[u32] = module_for_norm(own, norm);
+    strutil.str_free(w.alloc, norm);
+    if (sel opt_module_for_norm.none) { ret own; }
+    val target: str = own.mod_routes[opt_module_for_norm.some];
+    if (target == nil) { ret own; }
+
+    val existing: *Root = find_world(w, own.path, target, nil);
+    if (existing != nil) {
+        if (load) {
+            maybe_reload(w, existing);
+            refresh_inputs(w, existing);
+        }
+        if (!existing.loaded) { ret own; }
+        existing.used_ns = trace.now_ns();
+        ret existing;
+    }
+    if (!load) { ret own; }
+
+    # claiming a slot may move every slot, so `own` is found again by index
+    val at:   u32 = root_index(w, own);
+    val path: str = dup_str(w.alloc, own.path);
+    val name: str = dup_str(w.alloc, target);
+    if (path == nil || name == nil) {
+        if (path != nil) { strutil.str_free(w.alloc, path); }
+        if (name != nil) { strutil.str_free(w.alloc, name); }
+        ret own;
+    }
+    trace.logf("project: loading {} under {} for a file its own target leaves unchecked", path, name);
+    val world: *Root = load_world(w, path, name, nil);
+    if (world != nil) {
+        world.used_ns = trace.now_ns();
+        ret world;
+    }
+    ret ?w.roots[at];
+}
+
+# load every world, besides the document's own, that checks the document `d` as
+# another artifact and is not tracked yet. loading moves Root slots, so this
+# runs before anything holds a Root for the request
+pub fun load_splits(w: *Workspace, d: *documents.Document) {
+    val own: *Root = root_for(w, d.uri);
+    if (own == nil) { ret; }
+    split_worlds(w, own, d, nil, 0, true);
+}
+
+# the loaded worlds, besides `own`, that check the document `d` as another
+# artifact. what a world that is not loaded would say is not known, and it is
+# left out
+# ---
+# w:   the workspace
+# own: the document's own world
+# d:   the document
+# out: receives up to `cap` worlds
+# cap: how many `out` holds
+# ret: how many worlds were written
+pub fun splits_of(w: *Workspace, own: *Root, d: *documents.Document, out: **Root, cap: u32) u32 {
+    ret split_worlds(w, own, d, out, cap, false);
+}
+
+fun split_worlds(w: *Workspace, own: *Root, d: *documents.Document, out: **Root, cap: u32, load: bool) u32 {
+    if (own == nil || own.target != nil || own.mod_splits == nil || own.read_target == nil || w.max_worlds <= 0) { ret 0; }
+    val opt_module_for_norm: opt[u32] = module_for_norm(own, d.path);
+    if (sel opt_module_for_norm.none) { ret 0; }
+    val sp: Splits = own.mod_splits[opt_module_for_norm.some];
+    if (sp.len == 0) { ret 0; }
+
+    # loading a world may move every slot, so the own world is found again by index
+    val at: u32 = root_index(w, own);
+    var n:  u32 = 0;
+    var k:  u32 = 0;
+    for (k < sp.len) {
+        val home: *Root = ?w.roots[at];
+        val lead: str   = home.mod_splits[opt_module_for_norm.some].names[k];
+        k = k + 1;
+        var world: *Root = find_world(w, home.path, home.read_target, lead);
+        if (world == nil && !load) { cnt; }
+        if (world == nil) {
+            val path:   str = dup_str(w.alloc, home.path);
+            val target: str = dup_str(w.alloc, home.read_target);
+            val led:    str = dup_str(w.alloc, lead);
+            if (path == nil || target == nil || led == nil) {
+                if (path != nil)   { strutil.str_free(w.alloc, path); }
+                if (target != nil) { strutil.str_free(w.alloc, target); }
+                if (led != nil)    { strutil.str_free(w.alloc, led); }
+                brk;
+            }
+            trace.logf("project: loading {} led by {} for a file it reads `$bin` in", path, led);
+            world = load_world(w, path, target, led);
+        }
+        or (load) {
+            maybe_reload(w, world);
+            refresh_inputs(w, world);
+        }
+        if (world != nil && world.loaded && n < cap) {
+            world.used_ns = trace.now_ns();
+            out[n]        = world;
+            n             = n + 1;
+        }
+    }
+    ret n;
+}
+
+# the file id the document `d` has in world `r`, or nil when `r` did not load it
+# or its snapshot predates the document's text, whose spans it would misplace
+pub fun document_file(r: *Root, d: *documents.Document) src.FileId {
+    if (r == nil || !r.loaded || d.revision > r.snapshot_revision) { ret src.FILE_NIL; }
+    val opt_module_for_norm: opt[u32] = module_for_norm(r, d.path);
+    if (sel opt_module_for_norm.none) { ret src.FILE_NIL; }
+    ret r.mod_files[opt_module_for_norm.some];
 }
 
 # the outermost loaded root whose graph holds the document at
@@ -518,7 +746,7 @@ fun containing_root(w: *Workspace, uri: str, doc_root: str) *Root {
     var i:     u32   = 0;
     for (i < w.root_cap) {
         val r: *Root = ?w.roots[i];
-        if (r.path != nil && r.loaded
+        if (r.path != nil && r.target == nil && r.loaded
             && (doc_root == nil || !str_equals(r.path, doc_root))
             && has_module_for_norm(module_for_norm(r, norm))) {
             maybe_reload(w, r);
@@ -549,7 +777,7 @@ fun containing_root_loaded(w: *Workspace, uri: str) *Root {
     var i:     u32   = 0;
     for (i < w.root_cap) {
         val r: *Root = ?w.roots[i];
-        if (r.path != nil && r.loaded
+        if (r.path != nil && r.target == nil && r.loaded
             && has_module_for_norm(module_for_norm(r, norm))
             && (found == nil || str_len(r.path) < str_len(found.path))) {
             found = r;
@@ -587,9 +815,18 @@ fun free_session(alloc: *Allocator, sn: *sess.Session) {
 }
 
 fun load_root(w: *Workspace, root_path: str) *Root {
+    ret load_world(w, root_path, nil, nil);
+}
+
+# claim a slot for the world of the project at `root_path` that reads `target`
+# led by `lead`, its own world for nil and nil, taking ownership of every
+# string, and build it, as `load_root` does
+fun load_world(w: *Workspace, root_path: str, target: str, lead: str) *Root {
     val slot: *Root = alloc_slot(w);
     if (slot == nil) {
         strutil.str_free(w.alloc, root_path);
+        if (target != nil) { strutil.str_free(w.alloc, target); }
+        if (lead != nil)   { strutil.str_free(w.alloc, lead); }
         ret nil;
     }
     # both sessions exist from the start: a root ping-pongs between them so the
@@ -602,9 +839,13 @@ fun load_root(w: *Workspace, root_path: str) *Root {
         slot.s     = nil;
         slot.spare = nil;
         strutil.str_free(w.alloc, root_path);
+        if (target != nil) { strutil.str_free(w.alloc, target); }
+        if (lead != nil)   { strutil.str_free(w.alloc, lead); }
         ret nil;
     }
     slot.path     = root_path;
+    slot.target   = target;
+    slot.lead     = lead;
     slot.vendored = vendored_under_ancestor(w, root_path);
     if (try_load(w, slot)) { ret slot; }
     ret nil;
@@ -645,6 +886,12 @@ fun vendored_under_ancestor(w: *Workspace, root_path: str) bool {
 # slot)
 fun reset_slot(r: *Root) {
     r.path               = nil;
+    r.target             = nil;
+    r.lead               = nil;
+    r.read_target        = nil;
+    r.mod_routes         = nil;
+    r.mod_splits         = nil;
+    r.used_ns            = 0;
     r.loaded             = false;
     r.analyzed_once      = false;
     r.mod_paths          = nil;
@@ -728,9 +975,17 @@ rec DocSnapshot {
 # sn:             BORROWED idle Session to build into; the Root owns it throughout
 # stale_snap:     a dead snapshot still held by `sn`
 # has_stale_snap: whether stale_snap must be released before building
+# target:         owned name of the declared target to read the project under,
+#                 nil for mach's own selection
+# lead:           owned name of the artifact whose entry loads first, or nil
+# own:            the build is of a project's own world, which finds the
+#                 artifacts that check its open documents' modules besides it
 rec BuildInput {
     alloc:          *Allocator;
     root_path:      str;
+    target:         str;
+    lead:           str;
+    own:            bool;
     docs:           *DocSnapshot;
     doc_count:      u32;
     span:           usize;
@@ -759,6 +1014,11 @@ rec BuildInput {
 # mod_ids:          stable module identity per snapshot module index
 # mod_files:        source FileId per snapshot module index
 # mod_fingerprints: on-disk fingerprint per mod_paths entry
+# mod_routes:       per mod_paths entry, the owned name of the target whose world
+#                   checks the module where this one does not, else nil
+# mod_splits:       per mod_paths entry, the artifacts whose worlds check the
+#                   module besides this one
+# read_target:      owned name of the target the snapshot read, or nil
 # mod_path_count:   mod_paths length
 # man_mtime:        manifest mtime observed at build start
 # lock_mtime:       lockfile mtime observed at build start
@@ -778,6 +1038,9 @@ rec BuildOutput {
     mod_ids:          *lmodule.StableModuleId;
     mod_files:        *src.FileId;
     mod_fingerprints: *SourceFingerprint;
+    mod_routes:       *str;
+    mod_splits:       *Splits;
+    read_target:      str;
     mod_path_count:   u32;
     man_mtime:        i64;
     lock_mtime:       i64;
@@ -806,6 +1069,9 @@ fun capture_input(w: *Workspace, r: *Root) *BuildInput {
     val in: *BuildInput = res_allocate.ok;
     in.alloc          = w.alloc;
     in.root_path      = nil;
+    in.target         = nil;
+    in.lead           = nil;
+    in.own            = r.target == nil;
     in.docs           = nil;
     in.doc_count      = 0;
     in.span           = 0;
@@ -821,6 +1087,9 @@ fun capture_input(w: *Workspace, r: *Root) *BuildInput {
         free_build_input(in);
         ret nil;
     }
+    if (r.lead != nil)                                                 { in.lead = dup_str(w.alloc, r.lead); }
+    if (r.target != nil)                                               { in.target = dup_str(w.alloc, r.target); }
+    or (w.target != nil && declares_target(w.alloc, r.path, w.target)) { in.target = dup_str(w.alloc, w.target); }
 
     var n: usize = 0;
     if (w.docs != nil) { n = documents.slot_count(w.docs); }
@@ -893,6 +1162,8 @@ fun free_build_input(in: *BuildInput) {
         deallocate[DocSnapshot](alloc, in.docs, in.span);
     }
     if (in.root_path != nil) { strutil.str_free(alloc, in.root_path); }
+    if (in.target != nil)    { strutil.str_free(alloc, in.target); }
+    if (in.lead != nil)      { strutil.str_free(alloc, in.lead); }
     deallocate[BuildInput](alloc, in, 1);
 }
 
@@ -913,7 +1184,10 @@ pub fun free_build_output(o: *BuildOutput) {
     if (o.ok)               { release_snapshot(?o.snap); }
     if (o.has_stale)        { release_snapshot(?o.stale); }
     if (o.mod_paths != nil) { free_path_snapshot(alloc, o.mod_paths, o.mod_ids, o.mod_files, o.mod_fingerprints, o.mod_path_count, o.mod_path_count); }
-    if (o.message != nil)   { strutil.str_free(alloc, o.message); }
+    free_routes(alloc, o.mod_routes, o.mod_path_count);
+    free_splits(alloc, o.mod_splits, o.mod_path_count);
+    if (o.read_target != nil) { strutil.str_free(alloc, o.read_target); }
+    if (o.message != nil)     { strutil.str_free(alloc, o.message); }
     notes.dnit(alloc, ?o.manifest_notes);
     deallocate[BuildOutput](alloc, o, 1);
 }
@@ -944,6 +1218,9 @@ fun run_build(arg: ptr) ptr {
     o.mod_ids          = nil;
     o.mod_files        = nil;
     o.mod_fingerprints = nil;
+    o.mod_routes       = nil;
+    o.mod_splits       = nil;
+    o.read_target      = nil;
     o.mod_path_count   = 0;
     o.man_mtime        = 0;
     o.lock_mtime       = 0;
@@ -1016,6 +1293,8 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
         if (manifest != nil) { strutil.str_free(alloc, manifest); }
     }
     var req: editor.ProjectRequest = editor.project_request(in.root_path, mach_compile.FRONTEND_SEMA);
+    if (in.target != nil) { req.selection.target = in.target; }
+    if (in.lead != nil)   { req.selection.artifact = in.lead; }
     req.buffers      = buffers;
     req.buffer_count = count;
     val res_opened: res[editor.ProjectSnapshot, fail.Fail] = editor.project_init(sn, ?req);
@@ -1127,14 +1406,18 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
     r.spare      = r.s;
     r.spare_cold = !r.loaded;
 
-    r.s                 = o.s;
-    r.snap              = o.snap;
-    r.loaded            = true;
-    r.mod_paths         = o.mod_paths;
-    r.mod_ids           = o.mod_ids;
-    r.mod_files         = o.mod_files;
-    r.mod_fingerprints  = o.mod_fingerprints;
-    r.mod_path_count    = o.mod_path_count;
+    r.s                = o.s;
+    r.snap             = o.snap;
+    r.loaded           = true;
+    r.mod_paths        = o.mod_paths;
+    r.mod_ids          = o.mod_ids;
+    r.mod_files        = o.mod_files;
+    r.mod_fingerprints = o.mod_fingerprints;
+    r.mod_routes       = o.mod_routes;
+    r.mod_splits       = o.mod_splits;
+    r.mod_path_count   = o.mod_path_count;
+    if (r.read_target != nil) { strutil.str_free(w.alloc, r.read_target); }
+    r.read_target       = o.read_target;
     r.snapshot_revision = o.revision;
     r.analyzed_once     = true;
     w.load_epoch        = w.load_epoch + 1;
@@ -1142,9 +1425,12 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
 
     # the snapshot and the path snapshot moved into the Root; the Session was
     # only ever borrowed from it
-    o.s         = nil;
-    o.ok        = false;
-    o.mod_paths = nil;
+    o.s           = nil;
+    o.ok          = false;
+    o.mod_paths   = nil;
+    o.mod_routes  = nil;
+    o.mod_splits  = nil;
+    o.read_target = nil;
     deallocate[BuildOutput](w.alloc, o, 1);
     ret true;
 }
@@ -1152,8 +1438,11 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
 # publish what a build says about the manifest when it differs from what the
 # client already has, moving it into `r`. a list that went empty is published
 # too, which is what takes a fixed manifest's complaint away
+#
+# The manifest is the project's, and its own world is what speaks for it: a
+# world of another target keeps what it would say to itself
 fun show_notes(w: *Workspace, r: *Root, o: *BuildOutput) {
-    if (notes.equal(?r.manifest_notes, ?o.manifest_notes)) {
+    if (r.target != nil || notes.equal(?r.manifest_notes, ?o.manifest_notes)) {
         notes.dnit(w.alloc, ?o.manifest_notes);
         ret;
     }
@@ -1270,6 +1559,7 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
         if (w.building && !build.busy(?w.builder)) { w.building = false; }
     }
 
+    trim_worlds(w);
     if (w.roots == nil || build.busy(?w.builder)) { ret moved; }
     var i: u32 = 0;
     for (i < w.root_cap) {
@@ -1293,6 +1583,33 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
         i = i + 1;
     }
     ret moved;
+}
+
+# release the least recently used worlds of another target past `max_worlds`
+#
+# Between messages, like every other change to a Root, so nothing a request
+# borrowed is released under it. The world being built is never released, since
+# the build is writing into its spare Session.
+fun trim_worlds(w: *Workspace) {
+    var bound: i64 = w.max_worlds;
+    if (bound < 0) { bound = 0; }
+    for (true) {
+        var held:   i64 = 0;
+        var oldest: u32 = w.root_cap;
+        var i:      u32 = 0;
+        for (i < w.root_cap) {
+            val r: *Root = ?w.roots[i];
+            if (r.path != nil && r.target != nil) {
+                held = held + 1;
+                val busy: bool = w.building && w.building_root == i;
+                if (!busy && (oldest == w.root_cap || r.used_ns < w.roots[oldest].used_ns)) { oldest = i; }
+            }
+            i = i + 1;
+        }
+        if (held <= bound || oldest == w.root_cap) { ret; }
+        trace.logf("project: releasing the world of {} under {}", w.roots[oldest].path, w.roots[oldest].target);
+        free_root(w, ?w.roots[oldest]);
+    }
 }
 
 # snapshot every loaded module's normalized source path, stable identity and
@@ -1370,12 +1687,139 @@ fun snapshot_mod_paths(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, sn
         fingerprints[i] = verified_fingerprint(alloc, in, opt_sources_entry.some, paths[i]);
         i               = i + 1;
     }
+    val res_routes: res[*str, str] = snapshot_routes(alloc, sn, snap, n);
+    if (sel res_routes.err) {
+        free_path_snapshot(alloc, paths, ids, files, fingerprints, n, n);
+        ret res[bool, str].err{res_routes.err};
+    }
+    val res_splits: res[*Splits, str] = snapshot_splits(alloc, sn, in, snap, paths, n);
+    if (sel res_splits.err) {
+        free_routes(alloc, res_routes.ok, n);
+        free_path_snapshot(alloc, paths, ids, files, fingerprints, n, n);
+        ret res[bool, str].err{res_splits.err};
+    }
+    o.mod_splits = res_splits.ok;
+    val read: intern.StrId = editor.project_target(snap);
+    if (!intern.str_is_nil(read)) { o.read_target = dup_str(alloc, intern.text(sn.interner, read)); }
     o.mod_paths        = paths;
     o.mod_ids          = ids;
     o.mod_files        = files;
     o.mod_fingerprints = fingerprints;
+    o.mod_routes       = res_routes.ok;
     o.mod_path_count   = n;
     ret res[bool, str].ok{true};
+}
+
+# per snapshot module, the owned name of the declared target whose world checks
+# it where the snapshot's own target does not, else nil
+fun snapshot_routes(alloc: *Allocator, sn: *sess.Session, snap: *editor.ProjectSnapshot, n: u32) res[*str, str] {
+    val res_ids: res[*intern.StrId, allocator.Error] = allocate[intern.StrId](alloc, n::usize);
+    if (sel res_ids.err) { ret res[*str, str].err{lalloc.text(res_ids.err)}; }
+    val ids: *intern.StrId = res_ids.ok;
+    fin { deallocate[intern.StrId](alloc, ids, n::usize); }
+    val err_routed: err[fail.Fail] = editor.project_module_routes(snap, ids, n);
+    if (sel err_routed.err) { ret res[*str, str].err{fail.describe(err_routed.err)}; }
+
+    val res_routes: res[*str, allocator.Error] = allocate[str](alloc, n::usize);
+    if (sel res_routes.err) { ret res[*str, str].err{lalloc.text(res_routes.err)}; }
+    val routes: *str = res_routes.ok;
+    var i:      u32  = 0;
+    for (i < n) {
+        routes[i] = nil;
+        i         = i + 1;
+    }
+    i = 0;
+    for (i < n) {
+        if (!intern.str_is_nil(ids[i])) {
+            routes[i] = dup_str(alloc, intern.text(sn.interner, ids[i]));
+            if (routes[i] == nil) {
+                free_routes(alloc, routes, n);
+                ret res[*str, str].err{"project: failed to record a module's target"};
+            }
+        }
+        i = i + 1;
+    }
+    ret res[*str, str].ok{routes};
+}
+
+# per snapshot module, the artifacts whose worlds check it besides this one: for
+# a project's own world, at the modules of the open documents it reads, and
+# nothing anywhere else
+fun snapshot_splits(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, snap: *editor.ProjectSnapshot, paths: *str, n: u32) res[*Splits, str] {
+    if (!in.own) { ret res[*Splits, str].ok{nil}; }
+    val res_allocate: res[*Splits, allocator.Error] = allocate[Splits](alloc, n::usize);
+    if (sel res_allocate.err) { ret res[*Splits, str].err{lalloc.text(res_allocate.err)}; }
+    val splits: *Splits = res_allocate.ok;
+    var i:      u32     = 0;
+    for (i < n) {
+        splits[i] = Splits{names: nil, len: 0};
+        i         = i + 1;
+    }
+    var names: Vector[intern.StrId] = collections_vector.init[intern.StrId](alloc);
+    fin { collections_vector.dnit[intern.StrId](?names); }
+    i = 0;
+    for (i < n) {
+        if (paths[i] != nil && input_buffers(in, paths[i])) {
+            collections_vector.truncate[intern.StrId](?names, 0);
+            val err_split: err[fail.Fail] = editor.project_module_splits(snap, i, ?names);
+            if (sel err_split.err) {
+                free_splits(alloc, splits, n);
+                ret res[*Splits, str].err{fail.describe(err_split.err)};
+            }
+            if (names.len > 0) {
+                val res_names: res[*str, allocator.Error] = allocate[str](alloc, names.len);
+                if (sel res_names.err) {
+                    free_splits(alloc, splits, n);
+                    ret res[*Splits, str].err{lalloc.text(res_names.err)};
+                }
+                splits[i].names = res_names.ok;
+                splits[i].len   = names.len::u32;
+                var k: usize = 0;
+                for (k < names.len) {
+                    splits[i].names[k] = nil;
+                    k                  = k + 1;
+                }
+                k = 0;
+                for (k < names.len) {
+                    splits[i].names[k] = dup_str(alloc, intern.text(sn.interner, names.data[k]));
+                    if (splits[i].names[k] == nil) {
+                        free_splits(alloc, splits, n);
+                        ret res[*Splits, str].err{"project: failed to record an artifact"};
+                    }
+                    k = k + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    ret res[*Splits, str].ok{splits};
+}
+
+fun free_splits(alloc: *Allocator, splits: *Splits, n: u32) {
+    if (splits == nil) { ret; }
+    var i: u32 = 0;
+    for (i < n) {
+        if (splits[i].names != nil) {
+            var k: u32 = 0;
+            for (k < splits[i].len) {
+                if (splits[i].names[k] != nil) { strutil.str_free(alloc, splits[i].names[k]); }
+                k = k + 1;
+            }
+            deallocate[str](alloc, splits[i].names, splits[i].len::usize);
+        }
+        i = i + 1;
+    }
+    deallocate[Splits](alloc, splits, n::usize);
+}
+
+fun free_routes(alloc: *Allocator, routes: *str, n: u32) {
+    if (routes == nil) { ret; }
+    var i: u32 = 0;
+    for (i < n) {
+        if (routes[i] != nil) { strutil.str_free(alloc, routes[i]); }
+        i = i + 1;
+    }
+    deallocate[str](alloc, routes, n::usize);
 }
 
 fun free_path_snapshot(alloc: *Allocator, paths: *str, ids: *lmodule.StableModuleId, files: *src.FileId, fingerprints: *SourceFingerprint, cap: u32, initialized: u32) {
@@ -1394,6 +1838,10 @@ fun free_path_snapshot(alloc: *Allocator, paths: *str, ids: *lmodule.StableModul
 fun free_mod_paths(w: *Workspace, r: *Root) {
     if (r.mod_paths == nil) { ret; }
     free_path_snapshot(w.alloc, r.mod_paths, r.mod_ids, r.mod_files, r.mod_fingerprints, r.mod_path_count, r.mod_path_count);
+    free_routes(w.alloc, r.mod_routes, r.mod_path_count);
+    free_splits(w.alloc, r.mod_splits, r.mod_path_count);
+    r.mod_routes       = nil;
+    r.mod_splits       = nil;
     r.mod_paths        = nil;
     r.mod_ids          = nil;
     r.mod_files        = nil;
@@ -1599,7 +2047,10 @@ fun free_root(w: *Workspace, r: *Root) {
     free_session(w.alloc, r.spare);
     r.s     = nil;
     r.spare = nil;
-    if (r.path != nil) { strutil.str_free(w.alloc, r.path); }
+    if (r.path != nil)        { strutil.str_free(w.alloc, r.path); }
+    if (r.target != nil)      { strutil.str_free(w.alloc, r.target); }
+    if (r.lead != nil)        { strutil.str_free(w.alloc, r.lead); }
+    if (r.read_target != nil) { strutil.str_free(w.alloc, r.read_target); }
     notes.dnit(w.alloc, ?r.manifest_notes);
     reset_slot(r);
 }
@@ -2551,12 +3002,26 @@ pub fun root_count(w: *Workspace) u32 {
     ret w.root_cap;
 }
 
-# the root in slot `i`, or nil when the slot is empty
+# the own world in slot `i`, or nil when the slot is empty or holds a world of
+# another target, whose modules its own world holds too
 pub fun root_at(w: *Workspace, i: u32) *Root {
     if (w.roots == nil || i >= w.root_cap) { ret nil; }
     val r: *Root = ?w.roots[i];
-    if (r.path == nil || r.s == nil) { ret nil; }
+    if (r.path == nil || r.s == nil || r.target != nil) { ret nil; }
     ret r;
+}
+
+# the declared target a world of another target reads, or nil for a project's
+# own world and a world led by an artifact
+pub fun world_target(r: *Root) str {
+    if (r == nil || r.lead != nil) { ret nil; }
+    ret r.target;
+}
+
+# the artifact whose entry a world loads first, or nil
+pub fun world_lead(r: *Root) str {
+    if (r == nil) { ret nil; }
+    ret r.lead;
 }
 
 # whether `r` holds a live snapshot that can be queried without rebuilding
