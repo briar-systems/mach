@@ -51,6 +51,7 @@ exception is the ring described below the table.
 | `build/` | Running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests. |
 | `package/`, `package.mach` | Dependencies, behind `mach dep` and `mach init`: resolution, pins, pulling and verification. |
 | `tool/` | Whole-source tools built on the front end: the formatter, the migrator and the documentation generator. |
+| `skill/`, `skill.mach` | The agent skills `mach skill` serves: one Markdown file a skill, embedded into the executable, and the table that names each and says when an agent loads it. |
 | `editor.mach` | The analysis surface the language server builds on: open buffers and whole projects analyzed for a tool. |
 | `lsp/`, `lsp.mach` | The language server `mach lsp` runs: the supervisor and its analysis worker, the transport, and one module per protocol feature. |
 | `cli/` | The command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress. |
@@ -101,4 +102,5 @@ ring belongs in a lower area or is shaped wrong.
 | What an editor is answered | `lsp/` |
 | What `mach doc` writes | `tool/doc.mach`, `tool/doc/` |
 | `mach migrate` | `tool/migrate.mach`, `front/transition.mach` |
+| An agent skill | `skill/`, `skill.mach` |
 | The compiler's version | `base/version.mach` |
