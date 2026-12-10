@@ -95,7 +95,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `SYM_FLAG_COMPTIME` | `u8` | `2` |  |
 | `SYM_FLAG_MODULE` | `u8` | `4` |  |
 | `SYM_FLAG_STORED` | `u8` | `8` | something stores to the local or parameter, takes its address or names it in an asm block, so it has storage of its own |
-| `SYM_FLAG_REACHED` | `u8` | `16` | the address of something reached from the local or parameter by name, a field or an element, is taken |
+| `SYM_FLAG_REACHED` | `u8` | `16` | the address of something reached from the local or parameter by name, a field or an element, is taken, or an asm block names it |
 | `SYM_FLAG_WRITTEN` | `u8` | `32` | an assignment writes a field or element reached from the local or parameter by name, so what it holds changes in part where nothing stores to it whole |
 | `SYM_FLAG_VALUE_SIZED` | `u8` | `64` | a function whose body spells a type one of its comptime parameters sizes, so each value instance types the body afresh |
 | `TYPE_FRAME_NONE` | `TypeFrame` | `0` |  |

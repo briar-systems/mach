@@ -29,6 +29,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`store_known`](#store_known) | store `v`, the tag place `eid` read in place when `borrowed`, to `dst`: the known case alone where `known_case` finds one, and the whole value otherwise, as `store_stated` stores it |
 | [`copy_known`](#copy_known) | copy a tag whose case is known from `src` to `dst`, both addresses of it: the case's code and the case's payload, if it has one |
 | [`try_lower_comptime_intrinsic`](#try_lower_comptime_intrinsic) | lower a call of a comptime intrinsic a runtime value stands for: a comptime path, `$type_name`, `$type_id`, `$zeroize`, or a layout measurement as `$size_of` |
+| [`expr_names`](#expr_names) | whether the expression `eid` may name the local `sym`, anything not read taken to |
 | [`expr_span_of`](#expr_span_of) | where expression `eid` is written; an expression its syntax lacks records an internal failure and has the empty span |
 | [`lower_into`](#lower_into) | the value a store into `dest` consumes, as `lower_stored_rvalue` gives it, with `dest` armed as the place an aggregate value of `eid` is built in when `armed` holds |
 | [`lower_stored_rvalue`](#lower_stored_rvalue) | the value a store consumes |
@@ -41,6 +42,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`type_marks`](#type_marks) | the marks the declared type `sem_ty`, its secret qualifier stripped, gives its storage: volatile for a record, union or tag declared `#[volatile]`, coherent for a record declared `#[gpu.coherent]` |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `NAMES_DEPTH` | `u32` | `64` | how deep a walk of the source for the names it holds goes before it takes the rest to name anything |
 
 ## Types
 
@@ -168,6 +175,14 @@ lower a call of a comptime intrinsic a runtime value stands for: a comptime path
 | `eid` | the call |
 | `e` | the call's syntax |
 | **returns** | none when the call is no such intrinsic, else the value or the failure lowering it met |
+
+### expr_names
+
+```mach
+pub fun expr_names(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId, sym: mach.front.resolve.SymbolId, depth: u32) bool
+```
+
+whether the expression `eid` may name the local `sym`, anything not read taken to
 
 ### expr_span_of
 
