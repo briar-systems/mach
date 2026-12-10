@@ -286,11 +286,11 @@ written. Both are read from the catalog the text is written from, so a record
 says what its row of the table says, with no cell to cut and no mark to read.
 
 ```json
-{"schema":3,"record":"host","mach":"7.13.0","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
+{"schema":3,"record":"host","mach":"7.14.0","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
 ```
 
 ```
-host	schema=3	mach=7.13.0	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
+host	schema=3	mach=7.14.0	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
 ```
 
 A **host** record is the compiler's version and the target the host resolves to,
@@ -363,7 +363,7 @@ reference it rewrote, a `manifest.note` note. Under `--dry-run` the
 `manifest.edited` note's message holds the diff.
 
 ```json
-{"schema":3,"record":"project","id":"app","version":"0.1.0","mach":"^7","compiler":"7.13.0","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug","targets":[{"name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}],"profiles":[{"name":"debug","default":true,"optimize":false,"debug":true},{"name":"release","default":false,"optimize":true,"debug":false}],"artifacts":[{"name":"app","kind":"bin","entry":"bin/main.mach","default":true,"targets":["*"],"out":"out/linux-x86_64/debug/bin/app"}],"deps":[{"name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}]}
+{"schema":3,"record":"project","id":"app","version":"0.1.0","mach":"^7","compiler":"7.14.0","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug","targets":[{"name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}],"profiles":[{"name":"debug","default":true,"optimize":false,"debug":true},{"name":"release","default":false,"optimize":true,"debug":false}],"artifacts":[{"name":"app","kind":"bin","entry":"bin/main.mach","default":true,"targets":["*"],"out":"out/linux-x86_64/debug/bin/app"}],"deps":[{"name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}]}
 ```
 
 A **project** record is the project as its manifest and the running compiler

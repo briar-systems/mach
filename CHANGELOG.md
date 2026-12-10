@@ -9,6 +9,34 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.14.0] - 2026-12-10
+
+### Added
+- `[profile.X] fold = "none"|"safe"|"all"` chooses mink's identical code folding, also through `--set`. Release defaults to `safe` and debug to `none`. Under `safe` only functions whose address no one takes fold, read from the address significance every object mach writes states. It folds on linux, windows, darwin and wasm, and constant-time code never folds with ordinary code (briar-systems/mink#231).
+
+### Changed
+- Builds against mirl 0.13.0, mink 0.7.1 and masc 0.5.0, through mirl 0.12.0 and mink 0.6.1 first (#5210, briar-systems/mink#231). From mirl:
+  - pair-unrolled counted loops and stride strength reduction
+  - rotates
+  - shared and rematerialised constants
+  - frame slots as x86 address bases
+  - vectorised widening byte sums and compare counts (u8_sum and u8_count now beat C at -O3 on x86-64)
+  - BTI and IBT landings with the GNU property
+  - at x86 AVX levels, 128-bit copies stay 128-bit, SSE is VEX encoded, and `vzeroupper` is placed, where code was up to 147x slower at x86-64-v3
+  - BMI1 and BMI2 forms
+- On vulkan-spirv without `Int8` or `Int16`, a narrow module value read through memory is carried at 32 bits like a local. A narrow member of an aggregate, or a narrow array in module memory, is refused as `spirv.capability`, naming the capability it needs (briar-systems/mirl#753).
+- The language server allocates from the command's heap instead of a page per allocation. On mach's own tree its worker settles at 3.3 GiB in 26 s, where it peaked at 13.3 GiB and took 142 s (#5216).
+- Numbered and collision-suffixed locals are named for what they hold (#4484).
+
+### Fixed
+- The language server checks a file under the target and artifact that reach it, so a module gated out for the host, or reached only by another artifact, gets diagnostics. A project declaring no target for the host no longer refuses every buffer. `maxWorlds` bounds how many target and artifact worlds it holds (#5151). Two smaller fixes are in the same release (#5165, #5166).
+- The language server leaked a page on every manifest load (#5157).
+- `mach dep update` fetches a `commit/<sha>` selector its checkout doesn't hold, where it refused with an offline error naming `--offline`, which was never passed (#5219).
+- On SPIR-V, a function taking a pointer and declared in another module read the wrong typing frame when its class copy was lowered (#5211).
+- `--set` through a table offers only a spelling `--set` writes, where it suggested `isa` and `ext`, which it then refused (#5208).
+- The release notes read a squashed pull request's number (#5206).
+- A SPIR-V resource variable with no descriptor set and binding has mach wording under `spirv.interface` (briar-systems/mirl#972).
+
 ## [7.13.0] - 2026-12-09
 
 ### Added
