@@ -18,7 +18,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Plan`](#plan) | `rec` | the layout an artifact states its image, which mink lays out as a linker script would |
 | [`Image`](#image) | `rec` | what the build states of the image it links, beyond its kind and format |
 | [`Stated`](#stated) | `rec` | where the build stated each option of the link it hands mink, a location of the source map its diagnostics read, so mink's refusal of an option points there |
-| [`Loaded`](#loaded) | `rec` | a dynamic library a link entry has the image load whether or not anything imports from it |
+| [`Entry`](#entry) | `rec` | a link entry the link reads |
 | [`LinkRead`](#linkread) | `rec` | what a link read beyond the objects and the files it was handed by path, and the optional entry it found absent, which a later build that leaves the artifact standing warns of again |
 | [`Linked`](#linked) | `rec` | a linked image and what its link read |
 
@@ -208,8 +208,8 @@ pub rec Stated {
     entry:         mach.base.source.Location;
     sections:      *mach.base.source.Location;
     regions:       *mach.base.source.Location;
-    loaded:        *Loaded;
-    loaded_count:  usize;
+    entries:       *Entry;
+    entry_count:   usize;
 }
 ```
 
@@ -230,26 +230,28 @@ option was not written or names no place
 | `entry` | `mach.base.source.Location` | the artifact's entry, the module the image's entry symbol is reached from |
 | `sections` | `*mach.base.source.Location` | each section the plan places ahead of the rest, parallel to its sections |
 | `regions` | `*mach.base.source.Location` | each memory region, parallel to the plan's regions, which the plan's runs and loads name |
-| `loaded` | `*Loaded` | each dynamic library a link entry has the image load whether or not anything imports from it |
-| `loaded_count` | `usize` | how many `loaded` holds |
+| `entries` | `*Entry` | each link entry the link reads |
+| `entry_count` | `usize` | how many `entries` holds |
 
-### Loaded
+### Entry
 
 ```mach
-pub rec Loaded {
+pub rec Entry {
     loader: str;
     key:    str;
     at:     mach.base.source.Location;
+    always: bool;
 }
 ```
 
-a dynamic library a link entry has the image load whether or not anything imports from it
+a link entry the link reads
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `loader` | `str` | the library's loader name, as the entry writes it |
+| `loader` | `str` | the library's loader name or path, as the link is handed it |
 | `key` | `str` | the entry's key |
 | `at` | `mach.base.source.Location` | where the entry is stated |
+| `always` | `bool` | the entry has the image load its library whether or not anything imports from it |
 
 ### LinkRead
 

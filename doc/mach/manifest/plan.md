@@ -22,11 +22,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`root_scope`](#root_scope) | the scope of the root project's own cells, `m` both root and owner and `dir` both directories |
 | [`dependency_scope`](#dependency_scope) | the scope of a cell `owner` declares, built for the project `root` |
 | [`scope_is_dependency`](#scope_is_dependency) | whether the scope's cells belong to a dependency rather than the root |
-| [`local_path_demanded`](#local_path_demanded) | whether the build makes a path for target `t`: some build step's output, or the output of an artifact built for `t`, as a shared library an executable of the project links |
+| [`local_path_demanded`](#local_path_demanded) | whether the build makes a path for target `t`: some build step's output, or the output of an artifact of the scope `s` built for `t`, as a shared library an executable of the project links, where the scope places it |
 | [`required_artifact_uses_target`](#required_artifact_uses_target) | whether a required artifact is built for a target when its consumer builds for `consumer_target`: only that target when `req` supports it, otherwise every target `req` supports |
 | [`export_requires`](#export_requires) | whether the export library selects `ra` in its `need`: the requirements a dependency's export library carries to every consumer |
 | [`resolve_artifact_reqs`](#resolve_artifact_reqs) | list the artifacts a consumer requires, each with its output path when that path is unique, for `{artifact.<id>.out}` expansion |
 | [`resolve_export_reqs`](#resolve_export_reqs) | list the artifacts a dependency's export library requires, the scope `{artifact.<id>.out}` resolves in for that dependency's modules |
+| [`reqs_dnit`](#reqs_dnit) | free a requirement array `resolve_artifact_reqs` gave, nil for none |
 | [`plan_steps`](#plan_steps) | order the build steps the named artifacts demand: a step producing a local link path that matches the target, every step a `need` names (globs match step names), and transitively each step's own `need`, dependencies first |
 | [`plan_export_steps`](#plan_export_steps) | order the build steps that produce an exported local link path matching the target and the steps the export library's `need` names, with their transitive step `need`s; the steps a consumer of this manifest must run |
 | [`resolve_build_unit`](#resolve_build_unit) | resolve one cell into a `BuildUnit` |
@@ -143,12 +144,13 @@ whether the scope's cells belong to a dependency rather than the root
 ### local_path_demanded
 
 ```mach
-pub fun local_path_demanded(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, m: *Manifest, t: *TargetDef,
+pub fun local_path_demanded(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, s: *Scope, t: *TargetDef,
     expanded_path: str, proj_out: str, v: *mach.manifest.template.Values) res[bool, mach.base.fail.Fail]
 ```
 
 whether the build makes a path for target `t`: some build step's output, or the output of
-an artifact built for `t`, as a shared library an executable of the project links
+an artifact of the scope `s` built for `t`, as a shared library an executable of the project
+links, where the scope places it
 
 ### required_artifact_uses_target
 
@@ -229,6 +231,14 @@ builds for every target it names in the dependency's manifest
 | `out_items` | receives the array, or nil when nothing is required |
 | `out_count` | receives its length |
 | **returns** | ok; err from the output path expansion, with the array freed |
+
+### reqs_dnit
+
+```mach
+pub fun reqs_dnit(alloc: *std.allocator.Allocator, items: *mach.manifest.template.Requirement, count: u32)
+```
+
+free a requirement array `resolve_artifact_reqs` gave, nil for none
 
 ### plan_steps
 

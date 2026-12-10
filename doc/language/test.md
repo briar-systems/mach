@@ -221,8 +221,8 @@ These are the codes every `mach` command shares. `test` only adds what `1`
 also means.
 
 `--list` prints each selected test's qualified name and the test object that
-holds it, the names padded to the widest, and exits without linking or running
-anything:
+holds it, the names padded to the widest. It writes the objects it names, as a
+run does, and exits without linking or running anything:
 
 ```
 app.bin.main#passes                ./out/linux-x86_64/debug/obj/app/bin/main.test.o

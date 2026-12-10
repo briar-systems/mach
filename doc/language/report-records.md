@@ -585,7 +585,7 @@ library or a finished module, never an `object` artifact's objects) and `time_us
 {"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":262071,"built":[{"out":"demo/out/linux-x86_64/debug/bin/demo","modules":51,"rebuilt":1,"bytes":52040,"time_us":262071}]}
 ```
 
-A static library, and `mach test -a archive --list`, which writes nothing:
+A static library, and `mach test -a archive --list`, which links nothing and so has no `out`:
 
 ```json
 {"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48814,"built":[{"out":"./out/j2/lib/calc.a","modules":1,"rebuilt":1,"bytes":3640,"time_us":48814}]}
