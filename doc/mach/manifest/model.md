@@ -45,9 +45,9 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
 | [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
 | [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
-| [`names_free`](#names_free) | release an array of `count` ids, nothing when it is nil or empty give back an array of names a target definition owns |
-| [`free_strarr`](#free_strarr) | |
-| [`choices_dnit`](#choices_dnit) | release what a name list owns give back the keys of a `passes` table |
+| [`names_free`](#names_free) | give back an array of names a target definition owns |
+| [`free_strarr`](#free_strarr) | release an array of `count` ids, nothing when it is nil or empty |
+| [`choices_dnit`](#choices_dnit) | give back the keys of a `passes` table |
 | [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
 | [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
 | [`site_of`](#site_of) | the place `i` of a model's per-entry places, the zero place when none were recorded |
@@ -768,7 +768,6 @@ the step itself is its owner's
 pub fun names_free(alloc: *std.allocator.Allocator, names: *str, count: usize)
 ```
 
-release an array of `count` ids, nothing when it is nil or empty
 give back an array of names a target definition owns
 
 ### free_strarr
@@ -777,13 +776,14 @@ give back an array of names a target definition owns
 pub fun free_strarr(alloc: *std.allocator.Allocator, items: *mach.base.intern.StrId, count: u32)
 ```
 
+release an array of `count` ids, nothing when it is nil or empty
+
 ### choices_dnit
 
 ```mach
 pub fun choices_dnit(alloc: *std.allocator.Allocator, c: *PassChoices)
 ```
 
-release what a name list owns
 give back the keys of a `passes` table
 
 ### choices_set
