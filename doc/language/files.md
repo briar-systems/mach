@@ -118,8 +118,8 @@ states for std, the caret range of the newest release in `^10`, written as
 
 The `id` is the root of every module path the project exposes. A file at
 `src/foo/bar.mach` is reachable as `myproj.foo.bar`. The dependency `std` is
-the standard library, realized at `dep/std/`, as a git submodule unless
-`--no-git`, and addressed as `std.*` in source.
+the standard library, pinned in the manifest, realized at `dep/std/` as plain
+files, and addressed as `std.*` in source.
 
 ## What mach init does
 
@@ -138,7 +138,7 @@ the standard library, realized at `dep/std/`, as a git submodule unless
   for std (`^10`). A ref is written as
   it is. A range is resolved before anything is written, reading std's releases
   from the network once (shown on the live line and, under `-v`, logged as the
-  `fetch` stage, and checking std out reads the same listing), and when no
+  `fetch` stage, and pinning std reads the same listing), and when no
   release in it
   exists nothing is created and the error names the way on: `mach init
   --no-deps`, then `mach dep add <dir> std --git <url> --ref branch/<name>` to
@@ -148,16 +148,17 @@ the standard library, realized at `dep/std/`, as a git submodule unless
   still uses std, so the project builds once std is declared, and `mach init`
   prints the `mach dep add` command that declares it.
 - **Git.** Unless `--no-git`, the directory is made a repository (unless it
-  stands in one already), std is checked out as a submodule, and a `.gitignore`
-  holding `/out/`, the work directory every build writes under, is written
-  where none exists. `dep/` is not ignored, since each checkout there is a
-  submodule its pin records. Under `--no-git` no `.gitignore` is written.
+  stands in one already), and a `.gitignore` holding `/out/`, the work
+  directory every build writes under, and `/dep/`, which `mach dep pull`
+  realizes from the manifest's pins, is written where none exists. Under
+  `--no-git` no `.gitignore` is written. std is pinned and realized the same
+  way either way.
 - **The files** are written whole or not at all. When a write fails, every file
   and directory `mach init` made is removed again, and nothing that was there
   before is touched. A file `--force` replaces is replaced after every new file
   is written, so a failure among the new ones replaces nothing.
-- **A failure** after the files are written, in `git init` or in checking std
-  out, leaves the project complete and says which step to rerun.
+- **A failure** after the files are written, in `git init` or in pinning std,
+  leaves the project complete and says which step to rerun.
 
 ## See also
 

@@ -151,7 +151,7 @@ mach dep pull .
 mach init demo
 ```
 
-`init` creates the directory with a complete `mach.toml`, the entry `src/bin/main.mach`, a Git repository, and std checked out under `dep/std`. The result builds and runs with no edits.
+`init` creates the directory with a complete `mach.toml`, the entry `src/bin/main.mach`, a Git repository, and std pinned in `mach.toml` and realized under `dep/std`. The result builds and runs with no edits.
 
 | Flag | Effect |
 |---|---|

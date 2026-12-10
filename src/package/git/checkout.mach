@@ -1,28 +1,23 @@
-# checkout: the git half of the source contract that realizes dep/<id>. a dependency is
-# a submodule: its slot is observed (what dep/<id> holds and what the enclosing repository
-# records for it), refused where realizing it would replace work mach did not make, and
-# brought to its pin or selector by initializing, checking out, adopting or adding it. a
-# selector is a `ref` (`branch/`, `tag/` or `commit/`), and a release is read from the
-# `v`-prefixed tags a checkout holds
-use std.collections.vector.Vector;
+# checkout: the git half of the source contract that names an identity and realizes it. an
+# identity is a full commit id. a selector is a `ref` (`branch/`, `tag/` or `commit/`), read
+# from the source's advertised refs without fetching anything, and an identity is realized by
+# fetching that one commit into a scratch repository and writing its tree into the directory
+# it is realized in, which then holds nothing of git's
 use fs:         std.filesystem;
 use std_format: std.format;
-use io_error:   std.io.error;
+use std.process.env;
 use std.text.string.str_dup;
 use std.text.string.str_dup_range;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
-use std.types.bool.true;
 use std.types.error.err;
-use std.types.option.opt;
 use types_path: std.types.path;
 use std.types.result.res;
 use std.types.size.usize;
-use types_string: std.types.string;
+use std.types.string.OwnedString;
+use std.types.string.owned_dnit;
 use std.types.string.str;
-use std.types.string.str_copy_slice;
-use std.types.string.str_equals;
 use std.types.string.str_is_empty;
 use std.types.string.str_len;
 use std.types.string.str_starts_with;
@@ -31,968 +26,173 @@ use A: std.allocator;
 
 use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.fail;
-use compile_load:     mach.compile.load;
-use manifest_version: mach.manifest.version;
+use mach.package.git;
+use mach.package.scratch;
 use mach.session;
 
-use compile_closure: mach.compile.closure;
-use manifest_load:   mach.manifest.load;
-use mach.package;
-use mach.package.git;
-use git_gitlink: mach.package.git.gitlink;
-use package_pin: mach.package.pin;
-use mach.package.report;
-use package_source: mach.package.source;
-
-# the revision git checks out for a selector: `origin/<name>` for a branch, `refs/tags/<name>`
-# for a tag and the id for a commit, owned by `alloc`, or err for an empty or unknown selector
-fun realize_checkout_target(alloc: *A.Allocator, ref: str) res[str, fail.Fail] {
-    if (str_starts_with(ref, "branch/")) {
-        val name: str = (?ref[7])::str;
-        if (str_is_empty(name)) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_REF_INVALID, "empty branch selector")}; }
-        val res_branch_ref: res[str, std_format.FormatError] = std_format.sprint(alloc, "origin/{}", name);
-        if (sel res_branch_ref.err) { ret res[str, fail.Fail].err{fail.message(fail.format_text(res_branch_ref.err))}; }
-        ret res[str, fail.Fail].ok{res_branch_ref.ok};
-    }
-    if (str_starts_with(ref, "tag/")) {
-        val name: str = (?ref[4])::str;
-        if (str_is_empty(name)) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_REF_INVALID, "empty tag selector")}; }
-        val res_tag_ref: res[str, std_format.FormatError] = std_format.sprint(alloc, "refs/tags/{}", name);
-        if (sel res_tag_ref.err) { ret res[str, fail.Fail].err{fail.message(fail.format_text(res_tag_ref.err))}; }
-        ret res[str, fail.Fail].ok{res_tag_ref.ok};
-    }
-    if (str_starts_with(ref, "commit/")) {
-        val name: str = (?ref[7])::str;
-        if (str_is_empty(name)) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_REF_INVALID, "empty commit selector")}; }
-        val res_str_copy_slice: res[str, types_string.StrError] = str_copy_slice(alloc, name, 0, str_len(name));
-        if (sel res_str_copy_slice.err) { ret res[str, fail.Fail].err{fail.message(fail.str_text(res_str_copy_slice.err))}; }
-        ret res[str, fail.Fail].ok{res_str_copy_slice.ok};
-    }
-    ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_REF_INVALID, "dependency ref must be 'branch/<name>', 'tag/<name>', or 'commit/<id>'")};
-}
-
-# check the checkout at `dep_dir` out, detached, at the revision a selector names
-fun realize_selector_ref(alloc: *A.Allocator, gi: *git.Inspector, dep_dir: str, ref: str, extra_env: **u8) err[fail.Fail] {
-    val res_target: res[str, fail.Fail] = realize_checkout_target(alloc, ref);
-    if (sel res_target.err) { ret err[fail.Fail].err{res_target.err}; }
-    val target: str                 = res_target.ok;
-    var args:   [3]str              = [3]str{"checkout", "--detach", target};
-    val res_op: res[str, fail.Fail] = git.op(alloc, gi, dep_dir, ?args[0], 3, extra_env);
-    str_free(alloc, target);
-    if (sel res_op.err) { ret err[fail.Fail].err{res_op.err}; }
-    str_free(alloc, res_op.ok);
-    ret err[fail.Fail].ok{};
-}
-
-# add dep/<id> as a submodule at the declared selector, refreshing a reused store or checkout from the
-# declared source. `offline` fetches nothing, so the selector is read from what the store or checkout holds.
-# an empty selector adopts the checkout at its HEAD, the pin of a range with no recorded gitlink
-fun add_submodule(s: *session.Session, gi: *git.Inspector, root: str, id: str, chain: str, rel: str, dep_full: str,
-    url: str, ref: str, reuse_store: bool, refresh: bool, offline: bool, extra_env: **u8, rep: *report.Report) err[fail.Fail] {
-    val res_inside: res[bool, fail.Fail] = git.is_work_tree(s.build_alloc, gi, root);
-    if (sel res_inside.err) { ret err[fail.Fail].err{res_inside.err}; }
-    if (!res_inside.ok) {
-        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NO_REPOSITORY, "registering a dependency needs an existing Git repository. create one with mach init or git init")};
-    }
-    val err_metadata: err[fail.Fail] = git.require_matches_index(s, gi, id, root, ".gitmodules", "dependency metadata before registration");
-    if (sel err_metadata.err) { ret err_metadata; }
-    val res_ignored: res[opt[str], fail.Fail] = git.ignore_rule(s.build_alloc, gi, root, rel);
-    if (sel res_ignored.err) { ret err[fail.Fail].err{res_ignored.err}; }
-    if (sel res_ignored.ok.some) {
-        ret err[fail.Fail].err{fail.formatted_user(s.build_alloc, diagnostic_kind.DEP_IGNORED,
-            "{} is ignored by the Git rule '{}'. mach commits each dependency as a gitlink under dep/, so remove that rule and run the command again", rel, res_ignored.ok.some)};
-    }
-
-    var add_args: [5]str = [5]str{"submodule", "add", url, rel, ""};
-    var add_n:    usize  = 4;
-    if (reuse_store) {
-        add_args = [5]str{"submodule", "add", "--force", url, rel};
-        add_n    = 5;
-    }
-    val res_add: res[str, fail.Fail] = git.op(s.build_alloc, gi, root, ?add_args[0], add_n, extra_env);
-    if (sel res_add.err) {
-        report.notef(rep, s.build_alloc, "git submodule add dep/{} failed. inspect the Git state before retrying", id);
-        ret err[fail.Fail].err{res_add.err};
-    }
-    str_free(s.build_alloc, res_add.ok);
-
-    if (refresh) {
-        var sync_args: [4]str              = [4]str{"submodule", "sync", "--", rel};
-        val res_sync:  res[str, fail.Fail] = git.op(s.build_alloc, gi, root, ?sync_args[0], 4, extra_env);
-        if (sel res_sync.err) {
-            report.notef(rep, s.build_alloc, "dep/{} was registered, but pointing it at the declared source failed. the checkout and Git changes were kept", id);
-            ret err[fail.Fail].err{res_sync.err};
-        }
-        str_free(s.build_alloc, res_sync.ok);
-    }
-    if (refresh && !offline) {
-        var fetch_args: [4]str              = [4]str{"fetch", "--tags", "origin", "+refs/heads/*:refs/remotes/origin/*"};
-        val res_fetch:  res[str, fail.Fail] = git.op(s.build_alloc, gi, dep_full, ?fetch_args[0], 4, extra_env);
-        if (sel res_fetch.err) {
-            report.notef(rep, s.build_alloc, "dep/{} was registered, but fetching the declared source failed. the checkout and Git changes were kept", id);
-            ret err[fail.Fail].err{res_fetch.err};
-        }
-        str_free(s.build_alloc, res_fetch.ok);
-    }
-
-    if (!str_is_empty(ref)) {
-        val err_sel: err[fail.Fail] = realize_selector_ref(s.build_alloc, gi, dep_full, ref, extra_env);
-        if (sel err_sel.err) {
-            report.notef(rep, s.build_alloc, "dep/{} was registered, but checking out its selector failed. the checkout and Git changes were kept", id);
-            val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "cannot check out '{}' ({})", ref, fail.describe(err_sel.err));
-            if (sel res_msg.err) { ret err[fail.Fail].err{fail.with_text(err_sel.err, "dependency checkout failed")}; }
-            ret err[fail.Fail].err{fail.owning(fail.with_text(err_sel.err, res_msg.ok))};
-        }
-    }
-
-    val err_verify_dep_manifest_id: err[fail.Fail] = package.verify_dep_manifest_id(s, dep_full, id, chain);
-    if (sel err_verify_dep_manifest_id.err) {
-        report.notef(rep, s.build_alloc, "dep/{} was registered and checked out, but its manifest is invalid. the checkout and Git changes were kept", id);
-        ret err_verify_dep_manifest_id;
-    }
-
-    var stage_args: [3]str              = [3]str{"add", "--", rel};
-    val res_stage:  res[str, fail.Fail] = git.op(s.build_alloc, gi, root, ?stage_args[0], 3, extra_env);
-    if (sel res_stage.err) {
-        report.notef(rep, s.build_alloc, "dep/{} was registered and checked out, but staging its gitlink failed. the Git state was kept", id);
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "cannot stage the dependency gitlink ({})", fail.describe(res_stage.err));
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.with_text(res_stage.err, "staging dependency gitlink failed")}; }
-        ret err[fail.Fail].err{fail.owning(fail.with_text(res_stage.err, res_msg.ok))};
-    }
-    str_free(s.build_alloc, res_stage.ok);
-    ret err[fail.Fail].ok{};
-}
-
-# whether `dep_full` is a checkout of its own, holding its own `.git`
-pub fun own_work_tree(alloc: *A.Allocator, dep_full: str) res[bool, fail.Fail] {
-    val res_marker: res[str, fail.Fail] = compile_load.join_path(alloc, dep_full, ".git");
-    if (sel res_marker.err) { ret res[bool, fail.Fail].err{res_marker.err}; }
-    val marker: str = res_marker.ok;
-    fin { str_free(alloc, marker); }
-    val res_exists: res[bool, io_error.Error] = fs.exists(marker);
-    if (sel res_exists.err) { ret res[bool, fail.Fail].err{fail.refusal(alloc, diagnostic_kind.FS_STAT, fail.Op{verb: "inspect", role: "the checkout's git marker", path: marker}, fail.Cause.io{res_exists.err})}; }
-    ret res[bool, fail.Fail].ok{res_exists.ok};
-}
-
-# refuse a dependency directory that is an uninitialized gitlink rather than a checkout
-fun require_own_work_tree(s: *session.Session, dep_full: str) err[fail.Fail] {
-    val res_own: res[bool, fail.Fail] = own_work_tree(s.build_alloc, dep_full);
-    if (sel res_own.err) { ret err[fail.Fail].err{res_own.err}; }
-    if (res_own.ok)      { ret err[fail.Fail].ok{}; }
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc,
-        "the dependency at '{}' is an uninitialized gitlink, not a checkout. run `mach dep pull <path>` on its owning project to realize it", dep_full);
-    if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-    ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_UNREALIZED, res_msg.ok)};
-}
-
-# the commit a dependency's checkout is at
+# the identity `ref` names at `url`: a commit as written, and a tag or a branch as the
+# source advertises it now, a tag peeled to the commit it names
 # ---
-# s:        the session, whose allocator holds the answer
-# dep_full: the dependency directory
-# ret:      HEAD's commit id, owned by the session's allocator, err when the directory is not
-#           a checkout of its own or git fails
-pub fun revision(s: *session.Session, dep_full: str) res[str, fail.Fail] {
-    val err_own: err[fail.Fail] = require_own_work_tree(s, dep_full);
-    if (sel err_own.err) { ret res[str, fail.Fail].err{err_own.err}; }
-    var gi:                    git.Inspector  = git.inspector_pending(s.environ);
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(s.build_alloc, ?gi);
-    if (sel err_inspector_require.err) { ret res[str, fail.Fail].err{err_inspector_require.err}; }
-    var args: [2]str;
-    args[0] = "rev-parse";
-    args[1] = "HEAD";
-    val res_query: res[str, fail.Fail] = git.query(s.build_alloc, ?gi, dep_full, ?args[0], 2);
-    git.inspector_dnit(s.build_alloc, ?gi);
-    ret res_query;
-}
-
-# the commit dep/<id> is pinned at: the gitlink the index records for it when the root is in a
-# work tree that records one, and the checkout's HEAD otherwise; the caller frees the result
-fun pinned_commit(s: *session.Session, root: str, id: str, dep_full: str) res[str, fail.Fail] {
-    val res_in_tree: res[bool, fail.Fail] = git_gitlink.tracked(s, root);
-    if (sel res_in_tree.err) { ret res[str, fail.Fail].err{res_in_tree.err}; }
-    if (res_in_tree.ok) {
-        val res_link: res[opt[str], fail.Fail] = git_gitlink.read(s, root, id);
-        if (sel res_link.err) { ret res[str, fail.Fail].err{res_link.err}; }
-        val opt_recorded: opt[str] = res_link.ok;
-        if (sel opt_recorded.some) { ret res[str, fail.Fail].ok{opt_recorded.some}; }
-    }
-    ret revision(s, dep_full);
-}
-
-# the commit the fixed selector `ref` picks in the checkout at dep_full: a commit or a tag as
-# named, and a branch at dep/<id>'s pin unless `advance` moves it, then at its fetched tip. a
-# revision the checkout lacks is fetched, which `offline` refuses; the caller frees the result
-pub fun selection_commit(s: *session.Session, root: str, id: str, dep_full: str, ref: str,
-    advance: bool, offline: bool) res[str, fail.Fail] {
-    val err_own: err[fail.Fail] = require_own_work_tree(s, dep_full);
-    if (sel err_own.err) { ret res[str, fail.Fail].err{err_own.err}; }
-    val branch: bool = str_starts_with(ref, "branch/");
-    if (branch && !advance) { ret pinned_commit(s, root, id, dep_full); }
-    val a:          *A.Allocator        = s.build_alloc;
-    val res_target: res[str, fail.Fail] = realize_checkout_target(a, ref);
-    if (sel res_target.err) { ret res_target; }
-    val res_spec: res[str, std_format.FormatError] = std_format.sprint(a, "{}{}", res_target.ok, "^{commit}");
-    str_free(a, res_target.ok);
-    if (sel res_spec.err) { ret res[str, fail.Fail].err{fail.message(fail.format_text(res_spec.err))}; }
-    fin { str_free(a, res_spec.ok); }
-    var gi:                    git.Inspector  = git.inspector_pending(s.environ);
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(a, ?gi);
-    if (sel err_inspector_require.err) { ret res[str, fail.Fail].err{err_inspector_require.err}; }
-    fin { git.inspector_dnit(a, ?gi); }
-    var args: [4]str = [4]str{"rev-parse", "--verify", "--quiet", res_spec.ok};
-    # a branch the update moves is read at the tip a fetch finds, not the one last fetched
-    if (!branch || offline) {
-        val res_held: res[str, fail.Fail] = git.query(a, ?gi, dep_full, ?args[0], 4);
-        if (sel res_held.ok) { ret res_held; }
-        if (offline)         { ret res[str, fail.Fail].err{offline_ref_missing(a, id, ref, dep_full)}; }
-    }
-    val err_fetched: err[fail.Fail] = fetch_selector(a, ?gi, dep_full, ref, nil);
-    if (sel err_fetched.err) { ret res[str, fail.Fail].err{err_fetched.err}; }
-    ret git.query(a, ?gi, dep_full, ?args[0], 4);
-}
-
-# the refusal of dep/<id>'s selector `ref`, which the checkout or module store at `dir` does not hold
-# and --offline does not fetch
-fun offline_ref_missing(a: *A.Allocator, id: str, ref: str, dir: str) fail.Fail {
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(a,
-        "dependency '{}' selects `ref = \"{}\"`, which {} does not hold, and --offline fetches nothing", id, ref, dir);
-    if (sel res_msg.err) { ret fail.format_refused(res_msg.err); }
-    ret fail.user(diagnostic_kind.DEP_OFFLINE, res_msg.ok);
-}
-
-# the refusal of dep/<id>, which has neither a checkout nor a module store and --offline does not clone
-fun offline_clone_refused(a: *A.Allocator, id: str, url: str) fail.Fail {
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(a,
-        "dependency '{}' has no checkout or module store, and --offline clones nothing from {}", id, url);
-    if (sel res_msg.err) { ret fail.format_refused(res_msg.err); }
-    ret fail.user(diagnostic_kind.DEP_OFFLINE, res_msg.ok);
-}
-
-# whether the checkout or module store at `dir` holds the commit the selector `ref` names
-fun holds_selector(a: *A.Allocator, gi: *git.Inspector, dir: str, ref: str) res[bool, fail.Fail] {
-    val res_target: res[str, fail.Fail] = realize_checkout_target(a, ref);
-    if (sel res_target.err) { ret res[bool, fail.Fail].err{res_target.err}; }
-    fin { str_free(a, res_target.ok); }
-    ret holds_commit(a, gi, dir, res_target.ok);
-}
-
-# the manifest the commit `rev` of the repository at `dir` holds, allocated from `alloc`
-pub fun manifest_at(s: *session.Session, alloc: *A.Allocator, dir: str, rev: str) res[manifest_load.Doc, fail.Fail] {
-    val res_spec: res[str, std_format.FormatError] = std_format.sprint(alloc, "{}:{}", rev, manifest_load.MANIFEST_FILE);
-    if (sel res_spec.err) { ret res[manifest_load.Doc, fail.Fail].err{fail.message(fail.format_text(res_spec.err))}; }
-    fin { str_free(alloc, res_spec.ok); }
-    var gi:                    git.Inspector  = git.inspector_pending(s.environ);
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(alloc, ?gi);
-    if (sel err_inspector_require.err) { ret res[manifest_load.Doc, fail.Fail].err{err_inspector_require.err}; }
-    fin { git.inspector_dnit(alloc, ?gi); }
-    var show:      [2]str              = [2]str{"show", res_spec.ok};
-    val res_shown: res[str, fail.Fail] = git.query_raw(alloc, ?gi, dir, ?show[0], 2);
-    if (sel res_shown.err) { ret res[manifest_load.Doc, fail.Fail].err{res_shown.err}; }
-    val text: str = res_shown.ok;
-    fin { str_free(alloc, text); }
-    val res_parsed: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(alloc, s.sources, res_spec.ok, text);
-    if (sel res_parsed.err) {
-        if (fail.kind_of(res_parsed.err) != diagnostic_kind.TOML_MALFORMED) { ret res_parsed; }
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(alloc, "{} at {} is invalid ({})", dir, res_spec.ok, fail.describe(res_parsed.err));
-        if (sel res_msg.err) { ret res_parsed; }
-        ret res[manifest_load.Doc, fail.Fail].err{fail.owning(fail.with_text(res_parsed.err, res_msg.ok))};
-    }
-    ret res_parsed;
-}
-
-# the release dep/<id>'s pin is tagged with, read from its checkout's refs, none when no release
-# tag points at it. the highest wins, and the caller frees it with `package_source.release_free`.
-# with `fetch`, a checkout no release tag of which names the pin fetches its tags first
-pub fun release_at_pin(s: *session.Session, root: str, id: str, dep_full: str, fetch: bool) res[opt[package_source.Release], fail.Fail] {
-    val err_own: err[fail.Fail] = require_own_work_tree(s, dep_full);
-    if (sel err_own.err) { ret res[opt[package_source.Release], fail.Fail].err{err_own.err}; }
-    val res_pin: res[str, fail.Fail] = pinned_commit(s, root, id, dep_full);
-    if (sel res_pin.err) { ret res[opt[package_source.Release], fail.Fail].err{res_pin.err}; }
-    fin { str_free(s.build_alloc, res_pin.ok); }
-    var gi: git.Inspector = git.inspector_pending(s.environ);
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    val res_held: res[opt[package_source.Release], fail.Fail] = release_at(s.build_alloc, ?gi, dep_full, res_pin.ok);
-    if (sel res_held.err)               { ret res_held; }
-    if (!fetch || sel res_held.ok.some) { ret res_held; }
-    val err_fetched: err[fail.Fail] = fetch_tags(s.build_alloc, ?gi, dep_full);
-    if (sel err_fetched.err) { ret res[opt[package_source.Release], fail.Fail].err{err_fetched.err}; }
-    ret release_at(s.build_alloc, ?gi, dep_full, res_pin.ok);
-}
-
-# whether the checkout at `dir` holds any tag: one that holds none, as a shallow clone
-# (`git submodule update --depth 1`) does, cannot say which release a commit is
-pub fun has_tags(a: *A.Allocator, gi: *git.Inspector, dir: str) res[bool, fail.Fail] {
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(a, gi);
-    if (sel err_inspector_require.err) { ret res[bool, fail.Fail].err{err_inspector_require.err}; }
-    var args:      [3]str              = [3]str{"for-each-ref", "--count=1", "refs/tags"};
-    val res_query: res[str, fail.Fail] = git.query(a, gi, dir, ?args[0], 3);
-    if (sel res_query.err) { ret res[bool, fail.Fail].err{res_query.err}; }
-    val any: bool = !str_is_empty(res_query.ok);
-    str_free(a, res_query.ok);
-    ret res[bool, fail.Fail].ok{any};
-}
-
-# whether the checkout at dep_full holds any tag, which a shallow clone may not
-pub fun holds_tags(s: *session.Session, dep_full: str) res[bool, fail.Fail] {
-    var gi: git.Inspector = git.inspector_pending(s.environ);
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    ret has_tags(s.build_alloc, ?gi, dep_full);
-}
-
-# fetch the tags of the checkout at `dir`
-fun fetch_tags(a: *A.Allocator, gi: *git.Inspector, dir: str) err[fail.Fail] {
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(a, gi);
-    if (sel err_inspector_require.err) { ret err_inspector_require; }
-    var args:   [2]str              = [2]str{"fetch", "--tags"};
-    val res_op: res[str, fail.Fail] = git.op(a, gi, dir, ?args[0], 2, nil);
-    if (sel res_op.err) { ret err[fail.Fail].err{res_op.err}; }
-    str_free(a, res_op.ok);
-    ret err[fail.Fail].ok{};
-}
-
-# fetch the tags of dep/<id>'s checkout when it lacks the one its selection reads: the tag a
-# `tag/` ref names, or a release tag naming the pin of a version range; whether it fetched.
-# `offline` fetches nothing
-pub fun fetch_selection_tags(s: *session.Session, root: str, id: str, dep_full: str, ref: str,
-    ranged: bool, offline: bool) res[bool, fail.Fail] {
+# s:       the session, whose allocator owns the answer
+# gi:      the inspector whose git lists the source's refs
+# id:      the dependency a refusal names
+# url:     the source
+# ref:     the selector
+# offline: refuse a tag or a branch, which only the source can name
+# ret:     the full commit id, owned by the session's allocator
+pub fun select(s: *session.Session, gi: *git.Inspector, id: str, url: str, ref: str, offline: bool) res[str, fail.Fail] {
     val a: *A.Allocator = s.build_alloc;
-    if (offline) { ret res[bool, fail.Fail].ok{false}; }
-    if (ranged) {
-        val res_held: res[opt[package_source.Release], fail.Fail] = release_at_pin(s, root, id, dep_full, false);
-        if (sel res_held.err) { ret res[bool, fail.Fail].err{res_held.err}; }
-        var held: opt[package_source.Release] = res_held.ok;
-        if (sel held.some) {
-            package_source.release_free(a, ?held.some);
-            ret res[bool, fail.Fail].ok{false};
+    if (str_starts_with(ref, "commit/")) {
+        if (!git.object_id_valid((?ref[7])::str)) {
+            ret res[str, fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_REF_INVALID, "dependency '{}' selects `ref = \"{}\"`, and a commit is named by its full id", id, ref)};
         }
+        val res_commit: res[str, A.Error] = str_dup(a, (?ref[7])::str);
+        if (sel res_commit.err) { ret res[str, fail.Fail].err{fail.refused(res_commit.err)}; }
+        ret res[str, fail.Fail].ok{res_commit.ok};
     }
-    or (str_starts_with(ref, "tag/")) {
-        val err_own: err[fail.Fail] = require_own_work_tree(s, dep_full);
-        if (sel err_own.err) { ret res[bool, fail.Fail].err{err_own.err}; }
-        val res_spec: res[str, std_format.FormatError] = std_format.sprint(a, "refs/tags/{}^{{commit}}", (?ref[4])::str);
-        if (sel res_spec.err) { ret res[bool, fail.Fail].err{fail.message(fail.format_text(res_spec.err))}; }
-        fin { str_free(a, res_spec.ok); }
-        var args:                  [4]str         = [4]str{"rev-parse", "--verify", "--quiet", res_spec.ok};
-        var gi:                    git.Inspector  = git.inspector_pending(s.environ);
-        val err_inspector_require: err[fail.Fail] = git.inspector_require(a, ?gi);
-        if (sel err_inspector_require.err) { ret res[bool, fail.Fail].err{err_inspector_require.err}; }
-        fin { git.inspector_dnit(a, ?gi); }
-        val res_held: res[str, fail.Fail] = git.query(a, ?gi, dep_full, ?args[0], 4);
-        if (sel res_held.ok) {
-            str_free(a, res_held.ok);
-            ret res[bool, fail.Fail].ok{false};
-        }
+    var pattern: res[str, std_format.FormatError];
+    if (str_starts_with(ref, "tag/"))    { pattern = std_format.sprint(a, "refs/tags/{}", (?ref[4])::str); }
+    or (str_starts_with(ref, "branch/")) { pattern = std_format.sprint(a, "refs/heads/{}", (?ref[7])::str); }
+    or                                   { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_REF_INVALID, "dependency ref must be 'branch/<name>', 'tag/<name>', or 'commit/<id>'")}; }
+    if (sel pattern.err)                 { ret res[str, fail.Fail].err{fail.format_refused(pattern.err)}; }
+    fin { str_free(a, pattern.ok); }
+    if (offline) {
+        ret res[str, fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_OFFLINE,
+            "dependency '{}' selects `ref = \"{}\"`, which only {} can name, and --offline reads nothing from it", id, ref, url)};
     }
-    or { ret res[bool, fail.Fail].ok{false}; }
-    var gi: git.Inspector = git.inspector_pending(s.environ);
-    fin { git.inspector_dnit(a, ?gi); }
-    val err_fetched: err[fail.Fail] = fetch_tags(a, ?gi, dep_full);
-    if (sel err_fetched.err) { ret res[bool, fail.Fail].err{err_fetched.err}; }
-    ret res[bool, fail.Fail].ok{true};
-}
-
-# whether dep/<id> is pinned at the release `version` and its checkout is at that pin; a
-# checkout drifted from its gitlink is not, whatever release it holds, and a directory that
-# is no checkout of its own is not
-pub fun pinned_at_release(s: *session.Session, root: str, id: str, dep_full: str, version: str) res[bool, fail.Fail] {
-    val res_own: res[bool, fail.Fail] = own_work_tree(s.build_alloc, dep_full);
-    if (sel res_own.err) { ret res_own; }
-    if (!res_own.ok)     { ret res[bool, fail.Fail].ok{false}; }
-    val res_pin: res[str, fail.Fail] = pinned_commit(s, root, id, dep_full);
-    if (sel res_pin.err) { ret res[bool, fail.Fail].err{res_pin.err}; }
-    fin { str_free(s.build_alloc, res_pin.ok); }
-    val res_head: res[str, fail.Fail] = revision(s, dep_full);
-    if (sel res_head.err) { ret res[bool, fail.Fail].err{res_head.err}; }
-    val at_pin: bool = str_equals(res_head.ok, res_pin.ok);
-    str_free(s.build_alloc, res_head.ok);
-    if (!at_pin) { ret res[bool, fail.Fail].ok{false}; }
-    var gi: git.Inspector = git.inspector_pending(s.environ);
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    val res_rel: res[opt[package_source.Release], fail.Fail] = release_at(s.build_alloc, ?gi, dep_full, res_pin.ok);
-    if (sel res_rel.err) { ret res[bool, fail.Fail].err{res_rel.err}; }
-    var rel: opt[package_source.Release] = res_rel.ok;
-    if (sel rel.none) { ret res[bool, fail.Fail].ok{false}; }
-    val same: bool = str_equals(rel.some.text, version);
-    package_source.release_free(s.build_alloc, ?rel.some);
-    ret res[bool, fail.Fail].ok{same};
-}
-
-# the release the commit `rev` of the repository at `dir` is tagged with, read from its local
-# refs, none when no `v`-prefixed semver tag points at it. the highest wins, and the caller
-# frees it with `package_source.release_free`
-pub fun release_at(a: *A.Allocator, gi: *git.Inspector, dir: str, rev: str) res[opt[package_source.Release], fail.Fail] {
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(a, gi);
-    if (sel err_inspector_require.err) { ret res[opt[package_source.Release], fail.Fail].err{err_inspector_require.err}; }
-    var args: [3]str;
-    args[0] = "tag";
-    args[1] = "--points-at";
-    args[2] = rev;
-    val res_query_raw: res[str, fail.Fail] = git.query_raw(a, gi, dir, ?args[0], 3);
-    if (sel res_query_raw.err) { ret res[opt[package_source.Release], fail.Fail].err{res_query_raw.err}; }
-    val text: str = res_query_raw.ok;
+    val err_started: err[fail.Fail] = git.inspector_require(a, gi);
+    if (sel err_started.err) { ret res[str, fail.Fail].err{err_started.err}; }
+    val res_peeled: res[str, std_format.FormatError] = std_format.sprint(a, "{}^{{}}", pattern.ok);
+    if (sel res_peeled.err) { ret res[str, fail.Fail].err{fail.format_refused(res_peeled.err)}; }
+    fin { str_free(a, res_peeled.ok); }
+    var args:       [4]str              = [4]str{"ls-remote", url, pattern.ok, res_peeled.ok};
+    val res_listed: res[str, fail.Fail] = git.query_raw(a, gi, ".", ?args[0], 4);
+    if (sel res_listed.err) { ret res_listed; }
+    val text: str = res_listed.ok;
     fin { str_free(a, text); }
-    val n:        usize = str_len(text);
-    var best:     package_source.Release;
-    var has_best: bool  = false;
-    var kept:     bool  = false;
-    fin {
-        if (has_best && !kept) { package_source.release_free(a, ?best); }
-    }
-    var at: usize = 0;
+    val res_named: res[str, fail.Fail] = advertised(a, text, pattern.ok);
+    if (sel res_named.err)           { ret res_named; }
+    if (!str_is_empty(res_named.ok)) { ret res_named; }
+    str_free(a, res_named.ok);
+    ret res[str, fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_REF_MISMATCH,
+        "dependency '{}' selects `ref = \"{}\"`, which {} does not have", id, ref, url)};
+}
+
+# the commit an `ls-remote` listing names for exactly `name`, its peeled line preferred, an
+# owned "" when no line names it. a pattern matches by suffix, so a line naming a longer ref
+# ending in it is not this one
+fun advertised(a: *A.Allocator, text: str, name: str) res[str, fail.Fail] {
+    val n:      usize = str_len(text);
+    val want:   usize = str_len(name);
+    var at:     usize = 0;
+    var found:  usize = 0;
+    var width:  usize = 0;
+    var peeled: bool  = false;
     for (at < n) {
         var end: usize = at;
         for (end < n && text[end] != '\n') { end = end + 1; }
-        if (end - at > 1 && text[at] == 'v') {
-            val res_cut: res[str, A.Error] = str_dup_range(a, text, at + 1, end - at - 1);
-            if (sel res_cut.err) { ret res[opt[package_source.Release], fail.Fail].err{fail.refused(res_cut.err)}; }
-            var taken:             bool                               = false;
-            val res_parse_version: res[manifest_version.Version, str] = manifest_version.parse_version(res_cut.ok);
-            if (sel res_parse_version.ok) {
-                var cand_v: manifest_version.Version = res_parse_version.ok;
-                if (!has_best || manifest_version.compare(?cand_v, ?best.version) > 0) {
-                    if (has_best) { str_free(a, best.text); }
-                    best.version = cand_v;
-                    best.text    = res_cut.ok;
-                    has_best     = true;
-                    taken        = true;
-                }
+        var tab: usize = at;
+        for (tab < end && text[tab] != '\t') { tab = tab + 1; }
+        val ref_at:  usize = tab + 1;
+        var ref_len: usize = 0;
+        if (ref_at < end) { ref_len = end - ref_at; }
+        val is_peel: bool = ref_len == want + 3 && text[end - 3] == '^';
+        if (ref_len == want || is_peel) {
+            var k: usize = 0;
+            for (k < want && text[ref_at + k] == name[k]) { k = k + 1; }
+            if (k == want && (width == 0 || (is_peel && !peeled))) {
+                found  = at;
+                width  = tab - at;
+                peeled = is_peel;
             }
-            if (!taken) { str_free(a, res_cut.ok); }
         }
         at = end + 1;
     }
-    if (!has_best) { ret res[opt[package_source.Release], fail.Fail].ok{opt[package_source.Release].none{}}; }
-    best.tag    = nil;
-    best.commit = nil;
-    val res_tag: res[str, std_format.FormatError] = std_format.sprint(a, "v{}", best.text);
-    if (sel res_tag.err) { ret res[opt[package_source.Release], fail.Fail].err{fail.format_refused(res_tag.err)}; }
-    best.tag = res_tag.ok;
-    val res_commit: res[str, A.Error] = str_dup(a, rev);
-    if (sel res_commit.err) { ret res[opt[package_source.Release], fail.Fail].err{fail.refused(res_commit.err)}; }
-    best.commit = res_commit.ok;
-    kept        = true;
-    ret res[opt[package_source.Release], fail.Fail].ok{opt[package_source.Release].some{best}};
+    val res_id: res[str, A.Error] = str_dup_range(a, text, found, width);
+    if (sel res_id.err) { ret res[str, fail.Fail].err{fail.refused(res_id.err)}; }
+    ret res[str, fail.Fail].ok{res_id.ok};
 }
 
-# clone a dependency into dep/<id> as a plain repository, check its selector out and verify its
-# manifest's id, noting to the report what a failure kept
-fun clone_env(s: *session.Session, root: str, id: str, chain: str, url: str, ref: str,
-    extra_env: **u8, rep: *report.Report) err[fail.Fail] {
-    val res_inspector_init: res[git.Inspector, fail.Fail] = git.inspector_init(s.build_alloc, s.environ);
-    if (sel res_inspector_init.err) { ret err[fail.Fail].err{res_inspector_init.err}; }
-    var gi: git.Inspector = res_inspector_init.ok;
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
+val SCRATCH_ROLE: str = "the checkout scratch";
 
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(s.build_alloc, root, id);
-    if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-    val dep_full: str = res_dep_full.ok;
-    fin { str_free(s.build_alloc, dep_full); }
-    val res_dep_root: res[str, fail.Fail] = compile_load.join_path(s.build_alloc, root, compile_closure.DEP_DIR);
-    if (sel res_dep_root.err) { ret err[fail.Fail].err{res_dep_root.err}; }
-    val dep_root: str = res_dep_root.ok;
-    fin { str_free(s.build_alloc, dep_root); }
-    val err_create_dir_all: err[fs.FsError] = fs.create_dir_all(s.build_alloc, dep_root, 0o755);
-    if (sel err_create_dir_all.err) { ret err[fail.Fail].err{fail.refusal(s.build_alloc, diagnostic_kind.FS_CREATE, fail.Op{verb: "create", role: "the dependency root", path: dep_root}, fail.Cause.fs{err_create_dir_all.err})}; }
-
-    var clone_args: [3]str;
-    clone_args[0] = "clone";
-    clone_args[1] = url;
-    clone_args[2] = id;
-    val res_clone: res[str, fail.Fail] = git.op(s.build_alloc, ?gi, dep_root, ?clone_args[0], 3, extra_env);
-    if (sel res_clone.err) {
-        report.notef(rep, s.build_alloc, "cloning dep/{} failed. existing and partial checkouts were kept", id);
-        ret err[fail.Fail].err{res_clone.err};
-    }
-    str_free(s.build_alloc, res_clone.ok);
-
-    val err_sel: err[fail.Fail] = realize_selector_ref(s.build_alloc, ?gi, dep_full, ref, extra_env);
-    if (sel err_sel.err) {
-        report.notef(rep, s.build_alloc, "dep/{} was cloned, but checking out its selector failed. the clone was kept", id);
-        val fault:   str                              = fail.describe(err_sel.err);
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "cannot check out '{}' ({})", ref, fault);
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.with_text(err_sel.err, "dependency checkout failed")}; }
-        ret err[fail.Fail].err{fail.owning(fail.with_text(err_sel.err, res_msg.ok))};
-    }
-
-    val err_verify_dep_manifest_id: err[fail.Fail] = package.verify_dep_manifest_id(s, dep_full, id, chain);
-    if (sel err_verify_dep_manifest_id.err) {
-        report.notef(rep, s.build_alloc, "dep/{} was cloned and checked out, but its manifest is invalid. the clone was kept", id);
-        ret err_verify_dep_manifest_id;
-    }
-
-    ret err[fail.Fail].ok{};
-}
-
-# what occupies dep/<id>
-val SLOT_ABSENT:   u8 = 0;
-val SLOT_EMPTY:    u8 = 1;
-val SLOT_CHECKOUT: u8 = 2;
-val SLOT_OCCUPIED: u8 = 3;
-val SLOT_SYMLINK:  u8 = 4;
-val SLOT_ENTRY:    u8 = 5;
-
-# a git dependency's slot: what dep/<id> holds, and its record in the enclosing
-# repository. the record lives at `top`, the repository's top level where
-# .gitmodules is, under the path `record`: dep/<id> when the project root is the
-# repository root, and the project's prefix ahead of it when the project is a
-# subdirectory of a repository, so a committed gitlink under a subproject is
-# its pin exactly as the root's is. `top` is empty when the root is in no work
-# tree, and then there is no record to read
-pub rec Slot {
-    tree:       u8;
-    top:        str;
-    record:     str;
-    gitlink:    opt[str];
-    registered: bool;
-    store:      bool;
-}
-
-# free what an observed slot owns and leave it empty
+# write the tree of commit `identity` at `url` into `dir`, which exists and is empty: the
+# commit is fetched alone into a fresh scratch repository, or with every branch and tag when
+# the source refuses a fetch by commit, as a git bundle or a local repository can, and the
+# scratch is removed once the tree is written
 # ---
-# alloc: the allocator that owns the slot's strings
-# slot:  the slot to release
-pub fun slot_dnit(alloc: *A.Allocator, slot: *Slot) {
-    val opt_gitlink: opt[str] = slot.gitlink;
-    if (sel opt_gitlink.some) { str_free(alloc, opt_gitlink.some); }
-    slot.gitlink = opt[str].none{};
-    if (!str_is_empty(slot.top))    { str_free(alloc, slot.top); }
-    if (!str_is_empty(slot.record)) { str_free(alloc, slot.record); }
-    slot.top    = "";
-    slot.record = "";
-}
-
-# whether the slot has a record to read or write: the project root is a
-# repository root, or a subdirectory of one
-fun slot_recorded(slot: *Slot) bool {
-    ret !str_is_empty(slot.top);
-}
-
-# where dep/<id>'s record lives: the repository root records at dep/<id>
-# itself; a subproject records at the repository's top level under its prefix.
-# `top` and `record` come back empty for a root in no work tree
-fun slot_record_place(s: *session.Session, gi: *git.Inspector, root: str, rel: str, mode: u8,
-    top: *str, record: *str) err[fail.Fail] {
-    @top    = "";
-    @record = "";
-    if (mode == package_pin.REPOSITORY_ROOT) {
-        val res_top: res[str, types_string.StrError] = types_string.str_copy(s.build_alloc, root);
-        if (sel res_top.err) { ret err[fail.Fail].err{fail.message(fail.str_text(res_top.err))}; }
-        val res_rec: res[str, types_string.StrError] = types_string.str_copy(s.build_alloc, rel);
-        if (sel res_rec.err) {
-            str_free(s.build_alloc, res_top.ok);
-            ret err[fail.Fail].err{fail.message(fail.str_text(res_rec.err))};
-        }
-        @top    = res_top.ok;
-        @record = res_rec.ok;
-        ret err[fail.Fail].ok{};
-    }
-    val res_inside: res[bool, fail.Fail] = git.is_work_tree(s.build_alloc, gi, root);
-    if (sel res_inside.err) { ret err[fail.Fail].err{res_inside.err}; }
-    if (!res_inside.ok)     { ret err[fail.Fail].ok{}; }
-    var top_args: [2]str              = [2]str{"rev-parse", "--show-toplevel"};
-    val res_top:  res[str, fail.Fail] = git.query(s.build_alloc, gi, root, ?top_args[0], 2);
-    if (sel res_top.err) { ret err[fail.Fail].err{res_top.err}; }
-    var placed: bool = false;
-    fin {
-        if (!placed) { str_free(s.build_alloc, res_top.ok); }
-    }
-    val res_prefix: res[str, fail.Fail] = git.declaring_prefix(s, gi, "project", root);
-    if (sel res_prefix.err) { ret err[fail.Fail].err{res_prefix.err}; }
-    val res_record: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "{}{}", res_prefix.ok, rel);
-    str_free(s.build_alloc, res_prefix.ok);
-    if (sel res_record.err) { ret err[fail.Fail].err{fail.message(fail.format_text(res_record.err))}; }
-    @top    = res_top.ok;
-    @record = res_record.ok;
-    placed  = true;
-    ret err[fail.Fail].ok{};
-}
-
-# what occupies a dependency directory, a SLOT_* value
-fun slot_tree(alloc: *A.Allocator, dep_full: str) res[u8, fail.Fail] {
-    val res_link: res[bool, io_error.Error] = fs.is_symlink(dep_full);
-    if ((sel res_link.ok && res_link.ok)) { ret res[u8, fail.Fail].ok{SLOT_SYMLINK}; }
-    val res_exists: res[bool, io_error.Error] = fs.exists(dep_full);
-    if (sel res_exists.err) { ret res[u8, fail.Fail].err{fail.refusal(alloc, diagnostic_kind.FS_STAT, fail.Op{verb: "inspect", role: "the dependency slot", path: dep_full}, fail.Cause.io{res_exists.err})}; }
-    if (!res_exists.ok)     { ret res[u8, fail.Fail].ok{SLOT_ABSENT}; }
-    val res_dir: res[bool, io_error.Error] = fs.is_dir(dep_full);
-    if (!(sel res_dir.ok && res_dir.ok)) { ret res[u8, fail.Fail].ok{SLOT_ENTRY}; }
-    val res_own: res[bool, fail.Fail] = own_work_tree(alloc, dep_full);
-    if (sel res_own.err) { ret res[u8, fail.Fail].err{res_own.err}; }
-    if (res_own.ok)      { ret res[u8, fail.Fail].ok{SLOT_CHECKOUT}; }
-    # an entry with no UTF-8 spelling occupies the slot like any other
-    val res_listed: res[Vector[fs.Listed], fs.FsError] = fs.read_dir(alloc, dep_full);
-    if (sel res_listed.err) { ret res[u8, fail.Fail].err{fail.refusal(alloc, diagnostic_kind.FS_READ, fail.Op{verb: "list", role: "the dependency slot", path: dep_full}, fail.Cause.fs{res_listed.err})}; }
-    var entries: Vector[fs.Listed] = res_listed.ok;
-    val empty:   bool              = entries.len == 0;
-    fs.listed_dnit(?entries);
-    if (empty) { ret res[u8, fail.Fail].ok{SLOT_EMPTY}; }
-    ret res[u8, fail.Fail].ok{SLOT_OCCUPIED};
-}
-
-# the absolute path of the git directory git keeps a recorded slot's submodule in,
-# whether or not it exists; the caller frees it
-fun module_store_of(s: *session.Session, gi: *git.Inspector, slot: *Slot) res[str, fail.Fail] {
-    val res_module: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "modules/{}", slot.record);
-    if (sel res_module.err) { ret res[str, fail.Fail].err{fail.message(fail.format_text(res_module.err))}; }
-    fin { str_free(s.build_alloc, res_module.ok); }
-    var store_args: [3]str              = [3]str{"rev-parse", "--git-path", res_module.ok};
-    val res_store:  res[str, fail.Fail] = git.query(s.build_alloc, gi, slot.top, ?store_args[0], 3);
-    if (sel res_store.err)               { ret res_store; }
-    if (types_path.is_abs(res_store.ok)) { ret res_store; }
-    val res_joined: res[str, fail.Fail] = compile_load.join_path(s.build_alloc, slot.top, res_store.ok);
-    str_free(s.build_alloc, res_store.ok);
-    if (sel res_joined.err) { ret res[str, fail.Fail].err{res_joined.err}; }
-    ret res[str, fail.Fail].ok{res_joined.ok};
-}
-
-# observe dep/<id>: what the directory holds and, when the project records pins, its
-# registration in .gitmodules, its module store and its committed gitlink
-# ---
-# s:    the session, whose allocator owns the slot's strings
-# root: the project root
-# id:   the dependency identity
-# mode: how the project records pins, a pin.mach mode
-# ret:  the slot, freed with slot_dnit, err when the directory or the repository cannot be read
-pub fun observe_slot(s: *session.Session, root: str, id: str, mode: u8) res[Slot, fail.Fail] {
-    var slot:         Slot                = Slot{tree: SLOT_ABSENT, top: "", record: "", gitlink: opt[str].none{}, registered: false, store: false};
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(s.build_alloc, root, id);
-    if (sel res_dep_full.err) { ret res[Slot, fail.Fail].err{res_dep_full.err}; }
-    val dep_full: str = res_dep_full.ok;
-    fin { str_free(s.build_alloc, dep_full); }
-    val res_tree: res[u8, fail.Fail] = slot_tree(s.build_alloc, dep_full);
-    if (sel res_tree.err) { ret res[Slot, fail.Fail].err{res_tree.err}; }
-    slot.tree = res_tree.ok;
-
-    val res_rel: res[str, fail.Fail] = package.dep_rel_of(s.build_alloc, id);
-    if (sel res_rel.err) { ret res[Slot, fail.Fail].err{res_rel.err}; }
-    val rel: str = res_rel.ok;
-    fin { str_free(s.build_alloc, rel); }
-    var gi:           git.Inspector  = git.inspector_pending(s.environ);
-    val err_required: err[fail.Fail] = git.inspector_require(s.build_alloc, ?gi);
-    if (sel err_required.err) { ret res[Slot, fail.Fail].err{err_required.err}; }
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    val err_placed: err[fail.Fail] = slot_record_place(s, ?gi, root, rel, mode, ?slot.top, ?slot.record);
-    if (sel err_placed.err)    { ret res[Slot, fail.Fail].err{err_placed.err}; }
-    if (!slot_recorded(?slot)) { ret res[Slot, fail.Fail].ok{slot}; }
-    var placed_slot: bool = false;
-    fin {
-        if (!placed_slot) { slot_dnit(s.build_alloc, ?slot); }
-    }
-
-    val res_key: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "submodule.{}.path", slot.record);
-    if (sel res_key.err) { ret res[Slot, fail.Fail].err{fail.message(fail.format_text(res_key.err))}; }
-    fin { str_free(s.build_alloc, res_key.ok); }
-    var config_args: [7]str              = [7]str{"config", "-f", ".gitmodules", "--default", "", "--get", res_key.ok};
-    val res_config:  res[str, fail.Fail] = git.query(s.build_alloc, ?gi, slot.top, ?config_args[0], 7);
-    if (sel res_config.err) { ret res[Slot, fail.Fail].err{res_config.err}; }
-    slot.registered = str_equals(res_config.ok, slot.record);
-    str_free(s.build_alloc, res_config.ok);
-
-    val res_store: res[str, fail.Fail] = module_store_of(s, ?gi, ?slot);
-    if (sel res_store.err) { ret res[Slot, fail.Fail].err{res_store.err}; }
-    val res_store_dir: res[bool, io_error.Error] = fs.is_dir(res_store.ok);
-    str_free(s.build_alloc, res_store.ok);
-    slot.store = (sel res_store_dir.ok && res_store_dir.ok);
-
-    val res_link: res[opt[str], fail.Fail] = git_gitlink.read(s, root, id);
-    if (sel res_link.err) { ret res[Slot, fail.Fail].err{res_link.err}; }
-    slot.gitlink = res_link.ok;
-    placed_slot  = true;
-    ret res[Slot, fail.Fail].ok{slot};
-}
-
-# refuse a slot whose realization would replace or record work mach did not make
-fun refuse_slot(s: *session.Session, root: str, id: str, mode: u8, slot: *Slot, accept: bool) err[fail.Fail] {
-    if (slot.tree == SLOT_SYMLINK) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_DIRECTORY, "the dependency checkout is a symlink and was left in place")}; }
-    if (slot.tree == SLOT_ENTRY) {
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc, "dep/{} is not a directory and was left in place", id);
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_DIRECTORY, res_msg.ok)};
-    }
-    if (slot.tree == SLOT_OCCUPIED) {
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc,
-            "dep/{} is neither a checkout nor an empty gitlink placeholder. move it aside and run `mach dep pull <path>` for project '{}'", id, root);
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_SLOT_OCCUPIED, res_msg.ok)};
-    }
-    if (slot.tree != SLOT_CHECKOUT) { ret err[fail.Fail].ok{}; }
-    val opt_pinned: opt[str] = slot.gitlink;
-    val adopting:   bool     = mode == package_pin.REPOSITORY_ROOT && (sel opt_pinned.none);
-    if (!accept && !adopting) { ret err[fail.Fail].ok{}; }
-
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(s.build_alloc, root, id);
-    if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-    fin { str_free(s.build_alloc, res_dep_full.ok); }
-    var gi:           git.Inspector  = git.inspector_pending(s.environ);
-    val err_required: err[fail.Fail] = git.inspector_require(s.build_alloc, ?gi);
-    if (sel err_required.err) { ret err_required; }
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    var status_args: [3]str              = [3]str{"status", "--porcelain=v1", "--untracked-files=all"};
-    val res_status:  res[str, fail.Fail] = git.query_named(s, ?gi, id, res_dep_full.ok, ?status_args[0], 3, "checkout cleanliness");
-    if (sel res_status.err) { ret err[fail.Fail].err{res_status.err}; }
-    val status: str = res_status.ok;
-    fin { str_free(s.build_alloc, status); }
-    if (str_is_empty(status)) { ret err[fail.Fail].ok{}; }
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(s.build_alloc,
-        "dependency '{}' has a dirty checkout, which was left in place. commit or discard its changes\n{}", id, status);
-    if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-    ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_DIRTY, res_msg.ok)};
-}
-
-# bring a slot `refuse_slot` accepted to the realization `mach dep verify` checks. a pin its
-# checkout does not hold is fetched, or refused when `offline`. offline, an uninitialized gitlink
-# is initialized only from a module store that holds its pin, a subproject's dependency is never
-# cloned, and a dependency with no gitlink is added only over a checkout or store holding its selector
-pub fun realize_slot(s: *session.Session, root: str, id: str, chain: str, url: str, ref: str, mode: u8,
-    slot: *Slot, offline: bool, rep: *report.Report) res[u8, fail.Fail] {
-    ret realize_slot_env(s, root, id, chain, url, ref, mode, slot, offline, nil, rep);
-}
-
-# whether the checkout or module store at `dir` holds the commit `rev`. `dir` stands in
-# as the work tree, since a store's recorded one is missing while its checkout is
-fun holds_commit(a: *A.Allocator, gi: *git.Inspector, dir: str, rev: str) res[bool, fail.Fail] {
-    val res_spec: res[str, std_format.FormatError] = std_format.sprint(a, "{}^{{commit}}", rev);
-    if (sel res_spec.err) { ret res[bool, fail.Fail].err{fail.message(fail.format_text(res_spec.err))}; }
-    fin { str_free(a, res_spec.ok); }
-    var args:      [5]str              = [5]str{"--work-tree=.", "rev-parse", "--verify", "--quiet", res_spec.ok};
-    val res_query: res[str, fail.Fail] = git.query(a, gi, dir, ?args[0], 5);
-    if (sel res_query.err) { ret res[bool, fail.Fail].ok{false}; }
-    str_free(a, res_query.ok);
-    ret res[bool, fail.Fail].ok{true};
-}
-
-# bring the commit `pin` into dep/<id>'s checkout when it lacks it, as a moved gitlink needs:
-# fetched by commit, or with every ref when the remote refuses a fetch by commit. offline
-# fetches nothing, so a missing pin is refused
-fun hold_commit(s: *session.Session, gi: *git.Inspector, id: str, dep_full: str, pin: str,
-    offline: bool, extra_env: **u8) err[fail.Fail] {
-    val a:        *A.Allocator         = s.build_alloc;
-    val res_held: res[bool, fail.Fail] = holds_commit(a, gi, dep_full, pin);
-    if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-    if (res_held.ok)      { ret err[fail.Fail].ok{}; }
-    if (offline) {
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(a,
-            "dependency '{}' is pinned at commit {}, which its checkout at {} does not hold, and --offline fetches nothing", id, pin, dep_full);
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_OFFLINE, res_msg.ok)};
-    }
-    val err_fetched: err[fail.Fail] = fetch_commit(a, gi, dep_full, pin, extra_env);
-    if (sel err_fetched.err) { ret err_fetched; }
-    val res_fetched: res[bool, fail.Fail] = holds_commit(a, gi, dep_full, pin);
-    if (sel res_fetched.err) { ret err[fail.Fail].err{res_fetched.err}; }
-    if (res_fetched.ok)      { ret err[fail.Fail].ok{}; }
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(a,
-        "dependency '{}' is pinned at commit {}, which its remote does not serve. the checkout at {} was kept", id, pin, dep_full);
-    if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-    ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_FETCH, res_msg.ok)};
-}
-
-# fetch the commit `rev` into the checkout at `dir`: by commit, or with every ref when the
-# remote refuses a fetch by commit
-fun fetch_commit(a: *A.Allocator, gi: *git.Inspector, dir: str, rev: str, extra_env: **u8) err[fail.Fail] {
-    var by_commit: [3]str              = [3]str{"fetch", "origin", rev};
-    val res_op:    res[str, fail.Fail] = git.op(a, gi, dir, ?by_commit[0], 3, extra_env);
-    if (sel res_op.ok) {
-        str_free(a, res_op.ok);
-        ret err[fail.Fail].ok{};
-    }
-    ret fetch_every(a, gi, dir, extra_env);
-}
-
-# fetch every ref and tag into the checkout at `dir`
-fun fetch_every(a: *A.Allocator, gi: *git.Inspector, dir: str, extra_env: **u8) err[fail.Fail] {
-    var every:  [3]str              = [3]str{"fetch", "--all", "--tags"};
-    val res_op: res[str, fail.Fail] = git.op(a, gi, dir, ?every[0], 3, extra_env);
-    if (sel res_op.err) { ret err[fail.Fail].err{res_op.err}; }
-    str_free(a, res_op.ok);
-    ret err[fail.Fail].ok{};
-}
-
-# fetch what the selector `ref` names into the checkout at `dir`: a commit by its id, which
-# no advertised ref need reach, and anything else with every ref and tag
-fun fetch_selector(a: *A.Allocator, gi: *git.Inspector, dir: str, ref: str, extra_env: **u8) err[fail.Fail] {
-    if (str_starts_with(ref, "commit/")) { ret fetch_commit(a, gi, dir, (?ref[7])::str, extra_env); }
-    ret fetch_every(a, gi, dir, extra_env);
-}
-
-# offline, an uninitialized gitlink is initialized only from the module store git kept
-# for it, and only when that store holds the pin; anything else would fetch, so it is refused
-fun offline_init_source(s: *session.Session, gi: *git.Inspector, id: str, slot: *Slot, pin: str) err[fail.Fail] {
-    val a:         *A.Allocator        = s.build_alloc;
-    val res_store: res[str, fail.Fail] = module_store_of(s, gi, slot);
-    if (sel res_store.err) { ret err[fail.Fail].err{res_store.err}; }
-    val store: str = res_store.ok;
-    fin { str_free(a, store); }
-    var held: bool = false;
-    if (slot.store) {
-        val res_held: res[bool, fail.Fail] = holds_commit(a, gi, store, pin);
-        if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-        held = res_held.ok;
-    }
-    if (held) { ret err[fail.Fail].ok{}; }
-    val res_msg: res[str, std_format.FormatError] = std_format.sprint(a,
-        "dependency '{}' has no checkout, and its pin {} is not in the local module store at {}. run without --offline to fetch it", id, pin, store);
-    if (sel res_msg.err) { ret err[fail.Fail].err{fail.format_refused(res_msg.err)}; }
-    ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_OFFLINE, res_msg.ok)};
-}
-
-# offline, a dependency with no gitlink is added only over the checkout it adopts or the module
-# store git kept for it, and only when that holds its selector; anything else would fetch or clone.
-# an adopted checkout with no selector is pinned at its HEAD, which it holds
-fun offline_add_source(s: *session.Session, gi: *git.Inspector, id: str, url: str, ref: str, slot: *Slot,
-    dep_full: str, adopting: bool) err[fail.Fail] {
+# s:        the session
+# gi:       the inspector whose git fetches and writes
+# id:       the dependency a refusal names
+# url:      the source
+# identity: the full commit id, refused when it is anything else
+# dir:      the directory the files are written into
+# offline:  refuse, since only the source holds the commit
+# ret:      err naming the failure
+pub fun realize(s: *session.Session, gi: *git.Inspector, id: str, url: str, identity: str, dir: str, offline: bool) err[fail.Fail] {
     val a: *A.Allocator = s.build_alloc;
-    if (adopting) {
-        if (str_is_empty(ref)) { ret err[fail.Fail].ok{}; }
-        val res_held: res[bool, fail.Fail] = holds_selector(a, gi, dep_full, ref);
-        if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-        if (!res_held.ok)     { ret err[fail.Fail].err{offline_ref_missing(a, id, ref, dep_full)}; }
-        ret err[fail.Fail].ok{};
+    if (!git.object_id_valid(identity)) {
+        ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.MANIFEST_INVALID_VALUE,
+            "dependency '{}' is pinned at '{}', and a git dependency is pinned at a full commit id. run `mach dep update <path> {}` to pin it", id, identity, id)};
     }
-    if (!slot.store) { ret err[fail.Fail].err{offline_clone_refused(a, id, url)}; }
-    val res_store: res[str, fail.Fail] = module_store_of(s, gi, slot);
-    if (sel res_store.err) { ret err[fail.Fail].err{res_store.err}; }
-    val store: str = res_store.ok;
-    fin { str_free(a, store); }
-    val res_held: res[bool, fail.Fail] = holds_selector(a, gi, store, ref);
-    if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-    if (!res_held.ok)     { ret err[fail.Fail].err{offline_ref_missing(a, id, ref, store)}; }
+    if (offline) {
+        ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_OFFLINE,
+            "dependency '{}' is pinned at {}, which dep/{} does not hold, and --offline fetches nothing from {}", id, identity, id, url)};
+    }
+    val err_started: err[fail.Fail] = git.inspector_require(a, gi);
+    if (sel err_started.err) { ret err_started; }
+    val res_repo: res[str, fail.Fail] = scratch.path(a, "checkout");
+    if (sel res_repo.err) { ret err[fail.Fail].err{res_repo.err}; }
+    val repo: str = res_repo.ok;
+    fin { str_free(a, repo); }
+    val err_made: err[fs.FsError] = fs.create_dir_all(a, repo, 448);
+    if (sel err_made.err) { ret err[fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_CREATE, fail.Op{verb: "create", role: SCRATCH_ROLE, path: repo}, fail.Cause.fs{err_made.err})}; }
+    # git writes the tree from the scratch, so the directory is named from the working one
+    val res_cwd: res[OwnedString, env.EnvError] = env.current_dir(a);
+    if (sel res_cwd.err) { ret err[fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_CURRENT_DIR, fail.Op{verb: "read", role: "the working directory"}, fail.Cause.env{res_cwd.err})}; }
+    var cwd: OwnedString = res_cwd.ok;
+    fin { owned_dnit(?cwd); }
+    val res_dir: res[str, A.Error] = types_path.resolve(a, cwd.data, dir);
+    if (sel res_dir.err) { ret err[fail.Fail].err{fail.refused(res_dir.err)}; }
+    fin { str_free(a, res_dir.ok); }
+    val err_written: err[fail.Fail]  = written(a, gi, id, url, identity, res_dir.ok, repo);
+    val err_removed: err[fs.FsError] = fs.remove_all(a, repo);
+    if (sel err_written.err) { ret err_written; }
+    if (sel err_removed.err) { ret err[fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: SCRATCH_ROLE, path: repo}, fail.Cause.fs{err_removed.err})}; }
     ret err[fail.Fail].ok{};
 }
 
-# `realize_slot` with extra environment entries for every git command that changes a repository
-fun realize_slot_env(s: *session.Session, root: str, id: str, chain: str, url: str, ref: str, mode: u8,
-    slot: *Slot, offline: bool, extra_env: **u8, rep: *report.Report) res[u8, fail.Fail] {
-    # a subproject's dependency is a plain clone unless the enclosing repository
-    # commits a gitlink for it, and then that gitlink is its pin like the root's
-    val opt_recorded_pin: opt[str] = slot.gitlink;
-    if (mode != package_pin.REPOSITORY_ROOT && (sel opt_recorded_pin.none)) {
-        if (slot.tree == SLOT_CHECKOUT) { ret res[u8, fail.Fail].ok{package_source.REALIZED_NOTHING}; }
-        if (offline)                    { ret res[u8, fail.Fail].err{offline_clone_refused(s.build_alloc, id, url)}; }
-        val err_cloned: err[fail.Fail] = clone_env(s, root, id, chain, url, ref, extra_env, rep);
-        if (sel err_cloned.err) { ret res[u8, fail.Fail].err{err_cloned.err}; }
-        ret res[u8, fail.Fail].ok{package_source.REALIZED_CLONED};
+# fetch `identity` into the bare repository `repo` and write its tree into `dir`
+fun written(a: *A.Allocator, gi: *git.Inspector, id: str, url: str, identity: str, dir: str, repo: str) err[fail.Fail] {
+    var init:     [3]str              = [3]str{"init", "--bare", "-q"};
+    val res_init: res[str, fail.Fail] = git.op(a, gi, repo, ?init[0], 3, nil);
+    if (sel res_init.err) { ret err[fail.Fail].err{res_init.err}; }
+    str_free(a, res_init.ok);
+    # automatic maintenance stays off in a repository that lives for one fetch
+    var one:     [10]str             = [10]str{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "--depth=1", "--no-tags", url, identity};
+    val res_one: res[str, fail.Fail] = git.op(a, gi, repo, ?one[0], 10, nil);
+    if (sel res_one.ok) { str_free(a, res_one.ok); }
+    or {
+        var every:     [10]str             = [10]str{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "-q", "--no-tags", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"};
+        val res_every: res[str, fail.Fail] = git.op(a, gi, repo, ?every[0], 10, nil);
+        if (sel res_every.err) { ret err[fail.Fail].err{res_every.err}; }
+        str_free(a, res_every.ok);
     }
-
-    var gi:           git.Inspector  = git.inspector_pending(s.environ);
-    val err_required: err[fail.Fail] = git.inspector_require(s.build_alloc, ?gi);
-    if (sel err_required.err) { ret res[u8, fail.Fail].err{err_required.err}; }
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    val res_rel: res[str, fail.Fail] = package.dep_rel_of(s.build_alloc, id);
-    if (sel res_rel.err) { ret res[u8, fail.Fail].err{res_rel.err}; }
-    val rel: str = res_rel.ok;
-    fin { str_free(s.build_alloc, rel); }
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(s.build_alloc, root, id);
-    if (sel res_dep_full.err) { ret res[u8, fail.Fail].err{res_dep_full.err}; }
-    val dep_full: str = res_dep_full.ok;
-    fin { str_free(s.build_alloc, dep_full); }
-
-    val opt_pinned: opt[str] = slot.gitlink;
-    if (sel opt_pinned.some) {
-        var effect: u8 = package_source.REALIZED_NOTHING;
-        if (!slot.registered) {
-            val err_registered: err[fail.Fail] = git_gitlink.register(s, ?gi, slot.top, id, slot.record, url, extra_env, rep);
-            if (sel err_registered.err) { ret res[u8, fail.Fail].err{err_registered.err}; }
-            effect = package_source.REALIZED_REGISTERED;
-        }
-        if (slot.tree != SLOT_CHECKOUT) {
-            var init_args: [6]str = [6]str{"submodule", "update", "--init", "--", rel, ""};
-            var init_n:    usize  = 5;
-            if (offline) {
-                val err_local: err[fail.Fail] = offline_init_source(s, ?gi, id, slot, opt_pinned.some);
-                if (sel err_local.err) { ret res[u8, fail.Fail].err{err_local.err}; }
-                init_args = [6]str{"submodule", "update", "--init", "--no-fetch", "--", rel};
-                init_n    = 6;
-            }
-            val res_init: res[str, fail.Fail] = git.op(s.build_alloc, ?gi, root, ?init_args[0], init_n, extra_env);
-            if (sel res_init.err) { ret res[u8, fail.Fail].err{res_init.err}; }
-            str_free(s.build_alloc, res_init.ok);
-            ret res[u8, fail.Fail].ok{package_source.REALIZED_INITIALIZED};
-        }
-        var head_args: [2]str              = [2]str{"rev-parse", "HEAD"};
-        val res_head:  res[str, fail.Fail] = git.query(s.build_alloc, ?gi, dep_full, ?head_args[0], 2);
-        if (sel res_head.err) { ret res[u8, fail.Fail].err{res_head.err}; }
-        val at_pin: bool = str_equals(res_head.ok, opt_pinned.some);
-        str_free(s.build_alloc, res_head.ok);
-        if (at_pin) { ret res[u8, fail.Fail].ok{effect}; }
-        val err_held: err[fail.Fail] = hold_commit(s, ?gi, id, dep_full, opt_pinned.some, offline, extra_env);
-        if (sel err_held.err) { ret res[u8, fail.Fail].err{err_held.err}; }
-        var checkout_args: [3]str              = [3]str{"checkout", "--detach", opt_pinned.some};
-        val res_checkout:  res[str, fail.Fail] = git.op(s.build_alloc, ?gi, dep_full, ?checkout_args[0], 3, extra_env);
-        if (sel res_checkout.err) { ret res[u8, fail.Fail].err{res_checkout.err}; }
-        str_free(s.build_alloc, res_checkout.ok);
-        ret res[u8, fail.Fail].ok{package_source.REALIZED_PINNED};
+    val res_spec: res[str, std_format.FormatError] = std_format.sprint(a, "{}^{{commit}}", identity);
+    if (sel res_spec.err) { ret err[fail.Fail].err{fail.format_refused(res_spec.err)}; }
+    fin { str_free(a, res_spec.ok); }
+    var held:     [4]str              = [4]str{"rev-parse", "--verify", "--quiet", res_spec.ok};
+    val res_held: res[str, fail.Fail] = git.query(a, gi, repo, ?held[0], 4);
+    if (sel res_held.err) {
+        ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_REF_MISMATCH,
+            "dependency '{}' is pinned at {}, which {} does not hold. run `mach dep update <path> {}` to pin what it holds", id, identity, url, id)};
     }
-
-    val adopting: bool = slot.tree == SLOT_CHECKOUT;
-    if (offline) {
-        val err_local: err[fail.Fail] = offline_add_source(s, ?gi, id, url, ref, slot, dep_full, adopting);
-        if (sel err_local.err) { ret res[u8, fail.Fail].err{err_local.err}; }
-    }
-    # git adds a submodule only where nothing is, so an empty placeholder goes first
-    if (slot.tree == SLOT_EMPTY) {
-        val err_cleared: err[io_error.Error] = fs.remove_dir(dep_full);
-        if (sel err_cleared.err) { ret res[u8, fail.Fail].err{fail.refusal(s.build_alloc, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: "the empty dependency placeholder", path: dep_full}, fail.Cause.io{err_cleared.err})}; }
-    }
-    val err_added: err[fail.Fail] = add_submodule(s, ?gi, root, id, chain, rel, dep_full, url, ref,
-        slot.store && !adopting, slot.store || adopting, offline, extra_env, rep);
-    if (sel err_added.err) { ret res[u8, fail.Fail].err{err_added.err}; }
-    if (adopting)          { ret res[u8, fail.Fail].ok{package_source.REALIZED_ADOPTED}; }
-    ret res[u8, fail.Fail].ok{package_source.REALIZED_CLONED};
-}
-
-# bring dep/<id> to an acquisition: its slot is observed, refused where realizing it would
-# replace or record work mach did not make, and realized
-# ---
-# s:   the session
-# q:   the acquisition
-# rep: receives the notes naming what a failure left behind
-# ret: what changed, a source.mach REALIZED_* value
-pub fun acquire(s: *session.Session, q: *package_source.Acquisition, rep: *report.Report) res[u8, fail.Fail] {
-    val res_observed: res[Slot, fail.Fail] = observe_slot(s, q.root, q.id, q.mode);
-    if (sel res_observed.err) { ret res[u8, fail.Fail].err{res_observed.err}; }
-    var slot: Slot = res_observed.ok;
-    fin { slot_dnit(s.build_alloc, ?slot); }
-    # a range has no selector of its own: its pin is the recorded gitlink, or the
-    # checkout already there; with neither there is nothing to realize
-    val opt_pinned: opt[str] = slot.gitlink;
-    if (q.pinned_only && (sel opt_pinned.none) && slot.tree != SLOT_CHECKOUT) { ret res[u8, fail.Fail].ok{package_source.REALIZED_UNPINNED}; }
-    val err_refused: err[fail.Fail] = refuse_slot(s, q.root, q.id, q.mode, ?slot, q.accept);
-    if (sel err_refused.err) { ret res[u8, fail.Fail].err{err_refused.err}; }
-    ret realize_slot(s, q.root, q.id, q.chain, q.url, q.selector, q.mode, ?slot, q.offline, rep);
-}
-
-# check dep/<id>'s checkout out at the selector `ref` after fetching it; `offline` fetches
-# nothing, so a selector the checkout does not hold is refused
-pub fun fetch_and_checkout(s: *session.Session, id: str, dep_full: str, ref: str, offline: bool, rep: *report.Report) err[fail.Fail] {
-    val err_own: err[fail.Fail] = require_own_work_tree(s, dep_full);
-    if (sel err_own.err) { ret err[fail.Fail].err{err_own.err}; }
-    var gi:                    git.Inspector  = git.inspector_pending(s.environ);
-    val err_inspector_require: err[fail.Fail] = git.inspector_require(s.build_alloc, ?gi);
-    if (sel err_inspector_require.err) { ret err[fail.Fail].err{err_inspector_require.err}; }
-    fin { git.inspector_dnit(s.build_alloc, ?gi); }
-    if (offline) {
-        val res_held: res[bool, fail.Fail] = holds_selector(s.build_alloc, ?gi, dep_full, ref);
-        if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-        if (!res_held.ok)     { ret err[fail.Fail].err{offline_ref_missing(s.build_alloc, id, ref, dep_full)}; }
-        ret realize_selector_ref(s.build_alloc, ?gi, dep_full, ref, nil);
-    }
-    val err_fetched: err[fail.Fail] = fetch_selector(s.build_alloc, ?gi, dep_full, ref, nil);
-    if (sel err_fetched.err) { ret err_fetched; }
-    val err_realize_selector_ref: err[fail.Fail] = realize_selector_ref(s.build_alloc, ?gi, dep_full, ref, nil);
-    if (sel err_realize_selector_ref.err) { report.notef(rep, s.build_alloc, "fetched {}, but checking out its selector failed. the fetched objects and the checkout were kept", dep_full); }
-    ret err_realize_selector_ref;
-}
-
-# whether a moved checkout of dep/<id> is to be staged: always in a repository
-# root, where the gitlink is the pin, and in a subproject exactly when the
-# enclosing repository already records a gitlink for it
-pub fun gitlink_recorded(s: *session.Session, root: str, id: str, mode: u8) res[bool, fail.Fail] {
-    if (mode == package_pin.REPOSITORY_ROOT) { ret res[bool, fail.Fail].ok{true}; }
-    val res_observed: res[Slot, fail.Fail] = observe_slot(s, root, id, mode);
-    if (sel res_observed.err) { ret res[bool, fail.Fail].err{res_observed.err}; }
-    var slot: Slot = res_observed.ok;
-    fin { slot_dnit(s.build_alloc, ?slot); }
-    val opt_pinned: opt[str] = slot.gitlink;
-    ret res[bool, fail.Fail].ok{sel opt_pinned.some};
+    str_free(a, res_held.ok);
+    val res_tree: res[str, std_format.FormatError] = std_format.sprint(a, "--work-tree={}", dir);
+    if (sel res_tree.err) { ret err[fail.Fail].err{fail.format_refused(res_tree.err)}; }
+    fin { str_free(a, res_tree.ok); }
+    var write:     [5]str              = [5]str{res_tree.ok, "read-tree", "--reset", "-u", identity};
+    val res_write: res[str, fail.Fail] = git.op(a, gi, repo, ?write[0], 5, nil);
+    if (sel res_write.err) { ret err[fail.Fail].err{res_write.err}; }
+    str_free(a, res_write.ok);
+    ret err[fail.Fail].ok{};
 }

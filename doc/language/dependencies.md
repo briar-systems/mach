@@ -38,16 +38,13 @@ project's id (`app -> c requires b <1.2` for a root whose id is `app`). Every
 chain and requirer in the messages below names the root by its id the same way.
 
 Among the choices that satisfy all three, it takes the highest release of each
-identity. The result is written as gitlinks, like any other pin. There is
-still no lock file. `mach dep update <path> <name>` keeps every other
-identity at its pinned release (the release its recorded gitlink carries) while
-that release still fits, so an update moves as little as it can. `--all`
-resolves from scratch. A pin the range no longer admits, as after the range is
-raised past it, is re-pinned to the release resolution picks, and `update` never
-keeps it. The recorded gitlink is the pin, not whatever the checkout holds: a
-checkout that drifted from its gitlink is moved to the chosen release and the
-gitlink staged in the same run, even when the drifted checkout already sits at
-that release.
+identity. The result is written into the root manifest as pins, like any other
+pin (see [Pins live in the manifest](#pins-live-in-the-manifest)). There is no
+lock file. `mach dep update <path> <name>` keeps every other identity at its
+pinned release (the release its pin is) while that release still fits, so an
+update moves as little as it can. `--all` resolves from scratch. A pin the
+range no longer admits, as after the range is raised past it, is re-pinned to
+the release resolution picks, and `update` never keeps it.
 
 When nothing fits, the error lists every requirement that took part. When the
 identity at fault is one the root does not declare itself, it also names that
@@ -100,21 +97,18 @@ shown on the live line while it runs and logged under `-v` as a `fetch` line
 release's manifest is needed, every listed release's manifest at once, in two
 fetches into a scratch repository, which every later resolution in the same
 command reads again (`add` resolves the new range and then the closure,
-init resolves std's range and then checks it out): the listed tags' commits and trees with no file contents, then each
+init resolves std's range and then realizes it): the listed tags' commits and trees with no file contents, then each
 release's `mach.toml` by its object id. The cost follows the number of files in
 a release, not their size, and a release that is no candidate costs nothing
 more on the network. When no release fits, releases refused for the same
 reason are reported on one line with their count and versions, the reason
-named at the newest. With `--offline` they use only
-the tags already present in the realized checkouts, and they say so
-(`resolving from releases already fetched (--offline)`). A resolution that
-needs a candidate it doesn't have fails, naming the identity. Realizing a
-checkout fetches nothing either. A missing checkout is initialized from the
-submodule store Git kept for it, and a pin that no local checkout or store
-holds fails, naming the dependency and the commit. A dependency added over a
-retained checkout or store is checked out at its selector as held there, and
-one with neither is not cloned. A selector nothing local holds fails, naming
-the dependency and the selector.
+named at the newest. With `--offline` nothing is read from a source: a command
+that needs a release listing, the identity a `tag/` or `branch/` names now, or
+the files of a pin `dep/<id>` does not hold is refused, naming the dependency
+and the source (`the releases of <url> are read from it, and --offline reads
+nothing from it`). What `dep/` already holds still serves: a pin `dep/<id>`
+holds is not fetched, its release is read from the manifest there, and a `tag/`
+or `branch/` that has a pin keeps it.
 
 **Scratch.** The scratch repository and the files git's output is read back
 from live in one directory per process under the system temporary directory,
@@ -171,11 +165,12 @@ hedgeacme -> hedge -> std, which requires ref = "tag/v2.1.0". nothing checks tha
 
 A requirement that asks for exactly the root's selection is no override and is
 not noted. `mach dep list` shows a table of each root declaration: its id, its
-winning selection (the `ref`, `version` or `path`), its recorded pin by its
-first 12 hex digits, its state (`realized`, `missing`, or `out of range` for a
-`version` selection whose range excludes the pinned release, with a note saying
-why, as `std is out of range: the pinned release 7.0.2 is outside ^8.0`) and its
-source, and under it every requirement it overrides (`overrides hedgeacme ->
+winning selection (the `ref`, `version` or `path`), its pin by its first 12
+characters, its state (`realized`, `missing`, `stale` when `dep/<id>` holds
+another identity than its pin, which `mach dep pull` restores, or `out of
+range` for a `version` selection whose range excludes the pinned release, with
+a note saying why, as `std is out of range: the pinned release 7.0.2 is outside
+^8.0`) and its source, and under it every requirement it overrides (`overrides hedgeacme ->
 hedge -> std, which requires ref = "tag/v2.1.0"`). A cell with nothing to show
 reads `-`:
 
@@ -231,36 +226,59 @@ breaks it as a `branch/` one does:
 error[dep.release_selector] project 'app' is a release (checked by `mach dep verify --release`) whose manifest selects [dep.b] by ref = "branch/main", so it cannot be reproduced from its tag. select [dep.b] by `version` or an exact `tag/` before tagging
 ```
 
-## Pins are gitlinks, with no lock file
+## Pins live in the manifest
 
-The record of which commit a dependency is at is the **gitlink** committed in
-the root repository, generated into `.gitmodules` by `mach dep`. Nothing else
-records a pin: there is no `mach.lock`, and a file of that name in the project
-root is an unrelated file no command reads.
+The record of which identity a dependency is realized at is its **pin**, the
+`pin` key of its `[dep.<id>]` table in the root manifest, which `mach dep add`
+and `mach dep update` write and `mach dep pull` realizes. Nothing else records
+a pin: there is no lock file and no repository metadata, so a project pins its
+dependencies the same way whether it sits in a Git repository, in a
+subdirectory of one, or in none. A file named `mach.lock` in the project root is
+an unrelated file no command reads.
 
-A project does not need its own Git repository. In a repository root, Git
-dependencies use the staged gitlinks as their pins. A subproject, a project in a
-subdirectory of a repository, uses the gitlink the enclosing repository commits
-under its prefix (`test/consumer/dep/std` for a subproject at `test/consumer`)
-the same way: `pull` realizes that gitlink's commit and `update` moves it and
-stages it. Without such a gitlink, and in a filesystem project, Git dependencies
-are plain clones whose own checkout commits are verified. A project in no
-repository records no pin at all: `mach dep list` shows no pin for its Git
-dependencies, runs no Git command that needs a repository, and says once, as a
-note, that the project records no pins. Local path dependencies are verified
-from their filesystem realizations, independently of any Git index.
+A pin is the identity the dependency's source realizes it at, opaque to
+everything but that source. For a Git source it is a full commit id:
+
+```toml
+[dep.std]
+git     = "https://github.com/briar-systems/mach-std"
+version = "^10.6.0"
+pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
+```
+
+The root pins its whole closure, not only what it declares. An identity the
+root reaches through another dependency is pinned by a table of the pin alone,
+which declares nothing and is written and removed by `mach dep` as the closure
+changes:
+
+```toml
+[dep.toml]
+pin = "e11c85ddf11f451a12f8b96cb133771ade791049"
+```
 
 A version range is resolved for the whole closure, not for the root's own
 declarations alone: a range a dependency declares, whether that dependency was
-reached by a range, a `ref` or a `path`, is pinned under the root's `dep/` by
-`mach dep add` and `mach dep update`. When the root has no checkout of the
-identity yet, resolution starts from the declaring dependency's own committed
-gitlink for it, so a dependency brings the pin it was tested with. `update
---all` moves every range to the highest release all of them admit, and a root
-declaration of the same identity by `ref` or `path` overrides the range, noted
-as above. `pull` refuses a range with
-neither a gitlink nor a checkout under the root and names `mach dep update <root>
-<id>`, which pins it wherever in the closure it is declared.
+reached by a range, a `ref` or a `path`, is pinned in the root manifest by
+`mach dep add` and `mach dep update`. When the root has no pin for the
+identity yet, resolution starts from the declaring dependency's own pin for it,
+so a dependency brings the pin it was tested with. `update --all` moves every
+range to the highest release all of them admit, and a root declaration of the
+same identity by `ref` or `path` overrides the range, noted as above. `pull`
+refuses a dependency a source realizes when the root manifest holds no pin for
+it, and names `mach dep update <root> <id>`, which pins it wherever in the
+closure it is declared. A manifest with no pins at all, as one written before
+pins moved into the manifest, is pinned whole by one `mach dep update <root>
+--all`.
+
+`dep/<id>` holds the files of its pin and nothing of the source's own: no
+`.git`, and a file `.mach-realized` naming the identity it holds, which is how
+`pull` knows a directory is already at its pin and `verify` checks it. That file
+records what `dep/<id>` holds and is never a pin: when it differs from the pin,
+`pull` replaces the directory. Since `mach dep pull` rebuilds `dep/` from the
+manifest alone, a project may commit `dep/` or leave it out of its repository;
+`mach init` writes a `.gitignore` that leaves it out. A gitlink a project still
+commits under `dep/` and its `.gitmodules` are read by no command: delete both
+once the manifest holds its pins.
 
 ## The root owns the flat closure
 
@@ -273,13 +291,13 @@ package cloned on its own is a root and realizes its own flat `dep/`.
 
 So with a root that declares `a`, and `a` that declares `b`, the layout is
 `dep/a/` and `dep/b/`, and `a`'s `use b.*` resolves against the root's
-`dep/b/`. Git materializes `a`'s own gitlink as an empty `dep/a/dep/b/`
-directory, and that entry is neither realized, verified, nor descended into.
+`dep/b/`. `a`'s own `dep/`, whatever its source holds there, is left out when
+`dep/a/` is realized.
 
-## One identity, one commit
+## One identity, one pin
 
 Identity is the project id, not the key and not the URL. One identity resolves
-to exactly one commit per build, with no exception for majors: two majors of one
+to exactly one pin per build, with no exception for majors: two majors of one
 identity in one closure is a **clash**, not a case the build accommodates. The
 diagnostic prints both requiring chains and the exact root declaration that
 would resolve it:
@@ -303,20 +321,20 @@ upstream or at a fork carrying the same id. A fork slots in without any
 consumer source or manifest change, because identity is not the URL. Two
 unrelated packages claiming one id is a collision and is rejected. URL
 disagreement is a mirror, not a conflict: the root's declared URL wins, else the
-first declaring path's. Verification compares commits, never URLs. A realized
-checkout whose remote points somewhere else (a `.git` suffix, another host, a
-local mirror) verifies by its commit alone.
+first declaring path's. Verification compares pins, never URLs, so a source
+spelled another way (a `.git` suffix, another host, a local mirror) verifies by
+its pin alone.
 
 ## What a build reads
 
 A build locates each dependency as the directory its key names under `dep/`
 and reads its manifest. That is the whole of its dealing with dependencies: it
 never fetches, never writes under `dep/`, runs no Git process, and checks no
-pin, selector or checkout state. It builds what exists, so a stale
-or drifted dependency surfaces as a build error, and `mach dep pull` brings it
-back to its pin. A dependency with nothing checked out, whether `dep/<id>` is
-absent or is the empty directory Git leaves for an uninitialized gitlink on a
-fresh clone, is refused naming that command (`error[dep.unrealized]
+pin or selector. It builds what exists, so a stale dependency surfaces as a
+build error, and `mach dep pull` brings it back to its pin. A dependency with
+nothing realized, whether `dep/<id>` is absent or an empty directory, as on a
+fresh clone of a project that leaves `dep/` out of its repository, is refused
+naming that command (`error[dep.unrealized]
 dependency 'std' is not checked out at './dep/std'. run `mach dep pull .``,
 where the path is the project root as given). A build
 also refuses a dependency whose `[project].id` is not its key, a cycle in the
@@ -330,13 +348,14 @@ and `#[expect]`. A dependency's errors always fail the build. See
 
 ## What `mach dep verify` checks
 
-`mach dep verify` locates the closure as a build does and checks, offline,
-that:
+`mach dep verify` locates the closure as a build does and checks, reading
+nothing from any source, that:
 
-1. every Git dependency is a clean checkout at its applicable pin
-   (`error[dep.dirty] dependency 'std' has a dirty checkout`, followed by
-   its `git status` lines such as ` M mach.toml`), and every path
-   dependency is a contained filesystem tree without repository metadata;
+1. every dependency is plain files, with no repository metadata and no
+   symlink, and every dependency a source realizes holds its pin: the root
+   manifest pins it, and its `.mach-realized` names that pin
+   (`error[dep.ref_mismatch] dependency 'b' is realized at <identity>, not at
+   its pin <pin>. run `mach dep pull <root>``);
 2. its project id equals the directory name;
 3. the closure computed from the realized manifests equals the set of
    directories under `dep/`: nothing missing, nothing extra, and no
@@ -345,17 +364,17 @@ that:
 4. there are no cycles (reported as the chain);
 5. every realized manifest's `[project].mach` accepts the running compiler (see
    [Compiler range](manifest.md#compiler-range));
-6. for every identity selected by `version`, the pinned commit carries a
-   release tag, read from the checkout's own refs, and that release is inside
-   every requirer's range, the root's included, and every release in the
-   closure selects only releases (see [A release selects only
+6. for every identity selected by `version`, the release its pin is, the
+   `[project].version` its realized manifest states, is inside every
+   requirer's range, the root's included, and every release in the closure
+   selects only releases (see [A release selects only
    releases](#a-release-selects-only-releases));
-7. no identity is pinned at two commits: the root and every project of the
-   closure, a path dependency's source included, record the gitlink of each
-   Git dependency they declare, and all records of one identity agree
-   (`dependency 'b' is pinned at two commits, <commit> at <root>/dep/b and
-   <other> at <path>/dep/b. pin it at one commit across the closure`). The
-   first pin met, root first, is the one the others are compared with.
+7. no identity is pinned at two identities: the root and every project of the
+   closure, a path dependency's source included, may record a pin for each Git
+   dependency they select by a `ref`, and all records of one identity agree
+   (`dependency 'b' is pinned at two identities, <pin> in <root>/mach.toml and
+   <other> in <path>/mach.toml. pin it at one identity across the closure`).
+   The first pin met, root first, is the one the others are compared with.
 
 A pin outside a range names the requirer chain, the range, the pinned release
 and a runnable remedy (`error[dep.version_unmet] dependency 'vb' is required
@@ -363,111 +382,56 @@ by app -> a -> vb at version '^1.2', but the pinned release is 1.1.0. run
 `mach dep update <path> vb` for project '<root>' to re-pin it, or declare the
 identity at the root to override`). For a range the root declares itself the
 remedy ends `to re-pin it to the root's selection`, since nothing above the
-root can override it. A pin no tag in the checkout names reads `... but no
-release tag in its checkout names pinned commit '<commit>'`, and names `mach
-dep pull` beside `mach dep update`. A checkout that holds no tags at all, as a
-shallow clone (`git submodule update --depth 1`) does, cannot say which release
-its pin is, and the refusal says so rather than claim the pin is outside the
-range (`... but pinned commit '<commit>' has no readable release, because its
-checkout at <dir> holds no tags. run `mach dep pull <path>` for project
-'<root>' to fetch them`).
+root can override it. A `commit/` selector must name the pin itself
+(`error[dep.ref_mismatch] dependency 'b' has exact commit ref 'commit/<id>',
+required by app -> b, but its pin is '<other>'`, with the same remedies). A
+`tag/` or `branch/` names an identity only its source can tell, so verify,
+reading nothing from a source, checks neither: `mach dep update <path> <id>`
+re-reads it and moves the pin. A root `ref` or `path` is the override for its
+identity, so the requirers' selectors are not checked against its pin (the
+override notes above name them).
 
-The recorded gitlink is the pin, and two kinds of drift from it are refused,
-each naming the identity and the command that fixes it:
-
-- a `dep/<id>` checkout at another commit than its gitlink
-  (`error[dep.ref_mismatch] dependency 'b' is checked out at '<commit>', but
-  the recorded gitlink is '<other>'. run `mach dep pull <path>` for project
-  '<root>' to restore the pin, or `mach dep update <path> b` to re-pin it to
-  the manifest`);
-- a gitlink outside the manifest's selection. The root's own `tag/` or
-  `commit/` must be satisfied by the pin (`error[dep.ref_mismatch] dependency
-  'b' has exact ref 'tag/v1.0.0', required by app -> b, which resolves to
-  '<commit>', but the realized commit is '<other>'. run `mach dep update <path>
-  b` for project '<root>' to re-pin it to the root's selection`, and a root
-  `commit/` that does not match reads `dependency 'b' has exact commit ref
-  'commit/<id>', but the realized commit is '<other>'`), and so must every
-  range the root declares (item 6). `pull`
-  realizes the gitlink as it is, so it never cures this, and `update` moves the
-  gitlink to the selection.
-
-A root `ref` or `path` is the override for its identity, so the requirers'
-selectors are not checked against its pin (the override notes above name them).
-For an identity the root does **not** declare, every requirer's exact selector
-(`tag/`, resolved through the checkout's own refs, or `commit/`) must be
-satisfied by the realized commit. A mismatch names both commits and the two
-remedies (`dependency 'b' has exact ref 'tag/v1.0.0', required by app -> a ->
-b, which resolves to '<commit>', but the realized commit is '<other>'. run
-`mach dep update <path> b` for project '<root>' to re-pin it, or declare the
-identity at the root to override`). A `branch/` selector is an input to `update`, never a
-verify fact. The verifier reads the git **index**, so a freshly realized
-dependency is verifiable before it is committed.
-
-`mach dep pull` reads what a Git dependency's `dep/<id>` holds together with
-its record (the staged gitlink, its `.gitmodules` entry, and any module
-directory Git retained) and takes the one step that brings it to what `mach
-dep verify` checks:
-
-- a staged gitlink with nothing checked out, as on a fresh clone or after the
-  directory was deleted, is initialized in place (`realized std`, its `action`
-  `initialized the committed gitlink`), first restoring its `.gitmodules`
-  entry from the manifest if that entry is gone;
-- a checkout at another commit than its gitlink is checked out at the gitlink;
-- a clean checkout of its own with no gitlink is registered, moved to the
-  declared selector from the declared source, and staged (its `action`
-  `registered the existing checkout`);
-- with neither, the submodule is added at the selector, reusing a module
-  directory Git retained from an earlier removal;
-- a checkout already where its record holds it is left as it is.
+`mach dep pull` brings each dependency a source realizes to its pin and
+nothing more: a `dep/<id>` whose `.mach-realized` names the pin is left as it
+is, and anything else there, missing, holding another identity, or a directory
+from before pins moved into the manifest, is replaced whole by the pin's files,
+written beside it first so a failure leaves it as it was. A `dep/<id>` that is
+a symlink or a file is refused and left as it is.
 
 Each step prints a [result](readout.md#results) on stdout: the verb and the
 dependency, then what was done as fields, a Git dependency's `ref` or `version`
-and its `commit`, a path dependency's `source` and `copy`. A Git dependency
-pull found already in place prints `unchanged` with its selection and commit,
-so a pull with nothing to do still names every dependency it checked:
+and its `pin`, a path dependency's `source` and `copy`. A Git dependency pull
+found already at its pin prints `unchanged` with its selection and pin, so a
+pull with nothing to do still names every dependency it checked:
 
 ```
 realized std
   version  ^10.5.0
-  commit   1c484f5f57d9
-updated std
-  ref      tag/v10.5.0
-  release  10.5.0
-  commit   1c484f5f57d9 -> 3a113d95e02e
+  pin      1c484f5f57d9
+updated yaml
+  ref  tag/v0.3.0
+  pin  1c484f5f57d9 -> 3a113d95e02e
 unchanged crypto
-  ref     tag/v1.4.0
-  commit  2c564d948fbc
+  ref  tag/v1.4.0
+  pin  2c564d948fbc
 realized helper
   source  demo/../helper
   copy    made from its source
 added [dep.helper]
 ```
 
-A result names a commit by its first 12 hex digits, as `mach dep list` names a
-pin.
+A result names a pin by its first 12 characters, as `mach dep list` does.
 
-Then, when the checkout lacks the tag its selection is read by (the tag a
-`tag/` names, or a release tag naming a `version` selection's pin), pull
-fetches its tags (`fetched std`, its `refs` `tags`). `update` and `outdated` fetch
-them the same way to read a pin's release, unless `--offline`.
+`pull` refuses an identity pinned at two identities across the closure, as
+verify's item 7 does, once it has realized the closure, so the dependencies
+are there to re-pin.
 
-`pull` refuses an identity pinned at two commits across the closure, as
-verify's item 7 does, once it has realized the closure, so the checkouts are
-there to re-pin.
-
-A symlink, a file, a directory that is not a checkout of its own, and a dirty
-checkout that would be registered are refused and left as they are. `mach dep
-add` takes the same step for its Git source, so re-adding a dependency whose
-checkout `remove` retained registers that checkout, and it refuses a dirty one.
-A checkout that was already there, as one realized for a requirer or retained
-by `remove`, is then moved to the selector the command names, the way `mach dep
-update <path> <id>` moves it, and its gitlink is staged where the project
-records one (`updated b`, its `commit` `<commit> -> <other>`):
-`add` realizes a new dependency at its selector, and declaring one over an
-existing checkout is the same explicit request, so `add` never leaves a
-checkout that `mach dep verify` refuses. A dependency added by `version` is
-moved to the release resolution picks the same way.
-No gitlink command ever runs against a path that is not a checkout of its own.
+`mach dep add` realizes a new dependency at its selection and writes its pin,
+moving a `dep/<id>` already realized for a requirer to the selector the command
+names, the way `mach dep update <path> <id>` moves it, so `add` never leaves a
+dependency that `mach dep verify` refuses. A dependency added by `version` is
+moved to the release resolution picks the same way. `mach dep remove` keeps
+the pin of an identity the closure still reaches, as a table of the pin alone.
 
 A path dependency has no pin, so `mach dep pull` syncs its `dep/<id>` with the
 declared `path` every time, and `mach dep update` does the same, once per
@@ -491,46 +455,39 @@ project root, so `mach dep add app vlib --git ../vlib` run from anywhere names
 the `vlib` beside `app`, and `add`, `pull`, `update`, `outdated` and `verify`
 all read it the same way. A path dependency's manifest is its source's, so a
 relative source it declares names a place beside that source, not beside its
-copy under `dep/`. A Git dependency's own manifest is read from its checkout at
-`dep/<id>`, so a relative `git` in it names a place beside that checkout, which
-a published package should never rely on. A relative `git` is resolved to an
-absolute path before Git sees it: Git's own rule for a relative submodule URL,
-against the superproject's remote, never applies, and `.gitmodules` records the
-absolute path, so a repository that records it is tied to that machine's
-layout, as the relative path already was. Git refuses to clone a submodule
-from a local path unless its `protocol.file.allow` setting is `always`, so in
-a repository root such a dependency needs that setting, while a project that
-records no gitlink clones it plainly.
+copy under `dep/`. A Git dependency's own manifest is read from its files at
+`dep/<id>`, so a relative `git` in it names a place beside them, which a
+published package should never rely on. A relative `git` is resolved to an
+absolute path before Git sees it.
 
 A project root is identified by its own `mach.toml`, not by an enclosing git
 repository, and `dep/<id>` is resolved relative to the project root. A project
-nested inside an unrelated repository or without any repository builds. Git
-dependencies in these projects are verified from their own plain checkouts.
+nested inside an unrelated repository or without any repository builds, pins
+and verifies the same way.
 
 ## Selection on `update`
 
-`mach dep update` is the only command that moves a pin. It advances every
-`branch/` selector to its current remote tip and re-stages the gitlink, and it
-moves an exact selector to the commit it names, so an identity realized at a
-dependency's selection lands on the root's declaration once the root declares
-one (`updated b`, its `ref` the selector and its `commit` `<commit> -> <other>`,
-or `unchanged b` with the one `commit` when nothing moves). `<name>` is looked up in the whole
-dependency closure, so `mach dep update <path> b` for an identity the root does
-not declare moves its checkout to the selector its requirers declare, and
-`--all` moves every selector in the closure. Resolution reads a dependency
-selected by `ref` at the commit its selector names, never from its checkout, so
-a requirer that has just moved its selector is resolved against the manifest it
-now selects. A
-name outside the closure is refused (`dependency 'x' is not in the dependency
-closure`). For an identity reached by
+`mach dep update` is the command that moves a pin, with `add` for the
+dependency it adds. It moves a `branch/` selector to its source's current tip,
+re-reads the commit a `tag/` names, and moves a `commit/` to the commit it
+names, so an identity realized at a dependency's selection lands on the root's
+declaration once the root declares one (`updated b`, its `ref` the selector and
+its `pin` `<pin> -> <other>`). A `branch/` the command was not asked to move
+keeps its pin. `<name>` is looked up in the whole dependency closure, so `mach
+dep update <path> b` for an identity the root does not declare moves it to the
+selector its requirers declare, and `--all` moves every selector in the
+closure. Resolution reads a dependency selected by `ref` at the identity its
+selector names, so a requirer that has just moved its selector is resolved
+against the manifest it now selects. A name outside the closure is refused
+(`dependency 'x' is not in the dependency closure`). For an identity reached by
 more than one path, one rule decides: the root's selector wins if the root
 declares the identity, otherwise agreement among the requirers is taken,
 otherwise the command stops, prints both chains, and names the root
 declaration that would decide (the diagnostic above). A consumed
-dependency's own gitlink records a tested commit, readable without initializing
-that dependency's `dep/`. It is not a compatibility floor. Compatibility is
-stated by ranges, and `update` resolves every version-selected identity as
-described in [Releases and resolution](#releases-and-resolution).
+dependency's own pin records a tested identity, read from its manifest. It is
+not a compatibility floor. Compatibility is stated by ranges, and `update`
+resolves every version-selected identity as described in [Releases and
+resolution](#releases-and-resolution).
 
 ## Removed forms
 
@@ -545,11 +502,11 @@ Two shapes of a realized closure are refused by `pull`, `verify`, `add` and
 - a **nested realization**, a `dep/<id>/dep/<x>/mach.toml`: `error[dep.nested]
   dependency 'a' has a nested realization at dep/a/dep/b, which is never used.
   delete dep/a/dep`, because the root's dep/ owns the flat closure and a
-  dependency's own dep/ is never realized. The
-  empty directory git materializes for a consumed dependency's own gitlink is
-  not a realization and passes. For a path dependency `pull` does not refuse
-  it: syncing the copy with its source removes the nested `dep/` and names
-  each path it removed.
+  dependency's own dep/ is never realized. A directory under it holding no
+  manifest is not a realization and passes. `pull` never makes one: a
+  dependency is realized without its own `dep/`, and syncing a path
+  dependency's copy with its source removes the nested `dep/` and names each
+  path it removed.
 
 A build checks neither (see [What a build reads](#what-a-build-reads)). It
 binds a dependency's modules to the id its manifest declares and never reads a

@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** a dependency's pin lives in the manifest. `mach dep add` and `mach dep update` write it as the `pin` key of its `[dep.<id>]` table, the identity its source realizes it at (a full commit id for git), and `mach dep pull` realizes exactly that pin. An identity the root reaches only through another dependency is pinned by a `[dep.<id>]` table holding `pin` alone. A project pins the same way in a repository, in a subdirectory of one, or in none, and there is still no lock file. A manifest with no pins is pinned whole by one `mach dep update <path> --all`, and `pull` refuses a git dependency the root manifest does not pin, naming that command (#5260).
+- **Breaking:** `dep/<id>` holds plain files: the dependency's files at its pin, without its own `dep/` or anything of git, and a `.mach-realized` file naming the identity it holds. `pull` leaves a directory already at its pin as it is and replaces anything else whole. `mach dep pull` rebuilds `dep/` from the manifest alone, so a project may leave `dep/` out of its repository, and the `.gitignore` `mach init` writes now ignores `/dep/`. A realized dependency holds no symlink: one a git source's tree carries is refused at `pull` and `verify`, where a symlink that stayed inside the checkout was allowed. `verify` checks each dependency holds its pin as plain files, reading nothing from a source, so a `tag/` or `branch/` selector is checked by `update`, never by `verify` (#5260).
+- `mach dep list` reads each pin from the manifest and shows `stale` for a dependency `dep/` holds at another identity. Results name a pin under `pin`, where they named a commit under `commit`. `--offline` reads nothing from a source: a command that needs a release listing, the identity a `tag/` or `branch/` names, or files `dep/` does not hold is refused (#5260).
+
+### Removed
+
+- **Breaking:** mach no longer writes gitlinks or `.gitmodules`, and reads none: a git dependency is no longer a submodule, and a pin recorded only as a gitlink is not a pin. Run `mach dep update <path> --all` once to write the pins into `mach.toml`, then delete the gitlinks and `.gitmodules` (`git rm --cached dep/<id>` for each, and `git rm .gitmodules`). The diagnostics that checked them are retired: `dep.dirty`, `dep.fetch`, `dep.gitmodules_mismatch`, `dep.ignored`, `dep.index_conflict`, `dep.no_repository`, `dep.not_gitlink`, `dep.not_repository_root`, `dep.slot_occupied`, `dep.tree_mismatch` and `dep.unstaged`, and the `fetched` result with them (#5260).
+
 ## [7.16.0] - 2026-12-10
 
 ### Added

@@ -1,13 +1,13 @@
 # edit: the commands that change a project's dependencies: add and remove edit the
-# manifest's [dep] tables, update moves selectors and pins. each is a transaction over the
-# project root held open: the manifest is published only after the closure it declares is
-# realized, and a failure names, through the report's effects, every change it leaves behind
+# manifest's [dep] tables, update moves selectors, and each writes the pins the closure it
+# leaves needs into the manifest. each is a transaction over the project root held open: the
+# manifest is published only after the closure it declares is realized at those pins, and a
+# failure names, through the report's effects, every change it leaves behind
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
 use fs:         std.filesystem;
 use std_format: std.format;
 use io_error:   std.io.error;
-use io_writer:  std.io.writer;
 use system_os:  std.system.os;
 use std.text.string.str_free;
 use std.types.bool.bool;
@@ -38,12 +38,9 @@ use manifest_load:      mach.manifest.load;
 use manifest_operation: mach.manifest.operation;
 use mach.package;
 use package_closure: mach.package.closure;
-use git_member:      mach.package.git.member;
-use package_pin:     mach.package.pin;
 use mach.package.report;
 use package_resolve: mach.package.resolve;
 use mach.package.resolver;
-use package_source: mach.package.source;
 use mach.report.layout;
 
 # the project root held open for an edit: the manifest is replaced through a sibling
@@ -95,18 +92,8 @@ fun finished(edit: *Edit, outcome: err[fail.Fail], rep: *report.Report) err[fail
     ret outcome;
 }
 
-# start recording pins for a new project at `root`, as `mach init` does before it adds the
-# project's dependencies; a root that records them already is left as it is
-pub fun start(s: *session.Session, root: str) err[fail.Fail] {
-    val pins:      package_pin.Pin = git_member.pin(s);
-    val err_begun: err[fail.Fail]  = pins.begin(pins.ctx, root);
-    if (sel err_begun.err) { ret err_begun; }
-    val res_mode: res[u8, fail.Fail] = pins.mode(pins.ctx, root);
-    if (sel res_mode.err) { ret err[fail.Fail].err{res_mode.err}; }
-    ret err[fail.Fail].ok{};
-}
-
-# `mach dep update`: move one root-declared or transitive identity, or every one under `all`
+# `mach dep update`: move one root-declared or transitive identity, or every one under `all`,
+# and write every pin the closure needs into the manifest
 # ---
 # op:      the operation, on the project root; a failure may borrow from its session, so the
 #          caller shows it before ending either
@@ -117,88 +104,161 @@ pub fun start(s: *session.Session, root: str) err[fail.Fail] {
 # offline: fetch nothing
 # ret:     err naming the failure, whose effects the operation's report holds
 pub fun update(op: *package_closure.Operation, all: bool, name: str, quiet: bool, lowest: bool, offline: bool) err[fail.Fail] {
-    val res_mode: res[u8, fail.Fail] = op.pins.mode(op.pins.ctx, op.root);
-    if (sel res_mode.err) { ret err[fail.Fail].err{res_mode.err}; }
     var edit:    Edit;
     val err_txn: err[fail.Fail] = begin(?edit, op.a, op.root);
     if (sel err_txn.err) { ret finished(?edit, err_txn, op.rep); }
-    var closure:     Vector[package_closure.Request] = collections_vector.init[package_closure.Request](op.a);
-    val err_applied: err[fail.Fail]                  = update_apply(op, res_mode.ok, all, name, quiet, lowest, offline, ?closure);
-    package_closure.requests_dnit(op.a, ?closure);
-    ret finished(?edit, err_applied, op.rep);
+    ret finished(?edit, updated(op, all, name, quiet, lowest, offline), op.rep);
 }
 
-# update: the fixed git selectors move first (a ref is fetched and checked out), so their
-# manifests are the closure's when the version ranges resolve; then every chosen release is
-# realized and the closure is pulled, which syncs every path copy once and reports it
-#
-# `closure` receives the closure the final pull realized, which the caller frees
-pub fun update_apply(op: *package_closure.Operation, mode: u8, all: bool, name: str, quiet: bool, lowest: bool,
-    offline: bool, closure: *Vector[package_closure.Request]) err[fail.Fail] {
-    val a:        *A.Allocator                      = op.a;
+# update within an open edit: the manifest is settled and published when its pins moved
+fun updated(op: *package_closure.Operation, all: bool, name: str, quiet: bool, lowest: bool, offline: bool) err[fail.Fail] {
+    val a:           *A.Allocator      = op.a;
+    val res_mt_path: res[str, A.Error] = types_path.join(a, op.root, manifest_load.MANIFEST_FILE);
+    if (sel res_mt_path.err) { ret err[fail.Fail].err{fail.refused(res_mt_path.err)}; }
+    val mt_path: str = res_mt_path.ok;
+    fin { str_free(a, mt_path); }
     val res_root: res[manifest_load.Doc, fail.Fail] = package_closure.root_manifest(op);
     if (sel res_root.err) { ret err[fail.Fail].err{res_root.err}; }
-    var mt: manifest_load.Doc = res_root.ok;
-
-    var reqs: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
-    fin { package_closure.requests_dnit(a, ?reqs); }
-    val err_seed: err[fail.Fail] = package_closure.declared(op.s, a, ?reqs, op.root, ?mt);
-    if (sel err_seed.err) { ret err_seed; }
-    var known: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
-    fin { package_closure.requests_dnit(a, ?known); }
-    var complete: bool = false;
-    fin {
-        if (!complete) {
-            package_closure.effects(op, ?reqs);
-            package_closure.effects(op, ?known);
-        }
+    var current: manifest_load.Doc = res_root.ok;
+    fin { manifest_load.doc_dnit(a, ?current); }
+    var moves:    str = nil;
+    var unlocked: str = nil;
+    if (!all) {
+        moves    = name;
+        unlocked = name;
     }
+    var settled:     str            = current.text;
+    val err_settled: err[fail.Fail] = settle(op, mt_path, current.text, all, moves, unlocked, true, lowest, offline, quiet, ?settled);
+    if (sel err_settled.err)               { ret err_settled; }
+    if (str_equals(settled, current.text)) { ret err[fail.Fail].ok{}; }
+    ret output.replace(a, mt_path, settled::*u8, str_len(settled), 0o644);
+}
 
-    # every pin the update keeps is read before anything moves
+# bring the closure the manifest `text` declares to what it selects and pin it: every pin read
+# before anything moves is held while its range still admits it, each fixed selection the
+# closure declares is brought to the identity it chooses (moving a branch only under `all` or
+# for `moves`), the ranges resolve together, and the manifest gains the pin of every
+# identity a source realizes, the declaration's own `pin` or a table of the pin alone, while
+# a table of a pin alone for an identity the closure no longer reaches goes. the closure is
+# then realized at those pins, and `out` receives the manifest text to publish
+# ---
+# op:       the operation
+# mt_path:  the manifest's path, which a parse names
+# text:     the manifest text to settle
+# all:      move every identity, holding no pin
+# moves:    the identity whose branch moves and that need not be in the closure already, or nil
+# unlocked: the identity whose pin is not held, or nil
+# named:    refuse `moves` when the closure does not reach it
+# lowest:   resolve each range to its lowest admitted release
+# offline:  fetch nothing
+# quiet:    report no results
+# out:      receives the settled text, owned by `op.a` when it is not `text`
+# ret:      err naming the failure, whose effects the operation's report holds
+fun settle(op: *package_closure.Operation, mt_path: str, text: str, all: bool, moves: str, unlocked: str, named: bool,
+    lowest: bool, offline: bool, quiet: bool, out: *str) err[fail.Fail] {
+    val a:       *A.Allocator                      = op.a;
+    val res_doc: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, text);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: manifest_load.Doc = res_doc.ok;
+    fin { manifest_load.doc_dnit(a, ?doc); }
+
+    # every pin the command keeps is read before anything moves
     var held: Vector[resolver.Lock] = collections_vector.init[resolver.Lock](a);
     fin { package_resolve.held_dnit(op, ?held); }
     var locks: *Vector[resolver.Lock] = nil;
     if (!all) {
-        val err_held: err[fail.Fail] = package_resolve.held_locks(op, ?mt, name, offline, ?held);
+        val err_held: err[fail.Fail] = package_resolve.held_locks(op, ?doc, unlocked, offline, ?held);
         if (sel err_held.err) { ret err_held; }
         locks = ?held;
     }
 
-    # a name the root does not declare is looked up in the realized closure
-    val transitive: bool = !all && package_closure.index(?reqs, name) < 0;
-    if (!transitive) {
-        val err_advanced: err[fail.Fail] = advance_fixed(op, mode, ?reqs, true, all, name, quiet, offline);
-        if (sel err_advanced.err) { ret err_advanced; }
+    var known: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
+    fin { package_closure.requests_dnit(a, ?known); }
+    var closure: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
+    fin { package_closure.requests_dnit(a, ?closure); }
+    var complete: bool = false;
+    fin {
+        if (!complete) {
+            package_closure.effects(op, ?known);
+            package_closure.effects(op, ?closure);
+        }
     }
-    var walk:          package_closure.Walk = package_closure.Walk{offline: offline, all: all, name: name, quiet: quiet};
-    val err_preflight: err[fail.Fail]       = package_closure.preflight(op, ?mt, ?known, true, ?walk);
+    var moving:        package_closure.Walk = package_closure.Walk{offline: offline, all: all, name: moves, quiet: quiet, realize: true};
+    val err_preflight: err[fail.Fail]       = package_closure.preflight(op, ?doc, ?known, ?moving);
     if (sel err_preflight.err) { ret err_preflight; }
-    if (transitive && package_closure.index(?known, name) < 0) {
-        val res_msg: res[str, std_format.FormatError] = std_format.sprint(a, "dependency '{}' is not in the dependency closure", name);
-        if (sel res_msg.err) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_IN_CLOSURE, "the dependency is not in the dependency closure")}; }
-        ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_IN_CLOSURE, res_msg.ok)};
+    if (named && moves != nil && package_closure.index(?known, moves) < 0) {
+        ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_NOT_IN_CLOSURE, "dependency '{}' is not in the dependency closure", moves)};
     }
-    # version ranges resolve together; naming one unlocks only that identity
-    var unlocked: str = nil;
-    if (!all) { unlocked = name; }
-    val res_resolved: res[package_resolve.Resolution, fail.Fail] = package_resolve.versions(op, ?mt, lowest, locks, unlocked, false, ?walk);
+    var walk:         package_closure.Walk                       = package_closure.Walk{offline: offline, all: all, name: moves, quiet: quiet, realize: false};
+    val res_resolved: res[package_resolve.Resolution, fail.Fail] = package_resolve.versions(op, ?doc, lowest, locks, unlocked, false, ?walk);
     if (sel res_resolved.err) { ret err[fail.Fail].err{res_resolved.err}; }
-    if (!quiet)               { notes(op.rep, ?res_resolved.ok.notes); }
-    var picks:  Vector[resolver.Choice] = res_resolved.ok.picks;
-    val picked: bool                    = !all && package_resolve.pick_index(?picks, name) >= 0;
-    # a fixed selector the closure declares moves to the commit resolution read it at
-    if (all || (transitive && !picked)) {
-        val err_advanced: err[fail.Fail] = advance_fixed(op, mode, ?known, false, all, name, quiet, offline);
-        if (sel err_advanced.err) { ret err_advanced; }
-    }
+    var resolution: package_resolve.Resolution = res_resolved.ok;
+    if (!quiet) { notes(op.rep, ?resolution.notes); }
 
-    val err_moved: err[fail.Fail] = realize_picks(op, mode, ?picks, quiet, offline);
-    if (sel err_moved.err) { ret err_moved; }
-
-    val err_pulled: err[fail.Fail] = package_closure.realize(op, closure, quiet, false, offline, false, nil, ?picks);
+    val res_pinned: res[str, fail.Fail] = pinned(op, text, ?doc, ?known, ?resolution.picks);
+    if (sel res_pinned.err) { ret err[fail.Fail].err{res_pinned.err}; }
+    @out = res_pinned.ok;
+    val res_candidate: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, res_pinned.ok);
+    if (sel res_candidate.err) { ret err[fail.Fail].err{res_candidate.err}; }
+    var candidate: manifest_load.Doc = res_candidate.ok;
+    fin { manifest_load.doc_dnit(a, ?candidate); }
+    val err_pulled: err[fail.Fail] = package_closure.realize(op, ?closure, quiet, false, offline, false, ?candidate);
     if (sel err_pulled.err) { ret err_pulled; }
     complete = true;
     ret err[fail.Fail].ok{};
+}
+
+# the manifest `text` with the pin of every identity a source realizes written: a chosen
+# release's identity, or the identity a fixed selection was brought to, and with every table
+# of a pin alone for an identity neither reaches removed
+fun pinned(op: *package_closure.Operation, text: str, doc: *manifest_load.Doc, known: *Vector[package_closure.Request],
+    picks: *Vector[resolver.Choice]) res[str, fail.Fail] {
+    val a:   *A.Allocator = op.a;
+    var out: str          = text;
+    var i:   usize        = 0;
+    for (i < picks.len) {
+        val pick: *resolver.Choice = ?picks.data[i];
+        i = i + 1;
+        val res_written: res[str, fail.Fail] = pin_kept(a, out, doc, pick.id, pick.identity);
+        if (sel res_written.err) { ret res_written; }
+        out = res_written.ok;
+    }
+    i = 0;
+    for (i < known.len) {
+        val r: *package_closure.Request = ?known.data[i];
+        i = i + 1;
+        if (!r.is_git || r.via_release || package_closure.selects_release(r))    { cnt; }
+        if (package_resolve.pick_index(picks, r.id) >= 0 || str_is_empty(r.pin)) { cnt; }
+        val res_written: res[str, fail.Fail] = pin_kept(a, out, doc, r.id, r.pin);
+        if (sel res_written.err) { ret res_written; }
+        out = res_written.ok;
+    }
+    val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?doc.table, "dep");
+    if (sel opt_deps.none) { ret res[str, fail.Fail].ok{out}; }
+    val n: usize = toml_lookup.table_len(opt_deps.some);
+    i = 0;
+    for (i < n) {
+        val opt_key: opt[str] = toml_lookup.table_key(opt_deps.some, i);
+        if (sel opt_key.none) { brk; }
+        val opt_value: opt[*toml_value.Value] = toml_lookup.table_value(opt_deps.some, i);
+        if (sel opt_value.none) { brk; }
+        i = i + 1;
+        if (opt_value.some.tag != toml_value.TYPE_TABLE)             { cnt; }
+        if (!package_closure.pin_record(?opt_value.some.data.table)) { cnt; }
+        if (package_closure.index(known, opt_key.some) >= 0)         { cnt; }
+        if (package_resolve.pick_index(picks, opt_key.some) >= 0)    { cnt; }
+        val res_dropped: res[str, fail.Fail] = manifest_operation.pin_dropped(a, out, opt_key.some, true);
+        if (sel res_dropped.err) { ret res_dropped; }
+        out = res_dropped.ok;
+    }
+    ret res[str, fail.Fail].ok{out};
+}
+
+# `text` with `[dep.<id>].pin` written as `identity`, or as it is when `doc`, the manifest it
+# was read from, holds that pin already
+fun pin_kept(a: *A.Allocator, text: str, doc: *manifest_load.Doc, id: str, identity: str) res[str, fail.Fail] {
+    if (str_equals(package_closure.root_pin(doc, id), identity)) { ret res[str, fail.Fail].ok{text}; }
+    ret manifest_operation.pin_written(a, text, id, identity);
 }
 
 # a resolution's notes, as a command shows them unless --quiet
@@ -208,125 +268,6 @@ pub fun notes(rep: *report.Report, lines: *Vector[str]) {
         report.note(rep, lines.data[i]);
         i = i + 1;
     }
-}
-
-# move every fixed git selector among `targets` (all of them, or the one `name` names), the
-# root's own declarations among them only when `roots`: its ref is fetched and checked out, and
-# a recorded pin is moved with it. a path has no selector to move; the closure pull that follows
-# syncs its copy
-fun advance_fixed(op: *package_closure.Operation, mode: u8, targets: *Vector[package_closure.Request],
-    roots: bool, all: bool, name: str, quiet: bool, offline: bool) err[fail.Fail] {
-    val a: *A.Allocator = op.a;
-    var i: usize        = 0;
-    for (i < targets.len) {
-        val r: *package_closure.Request = ?targets.data[i];
-        i = i + 1;
-        if (r.root_decl && !roots)                           { cnt; }
-        if (!all && !str_equals(r.id, name))                 { cnt; }
-        if (package_closure.selects_release(r) || !r.is_git) { cnt; }
-
-        val res_dep_full: res[str, fail.Fail] = package.dep_full_of(a, op.root, r.id);
-        if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-        val dep_full: str = res_dep_full.ok;
-
-        # a slot realized at the selector just now has nothing to advance
-        var realized: u8             = package_source.REALIZED_NOTHING;
-        val err_slot: err[fail.Fail] = package_closure.acquire(op, r, mode, false, quiet, offline, false, ?realized);
-        if (sel err_slot.err)                                                                          { ret err_slot; }
-        if (realized == package_source.REALIZED_CLONED || realized == package_source.REALIZED_ADOPTED) { cnt; }
-        val err_moved: err[fail.Fail] = advance_slot(op, mode, r, dep_full, quiet, offline);
-        if (sel err_moved.err) { ret err_moved; }
-    }
-    ret err[fail.Fail].ok{};
-}
-
-# move the existing checkout at `dep_full` to the fixed git selector `r` names: its ref is
-# fetched and checked out, a recorded pin is moved with it, and the move is reported
-fun advance_slot(op: *package_closure.Operation, mode: u8, r: *package_closure.Request, dep_full: str, quiet: bool, offline: bool) err[fail.Fail] {
-    val res_old: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, dep_full);
-    if (sel res_old.err) { ret err[fail.Fail].err{res_old.err}; }
-    val old:         str            = res_old.ok;
-    val err_advance: err[fail.Fail] = op.checkouts.advance(op.checkouts.ctx, r.id, dep_full, r.ref, offline);
-    if (sel err_advance.err) { ret err_advance; }
-    r.effect = "fetched and checked out the requested selector";
-    val res_recorded: res[bool, fail.Fail] = op.pins.recorded(op.pins.ctx, op.root, r.id, mode);
-    if (sel res_recorded.err) { ret err[fail.Fail].err{res_recorded.err}; }
-    if (res_recorded.ok) {
-        val err_record: err[fail.Fail] = op.pins.record(op.pins.ctx, op.root, r.id);
-        if (sel err_record.err) { ret err_record; }
-        r.effect = "checked out and staged the requested selector";
-    }
-    val res_fresh: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, dep_full);
-    if (sel res_fresh.err) { ret err[fail.Fail].err{res_fresh.err}; }
-    val fresh: str = res_fresh.ok;
-    if (quiet) { ret err[fail.Fail].ok{}; }
-    var ot:     layout.Text;
-    var ft:     layout.Text;
-    val was:    str              = layout.commit(?ot, old);
-    var moved:  layout.Text;
-    var mw:     io_writer.Writer = layout.text_writer(?moved);
-    var verb:   layout.Verb      = layout.UNCHANGED;
-    var commit: str              = was;
-    if (!str_equals(old, fresh)) {
-        std_format.format(?mw, "{} -> {}", was, layout.commit(?ft, fresh));
-        verb   = layout.UPDATED;
-        commit = layout.text_end(?moved);
-    }
-    var fields: [2]layout.Field = [2]layout.Field{layout.Field{key: "ref", value: r.ref}, layout.Field{key: "commit", value: commit}};
-    report.said(op.rep, verb, r.id, ?fields[0], 2);
-    ret err[fail.Fail].ok{};
-}
-
-# move every chosen release's slot to its tag: a missing slot is acquired, and one pinned
-# elsewhere is checked out and its pin recorded
-fun realize_picks(op: *package_closure.Operation, mode: u8, picks: *Vector[resolver.Choice], quiet: bool,
-    offline: bool) err[fail.Fail] {
-    val a: *A.Allocator = op.a;
-    var i: usize        = 0;
-    for (i < picks.len) {
-        val pick: *resolver.Choice = ?picks.data[i];
-        i = i + 1;
-        val res_full: res[str, fail.Fail] = package.dep_full_of(a, op.root, pick.id);
-        if (sel res_full.err) { ret err[fail.Fail].err{res_full.err}; }
-        val full:    str                              = res_full.ok;
-        val res_ref: res[str, std_format.FormatError] = std_format.sprint(a, "tag/{}", pick.tag);
-        if (sel res_ref.err) { ret err[fail.Fail].err{fail.format_refused(res_ref.err)}; }
-        var request: package_closure.Request = package_closure.Request{id: pick.id, url: pick.url, src_path: "", ref: res_ref.ok, version: "", chain: pick.chain,
-            root_decl: false, is_git: true, effect: ""};
-        val res_present: res[bool, io_error.Error] = fs.exists(full);
-        if (!(sel res_present.ok && res_present.ok)) {
-            var realized:     u8             = package_source.REALIZED_NOTHING;
-            val err_acquired: err[fail.Fail] = package_closure.acquire(op, ?request, mode, false, quiet, offline, false, ?realized);
-            if (sel err_acquired.err) { ret err_acquired; }
-            cnt;
-        }
-        # the pin is the recorded one: a checkout at the chosen release that drifted from its
-        # pin still moves, or the closure pull after this would restore the old pin
-        val res_at_release: res[bool, fail.Fail] = op.checkouts.at_release(op.checkouts.ctx, op.root, pick.id, full, pick.version);
-        if (sel res_at_release.err) { ret err[fail.Fail].err{res_at_release.err}; }
-        if (res_at_release.ok) {
-            if (quiet) { cnt; }
-            val res_head: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, full);
-            if (sel res_head.err) { ret err[fail.Fail].err{res_head.err}; }
-            var ct:     layout.Text;
-            var fields: [2]layout.Field = [2]layout.Field{layout.Field{key: "ref", value: request.ref}, layout.Field{key: "commit", value: layout.commit(?ct, res_head.ok)}};
-            report.said(op.rep, layout.UNCHANGED, pick.id, ?fields[0], 2);
-            cnt;
-        }
-        val err_advance: err[fail.Fail] = op.checkouts.advance(op.checkouts.ctx, pick.id, full, request.ref, offline);
-        if (sel err_advance.err) { ret err_advance; }
-        val res_recorded: res[bool, fail.Fail] = op.pins.recorded(op.pins.ctx, op.root, pick.id, mode);
-        if (sel res_recorded.err) { ret err[fail.Fail].err{res_recorded.err}; }
-        if (res_recorded.ok) {
-            val err_record: err[fail.Fail] = op.pins.record(op.pins.ctx, op.root, pick.id);
-            if (sel err_record.err) { ret err_record; }
-        }
-        if (!quiet) {
-            var fields: [2]layout.Field = [2]layout.Field{layout.Field{key: "ref", value: request.ref}, layout.Field{key: "release", value: pick.version}};
-            report.said(op.rep, layout.UPDATED, pick.id, ?fields[0], 2);
-        }
-    }
-    ret err[fail.Fail].ok{};
 }
 
 # the caret range of the release resolution picks for the running compiler for the git
@@ -344,7 +285,7 @@ fun realize_picks(op: *package_closure.Operation, mode: u8, picks: *Vector[resol
 pub fun release_range(op: *package_closure.Operation, text: str, spec: *manifest_operation.DepTableSpec, quiet: bool) res[str, fail.Fail] {
     val res_mt_path: res[str, A.Error] = types_path.join(op.a, op.root, manifest_load.MANIFEST_FILE);
     if (sel res_mt_path.err) { ret res[str, fail.Fail].err{fail.refused(res_mt_path.err)}; }
-    var walk: package_closure.Walk = package_closure.Walk{offline: false, all: false, name: nil, quiet: quiet};
+    var walk: package_closure.Walk = package_closure.Walk{offline: false, all: false, name: nil, quiet: quiet, realize: false};
     ret chosen_range(op, res_mt_path.ok, text, spec, nil, ?walk);
 }
 
@@ -364,9 +305,10 @@ fun chosen_range(op: *package_closure.Operation, mt_path: str, text: str, spec: 
     val res_chosen: res[package_resolve.Resolution, fail.Fail] = package_resolve.versions(op, ?doc, false, held, spec.name, false, walk);
     manifest_load.doc_dnit(a, ?doc);
     if (sel res_chosen.err) { ret res[str, fail.Fail].err{res_chosen.err}; }
-    val at: i64 = package_resolve.pick_index(?res_chosen.ok.picks, spec.name);
+    var chosen: package_resolve.Resolution = res_chosen.ok;
+    val at:     i64                        = package_resolve.pick_index(?chosen.picks, spec.name);
     if (at < 0) { ret res[str, fail.Fail].err{fail.user(diagnostic_kind.DEP_NO_RELEASE, "resolution chose no release for the new dependency")}; }
-    val res_caret: res[str, std_format.FormatError] = std_format.sprint(a, "^{}", res_chosen.ok.picks.data[at::usize].version);
+    val res_caret: res[str, std_format.FormatError] = std_format.sprint(a, "^{}", chosen.picks.data[at::usize].version);
     if (sel res_caret.err) { ret res[str, fail.Fail].err{fail.format_refused(res_caret.err)}; }
     ret res[str, fail.Fail].ok{res_caret.ok};
 }
@@ -385,66 +327,21 @@ fun chosen_range(op: *package_closure.Operation, mt_path: str, text: str, spec: 
 # ret:     err naming the failure, whose effects the operation's report holds
 pub fun change(op: *package_closure.Operation, spec: *manifest_operation.DepTableSpec, name: str, adding: bool,
     purge: bool, quiet: bool, realize: bool, offline: bool) err[fail.Fail] {
-    val res_mode: res[u8, fail.Fail] = op.pins.mode(op.pins.ctx, op.root);
-    if (sel res_mode.err) { ret err[fail.Fail].err{res_mode.err}; }
     var edit:    Edit;
     val err_txn: err[fail.Fail] = begin(?edit, op.a, op.root);
     if (sel err_txn.err) { ret finished(?edit, err_txn, op.rep); }
-    val err_applied: err[fail.Fail] = apply(?edit, op, res_mode.ok, spec, name, adding, purge, quiet, realize, offline);
+    val err_applied: err[fail.Fail] = apply(?edit, op, spec, name, adding, purge, quiet, realize, offline);
     ret finished(?edit, err_applied, op.rep);
 }
 
-# realize the dependency `add` declares by path or by ref, naming what it did in `completed`.
-# a git checkout already there, as one realized for a requirer, is moved to the selector the
-# command names, as `update` would move it: `add` realizes a new dependency at its selector,
-# and declaring one over an existing checkout is the same explicit request. `chain` names the
-# projects that require it as the candidate manifest's closure reaches it
-fun realize_added(op: *package_closure.Operation, mode: u8, spec: *manifest_operation.DepTableSpec,
-    name: str, chain: str, quiet: bool, offline: bool, completed: *str) err[fail.Fail] {
-    if (spec.source == manifest_operation.DEP_SOURCE_PATH) {
-        var src: str = spec.value;
-        if (!types_path.is_abs(src)) {
-            val res_join: res[str, A.Error] = types_path.join(op.a, op.root, spec.value);
-            if (sel res_join.err) { ret err[fail.Fail].err{fail.refused(res_join.err)}; }
-            src = res_join.ok;
-        }
-        val res_synced: res[u8, fail.Fail] = package_closure.sync_path(op, name, chain, src, quiet);
-        if (sel res_synced.err) { ret err[fail.Fail].err{res_synced.err}; }
-        @completed = "copied the local source";
-        ret err[fail.Fail].ok{};
-    }
-    val res_url: res[str, fail.Fail] = package.git_source(op.a, op.root, spec.value);
-    if (sel res_url.err) { ret err[fail.Fail].err{res_url.err}; }
-    var request: package_closure.Request;
-    request.version     = "";
-    request.id          = name;
-    request.url         = res_url.ok;
-    request.src_path    = "";
-    request.ref         = spec.ref;
-    request.chain       = chain;
-    request.root_decl   = true;
-    request.is_git      = true;
-    request.via_release = false;
-    request.seed        = nil;
-    request.effect      = "";
-    var realized:     u8             = package_source.REALIZED_NOTHING;
-    val err_acquired: err[fail.Fail] = package_closure.acquire(op, ?request, mode, true, quiet, offline, false, ?realized);
-    if (!str_is_empty(request.effect))                                                             { @completed = request.effect; }
-    if (sel err_acquired.err)                                                                      { ret err_acquired; }
-    if (realized == package_source.REALIZED_CLONED || realized == package_source.REALIZED_ADOPTED) { ret err_acquired; }
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(op.a, op.root, name);
-    if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-    val err_moved: err[fail.Fail] = advance_slot(op, mode, ?request, res_dep_full.ok, quiet, offline);
-    if (!str_is_empty(request.effect)) { @completed = request.effect; }
-    ret err_moved;
-}
-
 # add or remove a declaration within an open edit. realize false only declares: the manifest
-# gains the table (a git one at its resolved range) and nothing is checked out
-pub fun apply(edit: *Edit, op: *package_closure.Operation, mode: u8, spec: *manifest_operation.DepTableSpec, name: str, adding: bool,
+# gains the table (a git one at its resolved range) and nothing is pinned or realized. a
+# dependency added is realized at its selection, moving one dep/<id> already holds for a
+# requirer, and one removed keeps the pin of an identity the closure still reaches
+pub fun apply(edit: *Edit, op: *package_closure.Operation, spec: *manifest_operation.DepTableSpec, name: str, adding: bool,
     purge: bool, quiet: bool, realize: bool, offline: bool) err[fail.Fail] {
     val a:           *A.Allocator         = op.a;
-    var walk:        package_closure.Walk = package_closure.Walk{offline: offline, all: false, name: nil, quiet: quiet};
+    var walk:        package_closure.Walk = package_closure.Walk{offline: offline, all: false, name: nil, quiet: quiet, realize: false};
     val res_mt_path: res[str, A.Error]    = types_path.join(a, op.root, manifest_load.MANIFEST_FILE);
     if (sel res_mt_path.err) { ret err[fail.Fail].err{fail.refused(res_mt_path.err)}; }
     val mt_path: str = res_mt_path.ok;
@@ -459,16 +356,11 @@ pub fun apply(edit: *Edit, op: *package_closure.Operation, mode: u8, spec: *mani
     # a git dependency added without a selector takes the caret range of the release resolution picks
     val choose_range: bool = adding && spec.source == manifest_operation.DEP_SOURCE_GIT && str_is_empty(spec.ref)
         && (spec.version == nil || str_is_empty(spec.version));
-
-    # every pin the edit keeps is read before anything moves
-    var held: Vector[resolver.Lock] = collections_vector.init[resolver.Lock](a);
-    fin { package_resolve.held_dnit(op, ?held); }
-    if (realize || choose_range) {
+    if (choose_range) {
+        var held: Vector[resolver.Lock] = collections_vector.init[resolver.Lock](a);
+        fin { package_resolve.held_dnit(op, ?held); }
         val err_held: err[fail.Fail] = package_resolve.held_locks(op, ?current, name, offline, ?held);
         if (sel err_held.err) { ret err_held; }
-    }
-
-    if (choose_range) {
         val res_range: res[str, fail.Fail] = chosen_range(op, mt_path, source, spec, ?held, ?walk);
         if (sel res_range.err) { ret err[fail.Fail].err{res_range.err}; }
         spec.version = res_range.ok;
@@ -478,32 +370,28 @@ pub fun apply(edit: *Edit, op: *package_closure.Operation, mode: u8, spec: *mani
     if (adding)                { res_candidate = manifest_operation.dep_added(a, source, spec); }
     or                         { res_candidate = manifest_operation.dep_removed(a, source, name); }
     if (sel res_candidate.err) { ret err[fail.Fail].err{res_candidate.err}; }
-    val candidate: str = res_candidate.ok;
-    fin { str_free(a, candidate); }
+    var candidate: str = res_candidate.ok;
     if (!realize) { ret publish(op, mt_path, candidate, name, adding, quiet); }
 
-    val res_table: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, candidate);
-    if (sel res_table.err) { ret err[fail.Fail].err{res_table.err}; }
-    var table: manifest_load.Doc = res_table.ok;
-    fin { manifest_load.doc_dnit(a, ?table); }
-    var known: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
-    fin { package_closure.requests_dnit(a, ?known); }
-    val err_preflight: err[fail.Fail] = package_closure.preflight(op, ?table, ?known, true, ?walk);
-    if (sel err_preflight.err) { ret err_preflight; }
-    val still_required: bool = !adding && package_closure.index(?known, name) >= 0;
-    if (still_required && purge) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_STILL_REQUIRED, "the dependency is still required by the closure, so its checkout cannot be purged")}; }
-    var removing_git: bool = false;
+    var still_required: bool = false;
     if (!adding) {
-        val res_original: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, source);
-        if (sel res_original.err) { ret err[fail.Fail].err{res_original.err}; }
-        var original:         manifest_load.Doc      = res_original.ok;
-        val opt_declarations: opt[*toml_value.Table] = toml_lookup.get_table(?original.table, "dep");
-        if (sel opt_declarations.some) {
-            val opt_declaration: opt[*toml_value.Table] = toml_lookup.get_table(opt_declarations.some, name);
-            if (sel opt_declaration.some) { removing_git = !str_is_empty(package_closure.key_text(opt_declaration.some, "git")); }
+        val res_table: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, candidate);
+        if (sel res_table.err) { ret err[fail.Fail].err{res_table.err}; }
+        var table: manifest_load.Doc = res_table.ok;
+        fin { manifest_load.doc_dnit(a, ?table); }
+        var known: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
+        fin { package_closure.requests_dnit(a, ?known); }
+        val err_preflight: err[fail.Fail] = package_closure.preflight(op, ?table, ?known, ?walk);
+        if (sel err_preflight.err) { ret err_preflight; }
+        val at: i64 = package_closure.index(?known, name);
+        still_required = at >= 0;
+        if (still_required) {
+            val res_kept: res[str, fail.Fail] = pin_carried(op, ?current, name, ?known.data[at::usize], candidate);
+            if (sel res_kept.err) { ret err[fail.Fail].err{res_kept.err}; }
+            candidate = res_kept.ok;
         }
-        manifest_load.doc_dnit(a, ?original);
     }
+    if (still_required && purge) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_STILL_REQUIRED, "the dependency is still required by the closure, so its directory cannot be purged")}; }
     if (adding && spec.source == manifest_operation.DEP_SOURCE_PATH) {
         val res_destination: res[str, fail.Fail] = package.dep_full_of(a, op.root, name);
         if (sel res_destination.err) { ret err[fail.Fail].err{res_destination.err}; }
@@ -514,57 +402,43 @@ pub fun apply(edit: *Edit, op: *package_closure.Operation, mode: u8, spec: *mani
         if ((sel res_exists.ok && res_exists.ok))         { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_DESTINATION_EXISTS, "the dependency destination already exists and was left in place")}; }
         if ((sel res_is_symlink.ok && res_is_symlink.ok)) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_DESTINATION_EXISTS, "the dependency destination already exists and was left in place")}; }
     }
-    var completed: str  = nil;
-    var success:   bool = false;
-    fin {
-        if (!success && completed != nil) {
-            report.effectf(op.rep, "{} for dep/{} before this failure. inspect Git and mach.toml before retrying", completed, name);
-        }
-    }
 
-    # a dependency added by path or by ref is realized first, so the ranges it declares
-    # are the closure's when they resolve; one added by range is a pick of that resolution
-    val fixed_add: bool = adding && (spec.source == manifest_operation.DEP_SOURCE_PATH || spec.version == nil || str_is_empty(spec.version));
-    if (fixed_add) {
-        val at_added: i64 = package_closure.index(?known, name);
-        if (at_added < 0) { ret err[fail.Fail].err{fail.message("a dependency the candidate manifest declares is absent from its closure")}; }
-        val err_placed: err[fail.Fail] = realize_added(op, mode, spec, name, known.data[at_added::usize].chain, quiet, offline, ?completed);
-        if (sel err_placed.err) { ret err_placed; }
+    # the dependency added is the one the command moves, and its pin the one it writes
+    var moves: str = nil;
+    if (adding) { moves = name; }
+    var settled:     str            = candidate;
+    val err_settled: err[fail.Fail] = settle(op, mt_path, candidate, false, moves, moves, false, false, offline, quiet, ?settled);
+    if (sel err_settled.err) { ret err_settled; }
+    if (!adding && purge) {
+        val res_removed: res[usize, fail.Fail] = purge_beneath(op.a, edit.root_fd, name);
+        if (sel res_removed.err) { ret err[fail.Fail].err{res_removed.err}; }
     }
-    val res_resolved: res[package_resolve.Resolution, fail.Fail] = package_resolve.versions(op, ?table, false, ?held, name, false, ?walk);
-    if (sel res_resolved.err) { ret err[fail.Fail].err{res_resolved.err}; }
-    if (!quiet)               { notes(op.rep, ?res_resolved.ok.notes); }
-    var picks: Vector[resolver.Choice] = res_resolved.ok.picks;
+    ret publish(op, mt_path, settled, name, adding, quiet);
+}
 
-    if (!adding) {
-        if (!still_required && removing_git) {
-            val err_drop: err[fail.Fail] = op.pins.drop(op.pins.ctx, op.root, name, mode, op.rep);
-            if (sel err_drop.err)                    { ret err_drop; }
-            if (mode == package_pin.REPOSITORY_ROOT) { completed = "removed the dependency registration and kept its checkout"; }
-        }
-        if (purge) {
-            val res_removed: res[usize, fail.Fail] = purge_beneath(op.a, edit.root_fd, name);
-            if (sel res_removed.err) { ret err[fail.Fail].err{res_removed.err}; }
-            completed = "removed the dependency registration and purged its checkout";
-        }
-    }
-    or (!fixed_add) {
-        val err_placed: err[fail.Fail] = realize_picks(op, mode, ?picks, quiet, offline);
-        if (sel err_placed.err) { ret err_placed; }
-        completed = "realized the selected release";
-    }
-
-    var closure: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
-    fin { package_closure.requests_dnit(a, ?closure); }
-    val err_pulled: err[fail.Fail] = package_closure.realize(op, ?closure, quiet, false, offline, false, ?table, ?picks);
-    if (sel err_pulled.err) { ret err_pulled; }
-    val err_published: err[fail.Fail] = publish(op, mt_path, candidate, name, adding, quiet);
-    if (sel err_published.err) {
-        package_closure.effects(op, ?closure);
-        ret err_published;
-    }
-    success = true;
-    ret err[fail.Fail].ok{};
+# `text` keeping, as a table of the pin alone, the pin the removed declaration of `name` held
+# in `current` when `r`, what the closure still requires of it, selects what that pin was
+# chosen for: the same source, and a range, which resolution holds the pin to, or the same ref.
+# any other selection is realized afresh
+fun pin_carried(op: *package_closure.Operation, current: *manifest_load.Doc, name: str, r: *package_closure.Request, text: str) res[str, fail.Fail] {
+    val pin: str = package_closure.root_pin(current, name);
+    if (str_is_empty(pin) || !r.is_git) { ret res[str, fail.Fail].ok{text}; }
+    val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?current.table, "dep");
+    if (sel opt_deps.none) { ret res[str, fail.Fail].ok{text}; }
+    val opt_table: opt[*toml_value.Table] = toml_lookup.get_table(opt_deps.some, name);
+    if (sel opt_table.none) { ret res[str, fail.Fail].ok{text}; }
+    val t:       *toml_value.Table = opt_table.some;
+    val spelled: str               = package_closure.key_text(t, "git");
+    if (str_is_empty(spelled)) { ret res[str, fail.Fail].ok{text}; }
+    val res_url: res[str, fail.Fail] = package.git_source(op.a, op.root, spelled);
+    if (sel res_url.err) { ret res_url; }
+    val same_source: bool = str_equals(res_url.ok, r.url);
+    str_free(op.a, res_url.ok);
+    if (!same_source) { ret res[str, fail.Fail].ok{text}; }
+    val ranged: bool = !str_is_empty(package_closure.key_text(t, "version")) && package_closure.selects_release(r);
+    val same:   bool = !package_closure.selects_release(r) && str_equals(package_closure.key_text(t, "ref"), r.ref);
+    if (!ranged && !same) { ret res[str, fail.Fail].ok{text}; }
+    ret manifest_operation.pin_written(op.a, text, name, pin);
 }
 
 # replace the manifest with the edited text and report the table added or removed

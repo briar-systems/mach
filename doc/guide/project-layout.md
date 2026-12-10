@@ -11,7 +11,6 @@ mach init demo
 ```text
 demo/
   .gitignore
-  .gitmodules
   mach.toml
   dep/
     std/
@@ -25,8 +24,8 @@ demo/
 | `mach.toml` | The project's id, targets, artifacts, profiles and dependencies. See [Manifest](manifest.md) |
 | `src/` | Every source file. The manifest's `src` key names it |
 | `src/bin/main.mach` | The entry of the executable |
-| `dep/std/` | The standard library, checked out as a git submodule. See [Dependencies](dependencies.md) |
-| `.gitignore` | One line, `/out/` |
+| `dep/std/` | The standard library's files at the pin `mach.toml` records. See [Dependencies](dependencies.md) |
+| `.gitignore` | Two lines, `/out/` and `/dep/` |
 
 The directory is made a git repository unless it is already inside one.
 
@@ -34,7 +33,7 @@ The directory is made a git repository unless it is already inside one.
 |---|---|
 | `--lib` | Write a library project |
 | `--name <id>` | Set the project id. The default is the directory's name, with each `-` written as `_` |
-| `--no-git` | No repository, no `.gitignore`, and `dep/std` as a plain checkout |
+| `--no-git` | No repository and no `.gitignore` |
 | `--no-deps` | No `dep/`, and nothing read from the network |
 
 ## Build output

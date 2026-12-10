@@ -209,7 +209,7 @@ command did as that command's result, as `mach init` writes `created` for
 | `dep.note` | a dependency command as it works: an overridden requirement, a directory left under `dep/`, a copy or checkout that stopped part way |
 | `dep.effect` | a dependency command that failed, once for each change it made before the failure, after the failure's record |
 | `project.created` | `mach init`, for the project it made, the id it chose, and under `--no-deps` the command that declares each dependency the entry uses |
-| `dep.realized` | `mach init`, for each dependency it declared and realized, naming the commit it realized |
+| `dep.realized` | `mach init`, for each dependency it declared and realized, naming the pin it realized |
 | `manifest.edited` | `mach project`, for the change it made to `mach.toml`, or under `--dry-run` would make, holding the diff |
 | `manifest.note` | `mach project`, for each thing a change did beyond what it was asked, as a reference it rewrote or a `default` it took off another entry |
 
