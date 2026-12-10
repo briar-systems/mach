@@ -303,6 +303,8 @@ rec PlanHeld {
     sections_at: Vector[base_source.Location];
     regions_at:  Vector[base_source.Location];
     entries:     Vector[backend.Entry];
+    delayed:     Vector[str];
+    delayed_at:  Vector[base_source.Location];
 }
 
 fun plan_init(a: *A.Allocator) PlanHeld {
@@ -317,6 +319,8 @@ fun plan_init(a: *A.Allocator) PlanHeld {
     h.sections_at = collections_vector.init[base_source.Location](a);
     h.regions_at  = collections_vector.init[base_source.Location](a);
     h.entries     = collections_vector.init[backend.Entry](a);
+    h.delayed     = collections_vector.init[str](a);
+    h.delayed_at  = collections_vector.init[base_source.Location](a);
     h.plan        = backend.Plan{keep: nil, keep_count: 0, sections: nil, section_count: 0, regions: nil, region_count: 0, runs: nil, run_count: 0,
         loads: nil, load_count: 0, offsets: nil, offset_count: 0, size: opt[u64].none{}};
     ret h;
@@ -332,6 +336,8 @@ fun plan_dnit(h: *PlanHeld) {
     collections_vector.dnit[Offset](?h.offsets);
     collections_vector.dnit[base_source.Location](?h.sections_at);
     collections_vector.dnit[base_source.Location](?h.regions_at);
+    collections_vector.dnit[str](?h.delayed);
+    collections_vector.dnit[base_source.Location](?h.delayed_at);
     collections_vector.dnit[backend.Entry](?h.entries);
 }
 
@@ -587,6 +593,8 @@ fun linked_image(p: *project.Project, diags: *diagnostic.DiagnosticStore, kind: 
         headers:       p.req.sections,
         unwind:        p.req.unwind,
         fold:          p.req.fold,
+        delayed:       held_plan.delayed.data,
+        delayed_count: held_plan.delayed.len,
         plan:          nil,
         stated:        stated_of(p, ?held_plan)
     };
@@ -634,7 +642,7 @@ fun framework_dir_add(out: *Vector[str], dir: str) err[fail.Fail] {
 # where the manifest, or `--set`, states each option the link hands mink: the target's values
 # and the artifact's, the sections and regions parallel to the plan `h` holds
 fun stated_of(p: *project.Project, h: *PlanHeld) backend.Stated {
-    var s: backend.Stated = backend.Stated{sections: h.sections_at.data, regions: h.regions_at.data, entries: h.entries.data, entry_count: h.entries.len};
+    var s: backend.Stated = backend.Stated{sections: h.sections_at.data, regions: h.regions_at.data, entries: h.entries.data, entry_count: h.entries.len, delayed: h.delayed_at.data};
     if (p.target_entry != nil) {
         val d: *manifest_model.TargetDef = ?p.target_entry.declared;
         s.target        = d.at;
@@ -654,16 +662,23 @@ fun stated_of(p: *project.Project, h: *PlanHeld) backend.Stated {
     ret s;
 }
 
-# each link entry the build unit's link reads into `h`, so a refusal of a library names its entry
+# each link entry the build unit's link reads into `h`, so a refusal of a library names its entry,
+# and the loader name of each the image loads on the first call into it, with where it says so
 fun entries_of(p: *project.Project, h: *PlanHeld) err[fail.Fail] {
     val count: u32 = project.link_entry_count(p);
     var i:     u32 = 0;
     for (i < count) {
         val req: *manifest_link.LinkRequirement = project.link_entry_at(p, i);
         i = i + 1;
-        val l:          backend.Entry       = backend.Entry{loader: intern.text(p.s.interner, req.text), key: intern.text(p.s.interner, req.key), at: req.at, always: !req.include_referenced};
+        val loader:     str                 = intern.text(p.s.interner, req.text);
+        val l:          backend.Entry       = backend.Entry{loader: loader, key: intern.text(p.s.interner, req.key), at: req.at, always: !req.include_referenced};
         val res_pushed: res[usize, A.Error] = collections_vector.push[backend.Entry](?h.entries, l);
         if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        if (!req.delayed)       { cnt; }
+        val res_named: res[usize, A.Error] = collections_vector.push[str](?h.delayed, loader);
+        if (sel res_named.err) { ret err[fail.Fail].err{fail.refused(res_named.err)}; }
+        val res_at: res[usize, A.Error] = collections_vector.push[base_source.Location](?h.delayed_at, req.load_at);
+        if (sel res_at.err) { ret err[fail.Fail].err{fail.refused(res_at.err)}; }
     }
     ret err[fail.Fail].ok{};
 }
@@ -918,6 +933,10 @@ fun pin_answered(p: *project.Project, unit: *build_plan.BuildUnit, lib: intern.S
 # (claims.pin_listed)
 fun requirement_add(p: *project.Project, req: *manifest_link.LinkRequirement, describes: bool, links: *Vector[input.Input]) err[fail.Fail] {
     if (req.kind == input.MODULE) { ret module_imported(p, req); }
+    if (req.delayed) {
+        val err_delayable: err[fail.Fail] = delayable(p, req);
+        if (sel err_delayable.err) { ret err_delayable; }
+    }
     if (claims.described(req, describes)) {
         if (req.source == manifest_model.LINK_SYSTEM) { ret describable(p, req); }
         ret err[fail.Fail].ok{};
@@ -941,6 +960,52 @@ fun module_imported(p: *project.Project, req: *manifest_link.LinkRequirement) er
     if (res_takes.ok)      { ret err[fail.Fail].ok{}; }
     ret err[fail.Fail].err{fail.formatted_user(p.alloc, diagnostic_kind.LINK_INPUT_INVALID,
         "link entry '{}' names an import module, and an import of the target's format names no module", intern.text(p.s.interner, req.key))};
+}
+
+# refuse the entry `req` stating `load = "delayed"` at its `load` where the target's image loads
+# no library on the first call into it, or another entry of the link has the same DLL loaded at
+# start, as an image loads each DLL once
+fun delayable(p: *project.Project, req: *manifest_link.LinkRequirement) err[fail.Fail] {
+    val key:          str                              = intern.text(p.s.interner, req.key);
+    val res_delaying: res[backend.Delaying, fail.Fail] = backend.delaying(?p.back, p.alloc);
+    if (sel res_delaying.err) { ret err[fail.Fail].err{res_delaying.err}; }
+    if (res_delaying.ok == backend.DELAYS_NONE) {
+        ret err[fail.Fail].err{fail.at(fail.formatted_user(p.alloc, diagnostic_kind.LINK_INPUT_INVALID,
+            "link entry '{}' states `load = \"delayed\"`, and only a PE image loads a library on the first call into it. limit the entry to windows with its `sys`", key), req.load_at)};
+    }
+    if (res_delaying.ok == backend.DELAYS_NOT_JOINED) {
+        ret err[fail.Fail].err{fail.at(fail.formatted_user(p.alloc, diagnostic_kind.LINK_INPUT_INVALID,
+            "link entry '{}' states `load = \"delayed\"`, and an ARM64EC image delay loads no DLL. leave `arm64ec` out of the entry's `arch`", key), req.load_at)};
+    }
+    val count: u32 = project.link_entry_count(p);
+    var i:     u32 = 0;
+    for (i < count) {
+        val other: *manifest_link.LinkRequirement = project.link_entry_at(p, i);
+        i = i + 1;
+        if (other.delayed || !same_loader(intern.text(p.s.interner, other.text), intern.text(p.s.interner, req.text))) { cnt; }
+        ret err[fail.Fail].err{fail.at(fail.formatted_user(p.alloc, diagnostic_kind.MANIFEST_KEY_CONFLICT,
+            "link entry '{}' has the image load {} on the first call into it, and link entry '{}' loads it at start. an image loads a DLL once, so state `load` alike on both",
+            key, intern.text(p.s.interner, req.text), intern.text(p.s.interner, other.key)), req.load_at)};
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# whether `a` and `b` name one DLL, ignoring the case of ASCII letters as its loader does
+fun same_loader(a: str, b: str) bool {
+    val n: usize = str_len(a);
+    if (str_len(b) != n) { ret false; }
+    var i: usize = 0;
+    for (i < n) {
+        if (folded(a[i]) != folded(b[i])) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# the byte `c` with an ASCII capital as its small letter
+fun folded(c: u8) u8 {
+    if (c >= 'A' && c <= 'Z') { ret c + ('a' - 'A'); }
+    ret c;
 }
 
 # a library the link makes from its claim is refused where the target's format names no

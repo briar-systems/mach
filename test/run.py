@@ -25,7 +25,9 @@
 # a directory under project/ is a project and its `steps` file, one command a line, run in order
 # in one fresh work directory under test/out: `<exit> <subcommand> [args...]`, with `| <text>`
 # after it when a line of the command's output must hold that text, `|! <text>` when no line may,
-# and `#` for a comment. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
+# and `#` for a comment. a command step led by `@<tool>` runs only with --local where the tool is
+# installed, in the tool's environment, as `@wine 0 run . --target win --runner wine`, so a project
+# can run a program the host cannot. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency.
@@ -420,8 +422,8 @@ def projects():
 
 def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
-    # whether the text is one no line may hold), and for a rule step (line number, its verb,
-    # the file it dumps, its parts, None)
+    # whether the text is one no line may hold, the tool it runs only under or None), and for a
+    # rule step (line number, its verb, the file it dumps, its parts, None, None)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -432,12 +434,15 @@ def steps(path):
         if words and words[0] in ('has', 'lacks', 'each'):
             if len(words) != 2 or not bar or not text.strip():
                 sys.exit(f'{path}/steps:{n}: a rule step is `{words[0]} <file> | <parts>`')
-            out.append((n, words[0], words[1], parts(text), None))
+            out.append((n, words[0], words[1], parts(text), None, None))
             continue
+        tool = None
+        if words and words[0].startswith('@'):
+            tool, words = words[0][1:], words[1:]
         if len(words) < 2 or not words[0].isdigit():
-            sys.exit(f'{path}/steps:{n}: a step is `<exit> <subcommand> [args...]`')
+            sys.exit(f'{path}/steps:{n}: a step is `[@<tool>] <exit> <subcommand> [args...]`')
         absent = text.startswith('!')
-        out.append((n, int(words[0]), words[1:], text[absent:].strip() if bar else None, absent))
+        out.append((n, int(words[0]), words[1:], text[absent:].strip() if bar else None, absent, tool))
     return out
 
 
@@ -448,7 +453,7 @@ def one_project(cfg, path):
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(path, work, ignore=shutil.ignore_patterns('steps', 'out', 'dep'))
     shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
-    for n, code, argv, text, absent in steps(path):
+    for n, code, argv, text, absent, tool in steps(path):
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
             if d.returncode != 0:
@@ -458,8 +463,16 @@ def one_project(cfg, path):
                 return f'{rel} step {n} ({argv}) breaks its rule, ' + broken[0]
             continue
         said = ' '.join(argv)
+        env = None
+        if tool:
+            if not cfg.local or not shutil.which(tool):
+                continue
+            hooks = TOOL_ENV.get(tool)
+            if hooks:
+                hooks[0]()
+                env = hooks[1]()
         try:
-            p = subprocess.run([cfg.mach, *argv], capture_output=True, text=True, errors='replace', cwd=work, timeout=600)
+            p = subprocess.run([cfg.mach, *argv], capture_output=True, text=True, errors='replace', cwd=work, timeout=600, env=env)
         except subprocess.TimeoutExpired:
             return f'{rel} step {n} ({said}) did not exit in 600s'
         if p.returncode != code:
