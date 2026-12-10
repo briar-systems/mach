@@ -30,6 +30,7 @@ mach build . -t linux-aarch64 -p release
 | `dep` | Manage the project's dependencies |
 | `init` | Create a project |
 | `doc` | Write reference documentation from the doc comments |
+| `project` | Show and change the project manifest |
 | `info` | Show the host target, or every target with `mach info targets` |
 | `lsp` | Serve the Language Server Protocol to an editor |
 | `skill` | Show the agent skills this compiler carries |
@@ -133,7 +134,7 @@ mach skill cli               # one topic
 mach skill --export skills   # every skill as skills/<name>/SKILL.md
 ```
 
-The skills an agent reads to use the language and this compiler. They are part of the compiler, so they always describe the release that prints them. `--export` writes each as an agent skill directory with `name` and `description` frontmatter: the core as `mach`, and each topic as `mach-<topic>`. An unknown topic is refused naming the topics there are.
+The skills an agent reads to use the language and this compiler. They are part of the compiler, so they always describe the release that prints them. `--export` writes each as an agent skill directory with `name` and `description` frontmatter: the core as `mach`, ending with the index of topics, and each topic as `mach-<topic>`. The topics are `cli`, `std`, `comptime`, `asm`, `ffi`, `secrecy` and `gpu`. An unknown topic is refused naming the topics there are.
 
 ## `dep`
 

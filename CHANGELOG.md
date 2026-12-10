@@ -12,6 +12,11 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Added
 
 - `mach skill` serves the agent skills the compiler carries, embedded from `src/skill/`: with no topic the core skill and the index of topics, with a topic that topic, and with `--export <dir>` every skill written as `<dir>/<name>/SKILL.md` with `name` and `description` frontmatter. An agent reads the skills of the compiler it runs, and an integration needs no release of its own when a skill changes. The skill text is the one `doc/skills/mach` held, with its commands as the `cli` topic (#5232).
+- The skills are reworked into a lean core and seven topics an agent loads when its work calls for them: `cli`, `std`, `comptime`, `asm`, `ffi`, `secrecy` and `gpu`. Each is checked against the compiler: its complete samples build and every `# wrong:` line is refused with the key it names. An exported core ends with the index of topics as the skills an export writes (#5233).
+
+### Fixed
+
+- `doc/guide/cli.md` lists `mach project` among the commands (#5233).
 
 ## [7.14.0] - 2026-12-10
 
