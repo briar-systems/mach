@@ -1,7 +1,6 @@
 # path: the member that realizes a dependency declared by a local `path`. it has no
-# releases and no pin: every pull syncs dep/<id> with its source, copying what the source's
-# git keeps when the source is in a work tree, and leaving behind the build output and the
-# realized dependencies of every project inside it
+# releases and no pin: every pull syncs dep/<id> with its source, copying the whole source
+# but its `.git`, its `dep/` and its manifest's work directory
 use std.collections.sort;
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
@@ -43,7 +42,6 @@ use mach.base.diagnostic;
 use compile_closure: mach.compile.closure;
 use manifest_load:   mach.manifest.load;
 use mach.package;
-use mach.package.git;
 use mach.package.report;
 
 # a name in native units, owned, released with native_free
@@ -370,248 +368,32 @@ fun project_work_name(alloc: *A.Allocator, sources: *base_source.SourceMap, dir:
     ret res[opt[str], fail.Fail].ok{opt[str].some{res_named.ok}};
 }
 
-# what git considers part of a path dependency's source: its tracked files and the
-# untracked ones its ignore rules keep, listed once. inactive outside a work tree,
-# and for a source the enclosing repository ignores, which that repository does not hold
-rec PathFilter {
-    active: bool;
-    paths:  Vector[str];
-    top:    str;
-}
-
-val FILTER_SKIP:  u8 = 0;
-val FILTER_WALK:  u8 = 1;
-val FILTER_WHOLE: u8 = 2;
-
-# a path order that reads `\` as `/`, so a joined path compares with git's
-fun cmp_rel(a: str, b: str) i64 {
-    var i: usize = 0;
-    for (true) {
-        var ca: u8 = a[i];
-        var cb: u8 = b[i];
-        if (ca == '\\') { ca = '/'; }
-        if (cb == '\\') { cb = '/'; }
-        if (ca != cb)   { ret ca::i64 - cb::i64; }
-        if (ca == 0)    { ret 0; }
-        i = i + 1;
-    }
-    ret 0;
-}
-
-fun cmp_rel_ptr(a: *str, b: *str) i64 {
-    ret cmp_rel(@a, @b);
-}
-
-fun path_filter_dnit(alloc: *A.Allocator, f: *PathFilter) {
-    if (f.active)     { package.name_vector_dnit(alloc, ?f.paths); }
-    if (f.top != nil) { str_free(alloc, f.top); }
-    f.active = false;
-    f.top    = nil;
-}
-
-# whether `git status` from a subdirectory reports it, or a directory holding it, as ignored.
-# entries are relative to the work tree top, as `prefix` is, and an ignored directory ends in `/`
-fun status_ignores_prefix(bytes: *git.Bytes, prefix: str) bool {
-    val n:  usize = str_len(prefix);
-    var at: usize = 0;
-    for (at < bytes.len) {
-        var end: usize = at;
-        for (end < bytes.len && bytes.data[end] != 0) { end = end + 1; }
-        val len: usize = end - at;
-        if (len > 3 && len - 3 <= n && bytes.data[at] == '!' && bytes.data[at + 1] == '!' && bytes.data[end - 1] == '/') {
-            var k: usize = 0;
-            for (k < len - 3 && bytes.data[at + 3 + k] == prefix[k]) { k = k + 1; }
-            if (k == len - 3) { ret true; }
-        }
-        at = end + 1;
-    }
-    ret false;
-}
-
-# `cause` reworded to name the source and the repository a git query on it failed in, or
-# `cause` as it is when the text cannot be formatted
-fun path_filter_refusal(alloc: *A.Allocator, what: str, src: str, top: str, cause: fail.Fail) fail.Fail {
-    val res_sprint: res[str, std_format.FormatError] = std_format.sprint(alloc,
-        "path dependency '{}' cannot {} the git repository at '{}' ({})", src, what, top, fail.describe(cause));
-    if (sel res_sprint.err) { ret cause; }
-    ret fail.owning(fail.with_text(cause, res_sprint.ok));
-}
-
-# the kept listing of a source, from the repository that holds it. an empty listing below the
-# top of a work tree is the one case where the source may be ignored rather than empty, and only
-# then is the ignore state asked for, so a source costs two git processes, or three in that case
-fun path_filter_load(alloc: *A.Allocator, environ: system_os.Environment, src: str) res[PathFilter, fail.Fail] {
-    var f:                  PathFilter                    = PathFilter{active: false, top: nil};
-    val res_inspector_init: res[git.Inspector, fail.Fail] = git.inspector_init(alloc, environ);
-    if (sel res_inspector_init.err) { ret res[PathFilter, fail.Fail].ok{f}; }
-    var gi: git.Inspector = res_inspector_init.ok;
-    fin { git.inspector_dnit(alloc, ?gi); }
-    var where_args: [4]str;
-    where_args[0] = "rev-parse";
-    where_args[1] = "--is-inside-work-tree";
-    where_args[2] = "--show-prefix";
-    where_args[3] = "--show-toplevel";
-    # a source outside any repository is an expected answer, so git's complaint about it is captured, not shown
-    val res_where: res[git.Bytes, fail.Fail] = git.query_capture(alloc, ?gi, src, ?where_args[0], 4, false, nil, system_os.INVALID_HANDLE, true);
-    if (sel res_where.err) { ret res[PathFilter, fail.Fail].ok{f}; }
-    var where: git.Bytes = res_where.ok;
-    fin { git.bytes_dnit(alloc, ?where); }
-    var first: usize = 0;
-    for (first < where.len && where.data[first] != '\n') { first = first + 1; }
-    if (first >= where.len) { ret res[PathFilter, fail.Fail].ok{f}; }
-    where.data[first] = 0;
-    if (!str_equals(where.data::str, "true")) { ret res[PathFilter, fail.Fail].ok{f}; }
-    val prefix_at: usize = first + 1;
-    var second:    usize = prefix_at;
-    for (second < where.len && where.data[second] != '\n') { second = second + 1; }
-    if (second >= where.len) { ret res[PathFilter, fail.Fail].ok{f}; }
-    where.data[second] = 0;
-    val prefix:  str   = (?where.data[prefix_at])::str;
-    var top_end: usize = where.len;
-    for (top_end > second + 1 && (where.data[top_end - 1] == '\n' || where.data[top_end - 1] == '\r')) { top_end = top_end - 1; }
-    val res_top: res[str, types_string.StrError] = str_copy_slice(alloc, (?where.data[second + 1])::str, 0, top_end - second - 1);
-    if (sel res_top.err) { ret res[PathFilter, fail.Fail].err{fail.message(fail.str_text(res_top.err))}; }
-    f.top = res_top.ok;
-    var handed: bool = false;
-    fin {
-        if (!handed) { path_filter_dnit(alloc, ?f); }
-    }
-    var list_args: [5]str;
-    list_args[0] = "ls-files";
-    list_args[1] = "--cached";
-    list_args[2] = "--others";
-    list_args[3] = "--exclude-standard";
-    list_args[4] = "-z";
-    val res_listed: res[git.Bytes, fail.Fail] = git.query_capture(alloc, ?gi, src, ?list_args[0], 5, false, nil, system_os.INVALID_HANDLE, true);
-    if (sel res_listed.err) {
-        ret res[PathFilter, fail.Fail].err{path_filter_refusal(alloc, "list the files kept by", src, f.top, res_listed.err)};
-    }
-    var bytes: git.Bytes = res_listed.ok;
-    fin { git.bytes_dnit(alloc, ?bytes); }
-    if (bytes.len == 0 && !str_is_empty(prefix)) {
-        var status_args: [6]str;
-        status_args[0] = "status";
-        status_args[1] = "--porcelain=v1";
-        status_args[2] = "-z";
-        status_args[3] = "--ignored=matching";
-        status_args[4] = "--";
-        status_args[5] = ".";
-        val res_status: res[git.Bytes, fail.Fail] = git.query_capture(alloc, ?gi, src, ?status_args[0], 6, false, nil, system_os.INVALID_HANDLE, true);
-        if (sel res_status.err) {
-            ret res[PathFilter, fail.Fail].err{path_filter_refusal(alloc, "read the ignore state from", src, f.top, res_status.err)};
-        }
-        var status:  git.Bytes = res_status.ok;
-        val ignored: bool      = status_ignores_prefix(?status, prefix);
-        git.bytes_dnit(alloc, ?status);
-        if (ignored) {
-            path_filter_dnit(alloc, ?f);
-            ret res[PathFilter, fail.Fail].ok{f};
-        }
-    }
-    f.paths  = collections_vector.init[str](alloc);
-    f.active = true;
-    var at: usize = 0;
-    for (at < bytes.len) {
-        var end: usize = at;
-        for (end < bytes.len && bytes.data[end] != 0) { end = end + 1; }
-        if (end > at) {
-            val res_one: res[str, types_string.StrError] = str_copy_slice(alloc, (?bytes.data[at])::str, 0, end - at);
-            if (sel res_one.err) { ret res[PathFilter, fail.Fail].err{fail.message(fail.str_text(res_one.err))}; }
-            val res_pushed: res[usize, A.Error] = collections_vector.push[str](?f.paths, res_one.ok);
-            if (sel res_pushed.err) {
-                str_free(alloc, res_one.ok);
-                ret res[PathFilter, fail.Fail].err{fail.refused(res_pushed.err)};
-            }
-        }
-        at = end + 1;
-    }
-    sort.sort_by[str](f.paths.data, f.paths.len, cmp_rel_ptr);
-    handed = true;
-    ret res[PathFilter, fail.Fail].ok{f};
-}
-
-# `path` against `rel` followed by a separator, in cmp_rel's order
-fun cmp_rel_below(path: str, rel: str) i64 {
-    var i: usize = 0;
-    for (rel[i] != 0) {
-        var ca: u8 = path[i];
-        var cb: u8 = rel[i];
-        if (ca == '\\') { ca = '/'; }
-        if (cb == '\\') { cb = '/'; }
-        if (ca != cb)   { ret ca::i64 - cb::i64; }
-        i = i + 1;
-    }
-    var ca: u8 = path[i];
-    if (ca == '\\') { ca = '/'; }
-    ret ca::i64 - '/'::i64;
-}
-
-# a listed path is kept, and a directory is walked when a listed path lies beneath it; a listed
-# directory is a submodule gitlink, whose content git does not list, so it is kept whole
-fun filter_decides(f: *PathFilter, rel: str) u8 {
-    var lo: usize = 0;
-    var hi: usize = f.paths.len;
-    for (lo < hi) {
-        val mid: usize = lo + (hi - lo) / 2;
-        if (cmp_rel(f.paths.data[mid], rel) < 0) { lo = mid + 1; }
-        or                                       { hi = mid; }
-    }
-    if (lo < f.paths.len && cmp_rel(f.paths.data[lo], rel) == 0) { ret FILTER_WHOLE; }
-    # the first listed path at or after `rel/`, which lies beneath `rel` exactly when it starts so
-    lo = 0;
-    hi = f.paths.len;
-    for (lo < hi) {
-        val mid: usize = lo + (hi - lo) / 2;
-        if (cmp_rel_below(f.paths.data[mid], rel) < 0) { lo = mid + 1; }
-        or                                             { hi = mid; }
-    }
-    if (lo >= f.paths.len) { ret FILTER_SKIP; }
-    val n: usize = str_len(rel);
-    if (str_len(f.paths.data[lo]) <= n) { ret FILTER_SKIP; }
-    var k: usize = 0;
-    for (k < n) {
-        var ca: u8 = f.paths.data[lo][k];
-        var cb: u8 = rel[k];
-        if (ca == '\\') { ca = '/'; }
-        if (cb == '\\') { cb = '/'; }
-        if (ca != cb)   { ret FILTER_SKIP; }
-        k = k + 1;
-    }
-    val sep: u8 = f.paths.data[lo][n];
-    if (sep == '/' || sep == '\\') { ret FILTER_WALK; }
-    ret FILTER_SKIP;
-}
-
-# the inventory of a path dependency is its source: at every project
-# boundary (a directory holding a manifest) the realized dependencies and
-# the build output are left behind, so a re-pull copies what the first did.
-# `keep`, when active, narrows it to what git keeps. the tree is listed by
-# native names, and a name with no UTF-8 spelling matches no UTF-8 name: it
-# is never the metadata, a boundary's directories, or a path git lists
+# the inventory of a tree, listed by native names, so a name with no UTF-8 spelling is copied
+# as it is. a source's own root leaves behind its `.git`, its `dep/` and its manifest's work
+# directory, and nothing else of the source is left out. the copy's inventory leaves out
+# nothing
 # ---
 # root:       the tree's root in native units
 # rel:        the directory listed, below root in native units
 # shown:      rel's UTF-8 rendering
 # root_shown: root's UTF-8 rendering, which a refusal names with `shown` below it
 # role:       what the tree is, as a refusal names it
+# source:     whether the tree is the source, whose root leaves its own out
 fun copy_inventory(alloc: *A.Allocator, sources: *base_source.SourceMap, root: *Unit, rel: *Unit, shown: str, root_shown: str, role: str, source: bool,
-    excluded: *fs.Identity, excluded_n: usize, entries: *Vector[CopyEntry], keep: *PathFilter) err[fail.Fail] {
+    excluded: *fs.Identity, excluded_n: usize, entries: *Vector[CopyEntry]) err[fail.Fail] {
     val res_dir: res[*Unit, fail.Fail] = native_join(alloc, root, rel);
     if (sel res_dir.err) { ret err[fail.Fail].err{res_dir.err}; }
     val dir: *Unit = res_dir.ok;
     fin { native_free(alloc, dir); }
-    var out:     str  = nil;
-    var project: bool = false;
-    if (source) {
+    var out:  str  = nil;
+    val top:  bool = source && str_is_empty(shown);
+    if (top) {
         val res_dir_shown: res[str, fail.Fail] = shown_below(alloc, root_shown, shown);
         if (sel res_dir_shown.err) { ret err[fail.Fail].err{res_dir_shown.err}; }
         val res_work: res[opt[str], fail.Fail] = project_work_name(alloc, sources, dir, res_dir_shown.ok);
         str_free(alloc, res_dir_shown.ok);
         if (sel res_work.err) { ret err[fail.Fail].err{res_work.err}; }
-        if (sel res_work.ok.some) {
-            project = true;
-            out     = res_work.ok.some;
-        }
+        if (sel res_work.ok.some) { out = res_work.ok.some; }
     }
     fin {
         if (out != nil) { str_free(alloc, out); }
@@ -631,19 +413,7 @@ fun copy_inventory(alloc: *A.Allocator, sources: *base_source.SourceMap, root: *
         fin {
             if (spelled != nil) { str_free(alloc, spelled); }
         }
-        if (spelled != nil && source && str_equals(spelled, ".git"))                                                                 { cnt; }
-        if (spelled != nil && project && (str_equals(spelled, compile_closure.DEP_DIR) || (out != nil && str_equals(spelled, out)))) { cnt; }
-        var decision: u8 = FILTER_WHOLE;
-        if (keep != nil && keep.active) {
-            decision = FILTER_SKIP;
-            if (spelled != nil) {
-                val res_probe: res[str, fail.Fail] = compile_load.join_path(alloc, shown, spelled);
-                if (sel res_probe.err) { ret err[fail.Fail].err{res_probe.err}; }
-                decision = filter_decides(keep, res_probe.ok);
-                str_free(alloc, res_probe.ok);
-            }
-        }
-        if (decision == FILTER_SKIP) { cnt; }
+        if (spelled != nil && top && (str_equals(spelled, ".git") || str_equals(spelled, compile_closure.DEP_DIR) || (out != nil && str_equals(spelled, out)))) { cnt; }
         val res_child: res[*Unit, fail.Fail] = native_join(alloc, rel, name.units);
         if (sel res_child.err) { ret err[fail.Fail].err{res_child.err}; }
         val child:       *Unit = res_child.ok;
@@ -686,9 +456,7 @@ fun copy_inventory(alloc: *A.Allocator, sources: *base_source.SourceMap, root: *
         if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
         transferred = true;
         if (directory) {
-            var nested_keep: *PathFilter = keep;
-            if (decision == FILTER_WHOLE) { nested_keep = nil; }
-            val err_nested: err[fail.Fail] = copy_inventory(alloc, sources, root, child, child_shown, root_shown, role, source, excluded, excluded_n, entries, nested_keep);
+            val err_nested: err[fail.Fail] = copy_inventory(alloc, sources, root, child, child_shown, root_shown, role, source, excluded, excluded_n, entries);
             if (sel err_nested.err) { ret err[fail.Fail].err{err_nested.err}; }
         }
     }
@@ -721,7 +489,7 @@ fun bytes_equal(a: *Vector[u8], b: *Vector[u8]) bool {
 
 # a source's inventory is never silently empty, and a project source keeps its manifest,
 # since an empty or manifest-less copy fails later with a cause that points elsewhere
-fun inventory_keeps_source(alloc: *A.Allocator, src: str, entries: *Vector[CopyEntry], keep: *PathFilter) err[fail.Fail] {
+fun inventory_keeps_source(alloc: *A.Allocator, src: str, entries: *Vector[CopyEntry]) err[fail.Fail] {
     var holds: bool = entries.len != 0;
     if (holds) {
         val res_join_path: res[str, fail.Fail] = compile_load.join_path(alloc, src, manifest_load.MANIFEST_FILE);
@@ -737,13 +505,7 @@ fun inventory_keeps_source(alloc: *A.Allocator, src: str, entries: *Vector[CopyE
         }
     }
     if (holds) { ret err[fail.Fail].ok{}; }
-    var res_sprint: res[str, std_format.FormatError];
-    if (keep.active) {
-        res_sprint = std_format.sprint(alloc,
-            "path dependency source '{}' has no {} that the git repository at '{}' tracks. un-ignore or track it there, or make the source its own repository",
-            src, manifest_load.MANIFEST_FILE, keep.top);
-    }
-    or                      { res_sprint = std_format.sprint(alloc, "path dependency source '{}' has nothing to copy", src); }
+    val res_sprint: res[str, std_format.FormatError] = std_format.sprint(alloc, "path dependency source '{}' has nothing to copy", src);
     if (sel res_sprint.err) { ret err[fail.Fail].err{fail.format_refused(res_sprint.err)}; }
     ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_PATH_EMPTY, res_sprint.ok)};
 }
@@ -768,7 +530,7 @@ fun copy_refusal(alloc: *A.Allocator, src: str, dst: str, rel: str, cause: fail.
 
 # sync `dst` with `src` and report what the sync did: COPY_MADE when `dst` did not exist,
 # COPY_REFRESHED when anything in it changed, COPY_REUSED when it already matched its source
-fun copy_tree(alloc: *A.Allocator, sources: *base_source.SourceMap, environ: system_os.Environment, src: str, dst: str, consumer: str, rep: *report.Report) res[u8, fail.Fail] {
+fun copy_tree(alloc: *A.Allocator, sources: *base_source.SourceMap, src: str, dst: str, consumer: str, rep: *report.Report) res[u8, fail.Fail] {
     val res_metadata_link: res[fs.Metadata, io_error.Error] = fs.metadata_link(src);
     if (sel res_metadata_link.err) { ret res[u8, fail.Fail].err{fail.refusal(alloc, diagnostic_kind.FS_STAT, fail.Op{verb: "inspect", role: "the path dependency source", path: src, given: true}, fail.Cause.io{res_metadata_link.err})}; }
     val source_meta: fs.Metadata = res_metadata_link.ok;
@@ -808,19 +570,15 @@ fun copy_tree(alloc: *A.Allocator, sources: *base_source.SourceMap, environ: sys
     top[0] = 0;
     var entries: Vector[CopyEntry] = collections_vector.init[CopyEntry](alloc);
     fin { copy_entries_dnit(alloc, ?entries); }
-    val res_filter: res[PathFilter, fail.Fail] = path_filter_load(alloc, environ, src);
-    if (sel res_filter.err) { ret res[u8, fail.Fail].err{res_filter.err}; }
-    var keep: PathFilter = res_filter.ok;
-    fin { path_filter_dnit(alloc, ?keep); }
-    val err_collected: err[fail.Fail] = copy_inventory(alloc, sources, src_n, ?top[0], "", src, "the path dependency source entry", true, ?excluded[0], excluded_n, ?entries, ?keep);
+    val err_collected: err[fail.Fail] = copy_inventory(alloc, sources, src_n, ?top[0], "", src, "the path dependency source entry", true, ?excluded[0], excluded_n, ?entries);
     if (sel err_collected.err) { ret res[u8, fail.Fail].err{err_collected.err}; }
     sort.sort_by[CopyEntry](entries.data, entries.len, cmp_copy_entry);
-    val err_kept: err[fail.Fail] = inventory_keeps_source(alloc, src, ?entries, ?keep);
+    val err_kept: err[fail.Fail] = inventory_keeps_source(alloc, src, ?entries);
     if (sel err_kept.err) { ret res[u8, fail.Fail].err{err_kept.err}; }
     var existing: Vector[CopyEntry] = collections_vector.init[CopyEntry](alloc);
     fin { copy_entries_dnit(alloc, ?existing); }
     if (observed == 0) {
-        val err_collected_dst: err[fail.Fail] = copy_inventory(alloc, sources, dst_n, ?top[0], "", dst, "the path dependency copy entry", false, nil, 0, ?existing, nil);
+        val err_collected_dst: err[fail.Fail] = copy_inventory(alloc, sources, dst_n, ?top[0], "", dst, "the path dependency copy entry", false, nil, 0, ?existing);
         if (sel err_collected_dst.err) { ret res[u8, fail.Fail].err{err_collected_dst.err}; }
     }
     sort.sort_by[CopyEntry](existing.data, existing.len, cmp_copy_entry);
@@ -913,5 +671,5 @@ pub fun realize(s: *session.Session, root: str, id: str, chain: str, src_dir: st
     if (sel res_dep_full.err) { ret res[u8, fail.Fail].err{res_dep_full.err}; }
     val dep_full: str = res_dep_full.ok;
     fin { str_free(s.build_alloc, dep_full); }
-    ret copy_tree(s.build_alloc, s.sources, s.environ, src_dir, dep_full, root, rep);
+    ret copy_tree(s.build_alloc, s.sources, src_dir, dep_full, root, rep);
 }

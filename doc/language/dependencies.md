@@ -457,6 +457,13 @@ named, and a file whose content differs from the source is overwritten and named
 copy do not survive a pull. A `dep/<id>` that is a symlink is refused and left
 as it is.
 
+The copy is the whole source directory except three entries at its top: its
+`.git`, its `dep/`, and the directory its manifest's `[project].work` opens
+with (`out` for `out/{target.name}/{profile.name}`, and `out` when the manifest
+names none). Nothing else is left out: no ignore file is read and no git is
+asked, so a file the source holds is copied whether or not a repository tracks
+it. A symlink anywhere in the source is refused and the existing copy kept.
+
 **Sources.** A `git` source is a URL: `scheme://...`, `file://` included, or
 git's scp-like `host:path`. A local path, relative or absolute, is refused in
 every manifest, the root's and each dependency's alike, as is `mach dep add
