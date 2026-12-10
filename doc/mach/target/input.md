@@ -68,13 +68,15 @@ pub rec Input {
     text:               str;
     include_referenced: bool;
     kind:               Kind;
+    delayed:            bool;
 }
 ```
 
 a link input: a file at the path `text`, located, or a library or framework
 of the name `text`. `include_referenced` whether the image loads it only
-when a live import references it, and `kind` what a library by name must be,
-SHARED for any other input
+when a live import references it, `kind` what a library by name must be,
+SHARED for any other input, and `delayed` whether the image loads the
+libraries it describes on the first call into one
 
 ## Functions
 

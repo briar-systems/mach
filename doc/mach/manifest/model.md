@@ -463,7 +463,7 @@ and freed by `dnit`
 | `abi_count` | `u32` | length of `abi` |
 | `export` | `bool` | the `export` key; false when absent |
 | `include_referenced` | `bool` | the `include` key: false for "always" (the default), true for "referenced" |
-| `delayed` | `bool` | the `load` key: false for "eager" (the default), true for "delayed", written only on a system source of the shared kind |
+| `delayed` | `bool` | the `load` key: false for "eager" (the default), true for "delayed", written only on a local source or a system source of the shared kind |
 | `kind` | `mach.target.input.Kind` | the `kind` key, written only on a system source that names a library by a bare name; SHARED when absent |
 | `versions` | `LinkVersions` | the `current_version` and `compatibility_version` keys, written only on a system source of the shared kind; unstated when absent |
 | `at` | `mach.base.source.Location` | where the table's key is written |
