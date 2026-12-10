@@ -169,9 +169,12 @@ terminating `0` byte stored after them:
 val msg: *u8 = "hello, mach\n";
 ```
 
-These bytes are read-only. Two literals with the same text in one module may be
-the same bytes at the same address, so the address of a literal says nothing
-about which literal it came from.
+These bytes are read-only. Literal addresses may be shared, as in C: two
+literals with the same text, in one module or in two modules linked into one
+image, may be the same bytes at the same address, and a literal may be the tail
+of a longer one. So the address of a literal says nothing about which literal
+it came from, and comparing two literals' addresses with `==` may be true or
+false.
 
 Checked against an array of `u8`, the literal is that array and holds its bytes
 and nothing else. A terminator is stored only when it is written, as `\0`:
