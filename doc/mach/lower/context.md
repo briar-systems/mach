@@ -180,7 +180,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`thread_model`](#thread_model) | how a thread-local of this lowering's image is reached: an executable's own block sits at an offset the link fixes, and a shared library's at one its loader fixes at start, so a library that loads after start has no static block to hold it (no general-dynamic access is lowered) |
 | [`declared_thread`](#declared_thread) | the thread model a reference to the module binding `d` declares takes, none for one that is not thread-local |
 | [`add_global`](#add_global) | add a global to the module |
-| [`constant_global`](#constant_global) | a read-only global of the module's own holding the constant `v`, whose address is the value |
+| [`constant_global`](#constant_global) | a read-only literal global of the module's own holding the constant `v`, whose address is the value, placed at its own alignment as literal data is |
 
 ---
 
@@ -2245,5 +2245,6 @@ add a global to the module
 pub fun constant_global(lc: *LowerContext, v: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-a read-only global of the module's own holding the constant `v`, whose address is the value
+a read-only literal global of the module's own holding the constant `v`, whose address is the value, placed at its own
+alignment as literal data is
 
