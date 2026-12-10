@@ -2449,8 +2449,8 @@ abi    = ["*"]
 ```
 
 The binder is the program's to supply, and std ships none. A link that delays a DLL
-and that no input defines `__delayLoadHelper2` for is refused. There are two ways to
-supply it:
+and that no input defines `__delayLoadHelper2` for is refused at the first delayed
+entry's `load` key. There are two ways to supply it:
 
 - MSVC's `delayimp.lib`, named by a `local` entry the artifact links, as
   `path = "lib/delayimp.lib"`. Its binder raises an exception the program can catch
