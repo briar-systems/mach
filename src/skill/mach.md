@@ -1,6 +1,6 @@
 # Mach 7
 
-Mach is explicitly typed and compiled ahead of time, with no garbage collector and no hidden control flow. The authority is the compiler, then the language reference in the mach repository's `doc/language/*.md` (`migrate.md` lists what changed from 6), then the std source under `dep/std/src`. Every sample here builds with mach 7.0.0. A line `# wrong: ... -> key` shows the spelling a habit produces in place of the line above it, and the diagnostic key the compiler refuses it with.
+Mach is explicitly typed and compiled ahead of time, with no garbage collector and no hidden control flow. This skill is the language as a whole and where habits from other languages fail. Generics and comptime, the standard library, inline assembly, foreign functions and linking, secrecy and constant-time code, GPU shaders and the compiler's commands each have a topic of their own, listed at the end. The authority is the compiler: its diagnostics name a key such as `error[tag.payload_unguarded]`, and the language server answers hover, definition and references for std and every dependency. A line `# wrong: ... -> key` shows the spelling a habit produces in place of the line above it, and the diagnostic key the compiler refuses it with.
 
 ## Where habits from other languages fail
 
@@ -342,63 +342,6 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 
 `x::T` converts a value (resize, int and float, same-count array and vector). `x:~T` reinterprets bits between types of one size. `x:>T` strips `^` and is the only way to. `%` is the truncated remainder. `~` is bitwise not, `!` is logical not on `u1`. A cast is postfix, so `-x::i64` is `-(x::i64)`.
 
-## The comptime channel
-
-`$` reads compile-time facts and expands code. It never runs user functions.
-
-| Read | Value |
-|---|---|
-| `$mach.build.sys` | `$mach.sys.` `linux` `darwin` `windows` `freestanding` `uefi` `vulkan` `wasi` |
-| `$mach.build.arch` | `$mach.arch.` `x86_64` `aarch64` `riscv64` `riscv32` `spirv` `wasm32` |
-| `$mach.build.abi` | `$mach.abi.` `sysv64` `win64` `aapcs64` `darwinpcs` `aapcs64win` `lp64d` `shader` and the other ABIs |
-| `$mach.build.mode` | `$mach.mode.debug` or `$mach.mode.release` |
-| `$mach.build.pointer_width`, `.pie`, `.ext.<name>` | bytes, 1 or 0, 1 when the target selects that extension |
-| `$mach.version`, `$mach.project.version`, `$mach.source.line` | compiler version, the owning project's version, the line |
-| `$project.id`, `.version`, `.target.sys` | the root project being built |
-| `$bin.name`, `$bin.kind` | the artifact being built |
-
-`$if (cond) { } $or (cond) { } $or { }` selects at compile time, and untaken arms are not even resolved, so per-target code and imports live in them. A gate is `u1`. Comptime `&&` and `||` short-circuit in a gate: the right operand is not read when the left decides, so a question valid on one architecture only (`$mach.build.ext.sha`) may follow the architecture test in one gate. `$error("msg")` refuses the build where it is reached. A `$` parameter is a compile-time argument, named bare in the body, giving one instance per value. `va: ...` is a pack: `$each a in va { }` unrolls it, `va.len` counts it, `g(va...)` forwards it. Runtime C-style variadics exist only on `ext fun`.
-
-```mach
-$if ($mach.build.sys == $mach.sys.linux) {
-    val PLATFORM: *u8 = "linux";
-}
-$or ($mach.build.sys == $mach.sys.windows) {
-    val PLATFORM: *u8 = "windows";
-}
-$or {
-    $error("unsupported system");
-}
-
-$if ($mach.build.arch == $mach.arch.x86_64) {
-    $if ($mach.build.ext.sha == 1) { val HAS_SHA: u1 = 1; }
-    $or                            { val HAS_SHA: u1 = 0; }
-}
-$or {
-    val HAS_SHA: u1 = 0;
-}
-
-fun apply($mode: u8, n: i64) i64 {
-    $if (mode == 0) { ret n + n; }
-    $or             { ret n * n; }
-}
-
-fun sum(va: ...) i64 {
-    var t: i64 = 0;
-    $each a in va {
-        $if ($type_of(a) == i64) { t = t + a; }
-        $or                      { t = t + a::i64; }
-    }
-    ret t;
-}
-
-fun demo() i64 {
-    ret apply(1, 3) + sum(1i64, 2u8, 3i32) + $size_of([4]u32);
-}
-```
-
-Intrinsics: `$size_of(T)`, `$align_of(T)`, `$length_of(T or binding)`, `$offset_of(T, field)` give untyped integers that take the binding's width. `$type_of(x)`, `$type_name(T)`, `$type_id(T)`, `$pointee_of(T)`, `$discriminant_of(T)`. Predicates `$is_record` `$is_union` `$is_tag` `$is_pointer` `$is_integer` `$is_float` `$is_secret` `$holds_secret`. `$each f in $fields(T) { v.[f] }` and `$each c in $cases(T) { sel v.[c] }` reflect. `$zeroize(p, n)` is a wipe no pass removes. There is no `$assert`: write `$if (!cond) { $error("msg"); }`.
-
 ## Attributes
 
 `#[name]` or `#[name(args)]` before a declaration, one per line or several on a line. Arguments are constants (strings for names and modes, `val`s allowed). A v6 spelling is refused naming its v7 one.
@@ -413,7 +356,7 @@ Intrinsics: `$size_of(T)`, `$align_of(T)`, `$length_of(T or binding)`, `$offset_
 | `vectorize("never")` | fun | no auto-vectorization |
 | `naked` | fun | body of `asm` only, no prologue or return |
 | `noreturn` | fun, ext, asm statement | control never comes back |
-| `constant_time("soft")`, `("hard")` | fun, def of a fun type | constant-time boundary, see below |
+| `constant_time("soft")`, `("hard")` | fun, def of a fun type | constant-time boundary, see the secrecy topic |
 | `extension("sha", ...)` | fun | allow extensions the target lacks (caller checks the CPU) |
 | `align(N)` | fun, rec, uni, tag, val, var | raise alignment |
 | `packed` | rec, uni, tag | no padding (a packed field's address is refused) |
@@ -427,85 +370,6 @@ Intrinsics: `$size_of(T)`, `$align_of(T)`, `$length_of(T or binding)`, `$offset_
 | `intrinsic`, `handle`, `abi_type("va_list")` | fun, def | target instructions and types |
 | `gpu.stage`, `gpu.workgroup`, `gpu.depth`, `gpu.input`, `gpu.output`, `gpu.builtin`, `gpu.uniform`, `gpu.storage`, `gpu.sampler`, `gpu.attachment`, `gpu.push`, `gpu.spec`, `gpu.shared` | shader declarations | SPIR-V interface, see `doc/language/gpu.md` |
 | `gpu.coherent` | rec | every access to the record's storage is coherent across invocations |
-
-## Secrecy and constant time
-
-`^T` marks constant-time data, not confidential data: nothing is wiped or zeroed for it. In every function a secret may not reach a branch or loop condition, the left side of `&&`/`||`, an index or address, `/`, `%` or float arithmetic, and inside a `#[constant_time]` function the build also proves the emitted code keeps it from branches, addresses and variable-time instructions and requires every callee given a secret to be constant time ("hard" refuses a target that cannot guarantee it). `:>T` declassifies, and `mach check --declassified` lists every one.
-
-```mach
-#[constant_time("hard")]
-fun ct_eq(a: ^[8]u8, b: ^[8]u8) ^u8 {
-    var d: ^u8 = 0;
-    var i: u64 = 0;
-    for (i < 8) {
-        d = d | (a[i] ^ b[i]);
-        i = i + 1;
-    }
-    ret d;
-}
-
-fun same(a: ^[8]u8, b: ^[8]u8) u1 {
-    ret (ct_eq(a, b):>u8) == 0;
-    # wrong: if (ct_eq(a, b) == 0) { ret 1; }   -> secret.branch
-}
-```
-
-## Inline assembly
-
-`asm <selection> { }` takes a mandatory instruction-set head in the assembler's syntax (`x86-64`, `x86-64,avx2`, `armv8-a`, `rv64i`), read for the compile target, so `$if` picks one block per architecture. The body uses its dialect's comments (`#` on x86 and RISC-V, `//` on aarch64). `{name}` substitutes a local, parameter or constant, placed in a register, memory or an immediate as the instruction allows, so load a pointer into a register before dereferencing it, never `[{p}]`. Clobbers and memory effects are inferred. Labels are numbered (`1:`, `1b`).
-
-```mach
-pub fun add_asm(a: i64, b: i64) i64 {
-    var r: i64 = 0;
-    $if ($mach.build.arch == $mach.arch.x86_64) {
-        asm x86-64 {
-            mov rax, {a}
-            add rax, {b}
-            mov {r}, rax
-        }
-    }
-    $or {
-        r = a + b;
-    }
-    ret r;
-}
-```
-
-## Foreign functions and linking
-
-`ext fun` declares a C-ABI function with no body, `#[symbol]` renames it, and `...` after a fixed parameter makes it C-variadic, where narrow integers and `f32` need explicit casts. An artifact names `[link.X]` entries in its `link` array (`link = ["c"]`), and `-l name` and paths on the command line add inputs. System libraries on linux need `env = "gnu"` on the target.
-
-```mach
-use std.runtime;
-
-#[symbol("write")]
-ext fun libc_write(fd: i64, buf: *u8, n: i64) i64;
-#[library("c")]
-ext fun strlen(s: *u8) i64;
-
-#[symbol("main")]
-fun main(argc: i64, argv: **u8) i64 {
-    val msg: *u8 = "hello from c\n";
-    libc_write(1, msg, strlen(msg));
-    # prints: hello from c
-    ret 0;
-}
-```
-
-```toml
-[target.linux-x86_64]
-arch = "x86_64"
-sys  = "linux"
-abi  = "sysv64"
-env  = "gnu"
-
-[link.c]
-source = "system"
-name   = "c"
-sys    = ["linux"]
-arch   = ["*"]
-abi    = ["*"]
-```
 
 ## Tests
 
@@ -531,50 +395,3 @@ test is_leap__needs_a_feature {
 ```
 
 `mach test .` runs each test as its own process and reports per module. Flags: `--filter <substr>`, `--list`, `--include-deps`, `--threads <n>`, `--timeout <dur>` (default 60s), `--runner <cmd>`. A test's name in output is `<module>#<name>`.
-
-## std idioms
-
-| Need | Use |
-|---|---|
-| print | `std.print`: `print`, `println`, `eprintln`, `printf("x={}\n", v)`, `printlnf`. Holes `{}`, `{:x}` `{:X}` `{:b}` `{:c}` `{:8}` `{:08}` `{:<8}`, braces `{{` `}}`. A bare literal in a pack is `i64` or `f64`, so suffix any other |
-| outcomes | `std.types.result.res`, `std.types.option.opt`, `std.types.error.err` |
-| allocation | `std.allocator` (`A.Allocator`, `allocate[T]`, `deallocate[T]`), backings `std.allocator.page.make`, `arena`, `heap`, `bump`, `fixed` |
-| growable array | `std.collections.vector` (`init`, `push`, `get`, `length`, `dnit`), `Slice[T]` in `std.collections.slice` |
-| memory | `std.memory`: `copy[T]`, `move[T]`, `fill[T]`, `zero[T]`, `equal[T]` |
-| strings | `std.types.string`: `str_len`, `str_equals`, `str_compare`, `str_find`, `str_copy(?a, s)` |
-| arguments | `std.args`: `args.of(argc::usize, argv)`, `args.get(a, i)` gives `opt[str]` |
-| abort | `std.system.panic.panic("msg")` exits 255 |
-
-```mach
-use A: std.allocator;
-use std.allocator.page;
-use std.collections.vector;
-use std.collections.vector.Vector;
-use std.print;
-use std.runtime;
-use std.types.error.err;
-use std.types.option.opt;
-use std.types.result.res;
-use std.types.size.usize;
-
-#[symbol("main")]
-fun main(argc: i64, argv: **u8) i64 {
-    var a:    A.Allocator;
-    val made: err[A.Error] = page.make(?a);
-    if (sel made.err) { ret 1; }
-    var v: Vector[i64] = vector.init[i64](?a);
-    fin { vector.dnit[i64](?v); }
-    # wrong: fin { v.dnit(); }   -> field.unknown
-    var i: i64 = 0;
-    for (i < 4) {
-        val pushed: res[usize, A.Error] = vector.push[i64](?v, i * i);
-        if (sel pushed.err) { ret 2; }
-        i = i + 1;
-    }
-    val third: opt[*i64] = vector.get[i64](?v, 2);
-    if (!sel third.some) { ret 3; }
-    print.printlnf("len {} third {} hex {:x}", vector.length[i64](?v), @third.some, 255u32);
-    # prints: len 4 third 4 hex ff
-    ret 0;
-}
-```
