@@ -2820,7 +2820,7 @@ others:
 
 | Key    | Meaning |
 |--------|---------|
-| `git`  | Git URL: `scheme://...`, `file://` included, or `host:path`. A local path is refused (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Sources), and a local source is a `path` dependency. The dependency's files at its `pin` are realized at `dep/<id>/`. Requires `ref` or `version`. |
+| `git`  | Git URL, `https://` or `file://`. Another scheme, git's `host:path` and a local path are refused (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Sources), and a local source is a `path` dependency. The dependency's files at its `pin` are realized at `dep/<id>/`. Requires `ref` or `version`. |
 | `ref`  | Selector for `git`: `branch/<name>`, `tag/<name>`, or `commit/<full-object-id>`. Any other spelling is rejected (`[dep.std].ref must be branch/<name>, tag/<name>, or commit/<full-object-id>`). |
 | `version` | A [version range](#version-ranges) over the dependency's releases (see [Releases and resolution](dependencies.md#releases-and-resolution)). Valid only with `git`; a path dependency has no releases. |
 | `path` | Local project tree, never fetched. A relative `path` is resolved relative to this manifest's directory. `mach dep add <path> <id> --path` copies its files into `dep/<id>/` without the source's own `dep/` or Git metadata. No repository is required for a path dependency. Forbids `ref`, `version` and `pin`. |

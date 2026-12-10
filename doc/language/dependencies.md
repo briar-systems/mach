@@ -468,10 +468,11 @@ names none). Nothing else is left out: no ignore file is read and no git is
 asked, so a file the source holds is copied whether or not a repository tracks
 it. A symlink anywhere in the source is refused and the existing copy kept.
 
-**Sources.** A `git` source is a URL: `scheme://...`, `file://` included, or
-git's scp-like `host:path`. A local path, relative or absolute, is refused in
-every manifest, the root's and each dependency's alike, as is `mach dep add
---git` given one. Local development side by side is what a `path` dependency
+**Sources.** A `git` source is an `https://` or a `file://` URL. A URL of any
+other scheme (`ssh://`, `git://`, `http://`), git's scp-like `host:path`, and a
+local path, relative or absolute, are refused as `manifest.invalid_value` in
+every manifest, the root's and each dependency's alike, naming what was written,
+as is `mach dep add --git` given one. Local development side by side is what a `path` dependency
 is for. A relative `path` is resolved against the directory of the manifest that
 declares it, never against the directory `mach` runs in. The root's own
 declarations resolve against the project root, so `mach dep add app vlib --path
