@@ -15,7 +15,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 - `[profile.X] fold = "none"|"safe"|"all"` chooses mink's identical code folding, also through `--set`. Release defaults to `safe` and debug to `none`. Under `safe` only functions whose address no one takes fold, read from the address significance every object mach writes states. It folds on linux, windows, darwin and wasm, and constant-time code never folds with ordinary code (briar-systems/mink#231).
 
 ### Changed
-- Builds against mirl 0.13.0, mink 0.7.0 and masc 0.5.0, through mirl 0.12.0 and mink 0.6.1 first (#5210, briar-systems/mink#231). From mirl:
+- Builds against mirl 0.13.0, mink 0.7.1 and masc 0.5.0, through mirl 0.12.0 and mink 0.6.1 first (#5210, briar-systems/mink#231). From mirl:
   - pair-unrolled counted loops and stride strength reduction
   - rotates
   - shared and rematerialised constants
