@@ -614,6 +614,13 @@ of a declared record, union or tag (`#[volatile]`, see
 [decorators.md](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access)),
 so an access through `*T` is volatile exactly when `T`'s storage is.
 
+Indexing or stepping a pointer (`p[i]`, `?p[i]`) computes an address by adding
+`i` times the pointee's size. An address computed past either end of the address
+space is not defined: nothing promises that it wraps, so a target may form the
+address in a way that traps where the plain sum would wrap, as WebAssembly's
+memory offsets do. Arithmetic on an address cast to an integer (`p::u64 + n`)
+follows the integer's own wrapping rules.
+
 `ptr` is an address with no pointee type. Nothing is read or written through it:
 a dereference, an index or a member access on a `ptr` is refused with
 `ptr.untyped_access`. Cast it to a typed pointer (`p::*u64`) first.
