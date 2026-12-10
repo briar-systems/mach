@@ -44,6 +44,7 @@ use mach.compile.context;
 use mach.compile.demand;
 use mach.compile.frontend;
 use compile_load: mach.compile.load;
+use mach.compile.passes;
 use mach.compile.project;
 use mach.compile.request;
 use mach.front.ast;
@@ -59,9 +60,10 @@ use sema_instance: mach.front.sema.instance;
 use sema_module:   mach.front.sema.module;
 use sema_product:  mach.front.sema.product;
 use mach.front.token;
-use manifest_model:  mach.manifest.model;
-use manifest_select: mach.manifest.select;
-use report_phase:    mach.report.phase;
+use manifest_artifact: mach.manifest.artifact;
+use manifest_model:    mach.manifest.model;
+use manifest_select:   mach.manifest.select;
+use report_phase:      mach.report.phase;
 use mach.session;
 use mach.session.module;
 use mach.session.query;
@@ -92,9 +94,10 @@ rec Buffer {
 # which the loaded project's request borrows: an AnalysisRequest's strings are borrowed only
 # for the duration of one call
 rec ProjKey {
-    valid:   bool;
-    target:  str;
-    profile: str;
+    valid:    bool;
+    artifact: str;
+    target:   str;
+    profile:  str;
 }
 
 # the retainer a project root's modules are held under while an open buffer belongs to the root
@@ -211,7 +214,7 @@ pub rec AnalysisResult {
 
 # a request for one buffer at one phase on mach's own selection
 pub fun analysis_request(file: base_source.FileId, phase: compile.FrontendPhase) AnalysisRequest {
-    ret AnalysisRequest{file: file, phase: phase, selection: ProjectSelection{target: "", profile: ""},
+    ret AnalysisRequest{file: file, phase: phase, selection: ProjectSelection{artifact: "", target: "", profile: ""},
         standalone_build: request.defaults()};
 }
 
@@ -591,13 +594,16 @@ pub fun analyze(es: *EditorSession, req: *AnalysisRequest) res[AnalysisResult, f
 
 # the build selection a project snapshot is analyzed under, over mach's own for the root; an
 # empty field takes mach's choice for its axis, as the command line does when it names none.
-# it names no artifact: the analysis is over every artifact's closure, so none is selected
+# the analysis is over every artifact's closure whatever it names: a named artifact's entry
+# loads first, so a module it reaches is its, and reads its `$bin`, where another's reaches it too
 # ---
-# target:  the declared target name, or ""
-# profile: the declared profile name, or ""
+# artifact: the declared artifact name, or "" for the order the union loads entries in
+# target:   the declared target name, or ""
+# profile:  the declared profile name, or ""
 pub rec ProjectSelection {
-    target:  str;
-    profile: str;
+    artifact: str;
+    target:   str;
+    profile:  str;
 }
 
 # an open buffer's text, which a snapshot reads in place of the file at `path`
@@ -658,7 +664,7 @@ pub rec ProjectSnapshot {
 
 # a request for the project at `root` to `phase`, on mach's own selection and with no buffers
 pub fun project_request(root: str, phase: compile.FrontendPhase) ProjectRequest {
-    ret ProjectRequest{root: root, phase: phase, selection: ProjectSelection{target: "", profile: ""}};
+    ret ProjectRequest{root: root, phase: phase, selection: ProjectSelection{artifact: "", target: "", profile: ""}};
 }
 
 # analyze the project at a root on the target and profile mach selects for it, over the union of its artifacts,
@@ -784,7 +790,7 @@ fun snapshot_load(snap: *ProjectSnapshot, req: *ProjectRequest) err[fail.Fail] {
 # them; the project comes back whatever its phases decided
 fun root_analyze(s: *session.Session, root: str, m: *manifest_model.Manifest, key: *ProjKey, files: *str,
     file_count: u32, phase: compile.FrontendPhase) res[project.Project, fail.Fail] {
-    val res_made: res[manifest_select.Selectors, fail.Fail] = manifest_select.selectors_of(s.alloc, "", key.target, key.profile);
+    val res_made: res[manifest_select.Selectors, fail.Fail] = manifest_select.selectors_of(s.alloc, key.artifact, key.target, key.profile);
     if (sel res_made.err) { ret res[project.Project, fail.Fail].err{res_made.err}; }
     var selection: manifest_select.Selectors = res_made.ok;
     fin { manifest_select.selectors_dnit(?selection); }
@@ -896,6 +902,127 @@ pub fun project_module_file(snap: *ProjectSnapshot, index: u32) res[base_source.
     val res_snapshot_module: res[*project.ModuleEntry, fail.Fail] = snapshot_module(snap, index);
     if (sel res_snapshot_module.err) { ret res[base_source.FileId, fail.Fail].err{res_snapshot_module.err}; }
     ret res[base_source.FileId, fail.Fail].ok{res_snapshot_module.ok.file_id};
+}
+
+# the declared target that checks each module the snapshot's own target leaves unchecked, by
+# module index, in the snapshot's interner: the first target, in the order the manifest declares
+# them, that the walk reached the module under and that the artifact it is attributed to builds.
+# STR_NIL for a module the snapshot checks, and for one no other declared target checks
+# ---
+# snap:  a loaded snapshot
+# out:   one entry per module, `project_module_count(snap)` of them
+# count: how many `out` holds
+# ret:   ok, or the failure to read the manifest
+pub fun project_module_routes(snap: *ProjectSnapshot, out: *intern.StrId, count: u32) err[fail.Fail] {
+    val n: u32 = project_module_count(snap);
+    if (count < n) { ret err[fail.Fail].err{fail.message("project module routes need one entry per module")}; }
+    var i: u32 = 0;
+    for (i < n) {
+        out[i] = intern.STR_NIL;
+        i      = i + 1;
+    }
+    if (n == 0) { ret err[fail.Fail].ok{}; }
+    val p:            *project.Project                        = ?snap.project;
+    val itn:          *intern.Interner                        = snap.session.interner;
+    val res_manifest: res[manifest_model.Manifest, fail.Fail] = compile.load_manifest(snap.session, snap.root);
+    if (sel res_manifest.err) { ret err[fail.Fail].err{res_manifest.err}; }
+    var m: manifest_model.Manifest = res_manifest.ok;
+    fin { manifest_model.dnit(?m, snap.session.build_alloc); }
+
+    var own: intern.StrId = intern.STR_NIL;
+    if (p.target_entry != nil) { own = p.target_entry.name; }
+    i = 0;
+    for (i < n) {
+        val ld: *front_load.Module = ?project.module_at(p, i).load;
+        if (ld.gated && ld.reached != nil) {
+            var art: *manifest_model.ArtifactDef = nil;
+            var k:   u32                         = 0;
+            for (art == nil && !intern.str_is_nil(ld.artifact) && k < m.artifact_count) {
+                if (intern.str_same(m.artifacts[k].name, ld.artifact)) { art = ?m.artifacts[k]; }
+                k = k + 1;
+            }
+            var ti: u32 = 0;
+            for (intern.str_is_nil(out[i]) && ti < ld.reach_count && ti < p.loader.tuple_count) {
+                val name: intern.StrId = p.loader.tuples[ti].name;
+                val fits: bool         = ld.reached[ti] && !intern.str_same(name, own)
+                    && (art == nil || manifest_artifact.artifact_supports_target(itn, art, name));
+                if (fits) { out[i] = name; }
+                ti = ti + 1;
+            }
+        }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the name of the declared target the snapshot read the project under, in its interner, or
+# STR_NIL when it selected none
+pub fun project_target(snap: *ProjectSnapshot) intern.StrId {
+    if (snap.alloc == nil || !snap.loaded || snap.project.target_entry == nil) { ret intern.STR_NIL; }
+    ret snap.project.target_entry.name;
+}
+
+# the artifacts that would check module `index` otherwise than the snapshot does: those the
+# snapshot's target builds whose entry reaches it and whose `$bin` it reads differently from the
+# artifact it is attributed to. every other one reaching it when its evaluation read
+# `$bin.name`, those of another kind when it read only `$bin.kind`, none when it read neither or
+# is not checked here. names are in the snapshot's interner, in the order the union loads entries
+# ---
+# snap:  a loaded snapshot
+# index: the module
+# out:   receives the names
+# ret:   ok, or the failure to read the module or walk the entries
+pub fun project_module_splits(snap: *ProjectSnapshot, index: u32, out: *Vector[intern.StrId]) err[fail.Fail] {
+    val res_snapshot_module: res[*project.ModuleEntry, fail.Fail] = snapshot_view(snap, index);
+    if (sel res_snapshot_module.err) { ret err[fail.Fail].err{res_snapshot_module.err}; }
+    val m: *project.ModuleEntry = res_snapshot_module.ok;
+    if (m.load.gated) { ret err[fail.Fail].ok{}; }
+    val p:         *project.Project   = ?snap.project;
+    val res_reads: res[u8, fail.Fail] = passes.module_bin_reads(p, index::module.ModuleId);
+    if (sel res_reads.err) { ret err[fail.Fail].err{res_reads.err}; }
+    val reads: u8 = res_reads.ok;
+    if (reads == 0) { ret err[fail.Fail].ok{}; }
+
+    var own_kind: intern.StrId = intern.STR_NIL;
+    var e:        u32          = 0;
+    for (e < p.union_entry_count) {
+        if (intern.str_same(p.union_entries[e].artifact, m.load.artifact)) {
+            val res_kind: res[intern.StrId, fail.Fail] = project.kind_name(p, p.union_entries[e].kind);
+            if (sel res_kind.err) { ret err[fail.Fail].err{res_kind.err}; }
+            own_kind = res_kind.ok;
+        }
+        e = e + 1;
+    }
+
+    val n:            usize               = project.module_count(p)::usize;
+    val res_allocate: res[*bool, A.Error] = A.allocate[bool](snap.alloc, n);
+    if (sel res_allocate.err) { ret err[fail.Fail].err{fail.refused(res_allocate.err)}; }
+    val reached: *bool = res_allocate.ok;
+    fin { A.deallocate[bool](snap.alloc, reached, n); }
+    e = 0;
+    for (e < p.union_entry_count) {
+        val ue: *project.ArtifactEntry = ?p.union_entries[e];
+        e = e + 1;
+        if (intern.str_same(ue.artifact, m.load.artifact)) { cnt; }
+        val res_kind: res[intern.StrId, fail.Fail] = project.kind_name(p, ue.kind);
+        if (sel res_kind.err) { ret err[fail.Fail].err{res_kind.err}; }
+        val differs: bool = (reads & comptime_scope.BIN_READ_NAME) != 0 || !intern.str_same(res_kind.ok, own_kind);
+        if (!differs) { cnt; }
+        val opt_entry: opt[module.ModuleId] = front_load.module_find(?p.loader, ue.fqn);
+        if (sel opt_entry.none) { cnt; }
+        var i: usize = 0;
+        for (i < n) {
+            reached[i] = false;
+            i          = i + 1;
+        }
+        reached[module.index(opt_entry.some)] = true;
+        val err_walked: err[fail.Fail] = compile_load.reach(p, reached);
+        if (sel err_walked.err)     { ret err_walked; }
+        if (!reached[index::usize]) { cnt; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[intern.StrId](out, ue.artifact);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+    ret err[fail.Fail].ok{};
 }
 
 # a module whose products are still the ones the snapshot's analysis published
@@ -1547,23 +1674,29 @@ fun views_dnit(es: *EditorSession) {
 }
 
 fun proj_key_dnit(alloc: *A.Allocator, k: *ProjKey) {
-    if (!k.valid)         { ret; }
-    if (k.target != nil)  { str_free(alloc, k.target); }
-    if (k.profile != nil) { str_free(alloc, k.profile); }
-    k.valid   = false;
-    k.target  = nil;
-    k.profile = nil;
+    if (!k.valid)          { ret; }
+    if (k.artifact != nil) { str_free(alloc, k.artifact); }
+    if (k.target != nil)   { str_free(alloc, k.target); }
+    if (k.profile != nil)  { str_free(alloc, k.profile); }
+    k.valid    = false;
+    k.artifact = nil;
+    k.target   = nil;
+    k.profile  = nil;
 }
 
 fun proj_key_capture(alloc: *A.Allocator, chosen: *ProjectSelection, out: *ProjKey) err[fail.Fail] {
     var k: ProjKey;
-    k.valid   = true;
-    k.target  = nil;
-    k.profile = nil;
+    k.valid    = true;
+    k.artifact = nil;
+    k.target   = nil;
+    k.profile  = nil;
     var complete: bool = false;
     fin {
         if (!complete) { proj_key_dnit(alloc, ?k); }
     }
+    val res_artifact: res[str, types_string.StrError] = str_copy(alloc, chosen.artifact);
+    if (sel res_artifact.err) { ret err[fail.Fail].err{fail.str_refused(res_artifact.err)}; }
+    k.artifact = res_artifact.ok;
     val res_target: res[str, types_string.StrError] = str_copy(alloc, chosen.target);
     if (sel res_target.err) { ret err[fail.Fail].err{fail.str_refused(res_target.err)}; }
     k.target = res_target.ok;
@@ -1576,9 +1709,10 @@ fun proj_key_capture(alloc: *A.Allocator, chosen: *ProjectSelection, out: *ProjK
 }
 
 fun proj_key_matches(k: *ProjKey, chosen: *ProjectSelection) bool {
-    if (!k.valid)                               { ret false; }
-    if (!str_equals(k.target, chosen.target))   { ret false; }
-    if (!str_equals(k.profile, chosen.profile)) { ret false; }
+    if (!k.valid)                                 { ret false; }
+    if (!str_equals(k.artifact, chosen.artifact)) { ret false; }
+    if (!str_equals(k.target, chosen.target))     { ret false; }
+    if (!str_equals(k.profile, chosen.profile))   { ret false; }
     ret true;
 }
 
@@ -1811,7 +1945,7 @@ fun proj_ensure(es: *EditorSession, fid: base_source.FileId) res[opt[*project.Mo
     }
     val fqn: intern.StrId = res_under.ok.some;
 
-    var want_selection: ProjectSelection      = ProjectSelection{target: "", profile: ""};
+    var want_selection: ProjectSelection      = ProjectSelection{artifact: "", target: "", profile: ""};
     var want_phase:     compile.FrontendPhase = compile.FRONTEND_SEMA;
     if (es.active_request != nil) {
         want_selection = es.active_request.selection;

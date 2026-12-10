@@ -2069,6 +2069,77 @@ def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_replaced_worker_releases_refusal(server: Path, timeout: float) -> None:
+    """What a replaced worker published on mach.toml is not left behind (#5165).
+
+    A replacement worker publishes over its own empty record, so it never takes
+    back what the dead one left on a file that is not an open source document.
+    The supervisor relays every publish and clears those when it replaces a
+    worker. A manifest still refused is refused again by the replacement, and
+    one fixed while the worker was down stays clear.
+    """
+    if os.name != "posix" or shutil.which("pgrep") is None:
+        print("  replaced worker releases refusal: skipped (needs pgrep and SIGKILL)")
+        return
+
+    def is_refusal(found: list[dict[str, Any]]) -> bool:
+        return len(found) == 1 and "does not accept it" in found[0].get("message", "")
+
+    def crashed(item: dict[str, Any]) -> bool:
+        return (item.get("method") == "window/showMessage"
+                and "crash" in item["params"].get("message", "").lower())
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manrep-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "manrep", 3)
+        root = Path(directory).resolve() / "manrep"
+        manifest = root / "mach.toml"
+        uri = manifest.as_uri()
+        over = published_on(uri)
+        valid = manifest.read_text(encoding="utf-8")
+        refused = valid.replace(COMPILER_RANGE, 'mach = "^99"', 1)
+        require(refused != valid, "write_project's manifest changed shape")
+        manifest.write_text(refused, encoding="utf-8")
+
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            session.wait_for(lambda item: over(item) and is_refusal(item["params"]["diagnostics"]),
+                             "the refusal on mach.toml")
+            session.diagnostics(main.as_uri(), 1)
+
+            # the dead worker's refusal is taken back, and the replacement,
+            # replayed on the next frame, refuses the manifest again
+            os.kill(worker_pid(session), signal.SIGKILL)
+            session.wait_for(crashed, "a message explaining the crash")
+            cleared = session.wait_for(over, "the dead worker's refusal cleared")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"the replacement began over the dead worker's refusal: {cleared!r}")
+            source_handled(session, main, 2, text)
+            again = session.wait_for(over, "the replacement's own refusal")
+            require(is_refusal(again["params"]["diagnostics"]),
+                    f"the replacement did not refuse the manifest: {again!r}")
+
+            # fixed while no worker holds it: nothing brings the refusal back
+            os.kill(worker_pid(session), signal.SIGKILL)
+            session.wait_for(crashed, "a message explaining the second crash")
+            cleared = session.wait_for(over, "the second worker's refusal cleared")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"a fixed manifest still carries diagnostics: {cleared!r}")
+            manifest.write_text(valid, encoding="utf-8")
+            source_handled(session, main, 3, text)
+            session.assert_no_message(over, "a publish on a fixed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_manifest_document_requests(server: Path, timeout: float) -> None:
     """A request on a mach.toml answers null: nothing Mach, and never an error (#5162).
 
@@ -2310,6 +2381,146 @@ targets = ["*"]
             finally:
                 if not finished:
                     session.abort()
+
+
+def write_worlds_project(parent: Path, name: str, targets: list[tuple[str, str, str]],
+                         artifacts: list[tuple[str, str, str, list[str]]], files: dict[str, str]) -> Path:
+    """Write a dependency-free project of several targets and artifacts, x86_64 throughout."""
+    root = parent / name
+    (root / "src").mkdir(parents=True)
+    text = [f'[project]\n{COMPILER_RANGE}\nid = "{name}"\nversion = "0.1.0"\nsrc = "src"\n'
+            'work = "out/{target.name}/{profile.name}"\n']
+    for target, system, abi in targets:
+        text.append(f'[target.{target}]\narch = "x86_64"\nsys = "{system}"\nabi = "{abi}"\n')
+    text.append('[profile.debug]\noptimize = false\ndebug = true\nsimd = "scalarize"\n')
+    for artifact, kind, entry, built in artifacts:
+        out = "" if kind == "object" else f'out = "lib/{artifact}.a"\n'
+        text.append(f'[artifact.{artifact}]\nkind = "{kind}"\nentry = "{entry}"\n{out}targets = {json.dumps(built)}\n')
+    (root / "mach.toml").write_text("\n".join(text), encoding="utf-8")
+    for file, body in files.items():
+        (root / "src" / file).write_text(body, encoding="utf-8")
+    return root
+
+
+def run_worlds(server: Path, timeout: float) -> None:
+    """Every open file is checked under a target that reaches it, as each artifact that disagrees (#5151).
+
+    A file only another target's artifact reaches is checked under that target,
+    and its diagnostics name it. A project with no target for the host loads
+    under the first it declares. The `target` setting reads a project under the
+    target it names. A module that reads `$bin` is checked as every artifact
+    that would read it otherwise, and what only one of them finds names it.
+    """
+    linux = ("linux-x86_64", "linux", "sysv64")
+    windows = ("windows-x86_64", "windows", "win64")
+
+    def opened(root: Path, file: str, options: dict[str, Any] | None = None) -> tuple[LspSession, Path, list[dict[str, Any]]]:
+        session = LspSession(server, root, timeout)
+        params: dict[str, Any] = {"rootUri": root.as_uri(), "capabilities": {}}
+        if options is not None:
+            params["initializationOptions"] = options
+        session.request("initialize", params)
+        session.notify("initialized", {})
+        path = root / "src" / file
+        session.notify("textDocument/didOpen", {"textDocument": {
+            "uri": path.as_uri(), "languageId": "mach", "version": 1, "text": path.read_text(encoding="utf-8")}})
+        return session, path, session.diagnostics(path.as_uri(), 1)["params"]["diagnostics"]
+
+    def seen(found: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        return sorted((d.get("source", ""), d["message"].splitlines()[0]) for d in found)
+
+    def until(session: LspSession, path: Path, first: list[dict[str, Any]], want: list[tuple[str, str]], what: str) -> None:
+        # a world of another artifact may be shown with the first publish or once it catches up
+        if seen(first) == want:
+            return
+        found = session.wait_for(lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                                               and item["params"].get("uri") == path.as_uri()
+                                               and seen(item["params"]["diagnostics"]) == want), what)
+        require(found, what)
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-worlds-") as directory:
+        parent = Path(directory).resolve()
+
+        # a file only the windows artifact reaches is checked under windows
+        root = write_worlds_project(parent, "gated", [linux, windows],
+                                    [("app", "static", "main.mach", ["linux-x86_64"]),
+                                     ("win", "static", "win.mach", ["windows-x86_64"])],
+                                    {"main.mach": "pub fun f() i32 { ret 1; }\n",
+                                     "win.mach": "pub fun g() i32 { ret missing_name; }\n"})
+        session, path, found = opened(root, "win.mach")
+        try:
+            require(seen(found) == [("mach (target windows-x86_64)", "unresolved identifier `missing_name`")],
+                    f"a file only windows reaches was not checked under windows: {found!r}")
+            hovered = session.request("textDocument/hover", {"textDocument": {"uri": path.as_uri()},
+                                                             "position": {"line": 0, "character": 8}})
+            require(hovered.get("result") and "pub fun g() i32" in hovered["result"]["contents"]["value"],
+                    f"a file served by another target's world does not answer hover: {hovered!r}")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+        # with no world of another target allowed, nothing checks it
+        session, path, found = opened(root, "win.mach", {"maxWorlds": 0})
+        try:
+            require(found == [], f"maxWorlds 0 still loaded a world of another target: {found!r}")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+        # a project with no target for the host loads under the one it declares
+        root = write_worlds_project(parent, "nohost", [windows], [("win", "static", "win.mach", ["windows-x86_64"])],
+                                    {"win.mach": "pub fun g() i32 { ret missing_name; }\n"})
+        session, path, found = opened(root, "win.mach")
+        try:
+            require(seen(found) == [("mach", "unresolved identifier `missing_name`")],
+                    f"a project with no host target did not load: {found!r}")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+        # the target setting reads the project under the target it names
+        text = "$if ($mach.build.sys == $mach.sys.windows) {\n    val X: i32 = only_on_windows;\n}\npub fun f() i32 { ret 1; }\n"
+        root = write_worlds_project(parent, "setting", [linux, windows], [("app", "static", "main.mach", ["*"])],
+                                    {"main.mach": text})
+        for options, want in ((None, []),
+                              ({"target": "windows-x86_64"}, [("mach", "unresolved identifier `only_on_windows`")]),
+                              ({"target": "undeclared"}, [])):
+            session, path, found = opened(root, "main.mach", options)
+            try:
+                require(seen(found) == want, f"the target setting {options!r} gave {found!r}")
+                session.finish()
+            except BaseException:
+                session.abort()
+                raise
+
+        # a module whose evaluation read `$bin` is checked as each artifact that reads it
+        # otherwise: every other artifact for `$bin.name`, one of another kind for `$bin.kind`.
+        # a read in a template's body counts once an instance of it is typed
+        shared = ('$if ($bin.name == "b") {\n    val X: i32 = only_in_b;\n}\n'
+                  '$if ($bin.kind == "object") {\n    val Y: i32 = only_in_object;\n}\n'
+                  'pub fun s() i32 { ret missing_everywhere; }\n'
+                  'pub fun g[T](v: T) T {\n    $if ($bin.name == "b") {\n        ret only_in_b_generic;\n    }\n    ret v;\n}\n')
+        root = write_worlds_project(parent, "bin", [linux],
+                                    [("a", "static", "a.mach", ["*"]), ("b", "static", "b.mach", ["*"]),
+                                     ("c", "object", "c.mach", ["*"])],
+                                    {"a.mach": "use bin.shared;\npub fun fa() i32 { ret shared.s() + shared.g[i32](1); }\n",
+                                     "b.mach": "use bin.shared;\npub fun fb() i32 { ret shared.s(); }\n",
+                                     "c.mach": "use bin.shared;\npub fun fc() i32 { ret shared.s(); }\n",
+                                     "shared.mach": shared})
+        session, path, found = opened(root, "shared.mach")
+        try:
+            until(session, path, found, sorted([("mach", "unresolved identifier `missing_everywhere`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b_generic`"),
+                                  ("mach (artifact c)", "unresolved identifier `only_in_object`")]),
+                  "the diagnostics of every artifact that reads `$bin` otherwise")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
 
 
 def run_embed_required_artifact(server: Path, timeout: float) -> None:
@@ -6480,7 +6691,7 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                    ("var count", "count", "var count: i32 = 0;"),
                    ("pub rec Pair", "Pair", "pub rec Pair"),
                    ("uni Num", "Num", "uni Num"),
-                   ("tag Shape", "Shape", "tag Shape: u8 { dot; line: i64; }"),
+                   ("tag Shape", "Shape", "tag Shape: u8"),
                    ("def Age", "Age", "def Age: u32;"))
 
         def session_with(fmt: list[str] | None) -> LspSession:
@@ -7428,10 +7639,12 @@ def main() -> int:
         run_manifest_notes(server, args.timeout)
         run_manifest_document(server, args.timeout)
         run_manifest_document_keeps_refusal(server, args.timeout)
+        run_replaced_worker_releases_refusal(server, args.timeout)
         run_manifest_document_requests(server, args.timeout)
         run_unreadable_entry(server, args.timeout)
         run_no_default_artifact(server, args.timeout)
         run_embed_required_artifact(server, args.timeout)
+        run_worlds(server, args.timeout)
         run_position_encoding(server, args.timeout)
         run_option_deadline(server, args.timeout)
         run_deadline_spares_load(server, args.timeout)
