@@ -125,7 +125,9 @@ COMMENTS = {".mach": src_comments, ".sh": src_comments, ".toml": src_comments, "
 def check_src(root, repo, cache):
     """number of comments under root that cite a closed issue, narrate history or separate sections"""
     failed = checked = 0
-    for dirpath, _, names in os.walk(root):
+    for dirpath, dirs, names in os.walk(root):
+        # a build's work directory, which .gitignore leaves out, holds copies of other projects
+        dirs[:] = [d for d in dirs if d != "out"]
         if DATA in dirpath:
             continue
         for name in sorted(names):

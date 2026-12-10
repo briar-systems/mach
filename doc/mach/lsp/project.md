@@ -15,7 +15,7 @@ boundaries. Documents inside an already-loaded ancestor dependency graph route
 to that graph; otherwise the nearest manifest owns them.
 
 A root is one world: a project read under one target, its modules attributed
-to one artifact where several reach them (#5151). The world a project's
+to one artifact where several reach them. The world a project's
 documents route to first is its own, under the target the `target` setting
 names when the manifest declares it, else the one matching the host, else the
 first the manifest declares. Its load decides every gate under every declared
@@ -92,7 +92,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`type_ref_of`](#type_ref_of) | the semantic type a written Ast type node denotes, or TYPE_NIL when unavailable |
 | [`record_decl`](#record_decl) | the declaring site a record / union TypeId nominally refers to, resolved against the session's type interner and the root's loaded module array - the nominal back-link field features follow |
 | [`record_decl_in`](#record_decl_in) | `record_decl` extended to resolve a record / union declared in the active buffer |
-| [`type_in_module`](#type_in_module) | the TypeSite a module's public type name resolves to, following a `fwd` re-export to the declaring module (#332, #334) |
+| [`type_in_module`](#type_in_module) | the TypeSite a module's public type name resolves to, following a `fwd` re-export to the declaring module |
 | [`record_site_at`](#record_site_at) | a RecordSite for the rec / uni declaration `decl` in the active buffer (`own` / `own_a` / `own_text`), or none when `decl` is not a rec / uni |
 | [`type_site_in`](#type_site_in) | the declaring site of a nominal TypeId, whatever its declaration kind - the back-link `textDocument/typeDefinition` follows from a value to the declaration that names its type |
 | [`type_site_from`](#type_site_from) | build a TypeSite for the decl `decl` in `a` (backed by `file`), or none when the decl is absent or declares no type name |
@@ -475,7 +475,7 @@ the workspace's current load epoch - a counter bumped on every
 successful root build. the server snapshots it around a feature request; a
 change means a lazy project load completed, so the open buffers it now governs
 can have their diagnostics re-published with semantic (dep-aware) results
-without waiting for an edit (#96)
+without waiting for an edit
 
 | Parameter | |
 | :--- | :--- |
@@ -538,10 +538,10 @@ already loaded - never triggering a build. unlike `root_for`, this neither
 loads a fresh root nor speculatively loads a vendoring ancestor nor reloads a
 stale one; it returns nil when no loaded root holds the document. the
 diagnostics publish path uses this so opening or editing a buffer publishes
-instantly (parse-only) instead of blocking on a ~tens-of-seconds project build
-(#96); the project still loads lazily on the first feature request, where
+instantly (parse-only) instead of blocking on a ~tens-of-seconds project build.
+the project still loads lazily on the first feature request, where
 `root_for` runs. a document already governed by a loaded root resolves
-dep-aware as before (#78). matches `root_for`'s routing: a loaded twin rooted
+dep-aware. matches `root_for`'s routing: a loaded twin rooted
 elsewhere wins, else the document's own root when it is loaded
 
 | Parameter | |
@@ -617,7 +617,7 @@ and only when input actually advanced past what the finished one covered. A
 burst of edits during a build therefore costs one follow-up, not one per edit.
 
 A root's spare Session starts empty, and the first build into it is a cold
-one, twenty times a warm rebuild on this repository (#252). When the slot is
+one, twenty times a warm rebuild on this repository. When the slot is
 free and nothing waits to be handled, the spare is warmed by building the
 snapshot's own input into it. Real work takes the slot first, and input that
 has already arrived is never made to wait behind a warm-up.
@@ -791,7 +791,7 @@ ModuleEntry, current or not
 A snapshot built before `d`'s current text describes EARLIER text. It is
 still returned, marked `stale`, with its `text` read against the client's
 buffer: every offset it reports is carried through the one window where the
-two texts differ, and nothing inside that window crosses (#251). A feature that
+two texts differ, and nothing inside that window crosses. A feature that
 can answer from earlier semantics does so with no further knowledge; one that
 cannot - a rename, a reference list - refuses a stale view, and the server
 holds it until the rebuild already scheduled here lands.
@@ -1022,7 +1022,7 @@ pub fun type_in_module(w: *Workspace, root: *Root, module_fqn: str, type_name: s
 ```
 
 the TypeSite a module's public type name resolves to, following a `fwd`
-re-export to the declaring module (#332, #334)
+re-export to the declaring module
 
 The text bridge for member completion while the buffer is ahead of the
 snapshot: the buffer names a module and a type as bytes, and this is where

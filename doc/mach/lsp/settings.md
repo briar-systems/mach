@@ -2,7 +2,7 @@
 
 # mach.lsp.settings
 
-what a client configures at `initialize` (#264)
+what a client configures at `initialize`
 
 The whole surface is five `initializationOptions` keys and the LSP trace
 value; nothing changes after `initialize` except the trace level, which
@@ -16,7 +16,7 @@ precedence is: option, then environment, then default.
   maxWorlds          integer >= 0                     MACH_LSP_MAX_WORLDS
 
 `target` is the target a project is read under in place of the one matching
-the host, in every project that declares it (#5151). `maxWorlds` bounds how
+the host, in every project that declares it. `maxWorlds` bounds how
 many projects read under another target, for the files their own target never
 reaches, stay loaded at once.
 

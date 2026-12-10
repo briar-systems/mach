@@ -147,7 +147,9 @@ pub rec BuildRequest {
     # the image its unwind tables, which the link states
     symbols:  bool;
     sections: bool;
-    unwind:   bool;
+    # where the stated `sections` is written, the zero place for `--set` or none
+    sections_at: mach.base.source.Location;
+    unwind:      bool;
     # the float relaxations the profile's `relax` permits, which mirl's floats build option states
     floats: mirl.pass.relaxation.Relaxations;
     # the artifact's declared subsystem, none for the host's

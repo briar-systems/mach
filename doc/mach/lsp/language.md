@@ -152,7 +152,7 @@ pub fun completion(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSessi
 answer completion from the analysis the buffer has
 
 One analysis answers every project-governed request: the root's snapshot,
-read against the client's buffer through the #251 mapping when the buffer has
+read against the client's buffer through its text mapping when the buffer has
 moved past it. Completion is no exception. Caught up, the snapshot is the
 buffer; behind, it is what the buffer was before the edit in flight, and the
 live text contributes only bytes to it: the receiver chain, the prefix typed
@@ -162,5 +162,5 @@ lands. Snapshot and buffer identities are never joined: offsets cross only
 through the mapping, and every Ast node, symbol, type and site in one answer
 comes from one owner. A document outside any project answers from the
 standalone editor analysis of its own buffer, the one thing that session is
-for (#235).
+for.
 

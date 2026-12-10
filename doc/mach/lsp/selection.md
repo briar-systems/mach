@@ -5,7 +5,7 @@
 selection ranges: expanding a cursor outward through the syntax around it
 
 Syntax-only, like documentSymbol and foldingRange: the chain a cursor expands
-through is a fact about the buffer's parse alone (#222). The parse is a tree,
+through is a fact about the buffer's parse alone. The parse is a tree,
 so every node span that holds the cursor is nested in every longer one, and
 the chain is those spans ordered from the longest down. Nothing has to walk
 parent links: the node tables are scanned once each for spans holding the

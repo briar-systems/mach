@@ -123,6 +123,7 @@ pub rec ResolvedProfile {
     linker_relax: bool;
     symbols:      bool;
     sections:     bool;
+    sections_at:  mach.base.source.Location;
     unwind:       bool;
     debug:        bool;
     simd:         SimdMode;
@@ -146,6 +147,7 @@ the profile a selection resolves to, copied out of its `ProfileDef`
 | `linker_relax` | `bool` | as `ProfileDef` |
 | `symbols` | `bool` | as `ProfileDef` |
 | `sections` | `bool` | as `ProfileDef` |
+| `sections_at` | `mach.base.source.Location` | as `ProfileDef` |
 | `unwind` | `bool` | as `ProfileDef` |
 | `debug` | `bool` | as `ProfileDef` |
 | `simd` | `SimdMode` | as `ProfileDef` |

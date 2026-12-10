@@ -96,7 +96,7 @@ the long-lived server state
 | `deferred` | `bool` | a document changed but its analysis was postponed behind newer input, and must run once the queue drains |
 | `hover_markdown` | `bool` | whether the client renders markdown hover content |
 | `watch_dynamic` | `bool` | whether the client supports dynamic file-watch registration (`workspace/didChangeWatchedFiles`), advertised at initialize |
-| `held` | `mach.lsp.parked.Queue` | requests waiting for a snapshot that has caught up (#251) |
+| `held` | `mach.lsp.parked.Queue` | requests waiting for a snapshot that has caught up |
 | `holding` | `bool` | the message being handled was held rather than answered |
 | `body` | `str` | the text of the message being handled, for holding it |
 | `body_len` | `usize` | byte length of `body` |

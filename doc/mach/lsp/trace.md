@@ -8,9 +8,9 @@ The LSP speaks JSON-RPC on stdout, so a trace goes to a file, or to stderr,
 where an editor collects a server's own output. Where it goes and how much it
 records are decided by `settings`, from the client's options, the environment
 and the defaults, and applied here by `start` once `initialize` has said what
-it configures (#264).
+it configures.
 
-Nothing is written before that (#285). A line from before `initialize` is
+Nothing is written before that. A line from before `initialize` is
 kept in memory, and written once the destination is known, or dropped when
 the trace turns out to be off. So a session is never split across two
 destinations, and an option that silences the trace silences all of it.

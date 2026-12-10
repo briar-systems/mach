@@ -2,7 +2,7 @@
 
 # mach.lsp.notes
 
-what a project says about itself rather than about one of its files (#266)
+what a project says about itself rather than about one of its files
 
 A load records some diagnostics against no source file, such as a warning
 the manifest raises. A load can also be refused outright, as when the root

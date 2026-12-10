@@ -84,7 +84,7 @@ Prefers the project snapshot, which is what makes cross-module references
 resolvable; falls back to the isolated editor analysis only for a document
 that belongs to no project, never as a way to paper over a failed load. A
 snapshot behind the document's text is still the answer, read through the
-mapping `project.document_view` attaches (#251); a caller that cannot answer
+mapping `project.document_view` attaches; a caller that cannot answer
 from earlier semantics uses `locate_current`.
 
 | Parameter | |
