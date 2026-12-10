@@ -60,10 +60,12 @@ use std.sync.thread;
 use std.system.os;
 
 use sj: json.value;
+use mach.lsp.documents;
 use mach.lsp.image;
 use mach.lsp.json;
 use mach.lsp.mirror;
 use mach.lsp.pending;
+use mach.lsp.published;
 use mach.lsp.settings;
 use mach.lsp.sideband;
 use mach.lsp.trace;
@@ -118,6 +120,8 @@ val WATCH_TICK_NS: i64 = 200000000;
 # reqs:        the client requests the worker owes an answer
 # loading:     the worker is loading a project
 # progress_at: when the deadline clock last started
+# shown:       the URIs the client is shown diagnostics on, owned by the
+#              thread relaying worker output
 rec Relay {
     alloc:       *Allocator;
     mu:          mutex.Mutex;
@@ -137,6 +141,7 @@ rec Relay {
     reqs:        pending.Ledger;
     loading:     bool;
     progress_at: i64;
+    shown:       published.Published;
 }
 
 # one relay per process; the pump thread is handed its address
@@ -216,6 +221,7 @@ pub fun run(alloc: *Allocator) i64 {
     RELAY.reqs        = pending.init(alloc);
     RELAY.loading     = false;
     RELAY.progress_at = 0;
+    RELAY.shown       = published.init(alloc);
     RELAY.deadline    = env_deadline(alloc);
     mirror.init(?RELAY.mir, alloc);
 
@@ -321,7 +327,8 @@ pub fun run(alloc: *Allocator) i64 {
         # what the dead worker owed is settled under the same lock the pump
         # records requests under, so a request is either owed by it or sent to
         # the replacement, never both
-        var owed: pending.Ledger = take_owed();
+        var owed:  pending.Ledger      = take_owed();
+        var stale: published.Published = take_unreplayed();
         atomic.store(?RELAY.need_replay, 1);
         pid = start_worker(?launch, ?to_worker, ?from_worker);
         if (pid >= 0) {
@@ -334,11 +341,16 @@ pub fun run(alloc: *Allocator) i64 {
 
         if (pid < 0) {
             trace.log("supervisor: could not restart the analysis worker\n");
+            published.dnit(?stale);
             report_crash(alloc, sig, false, ?owed);
             code = EXIT_WORKER_CRASHED;
             brk;
         }
         restarts = restarts + 1;
+
+        # before anything the replacement says: it will never publish over
+        # what the dead worker left on a URI the replay does not reopen
+        clear_stale(alloc, ?stale);
 
         # now the request the worker died holding is answered: the replacement
         # will never have heard of it, so nothing else is going to unblock the
@@ -354,6 +366,7 @@ pub fun run(alloc: *Allocator) i64 {
     RELAY.to_worker = os.INVALID_HANDLE;
     mutex.unlock(?RELAY.mu);
     mirror.dnit(?RELAY.mir);
+    published.dnit(?RELAY.shown);
     mutex.lock(?RELAY.reqs_mu);
     pending.dnit(?RELAY.reqs);
     mutex.unlock(?RELAY.reqs_mu);
@@ -572,6 +585,7 @@ fun note_response(r: *Relay, body: str, len: usize) bool {
     if (parsed.valid) {
         if (note_sideband(r, ?parsed.root)) { relay = false; }
         note_progress(r, ?parsed.root);
+        if (relay) { note_published(r, ?parsed.root); }
         val idv:      *sj.Value = json.member(?parsed.root, "id");
         val answered: bool      = json.member(?parsed.root, "result") != nil
             || json.member(?parsed.root, "error") != nil;
@@ -743,6 +757,57 @@ fun pump_worker(alloc: *Allocator, from: usize, frames: *i64) bool {
         transport.message_free(?msg, alloc);
     }
     ret true;
+}
+
+# follow what the client is shown diagnostics on
+fun note_published(r: *Relay, root: *sj.Value) {
+    if (!json.text_equals(json.member(root, "method"), "textDocument/publishDiagnostics", r.alloc)) { ret; }
+    val params: *sj.Value = json.member(root, "params");
+    val uri:    str       = json.text(json.member(params, "uri"), r.alloc);
+    if (uri == nil) { ret; }
+    val shown: bool = json.count(json.member(params, "diagnostics")) > 0;
+    if (!published.note(?r.shown, uri, shown)) { trace.log("supervisor: could not record a published URI\n"); }
+    json.free_str(uri, r.alloc);
+}
+
+# take every URI the dead worker left diagnostics on that the replay will not
+# publish over: what is not an open source document. A replacement publishes
+# from an empty record, so it never clears these itself. Called under `mu`,
+# which guards the mirror
+fun take_unreplayed() published.Published {
+    var out: published.Published = published.init(RELAY.alloc);
+    var i:   usize               = 0;
+    for (i < RELAY.shown.len) {
+        val uri:      str  = RELAY.shown.uris[i];
+        val replayed: bool = mirror.is_open(?RELAY.mir, uri)
+            && documents.kind_of(RELAY.alloc, uri) == documents.KIND_SOURCE;
+        if (replayed) {
+            i = i + 1;
+        }
+        or {
+            val taken: str = published.take_at(?RELAY.shown, i);
+            published.note(?out, taken, true);
+            json.free_str(taken, RELAY.alloc);
+        }
+    }
+    ret out;
+}
+
+# publish an empty list on every URI of `stale`, which is how the client stops
+# showing what a dead worker said there, and release it
+fun clear_stale(alloc: *Allocator, stale: *published.Published) {
+    var i: usize = 0;
+    for (i < stale.len) {
+        var b: json.Buf = json.buf_init(alloc);
+        json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+        json.buf_push_quoted(?b, stale.uris[i]);
+        json.buf_push(?b, ",\"diagnostics\":[]}}");
+        val msg: str = json.buf_str(?b);
+        if (msg != nil) { transport.send_message(msg, alloc); }
+        json.buf_dnit(?b);
+        i = i + 1;
+    }
+    published.dnit(stale);
 }
 
 # take every request the dead worker owed, held ones included: the replacement

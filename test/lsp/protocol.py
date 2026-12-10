@@ -2069,6 +2069,77 @@ def run_manifest_document_keeps_refusal(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_replaced_worker_releases_refusal(server: Path, timeout: float) -> None:
+    """What a replaced worker published on mach.toml is not left behind (#5165).
+
+    A replacement worker publishes over its own empty record, so it never takes
+    back what the dead one left on a file that is not an open source document.
+    The supervisor relays every publish and clears those when it replaces a
+    worker. A manifest still refused is refused again by the replacement, and
+    one fixed while the worker was down stays clear.
+    """
+    if os.name != "posix" or shutil.which("pgrep") is None:
+        print("  replaced worker releases refusal: skipped (needs pgrep and SIGKILL)")
+        return
+
+    def is_refusal(found: list[dict[str, Any]]) -> bool:
+        return len(found) == 1 and "does not accept it" in found[0].get("message", "")
+
+    def crashed(item: dict[str, Any]) -> bool:
+        return (item.get("method") == "window/showMessage"
+                and "crash" in item["params"].get("message", "").lower())
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-manrep-") as directory:
+        main, _, text = write_project(Path(directory).resolve(), "manrep", 3)
+        root = Path(directory).resolve() / "manrep"
+        manifest = root / "mach.toml"
+        uri = manifest.as_uri()
+        over = published_on(uri)
+        valid = manifest.read_text(encoding="utf-8")
+        refused = valid.replace(COMPILER_RANGE, 'mach = "^99"', 1)
+        require(refused != valid, "write_project's manifest changed shape")
+        manifest.write_text(refused, encoding="utf-8")
+
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            session.wait_for(lambda item: over(item) and is_refusal(item["params"]["diagnostics"]),
+                             "the refusal on mach.toml")
+            session.diagnostics(main.as_uri(), 1)
+
+            # the dead worker's refusal is taken back, and the replacement,
+            # replayed on the next frame, refuses the manifest again
+            os.kill(worker_pid(session), signal.SIGKILL)
+            session.wait_for(crashed, "a message explaining the crash")
+            cleared = session.wait_for(over, "the dead worker's refusal cleared")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"the replacement began over the dead worker's refusal: {cleared!r}")
+            source_handled(session, main, 2, text)
+            again = session.wait_for(over, "the replacement's own refusal")
+            require(is_refusal(again["params"]["diagnostics"]),
+                    f"the replacement did not refuse the manifest: {again!r}")
+
+            # fixed while no worker holds it: nothing brings the refusal back
+            os.kill(worker_pid(session), signal.SIGKILL)
+            session.wait_for(crashed, "a message explaining the second crash")
+            cleared = session.wait_for(over, "the second worker's refusal cleared")
+            require(cleared["params"]["diagnostics"] == [],
+                    f"a fixed manifest still carries diagnostics: {cleared!r}")
+            manifest.write_text(valid, encoding="utf-8")
+            source_handled(session, main, 3, text)
+            session.assert_no_message(over, "a publish on a fixed mach.toml")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_manifest_document_requests(server: Path, timeout: float) -> None:
     """A request on a mach.toml answers null: nothing Mach, and never an error (#5162).
 
@@ -7428,6 +7499,7 @@ def main() -> int:
         run_manifest_notes(server, args.timeout)
         run_manifest_document(server, args.timeout)
         run_manifest_document_keeps_refusal(server, args.timeout)
+        run_replaced_worker_releases_refusal(server, args.timeout)
         run_manifest_document_requests(server, args.timeout)
         run_unreadable_entry(server, args.timeout)
         run_no_default_artifact(server, args.timeout)
