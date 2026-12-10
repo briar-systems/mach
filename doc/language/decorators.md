@@ -53,7 +53,7 @@ uses generic words such as `input` and `shared`.
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
-#[intrinsic(tgt,set,name)] # the instruction or mirl operation this function is ("mirl" names every target)
+#[intrinsic(tgt,set,name,...)] # the instruction or mirl operation this function is ("mirl" names every target, then its orderings)
 #[handle(tgt,ctor,..)] # the target type this declares (bodyless def only)
 #[abi_type("name")]   # a C type whose layout the target declares (bodyless def only)
 #[gpu.stage("name")]     # GPU pipeline stage; makes the function an entry point
@@ -1279,8 +1279,10 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
 ### `intrinsic(owner, set, name)` — a function that is an instruction or an operation
 
 A call of a function carrying this decorator is not a call: it becomes the
-instruction or operation the decorator names, inline. The three arguments are
+instruction or operation the decorator names, inline. The arguments are
 strings, and the first, the owner, says which of two forms the declaration is.
+An architecture's instruction takes exactly three, and any more is refused with
+`decorator.arity`. One of mirl's operations takes its options after the three.
 
 **An architecture's instruction.** An owner that is an architecture name, the one
 the manifest's `arch` selects with, names an instruction of that target's
@@ -1314,8 +1316,12 @@ pub fun min_number(a: f32x4, b: f32x4) f32x4;
 ```
 
 The operations it may name are the integer operations `popcnt`, `clz`, `ctz` and
-`bswap`, and the float operations `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`,
-`fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`.
+`bswap`, the float operations `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`,
+`fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`, and the
+atomic operations `atomic.load`, `atomic.store`, `atomic.add`, `atomic.sub`,
+`atomic.and`, `atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`,
+`atomic.smax`, `atomic.smin`, `atomic.umax`, `atomic.umin`, `atomic.cmpxchg` and
+`fence`.
 
 - `popcnt`, `clz`, `ctz` and `bswap` are the bit count, the leading zero count, the
   trailing zero count and the byte reversal. A zero input counts as the operand's
@@ -1338,8 +1344,43 @@ environment gives the instruction it becomes. Every target computes them, with i
 own instruction where its selection has one and a short sequence where it does
 not.
 
-A call is the operation itself, as pure as mirl states it, so it folds on
-constants and moves and merges as any arithmetic does. A function value of the
+- The atomic operations take their memory orderings as options after the name,
+  one for each ordering the operation states, in its order:
+  - `atomic.load` its `order`, one of `relaxed`, `acquire` or `seq_cst`
+  - `atomic.store` its `order`, one of `relaxed`, `release` or `seq_cst`
+  - each read-modify-write its `order`, any of `relaxed`, `acquire`, `release`,
+    `acq_rel` or `seq_cst`
+  - `atomic.cmpxchg` its `success`, any of the five, then its `failure`, one of
+    `relaxed`, `acquire` or `seq_cst`
+  - `fence` its `order`, one of `acquire`, `release`, `acq_rel` or `seq_cst`
+
+  A missing, extra or unknown ordering, or one
+  the operation does not allow there, is refused with `decorator.argument`, naming
+  the operation and the orderings each of its slots takes, and an option given to
+  an operation with no ordering is refused the same way.
+- `atomic.load` takes the address and returns the integer it reads, `atomic.store`
+  takes the address and the integer it writes and returns nothing, and a
+  read-modify-write takes the address and its integer and returns the integer held
+  before. `atomic.cmpxchg` takes the address, the integer expected and the one to
+  store, and returns the integer it found: the exchange happened exactly where
+  that is the one expected, since it fails only where they differ. `fence` takes
+  nothing and returns nothing.
+
+```mach
+#[intrinsic("mirl", "ir", "atomic.add", "seq_cst")]
+pub fun fetch_add(ptr: *i64, v: i64) i64;
+
+#[intrinsic("mirl", "ir", "atomic.cmpxchg", "seq_cst", "seq_cst")]
+pub fun compare_exchange(ptr: *i64, expected: i64, desired: i64) i64;
+
+#[intrinsic("mirl", "ir", "fence", "seq_cst")]
+pub fun fence();
+```
+
+A call is the operation itself, with the effects mirl states for it. A pure one
+folds on constants and moves and merges as any arithmetic does, and an atomic
+access or a fence keeps its place among the accesses around it as its ordering
+requires. A function value of the
 declaration calls a function the compiler defines, whose body is the operation.
 
 The declaration has no body, no type parameter, no `$` parameter and no pack, and
@@ -1353,7 +1394,9 @@ operations that is one integer parameter, scalar or vector, and a return type of
 the same type, and for `bswap` the integer's width is a whole number of bytes. For
 the float operations it is one float parameter, two for `fcopysign` and the four
 bounds and three for `fma`, all of one type, scalar or vector, and a return type
-of that type. A secret parameter of an integer operation gives a secret result. A
+of that type. For an atomic operation the address is a pointer and its integers
+are one type, which a load's and an update's return type is too. A secret
+parameter of an integer operation gives a secret result. A
 secret float parameter is refused with `secret.variable_latency`, as a secret
 operand of any floating-point operation is. These checks are part of building the
 module, so `mach check` does not make them.

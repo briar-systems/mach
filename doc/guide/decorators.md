@@ -39,7 +39,7 @@ var hits: u64 = 0;
 | `noreturn` | `fun`, `ext fun`, an `asm` statement | Control never comes back |
 | `extension("avx2")` | `fun` | Admits instruction-set extensions the target does not select. The caller checks the processor |
 | `constant_time("soft")`, `constant_time("hard")` | `fun`, a `def` of a function type | A constant-time boundary. See [secrecy](secrecy.md) |
-| `intrinsic("mirl", "ir", "clz")` | bodyless `fun` | A call is that operation: `popcnt`, `clz`, `ctz`, `bswap`, `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum`, `fmaxnum` |
+| `intrinsic("mirl", "ir", "clz")` | bodyless `fun` | A call is that operation: `popcnt`, `clz`, `ctz`, `bswap`, `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum`, `fmaxnum`, and the atomics and `fence`, whose memory orderings follow the name, as `intrinsic("mirl", "ir", "atomic.add", "seq_cst")` |
 | `gpu.*`, `intrinsic`, `handle` | Shader declarations | The shader interface and the target's instructions and types. See [shaders](shaders.md) |
 | **Layout and data** | | |
 | `align(N)` | `fun`, `rec`, `uni`, `tag`, `val`, `var` | Raises the alignment to `N` bytes |
