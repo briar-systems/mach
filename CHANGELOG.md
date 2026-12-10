@@ -9,13 +9,33 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.15.0] - 2026-12-10
+
 ### Added
 
+- `[link.X] load = "delayed"` has a PE image load a system DLL on the first call into it. The program supplies the binder `__delayLoadHelper2`, MSVC's `delayimp.lib` or its own function, and manifest.md's Delay-loaded DLLs section covers both and the `LoadLibraryA` probe. It is refused on every format but PE, on ARM64EC, for a DLL another entry loads at start, and when nothing defines the binder (#5230, briar-systems/mink#231).
 - `mach skill` serves the agent skills the compiler carries, embedded from `src/skill/`: with no topic the core skill and the index of topics, with a topic that topic, and with `--export <dir>` every skill written as `<dir>/<name>/SKILL.md` with `name` and `description` frontmatter. An agent reads the skills of the compiler it runs, and an integration needs no release of its own when a skill changes. The skill text is the one `doc/skills/mach` held, with its commands as the `cli` topic (#5232).
 - The skills are reworked into a lean core and seven topics an agent loads when its work calls for them: `cli`, `std`, `comptime`, `asm`, `ffi`, `secrecy` and `gpu`. Each is checked against the compiler: its complete samples build and every `# wrong:` line is refused with the key it names. An exported core ends with the index of topics as the skills an export writes (#5233).
 
+### Changed
+
+- Builds against mirl 0.14.0, mink 0.8.0 and masc 0.6.0. From mirl:
+  - recursion rewritten into loops and accumulators, and self calls expanded into themselves (against gcc `-O3`, recurse_fib went from 4.35x to 1.24x and tree_sum from 2.00x to 1.41x)
+  - AVX2 integer reductions and widening products, and the rest of a wide vector loop run at each narrower unit
+  - large arrays placed at the widest vector unit the build selects, with string and constant literals keeping their own alignment
+  - a zeroed local vector kept in a register, and known-length fills lowered to the target's fill instruction
+  - x86 folds an unrolled index's offset into its addresses
+
+  On mach-bench at baseline x86-64, the like-for-like geomean is 0.80x of gcc 16.2 `-O3` and 0.87x of clang 23.1 `-O3`, against 0.88x of gcc for 7.14.0 (Ryzen 7 5800X3D, best of 3 rounds of 7, every checksum bit-identical). At x86-64-v3 it is 0.77x of gcc and 0.99x of clang.
+- An aggregate literal assigned to a local, or nested in another literal, is built in place where nothing it evaluates can see the place, where it was built in a temporary and copied. In mach's own release build the literals copied through a temporary drop from 1,011 to 168 (#5084).
+- Literal globals are marked so they keep their own alignment when mirl widens large data (briar-systems/mirl#980).
+- `mach test --list` writes the test objects it names (#4983).
+- The language reference states that pointer arithmetic leaving the address space is not defined (#5243).
+
 ### Fixed
 
+- A link refusing a name nothing defines points at the `ext` declaration of that name (#5224).
+- `kind` on a versioned shared library name such as `libm.so.6` is refused as it is for `ws2_32.dll`. A bad `--isa` or `--ext` on an entry build no longer names a `mach.toml` that doesn't exist. `{artifact.<id>.out}` in a local link path builds with `need`, as manifest.md says. A message no longer reads "a artifact" (#4983).
 - `doc/guide/cli.md` lists `mach project` among the commands (#5233).
 
 ## [7.14.0] - 2026-12-10
