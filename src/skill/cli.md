@@ -115,7 +115,7 @@ mach <command> [options] <path> [operands]
 | `--debug` / `--no-debug` | override `debug` |
 | `--checks` / `--no-checks` | override `checks` (run-time index and tag payload checks) |
 | `--set <key>=<value>` | write a profile, target or artifact key for this invocation |
-| `--emit <asm\|ir\|ir-opt\|obj\|exe>` | products to write, once each. Default `exe`. Views land in `{work}/asm/`, `ir/`, `ir-opt/`. Without `exe` nothing links and `-o` is refused |
+| `--emit <asm\|ir\|ir-opt\|obj\|exe>` | products to write, once each. Default `exe`. Views land in `{work}/asm/` as `.s`, and `ir/` and `ir-opt/` as `.mirl`. Without `exe` nothing links and `-o` is refused |
 | `--threads <n>` | compile and link threads |
 | `--no-cache` | rebuild without reusing cached objects or steps |
 | `--plan` | print the cells, tuple, entry, outputs and phases, build nothing |
