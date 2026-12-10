@@ -258,6 +258,7 @@ pub rec Stated {
     entries:       *Entry;
     entry_count:   usize;
     delayed:       *mach.base.source.Location;
+    binder:        mach.base.source.Location;
 }
 ```
 
@@ -282,15 +283,18 @@ option was not written or names no place
 | `entries` | `*Entry` | each link entry the link reads |
 | `entry_count` | `usize` | how many `entries` holds |
 | `delayed` | `*mach.base.source.Location` | where each delayed library's entry states its `load`, parallel to the image's delayed names |
+| `binder` | `mach.base.source.Location` | where the first delayed entry states its `load`, which a link that defines no binder for the delayed libraries is refused at, nil where no entry is delayed |
 
 ### Entry
 
 ```mach
 pub rec Entry {
-    loader: str;
-    key:    str;
-    at:     mach.base.source.Location;
-    always: bool;
+    loader:  str;
+    key:     str;
+    at:      mach.base.source.Location;
+    always:  bool;
+    file:    bool;
+    load_at: mach.base.source.Location;
 }
 ```
 
@@ -302,6 +306,8 @@ a link entry the link reads
 | `key` | `str` | the entry's key |
 | `at` | `mach.base.source.Location` | where the entry is stated |
 | `always` | `bool` | the entry has the image load its library whether or not anything imports from it |
+| `file` | `bool` | the entry names a file by its path, `loader` |
+| `load_at` | `mach.base.source.Location` | where the entry states `load = "delayed"`, nil where it loads at start |
 
 ### LinkRead
 

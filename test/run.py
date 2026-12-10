@@ -25,9 +25,10 @@
 # a directory under project/ is a project and its `steps` file, one command a line, run in order
 # in one fresh work directory under test/out: `<exit> <subcommand> [args...]`, with `| <text>`
 # after it when a line of the command's output must hold that text, `|! <text>` when no line may,
-# and `#` for a comment. a command step led by `@<tool>` runs only with --local where the tool is
-# installed, in the tool's environment, as `@wine 0 run . --target win --runner wine`, so a project
-# can run a program the host cannot. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
+# and `#` for a comment. a step led by `@<tool>`, or `@<tool>,<tool>` for several, runs only with
+# --local where every tool is installed, a command in the environment of a tool that has one, as
+# `@wine 0 run . --target win --runner wine`, so a project can run a program the host cannot or
+# build with a tool CI lacks. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency.
@@ -422,8 +423,8 @@ def projects():
 
 def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
-    # whether the text is one no line may hold, the tool it runs only under or None), and for a
-    # rule step (line number, its verb, the file it dumps, its parts, None, None)
+    # whether the text is one no line may hold, the tools it runs only under), and for a rule step
+    # (line number, its verb, the file it dumps, its parts, None, the tools it runs only under)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -431,29 +432,39 @@ def steps(path):
             continue
         command, bar, text = line.partition('|')
         words = command.split()
+        tools = []
+        if words and words[0].startswith('@'):
+            tools, words = words[0][1:].split(','), words[1:]
         if words and words[0] in ('has', 'lacks', 'each'):
             if len(words) != 2 or not bar or not text.strip():
-                sys.exit(f'{path}/steps:{n}: a rule step is `{words[0]} <file> | <parts>`')
-            out.append((n, words[0], words[1], parts(text), None, None))
+                sys.exit(f'{path}/steps:{n}: a rule step is `[@<tool>] {words[0]} <file> | <parts>`')
+            out.append((n, words[0], words[1], parts(text), None, tools))
             continue
-        tool = None
-        if words and words[0].startswith('@'):
-            tool, words = words[0][1:], words[1:]
         if len(words) < 2 or not words[0].isdigit():
             sys.exit(f'{path}/steps:{n}: a step is `[@<tool>] <exit> <subcommand> [args...]`')
         absent = text.startswith('!')
-        out.append((n, int(words[0]), words[1:], text[absent:].strip() if bar else None, absent, tool))
+        out.append((n, int(words[0]), words[1:], text[absent:].strip() if bar else None, absent, tools))
     return out
 
 
 def one_project(cfg, path):
-    # a project's steps run in order in one fresh copy of it: why the first that failed did, or None
+    # a project's steps run in order in one fresh copy of it: why the first that failed did, or None,
+    # and the steps skipped for a tool that is absent or not asked for
+    skipped = []
+    why = project_steps(cfg, path, skipped)
+    return why, skipped
+
+
+def project_steps(cfg, path, skipped):
     rel = os.path.relpath(path, HERE)
     work = os.path.join(HERE, 'out', rel.replace(os.sep, '-'))
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(path, work, ignore=shutil.ignore_patterns('steps', 'out', 'dep'))
     shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
-    for n, code, argv, text, absent, tool in steps(path):
+    for n, code, argv, text, absent, tools in steps(path):
+        if tools and (not cfg.local or not all(shutil.which(t) for t in tools)):
+            skipped.append(f'{rel} step {n} (@{",".join(tools)})')
+            continue
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
             if d.returncode != 0:
@@ -464,10 +475,8 @@ def one_project(cfg, path):
             continue
         said = ' '.join(argv)
         env = None
-        if tool:
-            if not cfg.local or not shutil.which(tool):
-                continue
-            hooks = TOOL_ENV.get(tool)
+        for t in tools:
+            hooks = TOOL_ENV.get(t)
             if hooks:
                 hooks[0]()
                 env = hooks[1]()
@@ -542,9 +551,12 @@ def main():
             name, built, ran, refused, f = j.result()
             fails += f
             print(f'{name}: {built} built, {ran} ran, {refused} refused, {len(f)} failed')
-        failed = [why for why in (j.result() for j in sequences) if why]
+        failed = [why for why, _ in (j.result() for j in sequences) if why]
+        skipped = [step for _, s in (j.result() for j in sequences) for step in s]
         fails += failed
-        print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed')
+        print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed, {len(skipped)} steps skipped')
+        for step in skipped:
+            print(f'  skipped {step}: its tool is absent or --local is not given')
         broken = [why for why in (j.result() for j in loads) if why]
         fails += broken
         print(f'manifests: {len(loads) - len(broken)} loaded or refused, {len(broken)} failed')

@@ -2206,7 +2206,7 @@ the same entries, so nothing behaves differently as a dependency.
 | `abi`     | yes | Filter axis over `abi`, same forms. |
 | `export`  | absent: not exported | `true` cascades this entry to consumers; `false` keeps it to this project's own builds. |
 | `include` | absent: `"always"` | `"always"` names the dynamic library in the linked image whether or not anything imports from it; `"referenced"` names it only when a live import references it, so an unused provider leaves no load command behind. A PE image loads no DLL it imports nothing from, so a windows link refuses an `"always"` entry nothing imports from, pointing at the entry, and an entry the program may not reference states `"referenced"`. Any other value is a manifest error (`[link.k].include must be "always" or "referenced"`). |
-| `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). Only a `source = "system"` entry of the shared kind takes `"delayed"`, since its `name` is the DLL the image loads. Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). The key needs mach 7.15.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. |
+| `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). A `source = "system"` entry of the shared kind takes `"delayed"`, its `name` being the DLL the image loads, and so does a `source = "local"` entry, whose file names the DLLs it describes, as an import library does (see [A vendor DLL's import library](#a-vendor-dlls-import-library)). Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). The key needs mach 7.15.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. |
 | `current_version`, `compatibility_version` | absent: `0.0.0` | The versions a Mach-O load command records for this library, each `X`, `X.Y` or `X.Y.Z` with `X` below 65536 and `Y` and `Z` below 256. Both or neither, and only on a `source = "system"` entry of the shared kind. dyld compares the compatibility version against the loaded library's current version. Other formats ignore them. |
 | `kind`    | absent: `"shared"` | What a `source = "system"` library named by a bare name must be: `"shared"` or `"static"`, with no fallback in either direction (see below), or `"module"`, an import module a wasm module's host supplies (see [Import modules](#import-modules)). Any other value is a manifest error (`[link.k].kind must be "shared", "static" or "module"`). Refused on any other source, and on a `name` that names a file, whose contents state its kind. |
 | `library` | removed | Refused as a removed key. The table key is the library's identity, and `#[library]` names the entry by that key. |
@@ -2552,11 +2552,36 @@ fun main(argc: i64, argv: **u8) i64 {
 
 The image loads a DLL once, so two entries that name one DLL must agree on `load`,
 and a link that delays a DLL another of its entries loads at start is refused at the
-`load` key, comparing the names without regard to case, as the loader does. Only a
+`load` key, comparing the names without regard to case, as the loader does. Only the
+link reads the DLLs a local entry's file names, so a delayed local entry is not compared:
+the image loads on the first call every DLL any delayed entry names. Only a
 PE image loads a library on the first call into it. A build for any other format,
 and for an ARM64EC image, which delay loads no DLL, refuses an entry with
 `load = "delayed"` that applies to it, at its `load` key. Keep such an entry to
 windows with its `sys`, and leave `arm64ec` out of its `arch`.
+
+#### A vendor DLL's import library
+
+A DLL that is no system library is linked through the import library its vendor
+ships, named by a `local` entry. With `load = "delayed"` the image loads on the
+first call every DLL the library names: the DLL of each import member, and the one
+its import descriptor member names, as lib.exe and llvm-dlltool lay such a library
+out. A file that names no DLL, an object or an archive of objects, is refused at
+the entry's `load` key.
+
+```toml
+[link.vendor]
+source = "local"
+path   = "lib/vendor.lib"
+load   = "delayed"
+sys    = ["windows"]
+arch   = ["x86_64"]
+abi    = ["*"]
+```
+
+An `ext fun` reaches the DLL's functions through the entry's key, as
+`#[library("vendor")]`, and the program's binder binds them as it binds a system
+DLL's. The DLL itself ships beside the program, where the loader finds it.
 
 See
 [ext-fun.md](ext-fun.md#linking-external-objects) for the `ext fun` workflow
