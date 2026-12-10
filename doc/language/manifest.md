@@ -291,7 +291,7 @@ to whichever *declared* target matches the host.
 | Key   | Required | Meaning |
 |-------|----------|---------|
 | `arch` | yes      | Architecture, such as `x86_64` or `riscv64`. Read by `$project.target.arch`. |
-| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. An `isa` that names an architecture is v6's spelling of `arch`, refused with the rename `mach migrate` writes. See [RISC-V baselines](#risc-v-baselines). |
+| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc`, `rva22u64` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. An `isa` that names an architecture is v6's spelling of `arch`, refused with the rename `mach migrate` writes. See [RISC-V baselines](#risc-v-baselines). |
 | `sys`  | yes      | System. Read by `$project.target.sys`. |
 | `abi` | yes      | Application binary interface. Read by `$project.target.abi`. Its calling convention, and the alignment floor it states for a module array variable (see [types.md](types.md#array)). |
 | `of`  | absent: the system's format | Object-format override; defers to the system's format when omitted. See [Object-format override](#object-format-override). |
@@ -698,8 +698,10 @@ such a target names its `isa` as a freestanding one does. A `freestanding` targe
 `isa`, since the chip decides it and a default would fault on hardware that lacks an
 extension; leaving it out is refused (`target.baseline_required`). A freestanding
 `wasm32` target is the exception: every host takes WebAssembly's core 1.0, so it
-stands on `wasm1` when it names none. An `isa` such as
-`rv32imc` or `rv64imafd` selects a smaller machine, and `ext` adds names on top of it:
+stands on `wasm1` when it names none. An `isa` is an ISA
+string such as `rv32imc` or `rv64imafd`, which selects a smaller machine, or a
+ratified profile masc's catalog lists, such as `rva22u64` or `rva23u64`, which
+selects every extension the profile mandates. `ext` adds names on top of either:
 
 ```toml
 [target.board]
@@ -712,8 +714,10 @@ abi  = "ilp32"
 masc reads the `isa`, closes it over the catalog's implications (`g` is IMAFD
 plus Zicsr and Zifencei, D brings F and F brings Zicsr) and says whether the
 architecture enters it. An `isa` masc's catalog refuses, or one of the other
-width (`rv64gc` on `riscv32`) or the E base, is refused naming the `isa` and the
-architecture. On `x86_64` the `isa` is a comma separated list in masc's x86
+width (`rv64gc` or `rva22u64` on `riscv32`) or the E base, is refused naming the
+`isa` and the architecture. Every ratified profile (`rva20u64`, `rva20s64`,
+`rva22u64`, `rva22s64`, `rva23u64`, `rva23s64`, `rvb23u64`, `rvb23s64`) is of the
+64-bit I base, so only `riscv64` takes one. On `x86_64` the `isa` is a comma separated list in masc's x86
 catalog, of extension names and levels (`x86-64-v3`, `x86-64-v2,sha`), closed over
 the same implications, and one holding a name the catalog does not is refused
 naming the `isa`.
@@ -742,6 +746,11 @@ they take `ilp32` and are refused with `ilp32f` or `ilp32d`; name
 without `f` computes `f32` and `f64` by helpers the compiler writes into the
 program, and one without `d` computes `f64` so, under any convention it takes
 (see [types.md](types.md#floats-on-a-target-with-no-float-unit)).
+Where a target names no convention, as an entry build's
+`-t linux-riscv64 --isa rva22u64` may, it follows from the members of the `isa`,
+the same for a profile as for the ISA string spelling its extensions: D gives the
+double-float convention (`lp64d`, `ilp32d`), F without D the single-float one,
+and neither the soft one.
 
 `lp64`, `lp64f`, `lp64d`, `ilp32`, `ilp32f`, and `ilp32d` are the RISC-V psABI
 calling-convention family, one `abi` per member. The lp64 three target
