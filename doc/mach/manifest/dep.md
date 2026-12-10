@@ -9,15 +9,35 @@ a dependency names exactly one source, `git` or `path`. a git dependency selects
 
 Source: [`src/manifest/dep.mach`](../../../src/manifest/dep.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md).
+Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md).
 
 | Functions | |
 | :--- | :--- |
+| [`git_url`](#git_url) | whether a `git` value is a URL git fetches from: `scheme://...`, `file://` included, or git's scp-like `[user@]host:path`, a colon before any slash after a host of more than one character, since git reads a single letter there as a drive |
+| [`git_path_refused`](#git_path_refused) | the refusal of a `git` value that names a local path, as `k`, `named` saying where it is written |
 | [`parse_deps`](#parse_deps) | decode every `[dep.<name>]` table of `t` into `m.deps`, nothing when there is none |
 
 ---
 
 ## Functions
+
+### git_url
+
+```mach
+pub fun git_url(spelled: str) bool
+```
+
+whether a `git` value is a URL git fetches from: `scheme://...`, `file://` included, or git's scp-like
+`[user@]host:path`, a colon before any slash after a host of more than one character, since git reads a single
+letter there as a drive. a local path, relative or absolute, is none
+
+### git_path_refused
+
+```mach
+pub fun git_path_refused(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, named: str) mach.base.fail.Fail
+```
+
+the refusal of a `git` value that names a local path, as `k`, `named` saying where it is written
 
 ### parse_deps
 
