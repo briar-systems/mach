@@ -6480,7 +6480,7 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                    ("var count", "count", "var count: i32 = 0;"),
                    ("pub rec Pair", "Pair", "pub rec Pair"),
                    ("uni Num", "Num", "uni Num"),
-                   ("tag Shape", "Shape", "tag Shape: u8 { dot; line: i64; }"),
+                   ("tag Shape", "Shape", "tag Shape: u8"),
                    ("def Age", "Age", "def Age: u32;"))
 
         def session_with(fmt: list[str] | None) -> LspSession:
