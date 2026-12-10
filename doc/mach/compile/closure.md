@@ -387,5 +387,6 @@ pub fun owner_tmpl_vars(p: *mach.compile.project.Project, owner: str) mach.manif
 ```
 
 `cell_tmpl_vars` whose `{artifact.<id>.out}` resolves in the requirement scope
-of the project `owner` names, empty when the cell binds no scope for it
+of the project `owner` names, empty when the cell binds no scope for it. a
+dependency's scope is its export library's, which a refusal names
 
