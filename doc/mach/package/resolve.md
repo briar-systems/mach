@@ -94,15 +94,16 @@ pub fun held_locks(op: *mach.package.closure.Operation, doc: *mach.manifest.load
 the release each realized version-selected checkout of the closure `doc` reaches is
 pinned at, but `unlocked`'s, read before a command moves anything so that it moves no
 dependency it was not asked to: a pin that cannot be read, or that no release tag names
-once its tags are fetched, refuses the command. every pin is read before any checkout
-fetches tags, and `offline` fetches none
+once its tags are fetched, refuses the command. every pin is read before any of their
+checkouts fetches tags. the closure is walked at each fixed selector's revision, fetched
+when its checkout lacks it, and `offline` fetches nothing
 
 | Parameter | |
 | :--- | :--- |
 | `op` | the operation |
 | `doc` | the manifest as it stands before the command |
 | `unlocked` | the identity the command may move, nil for none |
-| `offline` | fetch no tags |
+| `offline` | fetch nothing |
 | `out` | receives each lock, its id and version owned, freed by `held_dnit` |
 | **returns** | ok, or the refusal naming the dependency whose pin cannot be read |
 
