@@ -27,6 +27,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`export_requires`](#export_requires) | whether the export library selects `ra` in its `need`: the requirements a dependency's export library carries to every consumer |
 | [`resolve_artifact_reqs`](#resolve_artifact_reqs) | list the artifacts a consumer requires, each with its output path when that path is unique, for `{artifact.<id>.out}` expansion |
 | [`resolve_export_reqs`](#resolve_export_reqs) | list the artifacts a dependency's export library requires, the scope `{artifact.<id>.out}` resolves in for that dependency's modules |
+| [`reqs_dnit`](#reqs_dnit) | free a requirement array `resolve_artifact_reqs` gave, nil for none |
 | [`plan_steps`](#plan_steps) | order the build steps the named artifacts demand: a step producing a local link path that matches the target, every step a `need` names (globs match step names), and transitively each step's own `need`, dependencies first |
 | [`plan_export_steps`](#plan_export_steps) | order the build steps that produce an exported local link path matching the target and the steps the export library's `need` names, with their transitive step `need`s; the steps a consumer of this manifest must run |
 | [`resolve_build_unit`](#resolve_build_unit) | resolve one cell into a `BuildUnit` |
@@ -229,6 +230,14 @@ builds for every target it names in the dependency's manifest
 | `out_items` | receives the array, or nil when nothing is required |
 | `out_count` | receives its length |
 | **returns** | ok; err from the output path expansion, with the array freed |
+
+### reqs_dnit
+
+```mach
+pub fun reqs_dnit(alloc: *std.allocator.Allocator, items: *mach.manifest.template.Requirement, count: u32)
+```
+
+free a requirement array `resolve_artifact_reqs` gave, nil for none
 
 ### plan_steps
 

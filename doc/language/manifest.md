@@ -2388,7 +2388,7 @@ static library that needs a shared one its build also names may still fail to
 link: `libm.a` beside a shared `libc` is refused by the link, so name both of the
 same kind.
 
-A `name` that names a file, such as `kernel32.dll`, `libm.so.6` or
+A `name` that names a file, such as `kernel32.dll` or
 `/usr/lib/libSystem.B.dylib`, is taken as written, as the loader name its claim
 records, and does not take the key:
 stating `kind` on it is refused, as is stating it on a `framework` or `local`
