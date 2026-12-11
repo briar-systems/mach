@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- A private `https://` git source is reached with a credential for its host. As git does, a source is opened without one, and only a source that answers 401 is opened again with the credential found for its host, as basic authorization. mach looks, once per host, in order, in `MACH_GIT_TOKEN_<HOST>`, in its own `credentials.toml` (`[host."github.com"] token = "..."`, with an optional `user`) in its config directory, `$XDG_CONFIG_HOME/mach` or `~/.config/mach` on Linux and macOS and `%APPDATA%\mach` on Windows, and in git's stored credentials, read without running git: `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, the Windows Credential Manager and the macOS keychain. A credentials file other users can reach is refused, naming `chmod 600`. A 401 or 403 is refused as `dep.fetch`, naming the place whose credential was refused or every place mach looked in, and the refusal of an `ssh://` or `host:path` source points at the `https://` URL and a token (#5261).
+
 ### Changed
 
 - **Breaking:** a dependency's pin lives in the manifest. `mach dep add` and `mach dep update` write it as the `pin` key of its `[dep.<id>]` table, the identity its source realizes it at (a full commit id for git), and `mach dep pull` realizes exactly that pin. An identity the root reaches only through another dependency is pinned by a `[dep.<id>]` table holding `pin` alone. A project pins the same way in a repository, in a subdirectory of one, or in none, and there is still no lock file. A manifest with no pins is pinned whole by one `mach dep update <path> --all`, and `pull` refuses a git dependency the root manifest does not pin, naming that command (#5260).

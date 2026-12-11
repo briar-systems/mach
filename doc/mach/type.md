@@ -121,6 +121,8 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_generic_param`](#intern_generic_param) | the type of one type parameter of a generic declaration |
 | [`intern_function`](#intern_function) | the function type of a signature |
 | [`with_timed`](#with_timed) | the function type `tid` with the constant-time mode `timed` in place of its own |
+| [`with_convention`](#with_convention) | the function type `tid` called by the convention `convention` in place of its own |
+| [`convention_of`](#convention_of) | the calling convention the function type `tid` states, CONVENTION_MACH for any other type |
 | [`is_fun_type`](#is_fun_type) | whether `tid` is a function type |
 | [`same_signature`](#same_signature) | whether the function types `a` and `b` state one signature: the same parameter types in order, the same result and the same C-variadic tail |
 | [`is_markable_fun`](#is_markable_fun) | whether `tid` is a function type a constant-time mode may mark: a function type that is not C-variadic, as no constant-time function is |
@@ -171,6 +173,9 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | `TIMED_NONE` | `u8` | `0` | the constant-time modes a function type states, weakest first: a value of a marked type holds only a function declared in that mode or a stronger one, and the mode is spelled only by a `def` marked `#[constant_time]` |
 | `TIMED_SOFT` | `u8` | `1` |  |
 | `TIMED_HARD` | `u8` | `2` |  |
+| `CONVENTION_MACH` | `u8` | `0` | the calling convention a function type is called by, part of its identity: mach's own, the default, or the target's platform convention, which code other than mach's calls by |
+| `CONVENTION_PLATFORM` | `u8` | `1` |  |
+| `CONVENTIONS` | `[2]str` | `[2]str{"mach", "platform"}` | the name `#[convention]` spells each convention by, indexed by its value |
 | `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
 | `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
 | `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
@@ -252,6 +257,7 @@ pub rec TypeFun {
     params_len:     u32;
     c_variadic:     bool;
     timed:          u8;
+    convention:     u8;
     next_in_bucket: TypeId;
 }
 ```
@@ -265,6 +271,7 @@ the parts of a function type
 | `params_len` | `u32` | how many parameters it takes |
 | `c_variadic` | `bool` | whether it takes C variadic arguments after its parameters |
 | `timed` | `u8` | the constant-time mode it states, one of the `TIMED_` values, part of its identity |
+| `convention` | `u8` | the calling convention it is called by, one of the `CONVENTION_` values, part of its identity |
 | `next_in_bucket` | `TypeId` | the next function type whose signature hash shares its bucket, TYPE_NIL at the end |
 
 ### TypeOwner
@@ -1385,7 +1392,7 @@ the type of one type parameter of a generic declaration
 ### intern_function
 
 ```mach
-pub fun intern_function(ti: *TypeInterner, ret_type: TypeId, params: *TypeId, count: u32, c_variadic: bool, timed: u8) res[TypeId, mach.base.fail.Fail]
+pub fun intern_function(ti: *TypeInterner, ret_type: TypeId, params: *TypeId, count: u32, c_variadic: bool, timed: u8, convention: u8) res[TypeId, mach.base.fail.Fail]
 ```
 
 the function type of a signature
@@ -1398,6 +1405,7 @@ the function type of a signature
 | `count` | how many parameters |
 | `c_variadic` | whether it takes C variadic arguments after them |
 | `timed` | the constant-time mode it states, one of the `TIMED_` values |
+| `convention` | the calling convention it is called by, one of the `CONVENTION_` values |
 | **returns** | the interned type, or a failure for nil `params` with a nonzero count or growing the store |
 
 ### with_timed
@@ -1407,6 +1415,22 @@ pub fun with_timed(ti: *TypeInterner, tid: TypeId, timed: u8) res[TypeId, mach.b
 ```
 
 the function type `tid` with the constant-time mode `timed` in place of its own
+
+### with_convention
+
+```mach
+pub fun with_convention(ti: *TypeInterner, tid: TypeId, convention: u8) res[TypeId, mach.base.fail.Fail]
+```
+
+the function type `tid` called by the convention `convention` in place of its own
+
+### convention_of
+
+```mach
+pub fun convention_of(ti: *TypeInterner, tid: TypeId) u8
+```
+
+the calling convention the function type `tid` states, CONVENTION_MACH for any other type
 
 ### is_fun_type
 
