@@ -15,6 +15,7 @@
 | [`declared`](declared.md) | the types declarations and type nodes declare: resolving type nodes, typing nominals and laying them out, and the occurs and secrecy checks over them |
 | [`decorator`](decorator.md) | checking each decorator against its declaration: its places, arguments and rule |
 | [`embed`](embed.md) | the checks on `#[embed]` declarations and the file each one names |
+| [`exttype`](exttype.md) | the types an `ext fun` takes and returns |
 | [`fields`](fields.md) | field graphs: the field tables a set of types reaches, captured for another reader |
 | [`generics`](generics.md) | the instantiation of a generic the sema context names, and the checks each instance owes its type annotations |
 | [`growth`](growth.md) | which of a module's templates can instantiate themselves without end |

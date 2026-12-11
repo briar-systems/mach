@@ -101,6 +101,9 @@ pub rec Facts {
     nans: Nans;
     # the `va_list` of the target's convention, which `abi_type("va_list")` declares
     va_list: VaList;
+    # whether the target's C convention states how a 128-bit integer crosses a call, so an
+    # `ext fun` may take or return one
+    wide_stated: bool;
     # the scalar multiplies mirl runs in time independent of their operands, which
     # `$mach.build.ct_mul` reads
     multiplies: mach.target.ct.CtMulMask;
