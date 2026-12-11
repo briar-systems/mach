@@ -458,7 +458,7 @@ targets = ["*"]
 link    = ["c", "geom"]
 ```
 
-A library that wraps vendored C marks the entry `export = true`, and its step then runs in each consumer's output tree. To link a shared library the same project builds, give the executable a `local` entry whose `path` is that library's output path under `{project.work}`, and `need = ["artifact.<lib>"]`.
+A library that wraps vendored C marks the entry `export = true`, and its step then runs in each consumer's output tree. To link a shared library the same project builds, give the executable `need = ["artifact.<lib>"]` and a `local` entry whose `path` is `"{artifact.<lib>.out}"`, the library's output path. Another artifact that lists the entry in its `link` without that `need` is refused (`template.artifact_not_required`).
 
 ### Command line
 
