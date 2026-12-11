@@ -4,7 +4,8 @@
 
 path: the member that realizes a dependency declared by a local `path`. it has no
 releases and no pin: every pull syncs dep/\<id> with its source, copying the whole source
-but its `.git`, its `dep/` and its manifest's work directory
+but its `.git`, its `dep/` and its manifest's work directory, and each nested project's
+`dep/` and work directory
 
 Source: [`src/package/path.mach`](../../../src/package/path.mach)
 
