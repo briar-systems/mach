@@ -4,7 +4,9 @@
 
 remotes: the git sources one table reaches, each opened once through mach-git and kept until
 the table closes. an https source is verified against the host's trust anchors, which
-mach-tls loads once from wherever the OS keeps them
+mach-tls loads once from wherever the OS keeps them. a source is opened without a
+credential, as git does, and only one that answers 401 is opened again with the credential
+found for its host, looked for once per host
 
 Source: [`src/package/git/remotes.mach`](../../../../src/package/git/remotes.mach)
 
@@ -33,6 +35,7 @@ pub rec Pool {
     anchors:  tls.cert.bundle.Loaded;
     anchored: bool;
     opened:   Vector[*Opened];
+    asked:    Vector[*Asked];
 }
 ```
 
@@ -42,6 +45,7 @@ pub rec Pool {
 | `anchors` | `tls.cert.bundle.Loaded` | the trust anchors, loaded at the first https source |
 | `anchored` | `bool` | whether anchors holds a loaded bundle |
 | `opened` | `Vector[*Opened]` | each source reached, by url |
+| `asked` | `Vector[*Asked]` | each host a source asked for authorization, with what was found for it |
 
 ## Functions
 
