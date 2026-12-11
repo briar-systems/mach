@@ -140,7 +140,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_member`](#emit_member) | the address of member `k` of the aggregate `agg` at `addr`: a structure's member, an array's or vector's element, and a union's every member, which all start where it does |
 | [`emit_element`](#emit_element) | the address of element `ix` of the array or vector `agg` at `addr` |
 | [`emit_step`](#emit_step) | the address `ix` elements of `elem` past `addr`, as a pointer steps |
-| [`emit_splat`](#emit_splat) | a vector of `ty` with `scalar` in every lane |
+| [`emit_splat`](#emit_splat) | a vector of `ty` with `scalar` in every lane, a build of it in each, mirl's splat form |
 | [`emit_vec_extract`](#emit_vec_extract) | lane `lane` of `vec`, read as `ty`: a constant lane is read in place, any other through the vector's bytes in a slot |
 | [`emit_vec_insert`](#emit_vec_insert) | `vec` with lane `lane` replaced by `x`: a constant lane in place, any other through the vector's bytes in a slot |
 | [`emit_vec_build`](#emit_vec_build) | a vector of `ty` from one value per lane |
@@ -1720,7 +1720,7 @@ the address `ix` elements of `elem` past `addr`, as a pointer steps
 pub fun emit_splat(b: *Builder, ty: Type, scalar: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-a vector of `ty` with `scalar` in every lane
+a vector of `ty` with `scalar` in every lane, a build of it in each, mirl's splat form
 
 ### emit_vec_extract
 
