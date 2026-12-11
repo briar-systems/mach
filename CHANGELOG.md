@@ -9,16 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.0.2] - 2026-12-11
+
 ### Changed
 
 - mach's own tree pins its dependencies in `mach.toml` and no longer commits `dep/`, its gitlinks or `.gitmodules`. It states `mach = "^8"`, and building it needs mach 8.0.1, the first release that reads the pins and fetches every source the tree names. CI and CD seed from 8.0.1 and pull `dep/` before each stage (#5274).
-- mach's dependencies move to the releases that admit only mach 8: std 10.9.0, mirl 0.18.1, mink 0.10.4, mach-git 0.5.1, whose remotes share one fetch loop, tls 0.19.2, http 0.26.2, fetch 0.1.4, pki 0.5.2, and the rest of the closure (briar-systems/mach#5311).
+- mach's dependencies move to the releases that admit only mach 8: std 10.9.1, mirl 0.19.1, masc 0.9.2, mink 0.10.4, mach-git 0.5.1, whose remotes share one fetch loop, tls 0.19.2, http 0.26.2, fetch 0.1.4, pki 0.5.2, and the rest of the closure (briar-systems/mach#5311).
 
 ### Fixed
 
 - A path dependency's copy leaves out the `dep/` and the manifest's work directory of every project nested in its source, as it already did for the source's own. A library whose demos depend on it with `path = "../.."` copied every other demo's realized `dep/` into each demo's copy, which doubled in size per demo. A copy made before this keeps none of those directories after its next pull (#5322).
 - `mach dep list` and the dependency table of `mach project info` no longer read their rows after freeing them. Each row borrowed its name, version and source from the root manifest, and an override's text from the closure, and `list` freed both before the rows were printed. A row now holds its own strings (#5325).
 - `mach dep update` and `mach dep pull` no longer crash with SIGSEGV when they open an https source. mach-std's I/O runtime released a table it had never made when it started, so whether a run crashed depended on what the stack held, which is why the order of a manifest's `[dep]` tables changed the outcome. Needs std 10.9.1 (#5318).
+- An asm block naming a value in part of the register class that holds it builds. Examples are a `vec[4, f32]` in an xmm operand under avx, where it is held in ymm, and an f32 in a legacy `movss` under avx512f, which is placed in xmm0 to xmm15. Where masc settles the part as a whole low view, the value is named through that view with no copy. Otherwise it is copied into a register of that part around the block. Needs mirl 0.19 (mirl#878).
+- mach 8.0's own binary is back to 7.17's size and build time. mirl forwarded a member out of a stored aggregate wider than mach's own convention carries in registers, which took apart word by word a tag returned by reference and stored whole. That made 8.0's binary 41% larger and its builds 20% slower. mirl 0.19.1 builds such a value in place (mirl#1085). mirl 0.19's selection of inline operands in part of a register class (mirl#878) also made compiles 18% slower through masc's count of a class's held registers, which masc 0.9.2 keeps as a lookup (mirl#1086). Building std at release takes 37.1G instructions, against 7.17.1's 37.7G and 8.0.1's 45.0G (#5316).
+- A local whose address escapes no longer shares its frame storage at release with values spilled while it is in use. A store into it ended its lifetime for frame sharing, so a value spilled earlier could take its storage and overwrite it. mach-quic read a stale `u64` it had passed by address. The fault has been in mirl since 0.16 and 7.17. 8.0's convention exposed it, since a call's multi-word result now comes back in registers and is spilled. Needs mirl 0.19.1 (#5317).
 
 ## [8.0.1] - 2026-12-11
 
