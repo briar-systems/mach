@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.17.0] - 2026-12-10
+
+### Added
+
+- `#[convention("mach")]` and `#[convention("platform")]` on a function or a `def` of a function type. The convention is part of the function type, published in the module's interface and spelled in type names. A function named where a function type of the other convention is expected converts, and a function value of one convention never passes as the other (`type.mismatch`). A C-variadic function is only ever platform. 7.17 accepts the attribute with no effect on code, so the 8.0 seed can read sources that mark their foreign-facing function types (#5286).
+
+### Changed
+
+- An extern global declaration states the alignment its definition holds: the `#[align]` it was given, the type's own, and the target's array floor, with no floor for `#[at]`. Code reading another module's aligned array may now use aligned vector loads (#5273).
+- mirl 0.16.0: every atomic selects at every ordering on every target, aarch64 pairs loads and stores (`ldp`/`stp`), comparisons fold into fewer opcodes, loads fold into compares, and vector accesses state the alignment they prove.
+
+### Fixed
+
+- `--emit asm` at the release profile no longer fails on optimised code holding an instruction encoding with no assembly spelling. masc 0.7.1 lists such an instruction as bytes, and mirl 0.16 selects the short form of a rotate by one.
+
 ## [7.16.0] - 2026-12-10
 
 ### Added
