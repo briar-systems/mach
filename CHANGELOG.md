@@ -11,7 +11,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ### Added
 
-- A private `https://` git source is reached with the token in `MACH_GIT_TOKEN_<HOST>`, such as `MACH_GIT_TOKEN_GITHUB_COM`, sent only to that host as basic authorization (user `x-access-token`, or the value's own `user:secret`). A 401 or 403 is refused as `dep.fetch`, naming the variable, and the refusal of an `ssh://` or `host:path` source points at the `https://` URL and a token (#5261).
+- A private `https://` git source is reached with a credential for its host, sent only to that host as basic authorization. mach looks, in order, in `MACH_GIT_TOKEN_<HOST>`, in its own `credentials.toml` (`[host."github.com"] token = "..."`, with an optional `user`) in its config directory, `$XDG_CONFIG_HOME/mach` or `~/.config/mach` on Linux and macOS and `%APPDATA%\mach` on Windows, and in git's stored credentials, read without running git: `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, the Windows Credential Manager and the macOS keychain. A credentials file other users can reach is refused, naming `chmod 600`. A 401 or 403 is refused as `dep.fetch`, naming the place whose credential was refused or every place mach looked in, and the refusal of an `ssh://` or `host:path` source points at the `https://` URL and a token (#5261).
 
 ### Changed
 

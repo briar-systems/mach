@@ -103,17 +103,42 @@ bundle that replaces them on every OS. A host with no anchors refuses every
 host that cannot run mach-git, such as `wasi-wasm32`, reaches no source: every
 command there behaves as under `--offline`, and `mach init` cannot make a repository there.
 
-**Private repositories.** An `https://` source is sent the token in
-`MACH_GIT_TOKEN_<HOST>`, where `<HOST>` is the source's host uppercased with
-every byte but a letter or a digit written as `_`, so `github.com` reads
-`MACH_GIT_TOKEN_GITHUB_COM`. The port is not part of the name. A token goes as
-HTTP basic authorization with the user `x-access-token`, which GitHub, GitLab
-and Gitea accept, and a value holding a colon goes as its own `user:secret`
-pair, for hosts that need a real user. The token reaches only that host: no
-redirect is followed. A source that answers 401 or 403 is refused as
-`dep.fetch`, naming the variable to set, or saying the token it holds was
-refused. A private repository named by `ssh://` or `host:path` is reached by
-its `https://` URL and a token instead.
+**Private repositories.** An `https://` source is sent a credential for its
+host, found in the first of these places that has one:
+
+1. The variable `MACH_GIT_TOKEN_<HOST>`, where `<HOST>` is the host uppercased
+   with every byte but a letter or a digit written as `_`, so `github.com` reads
+   `MACH_GIT_TOKEN_GITHUB_COM`. A value holding a colon is its own `user:secret`
+   pair.
+2. mach's credentials file, `credentials.toml` in mach's config directory:
+   `$XDG_CONFIG_HOME/mach`, else `~/.config/mach`, on Linux and macOS, and
+   `%APPDATA%\mach` on Windows. It is edited by hand and holds credentials
+   alone, so other settings can be shared without them. A host is a table
+   holding a `token`, and a `user` for a host that needs a real one:
+
+   ```toml
+   [host."github.com"]
+   token = "..."
+
+   [host."git.example.com:8443"]
+   user = "me"
+   token = "..."
+   ```
+
+   A host with a port is matched with it. Where files have modes, a file other
+   users can reach is refused, naming `chmod 600`, as ssh refuses a key.
+3. git's stored credentials, read without running git: the files of git's
+   `store` helper, `~/.git-credentials` and then `$XDG_CONFIG_HOME/git/credentials`
+   (else `~/.config/git/credentials`), the Windows Credential Manager's generic
+   credential `git:https://<host>`, and the macOS keychain's internet password
+   for the host.
+
+A token alone goes as HTTP basic authorization with the user `x-access-token`,
+which GitHub, GitLab and Gitea accept. The credential reaches only its own host,
+since no redirect is followed. A source that answers 401 or 403 is refused as
+`dep.fetch`, naming the place whose credential it refused, or every place mach
+looked in when it found none. A private repository named by `ssh://` or
+`host:path` is reached by its `https://` URL and a credential instead.
 
 **`--offline`.** `add`, `update` and `outdated` read candidates from each
 dependency's repository: one listing of its tags per URL and command, shown on
