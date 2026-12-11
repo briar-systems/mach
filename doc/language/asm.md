@@ -5,6 +5,14 @@ selection of masc's, with local-variable substitution. The compiler parses the
 instruction stream and infers operand direction and clobbers from the opcode
 semantics: no `in` / `out` declarations, no clobber list.
 
+The body is masc, mach's own assembly language. It is not nasm, GNU as or any
+other assembler's dialect, so text ported from one may need respelling. On x86
+masc keeps Intel's operand order, destination first, with registers and
+immediates written bare, and it has one spelling for each form, such as plain
+`lgdt` at every code width and `jmp sel:off` for a direct far jump. Notes below
+that an instruction assembles "as GNU as encodes it" are about the bytes, not
+the text.
+
 ## Grammar
 
 ```mach fragment
@@ -50,7 +58,7 @@ asm <selection> {
   mirl reads the body, so a body it refuses is refused at the build, not at the head.
 - There is no `asm ... or ...` chain. `$if` chooses the block per target.
 - **A target with no assembler takes no `asm` block.** SPIR-V declares no assembly capability, so any `asm` block compiled for it, whatever its head, is refused where it is written with `asm.unavailable` and `inline assembly is not allowed on instruction set 'spirv', which declares no assembly capability`. Guard a routine shared with a shader behind `$if ($mach.build.arch != $mach.arch.spirv)`.
-- Each line is an instruction in the ISA's native syntax.
+- Each line is an instruction in masc's assembly for the instruction set.
 
 ### How a block is read
 
@@ -242,7 +250,7 @@ function's.
 
 A register operand states its own width, so `mov eax, [rcx]` is a four-byte load
 and needs nothing else. A memory operand states none, and where the instruction
-does not settle it either the width must be written out, in nasm's spelling:
+does not settle it either the width must be written out as a size word:
 
 ```mach fragment
 asm x86-64 {
@@ -255,7 +263,7 @@ asm x86-64 {
 
 `byte`, `word`, `dword` and `qword` are accepted before a memory operand and
 nowhere else — on a register they would be redundant or contradictory, so
-`mov qword rax, rcx` is refused rather than ignored. GNU as's spelling with
+`mov qword rax, rcx` is refused rather than ignored. A size word followed by
 `ptr` (`mov dword ptr [rcx], 1`) means the same, and it is how the x86-64
 `--emit asm` listing writes every sized memory operand, so a listed
 instruction pastes back into a block unchanged.
@@ -342,7 +350,7 @@ A prefix repeats the instruction `rcx` times and counts `rcx` down, so it adds
 load. A compare repeats under a condition instead, `repe` (or `repz`) while its
 elements are equal and `repne` (or `repnz`) while they differ, and stops early
 when the condition fails. `rep` is the same `f3` byte as `repe`, so `rep cmpsb`
-assembles as `repe cmpsb`, as GNU as reads it. `repe movsb` is refused, since it
+assembles as `repe cmpsb`. `repe movsb` is refused, since it
 names a condition nothing sets. The written registers are the block's clobbers like any other, so a value
 the allocator keeps live across the block never sits in one of them.
 
@@ -571,7 +579,7 @@ member name, so it admits the rows of each: `pmulld` assembles under `x86-64-v2`
 level spelled as the target's `isa` (`isa = "x86-64-v3"`) admits the same rows.
 
 The `avx2` rows are VEX-encoded three-operand instructions: the destination, then the
-shifted vector, then the per-lane counts, as GNU as spells them. Each shifts every lane
+shifted vector, then the per-lane counts. Each shifts every lane
 by the count in the same lane of the last operand, and a count at or above the lane
 width empties the lane (or, for `vpsravd`, fills it with the sign). The 256-bit form on
 `ymm` registers assembles under the same extension.
@@ -694,7 +702,7 @@ fun boot() {
         mov eax, cr4
         or eax, 0x20                # PAE
         mov cr4, eax
-        lgdtd [0x4018]
+        lgdt [0x4018]
         call 1f
     1:
         pop eax
@@ -710,9 +718,13 @@ fun boot() {
 }
 ```
 
-The rows are masc's for that width, spelled as at that width: `lgdtd` is the 32-bit
-form, and an instruction or register that exists only in 64-bit code, such as `rax`,
-is refused under `.code32` as not available under the selection. A numbered label and its
+The rows are masc's for that width, under one spelling at every width: `lgdt`,
+`lidt`, `sgdt` and `sidt` take a 16-bit address under `.code16` and a 32-bit one
+under `.code32`, either width's address encoding with `67` before it. A register that
+exists only in 64-bit code, such as `rax`, is refused under `.code32` as not
+available under the selection. An instruction that has no form at the width is refused
+naming the widths it has a form at: `jmp 0x08:0x1000` under `.code64` is refused as
+having a form only at width=16 or width=32. A numbered label and its
 references may sit at different widths. The rules:
 
 - **Only a `#[naked]` function may switch.** The compiler builds a frame for any
@@ -739,6 +751,39 @@ references may sit at different widths. The rules:
   the block's bytes to its statement, and a naked function states no frame rules.
   Nothing in DWARF or CodeView records a code width, so a debugger disassembles the
   bytes at the width it assumes for the image.
+
+### Far transfers
+
+A far jump, call or return changes `cs`, which is how code moves between widths.
+Each form has one spelling:
+
+```mach fragment
+asm x86-64 {
+.code32
+    jmp 0x08:0x1000           # direct far: ea, ptr16:32
+    call far dword [ebx]      # through memory: ff /3, m16:32
+    retf                      # cb, at the width's operand size
+.code64
+    jmp far qword [rax]       # rex.w ff /5, m16:64, Intel only
+    retfq                     # rex.w cb
+}
+```
+
+- **`jmp sel:off` and `call sel:off` are the direct forms**, the selector before the
+  colon and the offset after it, at the width's offset size. They exist only in
+  16-bit and 32-bit code, and under `.code64` they are refused as having no form at
+  that width. `word` or `dword` before the selector names the other offset size, so
+  `jmp dword 0x08:pm_entry` under `.code16`, the jump into protected mode, assembles
+  with `66` and a 32-bit offset, relocated as one for a label. With no word, an
+  offset that is a number too wide for the width's size also takes the other size's
+  form, as `jmp 0x08:0x100000` under `.code16` does.
+- **`jmp far` and `call far` go through memory**, and the size word, which is never
+  left out, names the width of the pointer's offset: `word` for m16:16, `dword` for
+  m16:32 and `qword` for m16:64. `jmp far [rax]` is refused, naming the three words.
+  Only Intel processors read the m16:64 form. AMD processors read `rex.w ff /5` as
+  m16:32, so code that must run on both writes `dword` in 64-bit code.
+- **`retf` returns at the width's operand size and `retfq` at 64 bits** (`48 cb`),
+  each with an optional count of bytes to release (`retfq 8`).
 
 ## Raw encodings
 
@@ -889,8 +934,8 @@ asm armv8-a {
 The named set covers what freestanding code reaches for — the generic timer, the
 exception vectors and their syndrome registers, the MMU control registers, the thread
 pointers, and enough identification registers to detect a CPU. It is deliberately not
-exhaustive: **any** system register is also nameable by its encoding, exactly as ARM and
-GNU as spell it, which is what makes the surface complete rather than a list that always
+exhaustive: **any** system register is also nameable by its encoding, in the
+`s<op0>_<op1>_c<n>_c<m>_<op2>` form of the Arm manual, which is what makes the surface complete rather than a list that always
 lags the architecture:
 
 ```mach fragment
