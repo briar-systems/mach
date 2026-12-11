@@ -1028,12 +1028,26 @@ A function named where a function type of the other convention is expected
 converts to it, as the name of the function and not as a cast: a value of one
 convention never converts to the other.
 
-In 7.x the convention is carried by the type and the interface and changes no
-code. From 8.0 each function is called by its own convention, a symbol boundary
-(`ext fun`, `#[symbol]`, `#[export]`, `#[weak]`, `#[naked]` and the entry) is the
-platform's unless it states `"mach"`, and a platform signature naming a function
-type of mach's convention is refused. A function type handed to C, such as a
-callback, is marked `"platform"` now so it carries over unchanged.
+Each function is called by its own convention. A symbol boundary (`ext fun`,
+`#[symbol]`, `#[export]`, `#[weak]`, `#[naked]` and the entry) is the
+platform's unless it states `"mach"`. A function type handed to C, such as a
+callback, is marked `"platform"`.
+
+- A platform signature that takes or returns a function type of mach's
+  convention is refused (`convention.boundary`), since C would call it by the
+  wrong convention.
+- A definition replacing an imported `#[weak]` default must state the default's
+  convention (`convention.weak`).
+- A function named where the other convention is expected is reached through
+  an entry, `<symbol>$platform` or `<symbol>$mach`, which the compiler makes
+  once per function and convention and the linker merges. Where the target
+  places every argument and result of the signature alike under both
+  conventions, and the function keeps every register the caller trusts it to,
+  the function is named directly and no entry is made.
+- Nothing checks a function value cast to or from an address or integer, or
+  reinterpreted with `:~`. Setting `MACH_CONVENTION_REPORT` in the environment
+  notes each such cast that involves a function type of mach's convention
+  (`convention.address`), to audit code that hands functions through addresses.
 
 ### `vectorize("never")` — opt out of auto-vectorization
 
@@ -1348,10 +1362,11 @@ pub fun min_number(a: f32x4, b: f32x4) f32x4;
 The operations it may name are the integer operations `popcnt`, `clz`, `ctz` and
 `bswap`, the float operations `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`,
 `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`, and the
-atomic operations `atomic.load`, `atomic.store`, `atomic.add`, `atomic.sub`,
-`atomic.and`, `atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`,
-`atomic.smax`, `atomic.smin`, `atomic.umax`, `atomic.umin`, `atomic.cmpxchg` and
-`fence`.
+atomic operations `atomic.load`, `atomic.store`, `atomic.add`, `atomic.and`,
+`atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`, `atomic.smax`,
+`atomic.smin`, `atomic.umax`, `atomic.umin`, `atomic.cmpxchg` and `fence`. An
+atomic subtract is `atomic.add` of the negated value, which mirl computes as its
+form `atomic.sub` where the target has one.
 
 - `popcnt`, `clz`, `ctz` and `bswap` are the bit count, the leading zero count, the
   trailing zero count and the byte reversal. A zero input counts as the operand's

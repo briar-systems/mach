@@ -107,7 +107,7 @@ version = "^10.0.0"
 
 The manifest declares no `[link.*]` table: the system libraries a program
 needs on darwin and windows are std's `export = true` entries, which travel to
-every project that uses it. A library project (`mach init --lib`) differs only
+every project that uses it. A library project (`mach init --kind lib`) differs only
 in its artifact, a `static` one with `entry = "lib/<id>.mach"` and
 `export = true`, and in its entry, which holds `#[testing] use std.runtime;` so
 the library's tests link and the library carries no runtime (see
@@ -118,8 +118,8 @@ states for std, the caret range of the newest release in `^10`, written as
 
 The `id` is the root of every module path the project exposes. A file at
 `src/foo/bar.mach` is reachable as `myproj.foo.bar`. The dependency `std` is
-the standard library, realized at `dep/std/`, as a git submodule unless
-`--no-git`, and addressed as `std.*` in source.
+the standard library, pinned in the manifest, realized at `dep/std/` as plain
+files, and addressed as `std.*` in source.
 
 ## What mach init does
 
@@ -138,26 +138,34 @@ the standard library, realized at `dep/std/`, as a git submodule unless
   for std (`^10`). A ref is written as
   it is. A range is resolved before anything is written, reading std's releases
   from the network once (shown on the live line and, under `-v`, logged as the
-  `fetch` stage, and checking std out reads the same listing), and when no
+  `fetch` stage, and pinning std reads the same listing), and when no
   release in it
-  exists nothing is created and the error names the way on: `mach init
-  --no-deps`, then `mach dep add <dir> std --git <url> --ref branch/<name>` to
-  take std from a branch.
-- **`--no-deps`** declares no dependency and reads nothing from the network. It
-  is for a project offline, or one that names std's source itself. The entry
-  still uses std, so the project builds once std is declared, and `mach init`
-  prints the `mach dep add` command that declares it.
-- **Git.** Unless `--no-git`, the directory is made a repository (unless it
-  stands in one already), std is checked out as a submodule, and a `.gitignore`
-  holding `/out/`, the work directory every build writes under, is written
-  where none exists. `dep/` is not ignored, since each checkout there is a
-  submodule its pin records. Under `--no-git` no `.gitignore` is written.
+  exists nothing is created. For a library the error names the way on: `mach
+  init --kind lib --no-std`, then `mach dep add <dir> std --git <url> --ref
+  branch/<name>` to take std from a branch.
+- **`--kind bin|lib`** chooses the artifact: `bin` (the default) an executable
+  with the entry `src/bin/main.mach`, `lib` a static library with the entry
+  `src/lib/<id>.mach`.
+- **`--no-std`** declares no dependency, reads nothing from the network, and
+  writes an empty library entry with the six targets. It makes only a library.
+  An executable without std takes its entry, its exit and its target from a
+  runtime of its own, which `mach init` cannot write, so `--no-std` with
+  `--kind bin`, or with no `--kind`, is refused as `cli.flag_conflict`.
+- **Git.** By default `mach init` makes no `.git`, no `.gitignore` and no other
+  git file. With `--git` the directory is made a repository on the branch
+  `main` (unless it stands in one already), and a `.gitignore` holding `/out/`,
+  the work directory every build writes under, and `/dep/`, which `mach dep
+  pull` realizes from the manifest's pins, is written where none exists. The
+  repository is written by mach itself, with no `git` program. std is pinned
+  and realized the same way either way.
+- **Flags compose.** `--kind`, `--no-std` and `--git` are independent, and
+  there are no named presets.
 - **The files** are written whole or not at all. When a write fails, every file
   and directory `mach init` made is removed again, and nothing that was there
   before is touched. A file `--force` replaces is replaced after every new file
   is written, so a failure among the new ones replaces nothing.
-- **A failure** after the files are written, in `git init` or in checking std
-  out, leaves the project complete and says which step to rerun.
+- **A failure** after the files are written, in making the repository or in pinning std,
+  leaves the project complete and says which step to rerun.
 
 ## See also
 

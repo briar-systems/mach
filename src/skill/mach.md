@@ -215,7 +215,7 @@ fun main(argc: i64, argv: **u8) i64 {
 
 ## Projects and modules
 
-A project is a directory with a `mach.toml`. Every command takes the project path explicitly (`mach build .`). `mach init <dir>` writes this shape with six targets and std checked out under `dep/std`:
+A project is a directory with a `mach.toml`. Every command takes the project path explicitly (`mach build .`). `mach init <dir>` writes this shape with six targets and std pinned in `mach.toml` and realized under `dep/std`:
 
 ```toml
 [project]
@@ -249,7 +249,8 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^10.0.0"
+version = "^10.6.0"
+pin = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
 ```
 
 Target keys are `arch`, `sys`, `abi`, `env`, `isa`, `ext` (never 6's `os` or `isa` naming an architecture). Artifact kinds are `bin`, `static`, `shared`, `object` and `module`. Every profile states `optimize`, `debug` and `simd` (`"scalarize"` or `"require"`). The entry is `src/bin/main.mach` for an executable and `src/lib/<id>.mach` for a library, by convention. A build compiles what the entry reaches through `use` and `fwd`.

@@ -3,13 +3,14 @@
 # mach.package.edit
 
 edit: the commands that change a project's dependencies: add and remove edit the
-manifest's [dep] tables, update moves selectors and pins. each is a transaction over the
-project root held open: the manifest is published only after the closure it declares is
-realized, and a failure names, through the report's effects, every change it leaves behind
+manifest's [dep] tables, update moves selectors, and each writes the pins the closure it
+leaves needs into the manifest. each is a transaction over the project root held open: the
+manifest is published only after the closure it declares is realized at those pins, and a
+failure names, through the report's effects, every change it leaves behind
 
 Source: [`src/package/edit.mach`](../../../src/package/edit.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.operation`](../manifest/operation.md), [`mach.package.closure`](closure.md), [`mach.package.report`](report.md), [`mach.session`](../session.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.operation`](../manifest/operation.md), [`mach.package.closure`](closure.md), [`mach.package.report`](report.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -19,9 +20,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.operation`]
 | :--- | :--- |
 | [`begin`](#begin) | open an edit: hold the project root open and check its dependency root |
 | [`finish`](#finish) | release the project root; err when closing it fails |
-| [`start`](#start) | start recording pins for a new project at `root`, as `mach init` does before it adds the project's dependencies; a root that records them already is left as it is |
-| [`update`](#update) | `mach dep update`: move one root-declared or transitive identity, or every one under `all` |
-| [`update_apply`](#update_apply) | update: the fixed git selectors move first (a ref is fetched and checked out), so their manifests are the closure's when the version ranges resolve; then every chosen release is realized and the closure is pulled, which syncs every path copy once and reports it |
+| [`update`](#update) | `mach dep update`: move one root-declared or transitive identity, or every one under `all`, and write every pin the closure needs into the manifest |
 | [`notes`](#notes) | a resolution's notes, as a command shows them unless --quiet |
 | [`release_range`](#release_range) | the caret range of the release resolution picks for the running compiler for the git dependency `spec` declares, added to the manifest `text` of the operation's project, which need not exist yet |
 | [`change`](#change) | add or remove the [dep] table `spec` describes and realize the closure it leaves |
@@ -75,22 +74,14 @@ pub fun finish(edit: *Edit) err[mach.base.fail.Fail]
 
 release the project root; err when closing it fails
 
-### start
-
-```mach
-pub fun start(s: *mach.session.Session, root: str) err[mach.base.fail.Fail]
-```
-
-start recording pins for a new project at `root`, as `mach init` does before it adds the
-project's dependencies; a root that records them already is left as it is
-
 ### update
 
 ```mach
 pub fun update(op: *mach.package.closure.Operation, all: bool, name: str, quiet: bool, lowest: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 
-`mach dep update`: move one root-declared or transitive identity, or every one under `all`
+`mach dep update`: move one root-declared or transitive identity, or every one under `all`,
+and write every pin the closure needs into the manifest
 
 | Parameter | |
 | :--- | :--- |
@@ -101,19 +92,6 @@ pub fun update(op: *mach.package.closure.Operation, all: bool, name: str, quiet:
 | `lowest` | resolve each range to its lowest admitted release |
 | `offline` | fetch nothing |
 | **returns** | err naming the failure, whose effects the operation's report holds |
-
-### update_apply
-
-```mach
-pub fun update_apply(op: *mach.package.closure.Operation, mode: u8, all: bool, name: str, quiet: bool, lowest: bool,
-    offline: bool, closure: *Vector[mach.package.closure.Request]) err[mach.base.fail.Fail]
-```
-
-update: the fixed git selectors move first (a ref is fetched and checked out), so their
-manifests are the closure's when the version ranges resolve; then every chosen release is
-realized and the closure is pulled, which syncs every path copy once and reports it
-
-`closure` receives the closure the final pull realized, which the caller frees
 
 ### notes
 
@@ -167,10 +145,12 @@ add or remove the [dep] table `spec` describes and realize the closure it leaves
 ### apply
 
 ```mach
-pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, mode: u8, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
+pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
     purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 
 add or remove a declaration within an open edit. realize false only declares: the manifest
-gains the table (a git one at its resolved range) and nothing is checked out
+gains the table (a git one at its resolved range) and nothing is pinned or realized. a
+dependency added is realized at its selection, moving one dep/\<id> already holds for a
+requirer, and one removed keeps the pin of an identity the closure still reaches
 

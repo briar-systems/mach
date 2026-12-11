@@ -2,10 +2,10 @@
 
 # mach.package.list
 
-list: what `mach dep list` shows: each root declaration with its winning selection, its
-pin, its state and its source, and under it every requirement of the identity that selection
-overrides. why a pin or a state cannot be read goes to the report as a note, so the rows
-stay one table
+list: what `mach dep list` shows: each root declaration with its winning selection, the pin
+the manifest holds for it, its state and its source, and under it every requirement of the
+identity that selection overrides. why a state cannot be read goes to the report as a note,
+so the rows stay one table
 
 Source: [`src/package/list.mach`](../../../src/package/list.mach)
 
@@ -43,8 +43,8 @@ requirement it overrides
 | :--- | :--- | :--- |
 | `name` | `str` | the declared id, nil for an override |
 | `version` | `str` | the range or the ref it selects by, `-` for a path |
-| `pin` | `str` | the pinned commit, short, `-` for none, or `unreadable` |
-| `state` | `str` | realized, missing, out of range, release unknown, unreadable or invalid |
+| `pin` | `str` | the pin the manifest holds, short, `-` for none |
+| `state` | `str` | realized, missing, stale, out of range, unreadable or invalid |
 | `source` | `str` | its git url or its path |
 | `text` | `str` | an override's line, nil for a declaration |
 

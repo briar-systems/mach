@@ -2,8 +2,8 @@
 
 # mach.package.pull
 
-pull: `mach dep pull`, which realizes a project's dependency closure and refuses one that
-pins a package at more than one commit
+pull: `mach dep pull`, which realizes a project's dependency closure at the pins its manifest
+holds and refuses one that pins a package at more than one identity
 
 Source: [`src/package/pull.mach`](../../../src/package/pull.mach)
 
@@ -11,7 +11,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.report`](rep
 
 | Functions | |
 | :--- | :--- |
-| [`project_closure`](#project_closure) | realize the dependency closure of a project: acquire every declared dependency transitively, check each realized manifest's project id against its declared name, and report realized directories under dep/ that are no longer in the closure, then refuse a package pinned at different commits within it, the closure realized all the same |
+| [`project_closure`](#project_closure) | realize the dependency closure of a project: bring every dependency it reaches to the pin the root manifest holds for it, check each realized manifest's project id against its declared name, and report realized directories under dep/ that are no longer in the closure, then refuse a package pinned at different identities within it, the closure realized all the same |
 
 ---
 
@@ -23,10 +23,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.report`](rep
 pub fun project_closure(s: *mach.session.Session, a: *std.allocator.Allocator, root: str, quiet: bool, rep: *mach.package.report.Report) err[mach.base.fail.Fail]
 ```
 
-realize the dependency closure of a project: acquire every declared dependency
-transitively, check each realized manifest's project id against its declared name, and
-report realized directories under dep/ that are no longer in the closure, then refuse a
-package pinned at different commits within it, the closure realized all the same
+realize the dependency closure of a project: bring every dependency it reaches to the pin
+the root manifest holds for it, check each realized manifest's project id against its
+declared name, and report realized directories under dep/ that are no longer in the closure,
+then refuse a package pinned at different identities within it, the closure realized all the same
 
 | Parameter | |
 | :--- | :--- |

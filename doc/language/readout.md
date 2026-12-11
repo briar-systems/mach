@@ -51,7 +51,7 @@ space apart. Its fields follow, one a line, indented two spaces: a key, padded
 to the widest key of the result, then two spaces and the value. The verbs are
 one table in `mach.report.layout`: `created`, `realized`, `updated`,
 `unchanged`, `added`, `removed`, `built`, `checked`, `formatted`, `migrated`,
-`differs`, `documented`, `verified`, `fetched`, `passed`, `failed` and
+`differs`, `documented`, `verified`, `passed`, `failed` and
 `skipped`.
 
 A build names the artifact, then its target and profile, its wall time and its
@@ -114,7 +114,7 @@ created initq
   path   initq/
 realized std
   version  ^10
-  commit   378ad6bb40a8
+  pin      378ad6bb40a8
   time     3.8s
   path     initq/dep/std
 ```

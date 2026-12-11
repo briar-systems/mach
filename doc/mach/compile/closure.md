@@ -23,6 +23,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Functions | |
 | :--- | :--- |
 | [`root_dependency`](#root_dependency) | the root manifest's own declaration of a dependency |
+| [`unrealized_at`](#unrealized_at) | whether nothing is realized at `dep_dir`: it is absent, or an empty directory |
 | [`compiler_admits`](#compiler_admits) | whether the running compiler satisfies the range `r` |
 | [`compiler_admitted`](#compiler_admitted) | whether the running compiler satisfies `text`, a range read raw from a manifest no check has passed; a range that does not parse counts as unmet |
 | [`range_outside`](#range_outside) | `text`, a compiler range read raw from a manifest before its schema, parsed, when the running compiler is outside it; none when it is not, or when it does not parse, which is the schema's to refuse |
@@ -122,6 +123,15 @@ the root manifest's own declaration of a dependency
 | `root_m` | the root manifest |
 | `name` | the dependency's key |
 | **returns** | the declaration, borrowed from `root_m`, or nil when the root declares no such dependency |
+
+### unrealized_at
+
+```mach
+pub fun unrealized_at(alloc: *std.allocator.Allocator, dep_dir: str) res[bool, mach.base.fail.Fail]
+```
+
+whether nothing is realized at `dep_dir`: it is absent, or an empty directory. a symlink or
+a non-empty directory is something, which locating it then judges
 
 ### compiler_admits
 

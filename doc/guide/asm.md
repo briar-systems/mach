@@ -169,11 +169,11 @@ fun boot() {
     asm x86-64 {
     .code16
         cli
-        lgdtw [0x7e00]
+        lgdt [0x7e00]
         mov eax, cr0
         or eax, 1                   # PE
         mov cr0, eax
-        ljmp 0x08, 1f               # cs: the 32-bit code selector
+        jmp 0x08:1f                 # cs: the 32-bit code selector
     .code32
     1:
         mov ax, 0x10
@@ -191,7 +191,7 @@ fun boot() {
         mov eax, cr0
         or eax, 0x80000000          # PG
         mov cr0, eax
-        ljmp 0x18, 2f               # cs: the 64-bit code selector
+        jmp 0x18:2f                 # cs: the 64-bit code selector
     .code64
     2:
         mov rsp, 0x7c00
@@ -207,7 +207,7 @@ fun kmain() {
 ```
 
 - Only a `#[naked]` function switches, and its block ends at the width it started at, `.code64` on x86_64.
-- Each statement is spelled as at its width. Below 64-bit the descriptor-table instructions take a width suffix (`lgdtw`, `lgdtd`), a 64-bit register such as `rax` is refused, and a direct far jump is `ljmp sel, off`. The reference lists [the spellings that differ](../language/asm.md#code-width-x86) from nasm's and GNU as's.
+- Each statement is read at its width, under one spelling at every width: `lgdt` takes a 16-bit address under `.code16` and a 32-bit one under `.code32`, a direct far jump is `jmp sel:off` below 64-bit, and a 64-bit register such as `rax` is refused below `.code64`. The reference lists [the rules](../language/asm.md#code-width-x86).
 - In a `#[noreturn]` function the block is marked `#[noreturn]` too, since the body must not reach its end.
 
 The image has to be linked where the code runs. A `freestanding` target links at mink's default base, 1 MiB on x86_64, and its `base` key moves it:

@@ -220,13 +220,14 @@ On aarch64 and RISC-V the system-call blocks load each name with `ldr`/`ld`, so 
 
 ## x86-64
 
-- Intel syntax as nasm and GNU as `.intel_syntax noprefix` read it: `mov dst, src`, registers bare, immediates bare, hex as `0x..`. Where the spelling differs from both, see "Code width" below: the descriptor-table loads and stores take a width suffix below 64-bit (`lgdtw`, `lgdtd`), a direct far transfer is `ljmp sel, off`, an indirect one through memory is `jmp fword [m]`, and there is no `retfq`.
-- **Operand sizes.** A register states its width. A memory operand states none, so where the instruction does not settle it write `byte`, `word`, `dword` or `qword` (with or without GNU's `ptr`) before the bracket: `movzx eax, word [rcx]`, `movsxd rax, dword [rcx]`, `mov dword [rcx], 1`, `neg qword [rcx]`. A size on a register, a size that contradicts a register operand, two register widths in one instruction (`add rax, ecx`) and an unsized `movzx` source are all `asm.syntax`. A four-byte sign-extending load is `movsxd`, not `movsx`.
+- Blocks are masc, mach's own assembly, not nasm or GNU as: Intel operand order (`mov dst, src`), registers bare, immediates bare, hex as `0x..`, and one spelling per form. Text ported from another assembler may need respelling.
+- **Operand sizes.** A register states its width. A memory operand states none, so where the instruction does not settle it write `byte`, `word`, `dword` or `qword` (with or without `ptr`) before the bracket: `movzx eax, word [rcx]`, `movsxd rax, dword [rcx]`, `mov dword [rcx], 1`, `neg qword [rcx]`. A size on a register, a size that contradicts a register operand, two register widths in one instruction (`add rax, ecx`) and an unsized `movzx` source are all `asm.syntax`. A four-byte sign-extending load is `movsxd`, not `movsx`.
 - `[rip + sym]` is RIP-relative. A bare `[sym]` is the absolute address. `fs:[0x28]` and `gs:[rbx + 8]` are segment-relative (only on a bracketed operand, not on a `{name}`, not on `lea`).
 - `call`/`jmp` take a symbol, a 64-bit register, or memory. `jmp eax` is refused.
+- Far transfers: `jmp sel:off` and `call sel:off` (16- and 32-bit code only, refused under `.code64`; `jmp dword sel:off` in 16-bit code is the 32-bit offset form), `jmp far word|dword|qword [mem]` and `call far ...` for an m16:16, m16:32 or m16:64 pointer (the size word is required, and m16:64 is Intel only, so portable 64-bit code writes `dword`), `retf` and `retfq`. There is no `ljmp` or `lcall`.
 - String instructions take a width suffix and no operands: `rep movsb`, `rep stosq`, `repne scasb`. They read and write rsi, rdi, rcx as the manual says. The direction flag is assumed clear, so a block that sets it clears it with `cld` before it ends.
 - Privileged and system instructions are available: `cli`, `sti`, `hlt`, `in`/`out`, `rdmsr`/`wrmsr`, `lidt`, `swapgs`, `mov cr3, rax`, `mov eax, cs`. `iretq` is refused in a framed function like `ret`. Access rights are not checked.
-- `.code16`/`.code32`/`.code64` switch the width only inside a `#[naked]` function, and the block must end at the width it started. Elsewhere `asm.unsupported`. See "Code width" below.
+- `.code16`/`.code32`/`.code64` switch the width only inside a `#[naked]` function, and the block must end at the width it started. Elsewhere `asm.unsupported`. `lgdt`, `lidt`, `sgdt` and `sidt` are spelled the same at every width.
 - Vector registers `xmm0`-`xmm15` (and `ymm`/`zmm` under their extensions). A float or vector local is placed in an xmm register when every instruction naming it takes one: `addsd {o}, {x}` with `o, x: f64`, `mulps {o}, {x}` with `f32x4`.
 
 x86-64 only (`mach build .`):
@@ -300,11 +301,11 @@ fun main(argc: i64, argv: **u8) i64 {
 
 ### Code width
 
-A naked function's block reads each statement after `.code16`, `.code32` or `.code64` as code of that width, which is how a boot path from real mode to long mode is written. The rows are those of that width, spelled as at that width:
+A naked function's block reads each statement after `.code16`, `.code32` or `.code64` as code of that width, which is how a boot path from real mode to long mode is written. The rows are those of that width, under one spelling at every width:
 
-- `lgdt`, `lidt`, `sgdt` and `sidt` take `w` under `.code16` and `d` under `.code32` (`lgdtw [m]`, `lgdtd [m]`). Plain `lgdt [m]` is the `.code64` form only, and below 64-bit it is `asm.syntax` "the selection does not admit the instruction".
+- `lgdt`, `lidt`, `sgdt` and `sidt` take a 16-bit address under `.code16` and a 32-bit one under `.code32`, with no suffix.
 - A register or instruction that exists only in 64-bit code (`rax`, `r8`) is refused below `.code64` the same way.
-- A direct far jump is `ljmp sel, off` and a direct far call `lcall sel, off`, both below `.code64` only, since 64-bit code has no direct far transfer. `jmp sel:off` and `jmp far [m]` are `asm.syntax` "the text is not expected here". An indirect far jump through memory is `jmp fword [m]`, at every width. `retf` returns far at every width, and `retfq` does not exist.
+- A direct far jump is `jmp sel:off` and a direct far call `call sel:off`, both below `.code64` only, since 64-bit code has no direct far transfer. Through memory they are `jmp far` and `call far` with a size word, and `retf` and `retfq` return far (see Far transfers above).
 - A block in a `#[noreturn]` function needs its own `#[noreturn]`, or the body can reach its end (`noreturn.returns`). A block that switches modes never comes back, so it is the usual case.
 - A 16-bit far jump or call stores its target as a 16-bit offset, which fits only when the code is linked below 64 KiB. Set the target's `base` (`base = "0x7c00"` in its table, or `--set base=0x7c00`) so the boot code lands there.
 
@@ -321,11 +322,11 @@ fun boot() {
     asm x86-64 {
     .code16
         cli
-        lgdtw [0x7e00]
+        lgdt [0x7e00]
         mov eax, cr0
         or eax, 1                   # PE
         mov cr0, eax
-        ljmp 0x08, 1f               # cs: the 32-bit code selector
+        jmp 0x08:1f                 # cs: the 32-bit code selector
     .code32
     1:
         mov ax, 0x10
@@ -343,7 +344,7 @@ fun boot() {
         mov eax, cr0
         or eax, 0x80000000          # PG
         mov cr0, eax
-        ljmp 0x18, 2f               # cs: the 64-bit code selector
+        jmp 0x18:2f                 # cs: the 64-bit code selector
     .code64
     2:
         mov rsp, 0x7c00

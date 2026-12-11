@@ -52,6 +52,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`summary`](#summary-1) | the project's page, read from the edited text once it passes `check` |
 | [`dep_added`](#dep_added) | the text with the dependency `spec` declares added, as `mach project add <path> dep` adds an entry and `set` writes its keys, the manifest's text alone and nothing fetched |
 | [`dep_removed`](#dep_removed) | the text with the dependency `name` removed, as `mach project remove <path> dep` removes it |
+| [`pin_written`](#pin_written) | the text with `[dep.<name>].pin` set to `pin`: the declaration's key when the manifest declares the dependency, and otherwise a table of the pin alone, the pin of an identity the closure reaches through another dependency |
+| [`pin_dropped`](#pin_dropped) | the text without the pin of `name`: a table of the pin alone goes, and a declaration keeps every key but `pin` |
 
 ---
 
@@ -594,4 +596,39 @@ the text with the dependency `name` removed, as `mach project remove <path> dep`
 | `text` | the manifest text |
 | `name` | the dependency's name |
 | **returns** | the new text; a refusal when the dependency is not declared or the text cannot be edited in place |
+
+### pin_written
+
+```mach
+pub fun pin_written(a: *std.allocator.Allocator, text: str, name: str, pin: str) res[str, mach.base.fail.Fail]
+```
+
+the text with `[dep.<name>].pin` set to `pin`: the declaration's key when the manifest declares
+the dependency, and otherwise a table of the pin alone, the pin of an identity the closure
+reaches through another dependency
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the returned text and a refusal's text |
+| `text` | the manifest text |
+| `name` | the dependency's name |
+| `pin` | the identity its source realizes it at |
+| **returns** | the new text; a refusal when the text cannot be edited in place |
+
+### pin_dropped
+
+```mach
+pub fun pin_dropped(a: *std.allocator.Allocator, text: str, name: str, record: bool) res[str, mach.base.fail.Fail]
+```
+
+the text without the pin of `name`: a table of the pin alone goes, and a declaration keeps
+every key but `pin`. a manifest holding no pin for it is returned as it is
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the returned text and a refusal's text |
+| `text` | the manifest text |
+| `name` | the dependency's name |
+| `record` | the table holds the pin alone, so the table goes with it |
+| **returns** | the new text; a refusal when the text cannot be edited in place |
 
