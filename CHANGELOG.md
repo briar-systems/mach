@@ -35,6 +35,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 - The scratch repository under the system temporary directory and its lock file, and the diagnostic kinds `git.command`, `git.missing` and `git.output_malformed`, which are retired. `dep.fetch` names a source that could not be read (#5261).
 - **Breaking:** `mach init --lib`, `--no-deps` and `--no-git`, replaced by `--kind lib`, `--no-std` and the default of no repository (#5262).
 
+### Fixed
+
+- `--emit ir` of a build that adds extensions over its instruction set, such as a target with `ext = ["x86-64-v3"]` or `--ext avx2`, states them in each module's target statement, so `mirl compile` on the text opens the build that compiled it. It stated the baseline alone. Needs mirl 0.18 (#5241).
+
 ## [7.17.1] - 2026-12-11
 
 ### Changed
