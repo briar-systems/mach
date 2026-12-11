@@ -14,13 +14,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.load`](../m
 | Type | | |
 | :--- | :--- | :--- |
 | [`Resolution`](#resolution) | `rec` | notes are the lines a command prints unless --quiet: an --offline resolution, and each requirement a root `ref` or `path` overrides |
-| [`OutdatedRow`](#outdatedrow) | `rec` | one version-selected identity as `mach dep outdated` shows it: the release its pin is ("-" for none, "unknown" when it cannot be read), the highest this compiler and every range accept, and the highest published |
+| [`OutdatedRow`](#outdatedrow) | `rec` | one version-selected identity as `mach dep outdated` shows it: the release its pin is ("-" for none or a pin no release is published at, "unknown" when it cannot be read), the highest this compiler and every range accept, and the highest published |
 | [`Outdated`](#outdated) | `rec` | what `mach dep outdated` shows: the resolution's notes, whether any identity selects releases by version, and a row for each that does |
 
 | Functions | |
 | :--- | :--- |
 | [`pick_index`](#pick_index) | the position of an identity among a resolution's picks |
-| [`held_locks`](#held_locks) | the release each realized version-selected checkout of the closure `doc` reaches is pinned at, but `unlocked`'s, read before a command moves anything so that it moves no dependency it was not asked to: a pin that cannot be read, or that no release tag names once its tags are fetched, refuses the command |
+| [`pinned_release`](#pinned_release) | the release the root manifest `doc` pins identity `r` at, as its version text owned by the session's allocator, or an owned "" when no release is published at the pin: the version the manifest in dep/\<id> states when dep/\<id> holds the pin, and otherwise the release the source publishes at it |
+| [`held_locks`](#held_locks) | the release each version-selected identity of the closure `doc` reaches is pinned at, but `unlocked`'s, read before a command moves anything so that it moves no dependency it was not asked to: a pin whose release cannot be read, or at which no release is published, refuses the command |
 | [`held_dnit`](#held_dnit) | release the locks `held_locks` read |
 | [`versions`](#versions) | resolve every identity the closure reaches through a version range: the root's own ranges and every range a dependency reached by a ref or a path declares, read from the same closure walk `pull` realizes |
 | [`outdated`](#outdated-1) | each version-selected identity's pinned release, the highest this compiler and every range accept, and the highest release published |
@@ -54,7 +55,7 @@ pub rec OutdatedRow {
 ```
 
 one version-selected identity as `mach dep outdated` shows it: the release its pin is ("-"
-for none, "unknown" when it cannot be read), the highest this compiler and every range accept, and the highest published
+for none or a pin no release is published at, "unknown" when it cannot be read), the highest this compiler and every range accept, and the highest published
 
 ### Outdated
 
@@ -85,18 +86,29 @@ the position of an identity among a resolution's picks
 | `id` | the identity to find |
 | **returns** | its index, -1 when resolution picked no release for it |
 
+### pinned_release
+
+```mach
+pub fun pinned_release(op: *mach.package.closure.Operation, r: *mach.package.closure.Request, walk: *mach.package.closure.Walk) res[str, mach.base.fail.Fail]
+```
+
+the release the root manifest `doc` pins identity `r` at, as its version text owned by the
+session's allocator, or an owned "" when no release is published at the pin: the version the
+manifest in dep/\<id> states when dep/\<id> holds the pin, and otherwise the release the source
+publishes at it. a pin whose release cannot be read is refused, naming the dependency and
+keeping the failure's kind, since leaving it unlocked would let the command move a
+dependency it was not asked to move
+
 ### held_locks
 
 ```mach
 pub fun held_locks(op: *mach.package.closure.Operation, doc: *mach.manifest.load.Doc, unlocked: str, offline: bool, out: *Vector[mach.package.resolver.Lock]) err[mach.base.fail.Fail]
 ```
 
-the release each realized version-selected checkout of the closure `doc` reaches is
-pinned at, but `unlocked`'s, read before a command moves anything so that it moves no
-dependency it was not asked to: a pin that cannot be read, or that no release tag names
-once its tags are fetched, refuses the command. every pin is read before any of their
-checkouts fetches tags. the closure is walked at each fixed selector's revision, fetched
-when its checkout lacks it, and `offline` fetches nothing
+the release each version-selected identity of the closure `doc` reaches is pinned at, but
+`unlocked`'s, read before a command moves anything so that it moves no dependency it was not
+asked to: a pin whose release cannot be read, or at which no release is published, refuses
+the command. an identity the manifest pins nothing for holds nothing
 
 | Parameter | |
 | :--- | :--- |
@@ -105,7 +117,7 @@ when its checkout lacks it, and `offline` fetches nothing
 | `unlocked` | the identity the command may move, nil for none |
 | `offline` | fetch nothing |
 | `out` | receives each lock, its id and version owned, freed by `held_dnit` |
-| **returns** | ok, or the refusal naming the dependency whose pin cannot be read |
+| **returns** | ok, or the refusal naming the dependency whose pin's release cannot be read |
 
 ### held_dnit
 
@@ -127,8 +139,8 @@ own ranges and every range a dependency reached by a ref or a path declares,
 read from the same closure walk `pull` realizes. an identity the root or such a
 dependency selects by ref or path is fixed, and a requirement on it is
 overridden. `held`, read by `held_locks` before the command moved anything, keeps each
-realized version-selected checkout where it is, and nil locks nothing; an identity with no checkout yet
-is seeded by the pin of the dependency declaring it, when one exists and the range
+pinned version-selected identity where it is, and nil locks nothing; an identity with no pin
+yet is seeded by the pin of the dependency declaring it, when one exists and the range
 admits it, so a dependency pulls its own tested pin in
 
 `root_notes` names the root's own overrides of a chosen release's requirements too; a

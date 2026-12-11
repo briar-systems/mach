@@ -40,7 +40,6 @@ seed=$(sed -n 's/^  SEED: //p' .github/workflows/ci.yml)
 MACH_VERSION=$seed MACH_INSTALL_DIR=$PWD/out/seed sh dist/install.sh
 out/seed/mach dep pull .
 out/seed/mach build . --profile debug -o a
-./a dep pull .
 ./a build . --profile release --threads 2 -o b
 ./b build . --profile release --threads 3 -o c
 cmp b c

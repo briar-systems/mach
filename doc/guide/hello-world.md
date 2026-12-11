@@ -11,15 +11,16 @@ cd hello
 
 ```text
 created hello
-  files  3
+  files  2
   path   hello/
 realized std
   version  ^10
-  commit   45c27d15c00d
+  pin      195d5a43ff38
+  time     6.6s
   path     hello/dep/std
 ```
 
-`mach init` writes a manifest and an entry file, and checks out the standard library under `dep/std`.
+`mach init` writes a manifest and an entry file, pins the standard library in the manifest and realizes it under `dep/std`. It makes no git repository unless `--git` asks for one.
 
 ## The program
 

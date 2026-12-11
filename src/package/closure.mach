@@ -1,26 +1,25 @@
 # closure: the walk every dependency command shares. it reads the root's declarations,
 # then the declarations of each realized dependency, whether it was reached by a version
-# range, a git ref or a path; the root's dep/ holds every identity once, and a version range
-# any project in the closure declares is pinned there:
+# range, a git ref or a path; the root's dep/ holds every identity once, and every identity
+# a source realizes is pinned in the root manifest:
 #
-# - a range's pin is the pin the project records. for a repository root it is the root's own
-#   gitlink at dep/<id>; for a subproject, a project in a subdirectory of a repository, it is
-#   the gitlink the enclosing repository commits under the subproject's prefix. pull realizes
-#   the pin on a fresh clone and restores a checkout that drifted from it, and update records
-#   the moved pin. a subproject with no pin for a dependency gets a plain clone, as a project
-#   outside any repository does
+# - the pin of an identity is the `pin` of the root's `[dep.<id>]` table: the root's own
+#   declaration, or for an identity it reaches through another dependency a table of the pin
+#   alone. pull realizes that pin into dep/<id> as files and records there which one it holds,
+#   and nothing else is read: no repository and no record outside the manifest
 # - a range a dependency declares resolves with the root's own (mach dep add, mach dep
-#   update), whether the dependency was reached by a ref or a path: when the root holds no
-#   checkout of the identity yet, it is seeded by the dependency's own pin for it, update
-#   --all moves it to the highest release every range admits, and a root declaration of the
-#   same identity overrides it
-# - a range with neither a pin nor a checkout under the root is refused with `run mach dep
-#   update <root> <id>`, which pins it whether the root or a dependency declares it
+#   update), whether the dependency was reached by a ref or a path: when the root has no pin
+#   for the identity yet, it is seeded by the dependency's own pin for it, update --all moves
+#   it to the highest release every range admits, and a root declaration of the same identity
+#   overrides it
+# - an identity a source realizes with no pin in the root manifest is refused with `run mach
+#   dep update <root> <id>`, which pins it whether the root or a dependency declares it
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
 use fs:         std.filesystem;
 use std_format: std.format;
 use io_error:   std.io.error;
+use io_writer:  std.io.writer;
 use std.text.string.str_dup;
 use std.text.string.str_free;
 use std.types.bool.bool;
@@ -34,6 +33,7 @@ use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_equals;
 use std.types.string.str_is_empty;
+use std.types.string.str_starts_with;
 use toml_lookup: toml.lookup;
 use toml_value:  toml.value;
 use toml_write:  toml.write;
@@ -57,14 +57,12 @@ use manifest_version: mach.manifest.version;
 use mach.package;
 use git_member:   mach.package.git.member;
 use package_path: mach.package.path;
-use package_pin:  mach.package.pin;
 use mach.package.report;
-use mach.package.resolver;
 use package_source: mach.package.source;
 use mach.report.layout;
 
 # one operation on a project's dependencies: the session and storage it works in, the
-# project root, the tables of the source and pin members, and where it reports. `releases`
+# project root, the checkouts table of the source member, and where it reports. `releases`
 # is the one table every resolution of the operation reads a url's releases from, so a url is
 # listed and its manifests fetched once however many times the operation resolves; it is
 # opened by the first resolution, and `releases_open` says whether it has been. `synced` is
@@ -74,7 +72,6 @@ pub rec Operation {
     a:             *A.Allocator;
     root:          str;
     checkouts:     package_source.Checkouts;
-    pins:          package_pin.Pin;
     rep:           *report.Report;
     releases:      package_source.Releases;
     releases_open: bool;
@@ -83,9 +80,9 @@ pub rec Operation {
 
 # open an operation on the project at `root`, which need not exist yet, released with `dnit`
 pub fun init(s: *session.Session, a: *A.Allocator, root: str, rep: *report.Report) res[Operation, fail.Fail] {
-    val res_opened: res[package_source.Checkouts, fail.Fail] = git_member.checkouts(s, rep);
+    val res_opened: res[package_source.Checkouts, fail.Fail] = git_member.checkouts(s);
     if (sel res_opened.err) { ret res[Operation, fail.Fail].err{res_opened.err}; }
-    ret res[Operation, fail.Fail].ok{Operation{s: s, a: a, root: root, checkouts: res_opened.ok, pins: git_member.pin(s), rep: rep, releases_open: false}};
+    ret res[Operation, fail.Fail].ok{Operation{s: s, a: a, root: root, checkouts: res_opened.ok, rep: rep, releases_open: false}};
 }
 
 # release the operation; err names the releases table's scratch it could not remove, once the
@@ -113,7 +110,7 @@ pub fun releases(op: *Operation, walk: *Walk) res[*package_source.Releases, fail
     if (op.releases_open) { ret res[*package_source.Releases, fail.Fail].ok{?op.releases}; }
     var hears: *report.Report = op.rep;
     if (walk.quiet) { hears = nil; }
-    val res_opened: res[package_source.Releases, fail.Fail] = git_member.releases(op.s, walk.offline, "", hears);
+    val res_opened: res[package_source.Releases, fail.Fail] = git_member.releases(op.s, walk.offline, hears);
     if (sel res_opened.err) { ret res[*package_source.Releases, fail.Fail].err{res_opened.err}; }
     op.releases      = res_opened.ok;
     op.releases_open = true;
@@ -134,9 +131,11 @@ pub rec RangeDecl {
 
 # one declared dependency of the closure. `via_release` marks a declaration read from a
 # manifest reached through a release-selected edge, whose requirements the resolver reads
-# itself from the chosen release; every other declaration is the closure's own. `seed` is the
-# revision the declaring dependency's own pin holds for a range it declares, nil when it has
-# none. `decl` is the request's selector as its manifest line spells it; `overrode` holds, on
+# itself from the chosen release; every other declaration is the closure's own. `pin` is the
+# identity the root manifest pins it at, "" when it pins none, and a realizing walk sets it to
+# the identity it chose for a fixed selection. `seed` is the declaring dependency's own pin
+# for a range it declares, nil when it has none. `decl` is the request's selector as its
+# manifest line spells it; `overrode` holds, on
 # a root declaration by `ref` or `path`, every differing requirement of the same identity it
 # replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
 # package_path's copy outcomes
@@ -151,6 +150,7 @@ pub rec Request {
     root_decl:   bool;
     is_git:      bool;
     via_release: bool;
+    pin:         str;
     seed:        str;
     effect:      str;
     range:       opt[manifest_version.Range];
@@ -168,18 +168,20 @@ pub rec Overridden {
 
 pub val COPY_NONE: u8 = 0;
 
-# how a closure walk reads a fixed git dependency: at the revision its selector picks,
-# fetching one its checkout lacks unless `offline`. a branch is read at its pin, or at its
-# fetched tip when the walk is an update that moves it: every one under `all`, or the
-# identity `name` names. a walk that reads releases from the network says so first unless `quiet`
+# how a closure walk reads a dependency a source realizes: from what dep/<id> holds, or when
+# `realize`, a fixed selection is first brought to the identity the walk chooses for it, its
+# pin or the identity its selector names. a branch keeps its pin unless the walk moves it:
+# every one under `all`, or the identity `name` names. `offline` reaches no source, and a walk
+# that reads releases from the network says so first unless `quiet`
 pub rec Walk {
     offline: bool;
     all:     bool;
     name:    str;
     quiet:   bool;
+    realize: bool;
 }
 
-# whether the walk reads identity `id`'s branch at its fetched tip rather than its pin
+# whether the walk moves identity `id` from its pin to what its selector names now
 fun walk_moves(w: *Walk, id: str) bool {
     ret w.all || (w.name != nil && str_equals(w.name, id));
 }
@@ -200,25 +202,21 @@ fun is_ranged(r: *Request) bool {
 }
 
 # walk and realize the closure into `reqs`, the root's manifest read from `candidate` when
-# it is not nil and otherwise from the project; `verify_only` realizes nothing and refuses a
-# directory under dep/ outside the closure, where a realizing walk notes and retains it
+# it is not nil and otherwise from the project; every dependency a source realizes is brought
+# to the pin that manifest holds. `verify_only` realizes nothing and refuses a directory under
+# dep/ outside the closure, where a realizing walk notes and retains it
 # ---
 # op:          the operation
 # reqs:        receives the closure, which the caller frees
 # quiet:       report no results
-# unchanged:   report a git dependency found already realized as unchanged, as pull does
+# unchanged:   report a dependency found already at its pin as unchanged, as pull does
 # offline:     fetch nothing
 # verify_only: change nothing
 # candidate:   the root manifest, or nil to read it from the project
-# picks:       the releases resolution chose, or nil
 # ret:         err naming the first failure
 pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: bool, offline: bool, verify_only: bool,
-    candidate: *manifest_load.Doc, picks: *Vector[resolver.Choice]) err[fail.Fail] {
-    val a:        *A.Allocator       = op.a;
-    val res_mode: res[u8, fail.Fail] = op.pins.mode(op.pins.ctx, op.root);
-    if (sel res_mode.err) { ret err[fail.Fail].err{res_mode.err}; }
-    val mode: u8 = res_mode.ok;
-
+    candidate: *manifest_load.Doc) err[fail.Fail] {
+    val a:         *A.Allocator         = op.a;
     val res_guard: res[bool, fail.Fail] = compile_closure.check_dep_root(a, op.root);
     if (sel res_guard.err) { ret err[fail.Fail].err{res_guard.err}; }
 
@@ -241,9 +239,8 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: 
 
     val root_id: str = root_id_of(root);
 
-    val err_seed: err[fail.Fail] = enqueue(op.s, a, reqs, op.root, root, nil, root_id, true, false);
+    val err_seed: err[fail.Fail] = enqueue(op.s, a, reqs, op.root, root, root, nil, root_id, true, false);
     if (sel err_seed.err) { ret err_seed; }
-    apply_picks(a, reqs, picks);
     if (reqs.len == 0) {
         if (!quiet) {
             var none: [1]layout.Field = [1]layout.Field{layout.Field{key: "declared", value: "none"}};
@@ -258,23 +255,16 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: 
     var i: usize = 0;
     for (i < reqs.len) {
         if (!verify_only) {
-            val err_realized: err[fail.Fail] = ensure_realized(op, ?reqs.data[i], mode, quiet, unchanged, offline);
+            val err_realized: err[fail.Fail] = ensure_realized(op, ?reqs.data[i], quiet, unchanged, offline);
             if (sel err_realized.err) { ret err_realized; }
+        }
+        or (reqs.data[i].is_git && str_is_empty(reqs.data[i].pin)) {
+            ret err[fail.Fail].err{fail.user_of(diagnostic_kind.DEP_UNPINNED, unpinned_refusal(a, op.root, ?reqs.data[i]))};
         }
         val res_dep_full: res[str, fail.Fail] = package.dep_full_of(a, op.root, reqs.data[i].id);
         if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
         val dep_full: str = res_dep_full.ok;
         fin { str_free(a, dep_full); }
-        # a checkout cloned shallow holds none of what its selection is read by
-        if (!verify_only && reqs.data[i].is_git) {
-            val res_fetched: res[bool, fail.Fail] = op.checkouts.hydrate(op.checkouts.ctx, op.root, reqs.data[i].id, dep_full, reqs.data[i].ref,
-                is_ranged(?reqs.data[i]), offline);
-            if (sel res_fetched.err) { ret err[fail.Fail].err{res_fetched.err}; }
-            if (res_fetched.ok && !quiet) {
-                var tags: [1]layout.Field = [1]layout.Field{layout.Field{key: "refs", value: "tags"}};
-                report.said(op.rep, layout.FETCHED, reqs.data[i].id, ?tags[0], 1);
-            }
-        }
         val err_realized_at: err[fail.Fail] = compile_closure.check_realized(op.s, reqs.data[i].id, dep_full, op.root);
         if (sel err_realized_at.err) { ret err_realized_at; }
         val res_sub_path: res[str, A.Error] = types_path.join(a, dep_full, manifest_load.MANIFEST_FILE);
@@ -291,7 +281,7 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: 
         if (sel res_admitted.err) { ret err[fail.Fail].err{res_admitted.err}; }
         val opt_unmet: opt[compile_closure.Unmet] = res_admitted.ok;
         if (sel opt_unmet.some) {
-            val err_held: err[fail.Fail] = selection_holds(op, ?reqs.data[i], dep_full);
+            val err_held: err[fail.Fail] = selection_holds(op, ?reqs.data[i], ?sub);
             if (sel err_held.err) { ret err_held; }
             val res_pushed: res[usize, A.Error] = collections_vector.push[compile_closure.Unmet](?unmet, opt_unmet.some);
             if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
@@ -307,9 +297,8 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: 
         # that source as preflight and the pin agreement read them, never beside its copy
         var declared_at: str = dep_full;
         if (!reqs.data[i].is_git) { declared_at = reqs.data[i].src_path; }
-        val err_child: err[fail.Fail] = enqueue(op.s, a, reqs, declared_at, ?sub, reqs.data[i].id, reqs.data[i].chain, false, reached_via_release(?reqs.data[i]));
+        val err_child: err[fail.Fail] = enqueue(op.s, a, reqs, declared_at, ?sub, root, reqs.data[i].id, reqs.data[i].chain, false, reached_via_release(?reqs.data[i]));
         if (sel err_child.err) { ret err_child; }
-        apply_picks(a, reqs, picks);
         i = i + 1;
     }
     if (unmet.len > 0) { ret err[fail.Fail].err{compile_closure.unaccepted(op.s, a, ?unmet)}; }
@@ -320,38 +309,49 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: 
     ret err_strays;
 }
 
-# a git dependency realized at a commit its selector does not pick is refused as `mach dep
-# verify` refuses it, naming the update that re-pins it. where the manifest at that commit
-# states a compiler range this one is outside of, the selection moved past the pin, and the
-# pin rather than the compiler is what to change
-fun selection_holds(op: *Operation, r: *Request, dep_full: str) err[fail.Fail] {
+# a dependency realized at a pin its selection does not admit is refused as `mach dep verify`
+# refuses it, naming the update that re-pins it. where the manifest at that pin states a
+# compiler range this one is outside of, the selection moved past the pin, and the pin rather
+# than the compiler is what to change. a range is held to the version the realized manifest
+# states and a `commit/` to the pin itself; a tag or a branch only its source can name
+fun selection_holds(op: *Operation, r: *Request, sub: *manifest_load.Doc) err[fail.Fail] {
     if (!r.is_git) { ret err[fail.Fail].ok{}; }
-    val res_head: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, dep_full);
-    if (sel res_head.err) { ret err[fail.Fail].err{res_head.err}; }
-    val res_text: res[str, std_format.FormatError] = std_format.sprint(op.s.build_alloc, "git/{}", res_head.ok);
-    if (sel res_text.err) { ret err[fail.Fail].err{fail.format_refused(res_text.err)}; }
-    val res_content: res[intern.StrId, A.Error] = intern.add(op.s.interner, res_text.ok);
-    str_free(op.s.build_alloc, res_text.ok);
-    if (sel res_content.err) { ret err[fail.Fail].err{fail.refused(res_content.err)}; }
-    var d:        manifest_model.DepDef      = manifest_model.DepDef{name: intern.STR_NIL, git: intern.STR_NIL, path: intern.STR_NIL, ref: intern.STR_NIL, version: intern.STR_NIL, range: opt[manifest_version.Range].none{}};
-    val res_name: res[intern.StrId, A.Error] = intern.add(op.s.interner, r.id);
-    if (sel res_name.err) { ret err[fail.Fail].err{fail.refused(res_name.err)}; }
-    d.name = res_name.ok;
-    val res_git: res[intern.StrId, A.Error] = intern.add(op.s.interner, r.url);
-    if (sel res_git.err) { ret err[fail.Fail].err{fail.refused(res_git.err)}; }
-    d.git = res_git.ok;
-    if (!str_is_empty(r.ref)) {
-        val res_ref: res[intern.StrId, A.Error] = intern.add(op.s.interner, r.ref);
-        if (sel res_ref.err) { ret err[fail.Fail].err{fail.refused(res_ref.err)}; }
-        d.ref = res_ref.ok;
-    }
+    var res_line: res[str, fail.Fail] = res[str, fail.Fail].ok{""};
     if (sel r.range.some) {
-        val res_version: res[intern.StrId, A.Error] = intern.add(op.s.interner, r.version);
-        if (sel res_version.err) { ret err[fail.Fail].err{fail.refused(res_version.err)}; }
-        d.version = res_version.ok;
-        d.range   = r.range;
+        val have:        str                                = key_text(?sub.table, "project.version");
+        val res_version: res[manifest_version.Version, str] = manifest_version.parse_version(have);
+        if (sel res_version.ok) {
+            var v: manifest_version.Version = res_version.ok;
+            if (manifest_version.satisfies(?r.range.some, ?v)) { ret err[fail.Fail].ok{}; }
+        }
+        res_line = diagnostic.format(op.a, "dependency '{}' is required by {} at version '{}', but the pinned release is {}", r.id, r.chain, r.version, have);
     }
-    ret op.checkouts.satisfies(op.checkouts.ctx, r.id, r.chain, op.root, compile_closure.DEP_DIR, ?d, res_content.ok, r.root_decl);
+    or (str_starts_with(r.ref, "commit/")) {
+        if (str_equals((?r.ref[7])::str, r.pin)) { ret err[fail.Fail].ok{}; }
+        res_line = diagnostic.format(op.a, "dependency '{}' has exact commit ref '{}', required by {}, but its pin is '{}'", r.id, r.ref, r.chain, r.pin);
+    }
+    or                    { ret err[fail.Fail].ok{}; }
+    if (sel res_line.err) { ret err[fail.Fail].err{res_line.err}; }
+    val res_remedy: res[str, fail.Fail] = repin_remedy(op.a, r.id, op.root, r.root_decl);
+    if (sel res_remedy.err) { ret err[fail.Fail].err{res_remedy.err}; }
+    val res_text: res[str, fail.Fail] = diagnostic.format(op.a, "{}. {}", res_line.ok, res_remedy.ok);
+    if (sel res_text.err) { ret err[fail.Fail].err{res_text.err}; }
+    var k: diagnostic_kind.Kind = diagnostic_kind.DEP_REF_MISMATCH;
+    if (sel r.range.some) { k = diagnostic_kind.DEP_VERSION_UNMET; }
+    ret err[fail.Fail].err{fail.user(k, res_text.ok)};
+}
+
+# the way out of a pin outside a selection: re-pin it, and for a requirer's selection also
+# the root override; the root's own selection has nothing above it to override it
+# ---
+# a:        allocates the text
+# id:       the dependency identity
+# root:     the project root, as the remedy names it
+# root_own: the root declares the identity itself
+# ret:      the remedy, err when it cannot be formatted
+pub fun repin_remedy(a: *A.Allocator, id: str, root: str, root_own: bool) res[str, fail.Fail] {
+    if (root_own) { ret diagnostic.format(a, "run `mach dep update <path> {}` for project '{}' to re-pin it to the root's selection", id, root); }
+    ret diagnostic.format(a, "run `mach dep update <path> {}` for project '{}' to re-pin it, or declare the identity at the root to override", id, root);
 }
 
 # refuse a dependency manifest the build refuses, worded as the build words it
@@ -410,42 +410,36 @@ fun strays(op: *Operation, reqs: *Vector[Request], verify_only: bool) err[fail.F
 }
 
 # the command that pins and realizes a version-selected dependency with no checkout yet;
-# pull's refusal and init's --no-deps hint both name it
+# pull's refusal and init's note on a dependency it could not realize both name it
 pub fun pin_command(a: *A.Allocator, root: str, id: str) res[str, fail.Fail] {
     ret diagnostic.format(a, "mach dep update {} {}", root, id);
 }
 
-# the refusal text for a version-selected dependency with no pin and no checkout yet
+# the refusal text for a dependency a source realizes, which the root manifest does not pin
 # ---
-# a:       allocates the text, which the caller owns
-# root:    the project root, as the command names it
-# id:      the dependency identity
-# version: the range it declares
-# ret:     the text naming the command that pins it, err when it cannot be formatted
-pub fun unpinned_refusal(a: *A.Allocator, root: str, id: str, version: str) res[str, fail.Fail] {
-    val res_command: res[str, fail.Fail] = pin_command(a, root, id);
+# a:    allocates the text, which the caller owns
+# root: the project root, as the command names it
+# r:    the request, whose selection the text names
+# ret:  the text naming the command that pins it, err when it cannot be formatted
+pub fun unpinned_refusal(a: *A.Allocator, root: str, r: *Request) res[str, fail.Fail] {
+    val res_command: res[str, fail.Fail] = pin_command(a, root, r.id);
     if (sel res_command.err) { ret res_command; }
-    ret diagnostic.format(a,
-        "dependency '{}' selects releases by `version = \"{}\"` and has no pin yet. run `{}`", id, version, res_command.ok);
+    ret diagnostic.format(a, "dependency '{}' selects `{}` and the root manifest holds no pin for it. run `{}`", r.id, r.decl, res_command.ok);
 }
 
-# realize one request: acquire a git dependency through the source, saying it is unchanged
-# when `unchanged` asks and the checkout already was where its record holds it, or sync a path
-# dependency's copy unless the operation synced it already
-fun ensure_realized(op: *Operation, r: *Request, mode: u8, quiet: bool, unchanged: bool, offline: bool) err[fail.Fail] {
+# realize one request: bring a dependency a source realizes to its pin, saying it is
+# unchanged when `unchanged` asks and dep/<id> already held it, or sync a path dependency's
+# copy unless the operation synced it already
+fun ensure_realized(op: *Operation, r: *Request, quiet: bool, unchanged: bool, offline: bool) err[fail.Fail] {
     if (r.is_git) {
-        var effect:       u8             = package_source.REALIZED_NOTHING;
-        val err_acquired: err[fail.Fail] = acquire(op, r, mode, false, quiet, offline, is_ranged(r) && str_is_empty(r.ref), ?effect);
-        if (sel err_acquired.err || quiet || !unchanged || effect != package_source.REALIZED_NOTHING) { ret err_acquired; }
-        val res_dep_full: res[str, fail.Fail] = package.dep_full_of(op.a, op.root, r.id);
-        if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-        fin { str_free(op.a, res_dep_full.ok); }
-        val res_head: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, res_dep_full.ok);
-        if (sel res_head.err) { ret err[fail.Fail].err{res_head.err}; }
-        var ct:     layout.Text;
-        var fields: [2]layout.Field = [2]layout.Field{selector(r), layout.Field{key: "commit", value: layout.commit(?ct, res_head.ok)}};
+        if (str_is_empty(r.pin)) { ret err[fail.Fail].err{fail.user_of(diagnostic_kind.DEP_UNPINNED, unpinned_refusal(op.a, op.root, r))}; }
+        val res_moved: res[bool, fail.Fail] = place(op, r, r.pin, quiet, offline);
+        if (sel res_moved.err)                   { ret err[fail.Fail].err{res_moved.err}; }
+        if (res_moved.ok || quiet || !unchanged) { ret err[fail.Fail].ok{}; }
+        var pt:     layout.Text;
+        var fields: [2]layout.Field = [2]layout.Field{selector(r), layout.Field{key: "pin", value: layout.pin(?pt, r.pin)}};
         report.said(op.rep, layout.UNCHANGED, r.id, ?fields[0], 2);
-        ret err_acquired;
+        ret err[fail.Fail].ok{};
     }
     if (op.synced != nil && str_equals(op.synced, r.id)) { ret err[fail.Fail].ok{}; }
     val a:            *A.Allocator        = op.a;
@@ -456,13 +450,102 @@ fun ensure_realized(op: *Operation, r: *Request, mode: u8, quiet: bool, unchange
 
     # a path dependency has no pin, so every pull syncs its copy with the declared source
     val res_is_symlink: res[bool, io_error.Error] = fs.is_symlink(dep_full);
-    if ((sel res_is_symlink.ok && res_is_symlink.ok)) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_DIRECTORY, "the dependency checkout is a symlink and was left in place")}; }
+    if ((sel res_is_symlink.ok && res_is_symlink.ok)) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_DIRECTORY, "the dependency directory is a symlink and was left in place")}; }
     val res_synced: res[u8, fail.Fail] = sync_path(op, r.id, r.chain, r.src_path, quiet);
     if (sel res_synced.err) { ret err[fail.Fail].err{res_synced.err}; }
     r.copied = res_synced.ok;
     if (res_synced.ok != package_path.COPY_REUSED) { r.effect = "copied the local dependency source"; }
     ret err[fail.Fail].ok{};
 }
+
+# bring dep/<id> to the files of `identity` unless it holds them already, and say so unless
+# `quiet`: the source writes them into a staging directory beside dep/<id>, which replaces
+# dep/<id> whole once they are in place, so a failure leaves dep/<id> as it was. the realized
+# tree's own dep/ is dropped, since the root's dep/ owns the flat closure
+# ---
+# op:       the operation
+# r:        the request, its source and selection
+# identity: the identity to realize
+# quiet:    report no result
+# offline:  fetch nothing
+# ret:      whether dep/<id> changed, err naming the failure
+pub fun place(op: *Operation, r: *Request, identity: str, quiet: bool, offline: bool) res[bool, fail.Fail] {
+    val a:            *A.Allocator        = op.a;
+    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(a, op.root, r.id);
+    if (sel res_dep_full.err) { ret res[bool, fail.Fail].err{res_dep_full.err}; }
+    val dep_full: str = res_dep_full.ok;
+    fin { str_free(a, dep_full); }
+    val res_is_symlink: res[bool, io_error.Error] = fs.is_symlink(dep_full);
+    if ((sel res_is_symlink.ok && res_is_symlink.ok)) { ret res[bool, fail.Fail].err{fail.user(diagnostic_kind.DEP_NOT_DIRECTORY, "the dependency directory is a symlink and was left in place")}; }
+    val res_exists: res[bool, io_error.Error] = fs.exists(dep_full);
+    val present:    bool                      = sel res_exists.ok && res_exists.ok;
+    var held:       str                       = "";
+    if (present) {
+        val res_is_dir: res[bool, io_error.Error] = fs.is_dir(dep_full);
+        if (!(sel res_is_dir.ok && res_is_dir.ok)) { ret res[bool, fail.Fail].err{fail.formatted_user(a, diagnostic_kind.DEP_NOT_DIRECTORY, "dep/{} is not a directory and was left in place", r.id)}; }
+        val res_held: res[str, fail.Fail] = package.realized_at(a, dep_full);
+        if (sel res_held.err) { ret res[bool, fail.Fail].err{res_held.err}; }
+        held = res_held.ok;
+        if (str_equals(held, identity)) { ret res[bool, fail.Fail].ok{false}; }
+    }
+    val res_dep_root: res[str, A.Error] = types_path.join(a, op.root, compile_closure.DEP_DIR);
+    if (sel res_dep_root.err) { ret res[bool, fail.Fail].err{fail.refused(res_dep_root.err)}; }
+    val dep_root: str = res_dep_root.ok;
+    fin { str_free(a, dep_root); }
+    val res_staged: res[str, std_format.FormatError] = std_format.sprint(a, "{}/.{}.part", dep_root, r.id);
+    if (sel res_staged.err) { ret res[bool, fail.Fail].err{fail.format_refused(res_staged.err)}; }
+    val staged: str = res_staged.ok;
+    fin { str_free(a, staged); }
+    val err_cleared: err[fs.FsError] = fs.remove_all(a, staged);
+    if (sel err_cleared.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: STAGING_ROLE, path: staged}, fail.Cause.fs{err_cleared.err})}; }
+    val err_made: err[fs.FsError] = fs.create_dir_all(a, staged, 0o755);
+    if (sel err_made.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_CREATE, fail.Op{verb: "create", role: STAGING_ROLE, path: staged}, fail.Cause.fs{err_made.err})}; }
+    var placed: bool = false;
+    fin {
+        if (!placed) { fs.remove_all(a, staged); }
+    }
+    val err_written: err[fail.Fail] = op.checkouts.realize(op.checkouts.ctx, r.id, r.url, identity, staged, offline);
+    if (sel err_written.err) { ret res[bool, fail.Fail].err{err_written.err}; }
+    val res_nested: res[str, A.Error] = types_path.join(a, staged, compile_closure.DEP_DIR);
+    if (sel res_nested.err) { ret res[bool, fail.Fail].err{fail.refused(res_nested.err)}; }
+    val err_unnested: err[fs.FsError] = fs.remove_all(a, res_nested.ok);
+    str_free(a, res_nested.ok);
+    if (sel err_unnested.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: "the realized dependency's own dependency root", path: staged}, fail.Cause.fs{err_unnested.err})}; }
+    val err_plain: err[fail.Fail] = package_path.plain(op.s, staged, dep_full);
+    if (sel err_plain.err) { ret res[bool, fail.Fail].err{err_plain.err}; }
+    val err_recorded: err[fail.Fail] = package.record_realized(a, staged, identity);
+    if (sel err_recorded.err) { ret res[bool, fail.Fail].err{err_recorded.err}; }
+    val err_identity: err[fail.Fail] = package.verify_dep_manifest_id(op.s, staged, r.id, r.chain);
+    if (sel err_identity.err) { ret res[bool, fail.Fail].err{err_identity.err}; }
+    if (present) {
+        # an empty directory, as a fresh clone leaves for a former gitlink, held nothing to replace
+        val res_empty: res[bool, fail.Fail] = compile_closure.unrealized_at(a, dep_full);
+        if (sel res_empty.err)                   { ret res[bool, fail.Fail].err{res_empty.err}; }
+        if (str_is_empty(held) && !res_empty.ok) { report.notef(op.rep, a, "dep/{} held no realization record, so it was replaced whole", r.id); }
+        val err_removed: err[fs.FsError] = fs.remove_all(a, dep_full);
+        if (sel err_removed.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: "the dependency directory", path: dep_full}, fail.Cause.fs{err_removed.err})}; }
+    }
+    val err_moved: err[io_error.Error] = fs.rename(staged, dep_full);
+    if (sel err_moved.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_WRITE, fail.Op{verb: "move", role: STAGING_ROLE, path: staged, link: "to", other: dep_full}, fail.Cause.io{err_moved.err})}; }
+    placed   = true;
+    r.effect = "realized the pinned files";
+    if (quiet) { ret res[bool, fail.Fail].ok{true}; }
+    var nt: layout.Text;
+    if (str_is_empty(held)) {
+        var fields: [2]layout.Field = [2]layout.Field{selector(r), layout.Field{key: "pin", value: layout.pin(?nt, identity)}};
+        report.said(op.rep, layout.REALIZED, r.id, ?fields[0], 2);
+        ret res[bool, fail.Fail].ok{true};
+    }
+    var ot:    layout.Text;
+    var moved: layout.Text;
+    var mw:    io_writer.Writer = layout.text_writer(?moved);
+    std_format.format(?mw, "{} -> {}", layout.pin(?ot, held), layout.pin(?nt, identity));
+    var fields: [2]layout.Field = [2]layout.Field{selector(r), layout.Field{key: "pin", value: layout.text_end(?moved)}};
+    report.said(op.rep, layout.UPDATED, r.id, ?fields[0], 2);
+    ret res[bool, fail.Fail].ok{true};
+}
+
+val STAGING_ROLE: str = "the dependency's staging directory";
 
 # sync the copy of the path dependency `id` with its source `src`, saying what the sync did
 # unless quiet. the operation records the sync, so its closure walk leaves the copy as it is
@@ -481,51 +564,7 @@ pub fun sync_path(op: *Operation, id: str, chain: str, src: str, quiet: bool) re
     ret res_realize;
 }
 
-# acquire a git dependency's slot through the source and report what changed; `accept` is
-# add taking an existing checkout, and `pinned_only` a range with no selector, which only a
-# pin or an existing checkout realizes
-pub fun acquire(op: *Operation, r: *Request, mode: u8, accept: bool, quiet: bool, offline: bool,
-    pinned_only: bool, effect: *u8) err[fail.Fail] {
-    var q: package_source.Acquisition = package_source.Acquisition{root: op.root, id: r.id, chain: r.chain, url: r.url, selector: r.ref, mode: mode,
-        accept: accept, offline: offline, pinned_only: pinned_only};
-    val res_realized: res[u8, fail.Fail] = op.checkouts.acquire(op.checkouts.ctx, ?q);
-    if (sel res_realized.err)                                { ret err[fail.Fail].err{res_realized.err}; }
-    if (res_realized.ok == package_source.REALIZED_UNPINNED) { ret err[fail.Fail].err{fail.user_of(diagnostic_kind.DEP_UNPINNED, unpinned_refusal(op.a, op.root, r.id, r.version))}; }
-    @effect = res_realized.ok;
-    if (res_realized.ok == package_source.REALIZED_NOTHING) { ret err[fail.Fail].ok{}; }
-
-    val res_dep_full: res[str, fail.Fail] = package.dep_full_of(op.a, op.root, r.id);
-    if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
-    val dep_full: str = res_dep_full.ok;
-    fin { str_free(op.a, dep_full); }
-    var action: str = nil;
-    if (res_realized.ok == package_source.REALIZED_INITIALIZED) {
-        r.effect = "initialized the recorded gitlink";
-        action   = "initialized the committed gitlink";
-    }
-    or (res_realized.ok == package_source.REALIZED_PINNED) {
-        r.effect = "checked out the recorded pin";
-        action   = "restored to the recorded pin";
-    }
-    or (res_realized.ok == package_source.REALIZED_REGISTERED) {
-        r.effect = "registered the recorded gitlink in .gitmodules";
-        action   = "registered the recorded gitlink";
-    }
-    or (res_realized.ok == package_source.REALIZED_ADOPTED) {
-        r.effect = "registered and staged the existing checkout";
-        action   = "registered the existing checkout";
-    }
-    or         { r.effect = "realized the Git dependency"; }
-    if (quiet) { ret err[fail.Fail].ok{}; }
-    val res_head: res[str, fail.Fail] = op.checkouts.revision(op.checkouts.ctx, dep_full);
-    if (sel res_head.err) { ret err[fail.Fail].err{res_head.err}; }
-    var ct:     layout.Text;
-    var fields: [3]layout.Field = [3]layout.Field{selector(r), layout.Field{key: "commit", value: layout.commit(?ct, res_head.ok)}, layout.Field{key: "action", value: action}};
-    report.said(op.rep, layout.REALIZED, r.id, ?fields[0], 3);
-    ret err[fail.Fail].ok{};
-}
-
-# what a request selects its checkout by, as a result's field names it: its ref, or its range
+# what a request selects its pin by, as a result's field names it: its ref, or its range
 # under `version`
 fun selector(r: *Request) layout.Field {
     if (!str_is_empty(r.ref)) { ret layout.Field{key: "ref", value: r.ref}; }
@@ -555,6 +594,7 @@ fun request_dnit(a: *A.Allocator, request: *Request) {
     str_free(a, request.chain);
     str_free(a, request.requirer);
     if (request.seed != nil) { str_free(a, request.seed); }
+    if (request.pin != nil)  { str_free(a, request.pin); }
     if (request.decl != nil) { str_free(a, request.decl); }
     var k: usize = 0;
     for (k < request.also.len) {
@@ -588,16 +628,33 @@ pub fun requests_dnit(a: *A.Allocator, requests: *Vector[Request]) {
 # the root's own declarations in its manifest `doc`, appended to `reqs`
 pub fun declared(s: *session.Session, a: *A.Allocator, reqs: *Vector[Request], root: str, doc: *manifest_load.Doc) err[fail.Fail] {
     val root_id: str = root_id_of(doc);
-    ret enqueue(s, a, reqs, root, doc, nil, root_id, true, false);
+    ret enqueue(s, a, reqs, root, doc, doc, nil, root_id, true, false);
+}
+
+# the pin the root manifest `root` holds for identity `id`, "" when it holds none
+pub fun root_pin(root: *manifest_load.Doc, id: str) str {
+    val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?root.table, "dep");
+    if (sel opt_deps.none) { ret ""; }
+    val opt_table: opt[*toml_value.Table] = toml_lookup.get_table(opt_deps.some, id);
+    if (sel opt_table.none) { ret ""; }
+    ret key_text(opt_table.some, "pin");
+}
+
+# whether the root manifest's `[dep.<key>]` table holds a pin alone, pinning an identity the
+# root reaches but does not declare
+pub fun pin_record(t: *toml_value.Table) bool {
+    ret str_is_empty(key_text(t, "git")) && str_is_empty(key_text(t, "path"));
 }
 
 # append a request for each [dep] table of a manifest, merging one whose identity is already
 # requested: a further range is kept, a root declaration overrides, an agreeing selection is
 # dropped and any other is refused as a conflict. a range is read here as the manifest's own
 # check reads it, so one that does not parse is refused at its key in the manifest's words,
-# as the dependency `owner`'s (nil for the root) when the manifest is a dependency's
+# as the dependency `owner`'s (nil for the root) when the manifest is a dependency's. every
+# request takes its pin from `root`, the root manifest, and a dependency's own pin for a range
+# it declares is the request's seed. a table of a pin alone declares nothing
 fun enqueue(s: *session.Session, a: *A.Allocator, reqs: *Vector[Request], manifest_dir: str, doc: *manifest_load.Doc,
-    owner: str, chain: str, root_decl: bool, via_release: bool) err[fail.Fail] {
+    root: *manifest_load.Doc, owner: str, chain: str, root_decl: bool, via_release: bool) err[fail.Fail] {
     val mt:         *toml_value.Table      = ?doc.table;
     val opt_deps_t: opt[*toml_value.Table] = toml_lookup.get_table(mt, "dep");
     if (sel opt_deps_t.none) { ret err[fail.Fail].ok{}; }
@@ -615,7 +672,8 @@ fun enqueue(s: *session.Session, a: *A.Allocator, reqs: *Vector[Request], manife
         if (value.tag != toml_value.TYPE_TABLE) {
             ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.MANIFEST_VALUE_TYPE, "[dep.{}] is not a table", key)};
         }
-        if (!manifest_schema.is_project_id(key)) { ret err[fail.Fail].err{manifest_schema.dep_name_refused(a, key)}; }
+        if (!manifest_schema.is_project_id(key))                                                { ret err[fail.Fail].err{manifest_schema.dep_name_refused(a, key)}; }
+        if (pin_record(?value.data.table) && !str_is_empty(key_text(?value.data.table, "pin"))) { cnt; }
         val git_src:  str  = key_text(?value.data.table, "git");
         val path_src: str  = key_text(?value.data.table, "path");
         val has_git:  bool = !str_is_empty(git_src);
@@ -636,16 +694,26 @@ fun enqueue(s: *session.Session, a: *A.Allocator, reqs: *Vector[Request], manife
         r.is_git      = has_git;
         r.via_release = via_release;
         r.seed        = nil;
+        r.pin         = nil;
         r.also        = collections_vector.init[RangeDecl](a);
         r.overrode    = collections_vector.init[Overridden](a);
         r.decl        = nil;
         r.copied      = COPY_NONE;
         r.range       = opt[manifest_version.Range].none{};
         if (has_git) {
-            if (!manifest_dep.git_url(git_src)) { ret err[fail.Fail].err{git_path_refused(s, a, doc, owner, chain, key, ?value.data.table)}; }
+            if (!manifest_dep.git_url(git_src)) { ret err[fail.Fail].err{git_refused(s, a, doc, owner, chain, key, git_src, ?value.data.table)}; }
             val res_url: res[str, fail.Fail] = copied(a, git_src);
             if (sel res_url.err) { ret err[fail.Fail].err{res_url.err}; }
             r.url = res_url.ok;
+            val res_pin: res[str, fail.Fail] = copied(a, root_pin(root, key));
+            if (sel res_pin.err) { ret err[fail.Fail].err{res_pin.err}; }
+            r.pin = res_pin.ok;
+            val own_pin: str = key_text(?value.data.table, "pin");
+            if (!root_decl && !via_release && !str_is_empty(own_pin)) {
+                val res_seed: res[str, fail.Fail] = copied(a, own_pin);
+                if (sel res_seed.err) { ret err[fail.Fail].err{res_seed.err}; }
+                r.seed = res_seed.ok;
+            }
             val res_ref: res[str, fail.Fail] = copied(a, key_text(?value.data.table, "ref"));
             if (sel res_ref.err) { ret err[fail.Fail].err{res_ref.err}; }
             r.ref = res_ref.ok;
@@ -725,11 +793,12 @@ fun declared_range(s: *session.Session, a: *A.Allocator, doc: *manifest_load.Doc
     ret res[manifest_version.Range, fail.Fail].err{compile_closure.dep_manifest_refused(s, a, owner, chain, placed)};
 }
 
-# the refusal of `[dep.<key>].git` in `doc` naming a local path, at the key, worded as the manifest check words it
-fun git_path_refused(s: *session.Session, a: *A.Allocator, doc: *manifest_load.Doc, owner: str, chain: str, key: str, t: *toml_value.Table) fail.Fail {
+# the refusal of `[dep.<key>].git` in `doc`, `spelled`, which names no source mach reaches, at the key,
+# worded as the manifest check words it
+fun git_refused(s: *session.Session, a: *A.Allocator, doc: *manifest_load.Doc, owner: str, chain: str, key: str, spelled: str, t: *toml_value.Table) fail.Fail {
     val res_named: res[str, std_format.FormatError] = std_format.sprint(a, "mach.toml: [dep.{}].git", key);
     if (sel res_named.err) { ret fail.format_refused(res_named.err); }
-    val refused: fail.Fail = manifest_dep.git_path_refused(a, diagnostic_kind.MANIFEST_INVALID_VALUE, res_named.ok);
+    val refused: fail.Fail = manifest_dep.git_refused(a, diagnostic_kind.MANIFEST_INVALID_VALUE, res_named.ok, spelled);
     str_free(a, res_named.ok);
     val placed: fail.Fail = fail.placed(manifest_refusal.point_at(refused, manifest_schema.value_span(t, "git")), doc.file);
     if (owner == nil) { ret placed; }
@@ -770,28 +839,6 @@ fun keep_range(e: *Request, r: *Request, admits: manifest_version.Range) err[fai
     r.version  = nil;
     r.requirer = nil;
     ret err[fail.Fail].ok{};
-}
-
-# a version-selected request realizes the release resolution chose for it
-fun apply_picks(a: *A.Allocator, reqs: *Vector[Request], picks: *Vector[resolver.Choice]) {
-    if (picks == nil) { ret; }
-    var i: usize = 0;
-    for (i < reqs.len) {
-        val r: *Request = ?reqs.data[i];
-        i = i + 1;
-        if (!r.is_git || !is_ranged(r) || !str_is_empty(r.ref)) { cnt; }
-        var k: usize = 0;
-        for (k < picks.len) {
-            if (str_equals(picks.data[k].id, r.id)) {
-                val res_tag: res[str, std_format.FormatError] = std_format.sprint(a, "tag/{}", picks.data[k].tag);
-                if (sel res_tag.ok) {
-                    str_free(a, r.ref);
-                    r.ref = res_tag.ok;
-                }
-            }
-            k = k + 1;
-        }
-    }
 }
 
 # whether two requests select the same thing: one url for two ranges, one url and ref for a
@@ -836,20 +883,29 @@ pub fun conflict_text(a: *A.Allocator, subject: *Request, x: *Request, y: *Reque
         subject.id, x.chain, res_x_text.ok, y.chain, res_y_text.ok, res_decl.ok);
 }
 
-# a fixed git dependency's manifest, and the pins it commits for its ranges, are read at the
-# revision its selector picks, never from whatever its checkout holds
-pub fun preflight(op: *Operation, doc: *manifest_load.Doc, reqs: *Vector[Request], inspect_git: bool, walk: *Walk) err[fail.Fail] {
+# walk the closure the manifest `doc` declares into `reqs`, reading each dependency's manifest
+# from what dep/<id> holds and a path dependency's from its source. a dependency a source
+# realizes that dep/<id> does not hold is in the closure with nothing read past it. a walk that
+# realizes first brings each fixed selection the closure's own manifests declare to the
+# identity it chooses for it (`choose`), recorded as the request's pin
+# ---
+# op:   the operation
+# doc:  the root manifest
+# reqs: receives the closure, which the caller frees
+# walk: how the walk reads and moves fixed selections
+# ret:  err naming the first failure
+pub fun preflight(op: *Operation, doc: *manifest_load.Doc, reqs: *Vector[Request], walk: *Walk) err[fail.Fail] {
     val a:           *A.Allocator                            = op.a;
     val res_checked: res[manifest_model.Manifest, fail.Fail] = manifest_load.parse(a, op.s.interner, doc);
     if (sel res_checked.err) { ret err[fail.Fail].err{res_checked.err}; }
     var parsed: manifest_model.Manifest = res_checked.ok;
     manifest_model.dnit(?parsed, a);
     val root_id:    str            = root_id_of(doc);
-    val err_seeded: err[fail.Fail] = enqueue(op.s, a, reqs, op.root, doc, nil, root_id, true, false);
+    val err_seeded: err[fail.Fail] = enqueue(op.s, a, reqs, op.root, doc, doc, nil, root_id, true, false);
     if (sel err_seeded.err) { ret err_seeded; }
     var i: usize = 0;
     for (i < reqs.len) {
-        val request: Request = reqs.data[i];
+        val request: *Request = ?reqs.data[i];
         i = i + 1;
         var source: str  = request.src_path;
         var owned:  bool = false;
@@ -857,83 +913,53 @@ pub fun preflight(op: *Operation, doc: *manifest_load.Doc, reqs: *Vector[Request
             if (owned) { str_free(a, source); }
         }
         if (request.is_git) {
-            if (!inspect_git) { cnt; }
+            if (walk.realize && !request.via_release && !is_ranged(request)) {
+                val err_chosen: err[fail.Fail] = choose(op, request, walk);
+                if (sel err_chosen.err) { ret err_chosen; }
+            }
             val res_joined: res[str, fail.Fail] = package.dep_full_of(a, op.root, request.id);
             if (sel res_joined.err) { ret err[fail.Fail].err{res_joined.err}; }
             source = res_joined.ok;
             owned  = true;
-            val res_held: res[bool, fail.Fail] = op.checkouts.holds(op.checkouts.ctx, source);
-            if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
-            if (!res_held.ok)     { cnt; }
         }
-        var rev: str = nil;
-        fin {
-            if (rev != nil) { str_free(op.s.build_alloc, rev); }
+        val res_file: res[str, A.Error] = types_path.join(a, source, manifest_load.MANIFEST_FILE);
+        if (sel res_file.err) { ret err[fail.Fail].err{fail.refused(res_file.err)}; }
+        val file: str = res_file.ok;
+        fin { str_free(a, file); }
+        if (request.is_git) {
+            val res_present: res[bool, io_error.Error] = fs.exists(file);
+            if (!(sel res_present.ok && res_present.ok)) { cnt; }
         }
-        var res_read: res[manifest_load.Doc, fail.Fail];
-        if (request.is_git && !is_ranged(?request)) {
-            val res_selection: res[str, fail.Fail] = op.checkouts.selection(op.checkouts.ctx, op.root, request.id, source, request.ref,
-                walk_moves(walk, request.id), walk.offline);
-            if (sel res_selection.err) { ret err[fail.Fail].err{res_selection.err}; }
-            rev      = res_selection.ok;
-            res_read = op.checkouts.manifest_of(op.checkouts.ctx, a, source, rev);
-        }
-        or {
-            val res_file: res[str, A.Error] = types_path.join(a, source, manifest_load.MANIFEST_FILE);
-            if (sel res_file.err) { ret err[fail.Fail].err{fail.refused(res_file.err)}; }
-            res_read = parse_file(a, op.s.sources, res_file.ok);
-            str_free(a, res_file.ok);
-        }
+        val res_read: res[manifest_load.Doc, fail.Fail] = parse_file(a, op.s.sources, file);
         if (sel res_read.err) { ret err[fail.Fail].err{compile_closure.dep_manifest_refused(op.s, a, request.id, request.chain, res_read.err)}; }
         var dependency: manifest_load.Doc = res_read.ok;
         fin { manifest_load.doc_dnit(a, ?dependency); }
         val err_identity: err[fail.Fail] = compile_closure.check_dep_identity(op.s, request.id, key_text(?dependency.table, "project.id"));
         if (sel err_identity.err) { ret err_identity; }
-        val first_child: usize          = reqs.len;
-        val err_more:    err[fail.Fail] = enqueue(op.s, a, reqs, source, ?dependency, request.id, request.chain, false, reached_via_release(?request));
+        val err_more: err[fail.Fail] = enqueue(op.s, a, reqs, source, ?dependency, doc, request.id, request.chain, false, reached_via_release(request));
         if (sel err_more.err) { ret err_more; }
-        # a range this dependency declares is seeded by the pin its own project records for it
-        if (!reached_via_release(?request)) {
-            val err_seeded_children: err[fail.Fail] = seed_from_source(op, source, rev, reqs, first_child);
-            if (sel err_seeded_children.err) { ret err_seeded_children; }
-        }
     }
     ret err[fail.Fail].ok{};
 }
 
-# the pin `source`, a dependency's own project, records for each range it declares from
-# `first` on: the one the revision `rev` records, or with no `rev` the one it records now. a
-# source in no place that records pins, or without a pin for the identity, seeds nothing
-fun seed_from_source(op: *Operation, source: str, rev: str, reqs: *Vector[Request], first: usize) err[fail.Fail] {
-    var k:   usize = first;
-    var any: bool  = false;
-    for (k < reqs.len) {
-        if (selects_release(?reqs.data[k]) && str_is_empty(reqs.data[k].ref)) { any = true; }
-        k = k + 1;
+# the identity a realizing walk holds the fixed selection `r` at, recorded as its pin, and
+# dep/<id> brought to it: its pin while the walk does not move it and a branch's pin stays
+# where it is, and otherwise the identity its selector names now. a `commit/` names itself, and
+# offline a tag keeps its pin, since only the source can name a tag
+fun choose(op: *Operation, r: *Request, walk: *Walk) err[fail.Fail] {
+    val pinned: bool = !str_is_empty(r.pin);
+    val keep:   bool = pinned && !walk_moves(walk, r.id) && (str_starts_with(r.ref, "branch/") || (walk.offline && str_starts_with(r.ref, "tag/")));
+    if (!keep) {
+        val res_named: res[str, fail.Fail] = op.checkouts.select(op.checkouts.ctx, r.id, r.url, r.ref, walk.offline);
+        if (sel res_named.err) { ret err[fail.Fail].err{res_named.err}; }
+        val res_kept: res[str, fail.Fail] = copied(op.a, res_named.ok);
+        str_free(op.s.build_alloc, res_named.ok);
+        if (sel res_kept.err) { ret err[fail.Fail].err{res_kept.err}; }
+        if (r.pin != nil)     { str_free(op.a, r.pin); }
+        r.pin = res_kept.ok;
     }
-    if (!any) { ret err[fail.Fail].ok{}; }
-    if (rev == nil) {
-        val res_inside: res[bool, fail.Fail] = op.pins.tracked(op.pins.ctx, source);
-        if (sel res_inside.err) { ret err[fail.Fail].err{res_inside.err}; }
-        if (!res_inside.ok)     { ret err[fail.Fail].ok{}; }
-    }
-    k = first;
-    for (k < reqs.len) {
-        val child: *Request = ?reqs.data[k];
-        k = k + 1;
-        if (!selects_release(child) || !str_is_empty(child.ref)) { cnt; }
-        var res_link: res[opt[str], fail.Fail];
-        if (rev == nil)       { res_link = op.pins.read(op.pins.ctx, source, child.id); }
-        or                    { res_link = op.pins.read_at(op.pins.ctx, source, rev, child.id); }
-        if (sel res_link.err) { ret err[fail.Fail].err{res_link.err}; }
-        val opt_pin: opt[str] = res_link.ok;
-        if (sel opt_pin.some) {
-            val res_kept: res[str, fail.Fail] = copied(op.a, opt_pin.some);
-            str_free(op.s.build_alloc, opt_pin.some);
-            if (sel res_kept.err) { ret err[fail.Fail].err{res_kept.err}; }
-            child.seed = res_kept.ok;
-        }
-    }
+    val res_moved: res[bool, fail.Fail] = place(op, r, r.pin, walk.quiet, walk.offline);
+    if (sel res_moved.err) { ret err[fail.Fail].err{res_moved.err}; }
     ret err[fail.Fail].ok{};
 }
 

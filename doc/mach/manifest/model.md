@@ -393,6 +393,7 @@ pub rec DepDef {
     ref:     mach.base.intern.StrId;
     version: mach.base.intern.StrId;
     range:   opt[mach.manifest.version.Range];
+    pin:     mach.base.intern.StrId;
 }
 ```
 
@@ -405,6 +406,7 @@ one `[dep.<name>]` table as parsed. exactly one of `git` and `path` is set
 | `path` | `mach.base.intern.StrId` | the `path` directory, or STR_NIL for a git dependency |
 | `ref` | `mach.base.intern.StrId` | the `ref` key, required with `git` unless `version` is written, and rejected with `path`; one of `branch/<name>`, `tag/<name>`, `commit/<40 or 64 lowercase hex digits>`. STR_NIL for a path dependency a git dependency names exactly one of `ref` (an exact or branch selector) and `version` (a release range); STR_NIL marks the one it does not |
 | `range` | `opt[mach.manifest.version.Range]` | `version` parsed, which its pre-release identifiers borrow from; none with no `version` |
+| `pin` | `mach.base.intern.StrId` | the `pin` key, the identity the source realizes a git dependency at, opaque to all but the source; STR_NIL when the manifest holds none |
 
 ### LinkSource
 

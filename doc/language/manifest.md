@@ -221,8 +221,8 @@ error[mach.version_unaccepted] this is mach 7.0.0, and the dependency closure do
 A dependency's `[project].id` and `mach` are read before the rest of its
 manifest, so one written for another compiler is refused by its range, never by
 a key this compiler does not know, and nothing under it is read. Where a newer
-selection has moved past the realized commit, `mach dep pull` and `mach dep
-verify` refuse the stale checkout instead, naming `mach dep update`.
+selection has moved past the pin, `mach dep pull` and `mach dep verify` refuse
+the stale pin instead, naming `mach dep update`.
 
 Every manifest must state `mach`, a dependency's included. One without it is
 refused like any missing required key (`mach.toml: [project] is missing required
@@ -1285,8 +1285,7 @@ needs one of them:
   has no threads.
 - **No child process.** Nothing is started, and a command says so where it would start
   one, with the cause `this host cannot start a process`: a `[step]` as `step.spawn`, the
-  program or `runner` of `mach run` as `process.spawn`, and the git that `mach dep`
-  fetches a dependency through as `git.missing`. `mach test` refuses each selection whose
+  program or `runner` of `mach run` as `process.spawn`. `mach test` refuses each selection whose
   tests it would launch as `process.spawn`, before it builds one, and `mach test --list`
   builds and lists them. A path dependency, `mach check`, `mach build`, `mach fmt` and
   `mach info` need none.
@@ -2821,10 +2820,11 @@ others:
 
 | Key    | Meaning |
 |--------|---------|
-| `git`  | Git URL: `scheme://...`, `file://` included, or `host:path`. A local path is refused (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Sources), and a local source is a `path` dependency. The dependency is a git **submodule** at `dep/<id>/`, pinned by the gitlink the root repository commits. Requires `ref` or `version`. |
+| `git`  | Git URL, `https://` or `file://`. Another scheme, git's `host:path` and a local path are refused (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Sources), and a local source is a `path` dependency. The dependency's files at its `pin` are realized at `dep/<id>/`. Requires `ref` or `version`. |
 | `ref`  | Selector for `git`: `branch/<name>`, `tag/<name>`, or `commit/<full-object-id>`. Any other spelling is rejected (`[dep.std].ref must be branch/<name>, tag/<name>, or commit/<full-object-id>`). |
 | `version` | A [version range](#version-ranges) over the dependency's releases (see [Releases and resolution](dependencies.md#releases-and-resolution)). Valid only with `git`; a path dependency has no releases. |
-| `path` | Local project tree, never fetched. A relative `path` is resolved relative to this manifest's directory. `mach dep add <path> <id> --path` copies its files into `dep/<id>/` without the source's own `dep/` or Git metadata. No repository or index is required for a path dependency, and copied files are not automatically staged. Forbids `ref` and `version`. |
+| `path` | Local project tree, never fetched. A relative `path` is resolved relative to this manifest's directory. `mach dep add <path> <id> --path` copies its files into `dep/<id>/` without the source's own `dep/` or Git metadata. No repository is required for a path dependency. Forbids `ref`, `version` and `pin`. |
+| `pin`  | The identity the source realizes the dependency at, opaque to all but the source: a full commit id for `git`. `mach dep add` and `mach dep update` write it and `mach dep pull` realizes it, and it is never written by hand. A table holding `pin` alone pins an identity the project reaches through another dependency and declares nothing (see [Pins live in the manifest](dependencies.md#pins-live-in-the-manifest)). An empty `pin` is refused. |
 
 `git` and `path` are mutually exclusive and exactly one is required. A `git`
 dependency also names exactly one selector, `ref` or `version`.

@@ -63,7 +63,7 @@ A pair flag is given once. `-v` and `-q` do not combine.
 # wrong: mach check . -o x -> cli.flag_unknown
 ```
 
-There is no lock file. A git dependency's pin is the gitlink the enclosing repository commits under `dep/<id>`. A `mach.lock` is read by nothing.
+There is no lock file. A git dependency's pin is the `pin` key of its `[dep.<id>]` table, a full commit id that `dep add` and `dep update` write, and an identity reached only through another dependency is pinned by a `[dep.<id>]` table holding `pin` alone. Never write a pin by hand. A `mach.lock` is read by nothing.
 
 ## Command line
 
@@ -164,7 +164,7 @@ mach run . -t linux-aarch64 -p release --runner qemu-aarch64 -- --verbose
 - `mach migrate .` (below).
 - `mach clean .` removes `obj/`, `ir/`, `ir-opt/`, `asm/`, `.cache/`, `.stage/`, `test/`, `dep/` and every artifact output of each cell `build --all` plans. It does not reach output a build wrote with `-o` or `-w`.
 - `mach doc .` writes pages under `doc/<id>`, or `-o <dir>` for `<dir>/<id>`. It refuses `-a` and `-t`.
-- `mach init <dir>` writes `mach.toml` (six targets, `debug` and `release`), `src/bin/main.mach`, a Git repository and std under `dep/std`. `--lib` makes a `static` artifact with entry `src/lib/<id>.mach` and `export = true`. `--name <id>` sets the id (default the directory name with `-` as `_`). `--no-deps` declares nothing and reads no network. `--no-git` skips Git. `--force` scaffolds over an existing project.
+- `mach init <dir>` writes `mach.toml` (six targets, `debug` and `release`), `src/bin/main.mach` and std under `dep/std`, and no git file. `--kind lib` makes a `static` artifact with entry `src/lib/<id>.mach` and `export = true` (`--kind bin` is the default). `--name <id>` sets the id (default the directory name with `-` as `_`). `--no-std` declares nothing, reads no network and writes an empty entry, for a library only. `--git` makes a repository and a `.gitignore`. The flags compose. `--force` scaffolds over an existing project.
 - `mach info` shows the host (version, `<sys>-<arch>`, isa, env, abi, code model, linkage, object format). `mach info targets` lists every `<sys>-<arch>` with its envs, abis, code models and linkages, defaults marked `*`, and `needs --isa` where a target must name one. Use it to fill a `[target]` table.
 - `mach lsp` is started by an editor. It takes no path.
 - `mach check . --declassified` lists every declassification once the project checks: see `mach skill secrecy`.
@@ -333,23 +333,23 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 
 | Command | Effect |
 |---|---|
-| `mach dep add . <id> --git <url>` | declare `version = "^<newest compatible>"` and check it out. `--range <r>` or `--ref <sel>` instead |
+| `mach dep add . <id> --git <url>` | declare `version = "^<newest compatible>"`, pin and realize it. `--range <r>` or `--ref <sel>` instead |
 | `mach dep add . <id> --path <dir>` | declare a path dependency and copy it |
 | `mach dep pull .` | bring every `dep/<id>` to its pin, re-copy path deps. Needed on a fresh clone |
-| `mach dep update . <id>` / `--all` | move pins to the newest the declarations select, staging the gitlink. `--lowest` picks the lowest every range accepts |
+| `mach dep update . <id>` / `--all` | move pins to the newest the declarations select and write them into `mach.toml`, pinning any that has none. `--lowest` picks the lowest every range accepts |
 | `mach dep outdated .` | pinned, newest compatible and latest release of each |
-| `mach dep list .` | each declaration, its pin (12 hex), state (`realized`, `missing`, `out of range`) and source |
+| `mach dep list .` | each declaration, its pin (12 characters), state (`realized`, `missing`, `stale`, `out of range`) and source |
 | `mach dep verify .` | check `dep/` against manifests and pins, offline, change nothing. `--release` also refuses non-release selectors |
 | `mach dep remove . <id>` | drop the declaration, `--purge` also deletes `dep/<id>` |
 
-`add`, `update` and `outdated` take `--offline` to resolve from tags already fetched.
+`add`, `update` and `outdated` take `--offline` to read nothing from a source, which serves only what `dep/` already holds.
 
-- Pins: in a Git repository a git dependency is a submodule and its gitlink is the pin, also for a subproject (the enclosing repository's gitlink under its prefix). Outside a repository nothing is pinned. A path dependency has no pin, and `pull` overwrites local edits in its copy.
-- `dep/` is flat: the root's `dep/` holds every project in the transitive closure, one directory each, one commit per id. A dependency's own `dep/` is never used (`dep.nested`).
+- Pins live in the root `mach.toml` whatever repository the project sits in. `dep/<id>` holds plain files at its pin, no `.git`, so `dep/` may be left out of the repository and rebuilt by `pull`. A path dependency has no pin, and `pull` overwrites local edits in its copy.
+- `dep/` is flat: the root's `dep/` holds every project in the transitive closure, one directory each, one pin per id. A dependency's own `dep/` is never used (`dep.nested`).
 - A root `version` narrows every requirer's range. A root `ref` or `path` overrides them, noted each time (`note dependency 'b' is declared by the root as ...`). Declaring an id at the root is the fix for `dep.conflict` and `dep.unsatisfiable`.
 - A release (reached by `version` or `tag/`) may select its own dependencies only by `version` or `tag/` (`dep.release_selector`).
 - Build-time refusals: `dep.unrealized` (run `mach dep pull .`), `dep.id_mismatch` (key is not the dep's id), `mach.version_unaccepted` (a manifest's `mach` range excludes this compiler).
-- Verify refusals name their remedy: `dep.ref_mismatch` (checkout drifted from the gitlink: `pull`, or `update` to re-pin), `dep.version_unmet` (pin outside a range: `update`), `dep.dirty`.
+- Verify refusals name their remedy: `dep.ref_mismatch` (`dep/<id>` holds another identity than its pin: `pull`, or a pin outside a `commit/`: `update`), `dep.unpinned` (no pin: `update`), `dep.version_unmet` (pin outside a range: `update`).
 
 ## Reports
 

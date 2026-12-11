@@ -2,6 +2,9 @@
 #
 # a dependency names exactly one source, `git` or `path`. a git dependency selects by
 # `ref` or by a `version` range, never both, and no dependency may share the project's id.
+# a git dependency may carry the `pin` its source realizes it at. a table holding a `pin`
+# alone declares nothing: it is the pin the project holds for an identity its closure
+# reaches through another dependency, and the dependency manager reads it from the text
 
 use mach.base.fail;
 use std.text.string.str_free;
@@ -12,7 +15,9 @@ use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
+use std.types.string.StrError;
 use std.types.string.str;
+use std.types.string.str_copy_slice;
 use std.types.string.str_is_empty;
 use std.types.string.str_len;
 use std.types.string.str_starts_with;
@@ -89,15 +94,40 @@ fun dep_ref_valid(ref: str) bool {
     ret false;
 }
 
-# whether a `git` value is a URL git fetches from: `scheme://...`, `file://` included, or git's scp-like
-# `[user@]host:path`, a colon before any slash after a host of more than one character, since git reads a single
-# letter there as a drive. a local path, relative or absolute, is none
+# whether a `git` value is a source mach reaches: an `https://` or a `file://` URL, the scheme
+# in either case
 pub fun git_url(spelled: str) bool {
+    val n: usize = scheme_len(spelled);
+    ret n != 0 && (scheme_is(spelled, n, "https") || scheme_is(spelled, n, "file"));
+}
+
+# the length of the scheme of a `scheme://` URL, 0 when `spelled` is none
+fun scheme_len(spelled: str) usize {
     val n: usize = str_len(spelled);
     var i: usize = 0;
     for (i < n && scheme_byte(spelled[i], i == 0)) { i = i + 1; }
-    if (i > 0 && i + 3 <= n && spelled[i] == ':' && spelled[i + 1] == '/' && spelled[i + 2] == '/') { ret true; }
-    i = 0;
+    if (i > 0 && i + 3 <= n && spelled[i] == ':' && spelled[i + 1] == '/' && spelled[i + 2] == '/') { ret i; }
+    ret 0;
+}
+
+# whether the `n`-byte scheme of `spelled` is `scheme`, in either case
+fun scheme_is(spelled: str, n: usize, scheme: str) bool {
+    if (str_len(scheme) != n) { ret false; }
+    var i: usize = 0;
+    for (i < n) {
+        var c: u8 = spelled[i];
+        if (c >= 'A' && c <= 'Z') { c = c + 32; }
+        if (c != scheme[i])       { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# whether `spelled` is git's scp-like `[user@]host:path`: a colon before any slash after a host
+# of more than one character, since a single letter there is a drive
+fun scp_like(spelled: str) bool {
+    val n: usize = str_len(spelled);
+    var i: usize = 0;
     for (i < n && spelled[i] != '/' && spelled[i] != '\\') {
         if (spelled[i] == ':') { ret i > 1; }
         i = i + 1;
@@ -112,13 +142,30 @@ fun scheme_byte(c: u8, first: bool) bool {
     ret letter || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
 }
 
-# the refusal of a `git` value that names a local path, as `k`, `named` saying where it is written
-pub fun git_path_refused(a: *A.Allocator, k: diagnostic_kind.Kind, named: str) fail.Fail {
-    ret refuse(a, k,
-        "{} names a local path. a git source is a URL (`scheme://`, `file://` included, or `host:path`), and a local source is a `path` dependency", named);
+# how an ssh source's private repository is reached instead
+val PRIVATE: str = ", and a private repository is reached over `https://` with a token in `MACH_GIT_TOKEN_<HOST>`";
+
+# the refusal of a `git` value `spelled` that `git_url` refuses, as `k`, `named` saying where it is
+# written: a URL of another transport, git's ssh `host:path`, or a local path
+pub fun git_refused(a: *A.Allocator, k: diagnostic_kind.Kind, named: str, spelled: str) fail.Fail {
+    val n: usize = scheme_len(spelled);
+    if (n != 0) {
+        val res_scheme: res[str, StrError] = str_copy_slice(a, spelled, 0, n);
+        if (sel res_scheme.err) { ret fail.str_refused(res_scheme.err); }
+        var private: str = "";
+        if (scheme_is(spelled, n, "ssh") || scheme_is(spelled, n, "git+ssh") || scheme_is(spelled, n, "ssh+git")) { private = PRIVATE; }
+        val refused: fail.Fail = refuse(a, k, "{} is a `{}://` URL. a git source is an `https://` or a `file://` URL{}", named, res_scheme.ok, private);
+        str_free(a, res_scheme.ok);
+        ret refused;
+    }
+    if (scp_like(spelled)) {
+        ret refuse(a, k, "{} is git's `host:path` form, which names an ssh source. a git source is an `https://` or a `file://` URL{}", named, PRIVATE);
+    }
+    ret refuse(a, k, "{} names a local path. a git source is an `https://` or a `file://` URL, and a local source is a `path` dependency", named);
 }
 
-# decode every `[dep.<name>]` table of `t` into `m.deps`, nothing when there is none
+# decode every `[dep.<name>]` table of `t` that declares a dependency into `m.deps`, nothing
+# when there is none. a table holding a `pin` alone is checked and declares nothing
 # ---
 # alloc: owns the dependency array and a refusal's text
 # itn:   interns the names, sources and selectors
@@ -132,23 +179,80 @@ pub fun parse_deps(alloc: *A.Allocator, itn: *intern.Interner, t: *toml_value.Ta
     val n:   usize             = toml_lookup.table_len(tab);
     if (n == 0) { ret err[fail.Fail].ok{}; }
 
-    val res_deps: res[*DepDef, A.Error] = A.allocate[DepDef](alloc, n);
+    var declared: usize = 0;
+    var i:        usize = 0;
+    for (i < n) {
+        val opt_table_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+        if (sel opt_table_value.none)          { brk; }
+        if (!pin_record(opt_table_value.some)) { declared = declared + 1; }
+        i = i + 1;
+    }
+    if (declared == 0) { ret pin_records_checked(alloc, tab, n); }
+
+    val res_deps: res[*DepDef, A.Error] = A.allocate[DepDef](alloc, declared);
     if (sel res_deps.err) { ret err[fail.Fail].err{fail.refused(res_deps.err)}; }
     m.deps      = res_deps.ok;
-    m.dep_count = n::u32;
+    m.dep_count = declared::u32;
 
+    var at: usize = 0;
+    i = 0;
+    for (i < n) {
+        val opt_name:        opt[str]               = toml_lookup.table_key(tab, i);
+        val opt_table_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
+        if (sel opt_name.none)        { brk; }
+        if (sel opt_table_value.none) { brk; }
+        i = i + 1;
+        val res_label: res[str, fail.Fail] = sfmt(alloc, "[dep.{}]", opt_name.some);
+        if (sel res_label.err) { ret err[fail.Fail].err{res_label.err}; }
+        if (pin_record(opt_table_value.some)) {
+            val err_pin: err[fail.Fail] = pin_checked(alloc, res_label.ok, ?opt_table_value.some.data.table);
+            str_free(alloc, res_label.ok);
+            if (sel err_pin.err) { ret err_pin; }
+            cnt;
+        }
+        val err_decoded: err[fail.Fail] = dep_decode(alloc, itn, m, opt_name.some, res_label.ok, opt_table_value.some, ?m.deps[at]);
+        str_free(alloc, res_label.ok);
+        if (sel err_decoded.err) { ret err_decoded; }
+        at = at + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# whether a `[dep.<name>]` value holds a `pin` and no source, the pin of an identity the
+# project reaches but does not declare. any other key beside it is refused as a declaration
+# missing its source
+fun pin_record(v: *toml_value.Value) bool {
+    if (v.tag != toml_value.TYPE_TABLE) { ret false; }
+    val sub: *toml_value.Table = ?v.data.table;
+    if (toml_lookup.table_len(sub) != 1) { ret false; }
+    val opt_pin: opt[*toml_value.Value] = toml_lookup.get(sub, "pin");
+    ret sel opt_pin.some;
+}
+
+# check every pin record of a manifest that declares no dependency
+fun pin_records_checked(alloc: *A.Allocator, tab: *toml_value.Table, n: usize) err[fail.Fail] {
     var i: usize = 0;
     for (i < n) {
         val opt_name:        opt[str]               = toml_lookup.table_key(tab, i);
         val opt_table_value: opt[*toml_value.Value] = toml_lookup.table_value(tab, i);
         if (sel opt_name.none)        { brk; }
         if (sel opt_table_value.none) { brk; }
+        i = i + 1;
         val res_label: res[str, fail.Fail] = sfmt(alloc, "[dep.{}]", opt_name.some);
         if (sel res_label.err) { ret err[fail.Fail].err{res_label.err}; }
-        val err_decoded: err[fail.Fail] = dep_decode(alloc, itn, m, opt_name.some, res_label.ok, opt_table_value.some, ?m.deps[i]);
+        val err_pin: err[fail.Fail] = pin_checked(alloc, res_label.ok, ?opt_table_value.some.data.table);
         str_free(alloc, res_label.ok);
-        if (sel err_decoded.err) { ret err_decoded; }
-        i = i + 1;
+        if (sel err_pin.err) { ret err_pin; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# refuse an empty `pin`: what a pin names is the source's, but it always names something
+fun pin_checked(alloc: *A.Allocator, label: str, sub: *toml_value.Table) err[fail.Fail] {
+    val opt_pin: opt[*toml_value.Value] = toml_lookup.get(sub, "pin");
+    if (sel opt_pin.none) { ret err[fail.Fail].ok{}; }
+    if (str_is_empty(opt_pin.some.data.string)) {
+        ret err[fail.Fail].err{point_at(refuse(alloc, diagnostic_kind.MANIFEST_INVALID_VALUE, "mach.toml: {}.pin is empty. `mach dep update` writes it", label), value_span(sub, "pin"))};
     }
     ret err[fail.Fail].ok{};
 }
@@ -189,7 +293,7 @@ fun dep_decode(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, name: s
     if (has_git && !git_url(git_s)) {
         val res_named: res[str, fail.Fail] = sfmt(alloc, "mach.toml: {}.git", label);
         if (sel res_named.err) { ret err[fail.Fail].err{res_named.err}; }
-        val refused: fail.Fail = git_path_refused(alloc, diagnostic_kind.MANIFEST_INVALID_VALUE, res_named.ok);
+        val refused: fail.Fail = git_refused(alloc, diagnostic_kind.MANIFEST_INVALID_VALUE, res_named.ok, git_s);
         str_free(alloc, res_named.ok);
         ret err[fail.Fail].err{point_at(refused, value_span(sub, "git"))};
     }
@@ -199,16 +303,22 @@ fun dep_decode(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, name: s
     if (has_path && !str_is_empty(ref_s)) {
         ret err[fail.Fail].err{point_at(refuse(alloc, diagnostic_kind.MANIFEST_KEY_CONFLICT, "mach.toml: {}.ref is not allowed for path sources", label), value_span(sub, "ref"))};
     }
+    val opt_pin: opt[*toml_value.Value] = toml_lookup.get(sub, "pin");
+    if (has_path && sel opt_pin.some) {
+        ret err[fail.Fail].err{point_at(refuse(alloc, diagnostic_kind.MANIFEST_KEY_CONFLICT, "mach.toml: {}.pin is not allowed for path sources, which are copied from their source on every pull", label), value_span(sub, "pin"))};
+    }
+    val err_pin: err[fail.Fail] = pin_checked(alloc, label, sub);
+    if (sel err_pin.err) { ret err_pin; }
     if (has_git && !str_is_empty(ref_s) && !dep_ref_valid(ref_s)) {
         ret err[fail.Fail].err{point_at(refuse(alloc, diagnostic_kind.MANIFEST_INVALID_VALUE, "mach.toml: {}.ref must be branch/<name>, tag/<name>, or commit/<full-object-id>", label), value_span(sub, "ref"))};
     }
     if (intern.str_same(d.name, m.id)) {
         ret err[fail.Fail].err{point_at(refuse(alloc, diagnostic_kind.DEP_SHADOWS_PROJECT, "mach.toml: {} has the same id as this project ('{}'), so `{}.<module>` cannot name both. rename the project or the dependency", label, name, name), v.key)};
     }
-    var texts: [4]str = [4]str{git_s, path_s, ref_s, version_s};
-    var ids:   [4]intern.StrId;
+    var texts: [5]str = [5]str{git_s, path_s, ref_s, version_s, key_text(sub, "pin")};
+    var ids:   [5]intern.StrId;
     var k:     usize  = 0;
-    for (k < 4) {
+    for (k < 5) {
         val res_optional_id_of: res[intern.StrId, fail.Fail] = optional_id_of(itn, texts[k]);
         if (sel res_optional_id_of.err) { ret err[fail.Fail].err{res_optional_id_of.err}; }
         ids[k] = res_optional_id_of.ok;
@@ -218,18 +328,23 @@ fun dep_decode(alloc: *A.Allocator, itn: *intern.Interner, m: *Manifest, name: s
     d.path    = ids[1];
     d.ref     = ids[2];
     d.version = ids[3];
+    d.pin     = ids[4];
     ret err[fail.Fail].ok{};
 }
 
-test git_url__urls_and_paths {
-    if (!git_url("https://github.com/o/r")) { ret 1; }
-    if (!git_url("file:///srv/git/r"))      { ret 2; }
-    if (!git_url("git@github.com:o/r.git")) { ret 3; }
-    if (!git_url("host:r"))                 { ret 4; }
-    if (git_url("../r"))                    { ret 5; }
-    if (git_url("/srv/git/r"))              { ret 6; }
-    if (git_url("r"))                       { ret 7; }
-    if (git_url("C:\\git\\r"))              { ret 8; }
-    if (git_url("C:/git/r"))                { ret 9; }
-    if (git_url("./a:b"))                   { ret 10; }
+test git_url__reached_sources_only {
+    if (!git_url("https://github.com/o/r"))  { ret 1; }
+    if (!git_url("file:///srv/git/r"))       { ret 2; }
+    if (!git_url("HTTPS://github.com/o/r"))  { ret 3; }
+    if (git_url("http://github.com/o/r"))    { ret 4; }
+    if (git_url("ssh://github.com/o/r"))     { ret 5; }
+    if (git_url("git://github.com/o/r"))     { ret 6; }
+    if (git_url("git@github.com:o/r.git"))   { ret 7; }
+    if (git_url("../r"))                     { ret 8; }
+    if (git_url("/srv/git/r"))               { ret 9; }
+    if (git_url("C:\\git\\r"))               { ret 10; }
+    if (!scp_like("git@github.com:o/r.git")) { ret 11; }
+    if (!scp_like("host:r"))                 { ret 12; }
+    if (scp_like("C:/git/r"))                { ret 13; }
+    if (scp_like("./a:b"))                   { ret 14; }
 }

@@ -1,6 +1,6 @@
 # Dependencies
 
-A dependency is another Mach project, checked out under `dep/<id>`. `mach.toml` declares it, `mach dep` fetches it, and a build reads only what is already there.
+A dependency is another Mach project, realized under `dep/<id>`. `mach.toml` declares it, `mach dep` fetches it, and a build reads only what is already there.
 
 ## Declaring a dependency
 
@@ -61,21 +61,29 @@ An import is `use <id>.<path>`: the dependency's id, then the file's path under 
 
 ## Pins
 
-There is no lock file. In a Git repository a git dependency is a submodule, and its pin is the gitlink the repository commits under `dep/<id>`. Commit `mach.toml`, `.gitmodules` and the gitlink together.
+There is no lock file. A git dependency's pin is the `pin` key of its `[dep.<id>]` table, the full commit it is realized at, which `mach dep add` and `mach dep update` write into `mach.toml`. A dependency the project reaches only through another one is pinned by a table holding its `pin` alone. Committing `mach.toml` commits the pins.
 
-- Only `mach dep update` moves a pin.
+```toml
+[dep.std]
+git     = "https://github.com/briar-systems/mach-std"
+version = "^10.6.0"
+pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
+```
+
+- `mach dep update` moves a pin, and `mach dep add` writes the pin of what it adds.
+- `dep/` holds plain files: each dependency's files at its pin, and nothing of Git. `mach dep pull` rebuilds it from `mach.toml` alone, so it can be left out of the repository, as the `.gitignore` `mach init` writes does.
 - A path dependency has no pin. `pull` and `update` copy it from its source again.
-- `dep/` is flat. It holds every project the dependencies themselves depend on, one directory each, and one id is at one commit.
+- `dep/` is flat. It holds every project the dependencies themselves depend on, one directory each, and one id is at one pin.
 
 ## The `mach dep` commands
 
 | Command | Effect |
 |---|---|
-| `mach dep add <path> <id> --git <url>` | Declare a git dependency and check it out. It writes the caret range of the newest compatible release, or what `--range <range>` or `--ref <ref>` names |
+| `mach dep add <path> <id> --git <url>` | Declare a git dependency, pin it and realize it. It writes the caret range of the newest compatible release, or what `--range <range>` or `--ref <ref>` names |
 | `mach dep add <path> <id> --path <dir>` | Declare a path dependency and copy it |
 | `mach dep remove <path> <id>` | Remove the declaration. `--purge` also deletes the directory |
-| `mach dep pull <path>` | Check out every dependency at its pin |
-| `mach dep update <path> <id>` | Move the pin to the newest commit the declaration selects. `--all` updates every dependency |
+| `mach dep pull <path>` | Realize every dependency at its pin |
+| `mach dep update <path> <id>` | Move the pin to the newest commit the declaration selects. `--all` updates every dependency and pins any that has none |
 | `mach dep outdated <path>` | Show the pinned, the newest compatible and the latest release of each |
 | `mach dep list <path>` | Show each declared dependency, its pin and its state |
 | `mach dep verify <path>` | Check what `dep/` holds against the manifests and pins, changing nothing |
@@ -86,7 +94,7 @@ mach dep add . helper --path ../helper
 mach dep pull .
 ```
 
-A build never fetches, never resolves a range and never writes under `dep/`. A dependency that is not checked out, as in a fresh clone, is refused with the command that fixes it:
+A build never fetches, never resolves a range and never writes under `dep/`. A dependency that is not realized, as in a fresh clone, is refused with the command that fixes it:
 
 ```text
 error[dep.unrealized] dependency 'std' is not checked out at './dep/std'. run `mach dep pull .`
