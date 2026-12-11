@@ -60,8 +60,7 @@ dependency's own, so a library that reports its version reads
 `$project.target.*` carries the manifest's declared **string** spellings
 (`"linux"`, `"x86_64"`, `"sysv64"`), distinct from `$mach.build.*`'s numeric tags
 used for `$mach.{sys,arch,abi}.*` comparison. The v6 spelling
-`$project.target.os` is refused naming `$project.target.sys`, which
-`mach migrate` writes. Flat `$project.version` is the whole
+`$project.target.os` is refused naming `$project.target.sys`. Flat `$project.version` is the whole
 version **string** (`"2.0.0"`), and the structured `$project.version.{major,minor,
 patch}` folds its integer components. Both are available. `[project]` has
 exactly the keys `id`, `version`, `mach`, `src`, and `work`

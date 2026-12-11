@@ -8,8 +8,7 @@ answers, matched once against a written path's segments
 a row names the value its path reads; the evaluator reads it by that id and
 never by a segment's spelling. a path that matches no row is refused with the
 message of the most specific family it falls in, or, when a previous major
-named its leading segments, with the name this one gives them, which
-`mach migrate` writes. a new path is a row here and its read
+named its leading segments, with the name this one gives them. a new path is a row here and its read
 
 Source: [`src/front/comptime/path.mach`](../../../../src/front/comptime/path.mach)
 
@@ -19,12 +18,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- | :--- |
 | [`Read`](#read) | `def` | what a path reads; `Row.arg` refines the version components, 0 major, 1 minor and 2 patch |
 | [`Row`](#row) | `rec` | one path |
-| [`Renamed`](#renamed) | `rec` | leading segments a previous major named, and the name this one gives them |
 
 | Functions | |
 | :--- | :--- |
-| [`renamed`](#renamed-1) | the renamed row whose segments lead the written path, nil when none does |
-| [`renamed_depth`](#renamed_depth) | how many segments a renamed row's `from` spans |
 | [`at`](#at) | the row at `i` in declaration order, nil past the end |
 | [`lookup`](#lookup) | the row a written path matches, called or not; nil when none does |
 | [`unknown`](#unknown) | the refusal of a path no row matches; nil when its root names no family |
@@ -83,42 +79,7 @@ one path
 | `call` | `bool` | the path is called with arguments, `$mach.build.ct_mul(op, width)` |
 | `note` | `str` | the refusal READ_REFUSED and READ_RESERVED report |
 
-### Renamed
-
-```mach
-pub rec Renamed {
-    from: str;
-    to:   str;
-    note: str;
-}
-```
-
-leading segments a previous major named, and the name this one gives them
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `from` | `str` | the segments as the previous major wrote them, `.`-separated |
-| `to` | `str` | the segments that replace them |
-| `note` | `str` | the refusal of a path that writes them |
-
 ## Functions
-
-### renamed
-
-```mach
-pub fun renamed(source: str, stack: *mach.base.source.Span, depth: u32) *Renamed
-```
-
-the renamed row whose segments lead the written path, nil when none does.
-`stack` holds its `depth` segments innermost first, the root at `depth - 1`
-
-### renamed_depth
-
-```mach
-pub fun renamed_depth(r: *Renamed) u32
-```
-
-how many segments a renamed row's `from` spans
 
 ### at
 

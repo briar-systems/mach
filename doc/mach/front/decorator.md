@@ -34,13 +34,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Places`](#places) | `def` | where a decorator may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no decorator names |
 | [`Flags`](#flags) | `def` | what a row asks of its decorator beyond its arguments and places |
 | [`Row`](#row) | `rec` | one decorator |
-| [`Rewrite`](#rewrite) | `rec` | what `mach migrate` writes for the previous spelling at `name` in `source` |
 
 | Functions | |
 | :--- | :--- |
 | [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
 | [`id_of`](#id_of) | the decorator the name at `name` in `source` spells, NONE when it spells none |
-| [`rewrite_of`](#rewrite_of) | the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name when it is written as this major spells it |
 | [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
 | [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
@@ -183,24 +181,6 @@ one decorator
 | `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
 | `duplicate` | `str` | the refusal of a second one, since every decorator stands at most once |
 
-### Rewrite
-
-```mach
-pub rec Rewrite {
-    name:  str;
-    mode:  str;
-    words: bool;
-}
-```
-
-what `mach migrate` writes for the previous spelling at `name` in `source`
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `name` | `str` | the name this major gives it |
-| `mode` | `str` | the argument a previous flag stood for, nil for none |
-| `words` | `bool` | its arguments were bare names, which this major writes as strings |
-
 ## Functions
 
 ### row
@@ -218,15 +198,6 @@ pub fun id_of(source: str, name: mach.base.source.Span) Id
 ```
 
 the decorator the name at `name` in `source` spells, NONE when it spells none
-
-### rewrite_of
-
-```mach
-pub fun rewrite_of(source: str, name: mach.base.source.Span, args: u32) Rewrite
-```
-
-the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name
-when it is written as this major spells it
 
 ### refusal_of
 

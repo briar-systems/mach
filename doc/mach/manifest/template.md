@@ -17,14 +17,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Type | | |
 | :--- | :--- | :--- |
 | [`Context`](#context) | `def` | where a template is written, which decides the variables it may name |
-| [`Renamed`](#renamed) | `rec` | a variable a previous major named, and the name that replaced it, which `mach migrate` writes |
 | [`Requirement`](#requirement) | `rec` | one artifact a template may name as `{artifact.<id>.out}` |
 | [`Requirements`](#requirements) | `rec` | the artifacts the modules of one project may name as `{artifact.<id>.out}` |
 | [`Values`](#values) | `rec` | the values a template expands with |
 
 | Functions | |
 | :--- | :--- |
-| [`renamed`](#renamed-1) | the renamed row at `i`, nil past the end |
 | [`values_of`](#values_of) | the values for one target and profile, with no requirements |
 | [`values_with`](#values_with) | `values_of` with the requirements `{artifact.<id>.out}` may name |
 | [`embed_values`](#embed_values) | the values an `#[embed]` path expands with: the requirements of one scope |
@@ -58,18 +56,6 @@ pub def Context: u8
 ```
 
 where a template is written, which decides the variables it may name
-
-### Renamed
-
-```mach
-pub rec Renamed {
-    from: str;
-    to:   str;
-}
-```
-
-a variable a previous major named, and the name that replaced it, which
-`mach migrate` writes
 
 ### Requirement
 
@@ -150,14 +136,6 @@ the values a template expands with
 | `dependency` | `str` | the id of the dependency whose export library (`export = true`) requirements `reqs` are, "" for the artifact being built |
 
 ## Functions
-
-### renamed
-
-```mach
-pub fun renamed(i: usize) *Renamed
-```
-
-the renamed row at `i`, nil past the end
 
 ### values_of
 

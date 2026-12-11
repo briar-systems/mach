@@ -4,27 +4,26 @@
 
 the forms of the previous major and the tables that carry a project across them
 
-each form is refused, its diagnostic naming what this major spells. the head, option
-and alias tables are what `mach migrate` rewrites with, and the next major deletes them
+each form is refused, its diagnostic naming what this major spells. the asm tables are
+what `mach migrate` rewrites with, and the next major deletes them
 
 Source: [`src/front/transition.mach`](../../../src/front/transition.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.source`](../base/source.md).
+Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`Form`](#form) | `def` |  |
 | [`Row`](#row) | `rec` | one form |
-| [`Head`](#head) | `rec` | a head a previous major wrote and the selection of masc's that stands for it: the architecture's first level, which adds nothing to a target of it |
-| [`Flag`](#flag) | `rec` | an option of mach's a previous major spelled otherwise |
-| [`Alias`](#alias) | `rec` | a `def` a previous major spelled over a width this major has a truth value for |
+| [`Operands`](#operands) | `def` |  |
+| [`Mnemonic`](#mnemonic) | `rec` | an x86 mnemonic the previous major's masc spelled otherwise, and the one that encodes the same instruction at the width the previous major read it at |
+| [`Word`](#word) | `rec` | an x86 operand word the previous major's masc wrote after one of a set of mnemonics, and the words that encode the same operand |
 
 | Functions | |
 | :--- | :--- |
 | [`row`](#row-1) | the row of `form` |
-| [`head_of`](#head_of) | the row of the head `span` of `source` writes, nil when no previous major wrote it |
-| [`flag_at`](#flag_at) | the row of renamed option `i` |
-| [`alias_of`](#alias_of) | the row of a `def` of the name at `name` over the type at `over`, nil for any other |
+| [`mnemonic_at`](#mnemonic_at) | the row of renamed mnemonic `i` |
+| [`word_at`](#word_at) | the row of renamed operand word `i` |
 
 ---
 
@@ -34,8 +33,10 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | :--- | :--- | :--- | :--- |
 | `CONDITION_U8` | `Form` | `0` | a condition of type u8 |
 | `U1_AS_U8` | `Form` | `1` | a u1 under arithmetic, a shift, or a bitwise operator beside a wider operand |
-| `ASM_HEAD` | `Form` | `2` | an `asm` block headed by a previous major's identifier |
-| `FLAG_COUNT` | `usize` | `1` |  |
+| `OPERANDS_KEPT` | `Operands` | `0` | the operands are written as they were |
+| `OPERANDS_JOINED` | `Operands` | `1` | a pair `sel, off` is written `sel:off` |
+| `MNEMONIC_COUNT` | `usize` | `10` |  |
+| `WORD_COUNT` | `usize` | `1` |  |
 
 ## Types
 
@@ -63,40 +64,49 @@ one form
 | `message` | `str` | what the diagnostic says |
 | `note` | `str` | the replacement it names |
 
-### Head
+### Operands
 
 ```mach
-pub rec Head {
-    from: str;
-    to:   str;
+pub def Operands: u8
+```
+
+### Mnemonic
+
+```mach
+pub rec Mnemonic {
+    from:     str;
+    to:       str;
+    operands: Operands;
 }
 ```
 
-a head a previous major wrote and the selection of masc's that stands for it: the
-architecture's first level, which adds nothing to a target of it
+an x86 mnemonic the previous major's masc spelled otherwise, and the one that encodes the
+same instruction at the width the previous major read it at
 
-### Flag
+| Field | Type | |
+| :--- | :--- | :--- |
+| `from` | `str` | the previous spelling, lowercase |
+| `to` | `str` | this major's |
+| `operands` | `Operands` | what becomes of the operands |
+
+### Word
 
 ```mach
-pub rec Flag {
-    from: str;
-    to:   str;
+pub rec Word {
+    after: [2]str;
+    from:  str;
+    to:    str;
 }
 ```
 
-an option of mach's a previous major spelled otherwise
+an x86 operand word the previous major's masc wrote after one of a set of mnemonics, and
+the words that encode the same operand
 
-### Alias
-
-```mach
-pub rec Alias {
-    name: str;
-    from: str;
-    to:   str;
-}
-```
-
-a `def` a previous major spelled over a width this major has a truth value for
+| Field | Type | |
+| :--- | :--- | :--- |
+| `after` | `[2]str` | the mnemonics it follows, lowercase |
+| `from` | `str` | the previous word, lowercase |
+| `to` | `str` | this major's words |
 
 ## Functions
 
@@ -108,27 +118,19 @@ pub fun row(form: Form) *Row
 
 the row of `form`
 
-### head_of
+### mnemonic_at
 
 ```mach
-pub fun head_of(source: str, span: mach.base.source.Span) *Head
+pub fun mnemonic_at(i: usize) *Mnemonic
 ```
 
-the row of the head `span` of `source` writes, nil when no previous major wrote it
+the row of renamed mnemonic `i`
 
-### flag_at
+### word_at
 
 ```mach
-pub fun flag_at(i: usize) *Flag
+pub fun word_at(i: usize) *Word
 ```
 
-the row of renamed option `i`
-
-### alias_of
-
-```mach
-pub fun alias_of(source: str, name: mach.base.source.Span, over: mach.base.source.Span) *Alias
-```
-
-the row of a `def` of the name at `name` over the type at `over`, nil for any other
+the row of renamed operand word `i`
 

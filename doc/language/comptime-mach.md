@@ -7,8 +7,7 @@ exist for path-value comparison against the resolved-build facts.
 
 v6 spelled `$mach.sys.*` as `$mach.os.*`, `$mach.build.sys` as `$mach.build.os`,
 `$mach.build.ext.*` as `$mach.build.extensions.*` and `$project.target.sys` as
-`$project.target.os`. Each previous spelling is refused naming its v7 one, which
-`mach migrate` writes.
+`$project.target.os`. Each previous spelling is refused naming its v7 one.
 
 Every path is deterministic: a function of the source, the manifests and the
 selected build, never of the clock, the host machine or the checkout. The same

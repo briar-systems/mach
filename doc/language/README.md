@@ -90,4 +90,4 @@ language server in this repository is the one caller of. Source API authors can 
 
 ## Migration
 
-- [migrate.md](migrate.md) - `mach migrate` and the changes from 6 to 7
+- [migrate.md](migrate.md) - `mach migrate` and the changes from 7 to 8
