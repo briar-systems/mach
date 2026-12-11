@@ -10,7 +10,7 @@ test runner's events as they arrive, by the readout contract (doc/language/reado
 
 Source: [`src/cli/diagnostic.mach`](../../../src/cli/diagnostic.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.build.outcome`](../build/outcome.md), [`mach.cli.ticker`](ticker.md), [`mach.package.report`](../package/report.md), [`mach.report.layout`](../report/layout.md), [`mach.report.readout`](../report/readout.md), [`mach.report.record`](../report/record.md), [`mach.report.testrun`](../report/testrun.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.build.outcome`](../build/outcome.md), [`mach.build.plan`](../build/plan.md), [`mach.cli.ticker`](ticker.md), [`mach.package.report`](../package/report.md), [`mach.report.layout`](../report/layout.md), [`mach.report.page`](../report/page.md), [`mach.report.readout`](../report/readout.md), [`mach.report.record`](../report/record.md), [`mach.report.testrun`](../report/testrun.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -42,6 +42,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`format_named`](#format_named) | the format a `--report` value names |
 | [`is_records`](#is_records) | whether the report writes records rather than human text |
 | [`record_open`](#record_open) | open a record of `kind` on a records report, for a command whose record is its own to lay out: it writes the fields through mach.report.record and closes it with `record.end` |
+| [`report_page`](#report_page) | write a page: for a person on stdout, or as its records on stderr |
+| [`report_plan`](#report_plan) | write a build plan: for a person on stdout, or as its records on stderr |
 | [`report_init`](#report_init) | start a report in place; it holds its own arena, so it stays where it was made until `report_dnit` |
 | [`out`](#out) | where a command writes its output, stdout through the report, so a refused write fails the command as the system's |
 | [`report_note`](#report_note) | report a note of kind `k`, which points at nothing: `note text` in human text, or a diagnostic record of note severity under json |
@@ -440,6 +442,28 @@ out: it writes the fields through mach.report.record and closes it with `record.
 | `r` | the command's report, one `is_records` holds of |
 | `o` | the record, opened in place |
 | `kind` | the record type |
+
+### report_page
+
+```mach
+pub fun report_page(r: *Report, p: *mach.report.page.Page) err[mach.base.fail.Fail]
+```
+
+write a page: for a person on stdout, or as its records on stderr
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the command's report |
+| `p` | the page |
+| **returns** | the refusal of storage the page met while it was built, when it was, and then nothing of it is written |
+
+### report_plan
+
+```mach
+pub fun report_plan(r: *Report, a: *std.allocator.Allocator, p: *mach.build.plan.BuildPlan, itn: *mach.base.intern.Interner) err[mach.base.fail.Fail]
+```
+
+write a build plan: for a person on stdout, or as its records on stderr
 
 ### report_init
 

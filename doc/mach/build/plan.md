@@ -10,7 +10,7 @@ dependency closure and adds the cells a dependency's export library requires, an
 
 Source: [`src/build/plan.mach`](../../../src/build/plan.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.compile.closure`](../compile/closure.md), [`mach.compile.project`](../compile/project.md), [`mach.compile.request`](../compile/request.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.select`](../manifest/select.md), [`mach.session`](../session.md), [`mach.target.input`](../target/input.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.compile.closure`](../compile/closure.md), [`mach.compile.project`](../compile/project.md), [`mach.compile.request`](../compile/request.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.select`](../manifest/select.md), [`mach.report.record`](../report/record.md), [`mach.session`](../session.md), [`mach.target.input`](../target/input.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -30,6 +30,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`under_dir`](#under_dir) | whether `path` lies under the directory `dir` |
 | [`requirement_input`](#requirement_input) | the input a manifest link requirement names: a framework or a library by name, or a file located as written, a local entry's path anchored already |
 | [`render`](#render) | render the effective plan: one block per selected cell, naming the project, target, profile, artifact, entry, output paths, ordered prerequisite steps and link requirements |
+| [`records`](#records) | the effective plan as records: a `plan` record naming the project, then a `plan_unit` record for each selected cell, each field what `render` writes of it |
 | [`phase_name`](#phase_name) | the name of a declared build phase, absent for an unknown catalog member |
 | [`phase_origin`](#phase_origin) | the origin a failure of the phase is reported under when no product raised it, the phase's own work outside every computation: a step, a file it reads or writes, the engine itself |
 | [`unknown_phase`](#unknown_phase) | an internal catalog failure with a caller-owned message |
@@ -294,6 +295,23 @@ internal failure whose message `a` owns
 | Parameter | |
 | :--- | :--- |
 | `w` | the sink; `mach build --plan` passes the command's stdout |
+| `p` | the plan |
+| `itn` | resolves interned names |
+
+### records
+
+```mach
+pub fun records(a: *std.allocator.Allocator, w: *std.io.writer.Writer, enc: mach.report.record.Encoding, p: *BuildPlan, itn: *mach.base.intern.Interner) err[mach.base.fail.Fail]
+```
+
+the effective plan as records: a `plan` record naming the project, then a `plan_unit` record for
+each selected cell, each field what `render` writes of it. a phase outside the catalog is an
+internal failure whose message `a` owns, and the unit it is met in is not written
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the sink, the report's stderr |
+| `enc` | the records' encoding |
 | `p` | the plan |
 | `itn` | resolves interned names |
 

@@ -173,7 +173,7 @@ mach check . --report json
 ```
 
 ```text
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0}
 ```
 
 ## Exit codes

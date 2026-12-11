@@ -49,6 +49,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`commit`](#commit) | hold the edited text to `check`, then write it over the manifest in one atomic replace, or with `write` false only say what would change |
 | [`reading`](#reading-1) | what the edited text writes under `key`, as `mach project get` reads it |
 | [`describe`](#describe) | the keys a scope holds, as `mach project keys` lists them: every section of the document root with no scope, every key of a section's or an entry's rows for one, or the one key a scope names, each with its value and its domain where the scope is edited |
+| [`target_line`](#target_line) | a declared target as a page lists it, marked when it is the host's |
 | [`summary`](#summary-1) | the project's page, read from the edited text once it passes `check` |
 | [`dep_added`](#dep_added) | the text with the dependency `spec` declares added, as `mach project add <path> dep` adds an entry and `set` writes its keys, the manifest's text alone and nothing fetched |
 | [`dep_removed`](#dep_removed) | the text with the dependency `name` removed, as `mach project remove <path> dep` removes it |
@@ -551,6 +552,14 @@ scope names, each with its value and its domain where the scope is edited
 | `scope` | a key read against the schema, nil or "" for the document root |
 | `out` | receives the descriptions, in the order the schema lists the rows |
 | **returns** | ok; a refusal naming a scope that names no row, or a domain's failure |
+
+### target_line
+
+```mach
+pub fun target_line(itn: *mach.base.intern.Interner, td: *TargetDef) TargetLine
+```
+
+a declared target as a page lists it, marked when it is the host's
 
 ### summary
 
