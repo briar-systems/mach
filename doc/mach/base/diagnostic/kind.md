@@ -511,7 +511,7 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `DEP_EFFECT` | `Kind` | `522` | a change a dependency command made before it failed, written after the failure |
 | `PROJECT_CREATED` | `Kind` | `523` | `mach init` made the project |
 | `DEP_REALIZED` | `Kind` | `524` | `mach init` realized a dependency it declared |
-| `DEP_DECLARED` | `Kind` | `525` | `mach init --no-deps` declared a dependency without realizing it |
+| `DEP_DECLARED` | `Kind` | `525` | `mach init` declared a dependency without realizing it |
 | `MEMORY_REFUSED` | `Kind` | `526` | the allocator refused storage the command needed |
 | `SECRET_CALL_UNTRUSTED` | `Kind` | `527` | a constant-time function passing what holds a secret to a callee whose declaration does not make it constant time |
 | `NAME_RESERVED` | `Kind` | `528` | a symbol the source defines under a name the compiler delivers a symbol of its own under, as a helper's |

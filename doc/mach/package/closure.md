@@ -40,7 +40,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`selects_release`](#selects_release) | a release-selected git dependency: its requirements are the chosen release's |
 | [`realize`](#realize) | walk and realize the closure into `reqs`, the root's manifest read from `candidate` when it is not nil and otherwise from the project; every dependency a source realizes is brought to the pin that manifest holds |
 | [`repin_remedy`](#repin_remedy) | the way out of a pin outside a selection: re-pin it, and for a requirer's selection also the root override; the root's own selection has nothing above it to override it |
-| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's --no-deps hint both name it |
+| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's note on a dependency it could not realize both name it |
 | [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a dependency a source realizes, which the root manifest does not pin |
 | [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, and say so unless `quiet`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
 | [`sync_path`](#sync_path) | sync the copy of the path dependency `id` with its source `src`, saying what the sync did unless quiet |
@@ -266,7 +266,7 @@ pub fun pin_command(a: *std.allocator.Allocator, root: str, id: str) res[str, ma
 ```
 
 the command that pins and realizes a version-selected dependency with no checkout yet;
-pull's refusal and init's --no-deps hint both name it
+pull's refusal and init's note on a dependency it could not realize both name it
 
 ### unpinned_refusal
 
