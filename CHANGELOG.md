@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [7.17.1] - 2026-12-11
+
+### Changed
+
+- A module-scope `$name(...)` statement that declares nothing is refused (`syntax.expected_decl`), and so is an uncalled `$error` (`$error;`, `$error.x()`, `syntax.expected_token`). These were accepted and silently did nothing, so a module-scope `$error("...")` never failed the build. A program holding one stops building: move a `$error` into a `$if` arm that declares, or delete the statement (#5237).
+- A release is published only once every host's archive and `SHA256SUMS` are attached. CD creates it as a draft holding every file, then publishes it, so the installers never see a release whose archive is missing (#5250).
+
+### Removed
+
+- `doc/skills`. `mach skill` prints the skill the compiler ships with (#5234).
+
+### Fixed
+
+- The language reference no longer claims checks the compiler does not make, documents x86 code width and the `ext var` type rule, and gives a boot sector example that builds in the corpus (#5240, #5263, #5279).
+
 ## [7.17.0] - 2026-12-10
 
 ### Added
