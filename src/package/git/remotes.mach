@@ -1,7 +1,8 @@
 # remotes: the git sources one table reaches, each opened once through mach-git and kept until
 # the table closes. an https source is verified against the host's trust anchors, which
-# mach-tls loads once from wherever the OS keeps them, and carries the credential found
-# for its host
+# mach-tls loads once from wherever the OS keeps them. a source is opened without a
+# credential, as git does, and only one that answers 401 is opened again with the credential
+# found for its host, looked for once per host
 use std.collections.vector;
 use std.collections.vector.Vector;
 use std_format: std.format;
@@ -40,20 +41,28 @@ rec Opened {
     remote: git_remote.Remote;
 }
 
+# the credential found for one host and port, empty when no place had one
+rec Asked {
+    authority:  [credential.HOST_BYTES]u8;
+    credential: credential.Credential;
+}
+
 # ---
 # s:        the session, whose allocator holds every remote
 # anchors:  the trust anchors, loaded at the first https source
 # anchored: whether anchors holds a loaded bundle
 # opened:   each source reached, by url
+# asked:    each host a source asked for authorization, with what was found for it
 pub rec Pool {
     s:        *session.Session;
     anchors:  bundle.Loaded;
     anchored: bool;
     opened:   Vector[*Opened];
+    asked:    Vector[*Asked];
 }
 
 pub fun init(s: *session.Session) Pool {
-    var p: Pool = Pool{s: s, anchored: false, opened: vector.init[*Opened](s.build_alloc)};
+    var p: Pool = Pool{s: s, anchored: false, opened: vector.init[*Opened](s.build_alloc), asked: vector.init[*Asked](s.build_alloc)};
     bundle.empty(?p.anchors);
     ret p;
 }
@@ -69,6 +78,12 @@ pub fun dnit(p: *Pool) {
         i = i + 1;
     }
     vector.dnit[*Opened](?p.opened);
+    var k: usize = 0;
+    for (k < p.asked.len) {
+        A.deallocate[Asked](a, p.asked.data[k], 1);
+        k = k + 1;
+    }
+    vector.dnit[*Asked](?p.asked);
     if (p.anchored) { bundle.release(a, ?p.anchors); }
     p.anchored = false;
 }
@@ -77,20 +92,53 @@ pub fun dnit(p: *Pool) {
 pub fun refused(a: *A.Allocator, url: str, doing: str, e: git_error.Error) fail.Fail {
     var said: [512]u8;
     val text: str = git_error.describe(e, ?said[0], 512);
-    if (sel e.status) {
-        if (e.status == 401 || e.status == 403) {
-            var advice: [512]u8;
-            var mem:    writer.Memory;
-            var w:      writer.Writer = writer.memory(?mem, ?advice[0], 511);
-            credential_finders.advise(a, url, ?w);
-            advice[mem.len] = 0;
-            if (mem.len > 0) {
-                ret fail.formatted_user(a, diagnostic_kind.DEP_FETCH, "{} {} failed: {}. it needs authorization: {}", doing, url, text,
-                    (?advice[0])::str);
-            }
-        }
-    }
     ret fail.formatted_user(a, diagnostic_kind.DEP_FETCH, "{} {} failed: {}", doing, url, text);
+}
+
+# whether mach-git's refusal is the source asking for authorization, or refusing what it was sent
+fun unauthorized(e: git_error.Error) bool {
+    if (sel e.status) { ret e.status == 401 || e.status == 403; }
+    ret false;
+}
+
+# the refusal of reaching `url`, which asked for authorization, when `c` is what was found for it
+fun refused_authorization(a: *A.Allocator, url: str, e: git_error.Error, c: *credential.Credential) fail.Fail {
+    var said:   [512]u8;
+    val text:   str           = git_error.describe(e, ?said[0], 512);
+    var advice: [4096]u8;
+    var mem:    writer.Memory;
+    var w:      writer.Writer = writer.memory(?mem, ?advice[0], 4095);
+    credential_finders.advise(a, url, c, ?w);
+    advice[mem.len] = 0;
+    ret fail.formatted_user(a, diagnostic_kind.DEP_FETCH, "reaching {} failed: {}. it needs authorization: {}", url, text, (?advice[0])::str);
+}
+
+# the credential for the host of `url`, looked for at the first source of that host to ask
+fun asked(p: *Pool, url: str) res[*credential.Credential, fail.Fail] {
+    val a: *A.Allocator = p.s.build_alloc;
+    var t: credential.Target;
+    credential.target(url, ?t);
+    val authority: str   = credential.authority_of(?t);
+    var i:         usize = 0;
+    for (i < p.asked.len) {
+        if (str_equals((?p.asked.data[i].authority[0])::str, authority)) { ret res[*credential.Credential, fail.Fail].ok{?p.asked.data[i].credential}; }
+        i = i + 1;
+    }
+    val res_held: res[*Asked, A.Error] = A.allocate[Asked](a, 1);
+    if (sel res_held.err) { ret res[*credential.Credential, fail.Fail].err{fail.refused(res_held.err)}; }
+    val held: *Asked = res_held.ok;
+    held.authority = t.authority;
+    val err_found: err[fail.Fail] = credential_finders.find(a, url, ?held.credential);
+    if (sel err_found.err) {
+        A.deallocate[Asked](a, held, 1);
+        ret res[*credential.Credential, fail.Fail].err{err_found.err};
+    }
+    val res_pushed: res[usize, A.Error] = vector.push[*Asked](?p.asked, held);
+    if (sel res_pushed.err) {
+        A.deallocate[Asked](a, held, 1);
+        ret res[*credential.Credential, fail.Fail].err{fail.refused(res_pushed.err)};
+    }
+    ret res[*credential.Credential, fail.Fail].ok{?held.credential};
 }
 
 # the trust anchors, loaded once. a host with none refuses every https source
@@ -115,6 +163,26 @@ fun anchors(p: *Pool) err[fail.Fail] {
         "this host's trust anchors {}, so no https source can be verified", why)};
 }
 
+# `url` opened without a credential, and when it answers 401, opened again with its host's
+fun opened(p: *Pool, url: str, options: git_remote.Options) res[git_remote.Remote, fail.Fail] {
+    val a:     *A.Allocator                            = p.s.build_alloc;
+    val first: res[git_remote.Remote, git_error.Error] = git_remote.open(a, url, options);
+    if (sel first.ok) { ret res[git_remote.Remote, fail.Fail].ok{first.ok}; }
+    var challenged: bool = false;
+    if (sel first.err.status)                             { challenged = first.err.status == 401; }
+    if (!challenged || !str_starts_with(url, "https://")) { ret res[git_remote.Remote, fail.Fail].err{refused(a, url, "reaching", first.err)}; }
+    val res_cred: res[*credential.Credential, fail.Fail] = asked(p, url);
+    if (sel res_cred.err) { ret res[git_remote.Remote, fail.Fail].err{res_cred.err}; }
+    val c: *credential.Credential = res_cred.ok;
+    if (c.len == 0) { ret res[git_remote.Remote, fail.Fail].err{refused_authorization(a, url, first.err, c)}; }
+    var with: git_remote.Options = options;
+    with.authorization = view(?c.value[0], c.len);
+    val second: res[git_remote.Remote, git_error.Error] = git_remote.open(a, url, with);
+    if (sel second.ok)            { ret res[git_remote.Remote, fail.Fail].ok{second.ok}; }
+    if (unauthorized(second.err)) { ret res[git_remote.Remote, fail.Fail].err{refused_authorization(a, url, second.err, c)}; }
+    ret res[git_remote.Remote, fail.Fail].err{refused(a, url, "reaching", second.err)};
+}
+
 # the source at `url`, opened at its first use and kept for the table's life
 pub fun reach(p: *Pool, url: str) res[*git_remote.Remote, fail.Fail] {
     val a: *A.Allocator = p.s.build_alloc;
@@ -129,12 +197,8 @@ pub fun reach(p: *Pool, url: str) res[*git_remote.Remote, fail.Fail] {
         if (sel err_trusted.err) { ret res[*git_remote.Remote, fail.Fail].err{err_trusted.err}; }
         options = git_remote.options(?p.anchors.bundle.store);
     }
-    var cred:      credential.Credential;
-    val err_found: err[fail.Fail] = credential_finders.find(a, url, ?cred);
-    if (sel err_found.err) { ret res[*git_remote.Remote, fail.Fail].err{err_found.err}; }
-    options.authorization = view(?cred.value[0], cred.len);
-    val res_opened: res[git_remote.Remote, git_error.Error] = git_remote.open(a, url, options);
-    if (sel res_opened.err) { ret res[*git_remote.Remote, fail.Fail].err{refused(a, url, "reaching", res_opened.err)}; }
+    val res_opened: res[git_remote.Remote, fail.Fail] = opened(p, url, options);
+    if (sel res_opened.err) { ret res[*git_remote.Remote, fail.Fail].err{res_opened.err}; }
     var remote:  git_remote.Remote = res_opened.ok;
     val res_url: res[str, A.Error] = str_dup(a, url);
     if (sel res_url.err) {
