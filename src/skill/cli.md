@@ -215,7 +215,7 @@ Unknown tables and keys are refused (`manifest.unknown_key`), required keys have
 [project]                     # all five keys required, no others
 id      = "app"               # letters, digits, _, the head of every module path
 version = "0.1.0"             # semver major.minor.patch
-mach    = "^7"                # compiler range this project builds with
+mach    = "^8"                # compiler range this project builds with
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 

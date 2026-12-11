@@ -7,7 +7,7 @@ out=${1:-$here/vlib.bundle}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-# fixed identity and dates, so the commit ids stay 14375e940f03 (v0.1.0) and 284ebe7033d0 (v0.2.0)
+# fixed identity and dates, so the commit ids stay 14375e940f03 (v0.1.0) and 95c15eff7c54 (v0.2.0)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_AUTHOR_DATE='1795309889 -0500' GIT_COMMITTER_DATE='1795309889 -0500'
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -41,7 +41,7 @@ manifest 0.1.0 '^6' 'opt      = 0' 1
 git add -A
 git commit -q -m "vlib 0.1.0"
 git tag v0.1.0
-manifest 0.2.0 '^7' 'optimize = false' 2
+manifest 0.2.0 '^8' 'optimize = false' 2
 git commit -q -a -m "vlib 0.2.0"
 git tag v0.2.0
 git bundle create -q "$out" --all

@@ -221,7 +221,7 @@ A project is a directory with a `mach.toml`. Every command takes the project pat
 [project]
 id = "app"
 version = "0.1.0"
-mach = "^7"
+mach = "^8"
 src = "src"
 work = "out/{target.name}/{profile.name}"
 

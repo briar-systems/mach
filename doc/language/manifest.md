@@ -105,7 +105,7 @@ targets the dependency declares for them. No other `[target.*]` entry is read.
 [project]
 id      = "demo"                       # required: identifier; root of every module path
 version = "0.1.0"                      # required
-mach    = "^7"                         # required: the compiler range
+mach    = "^8"                         # required: the compiler range
 src     = "src"                        # required: source dir, project-root-relative
 work    = "out/{target.name}/{profile.name}"  # required: the work directory template
 
@@ -156,7 +156,7 @@ ref = "branch/main"
 | `version` | string | Project version, a [semver 2.0.0](https://semver.org) version: `major.minor.patch`, each a number without a leading zero, optionally followed by a `-pre-release` and a `+build` (`1.2.3`, `1.3.0-rc.1`, `1.3.0+ci.4`). Anything else, a two-part `1.2` or a range such as `^1.2.3` included, is refused. A release's tag names this version (see [dependencies.md](dependencies.md#releases-and-resolution)). Read by `$project.version` and `$project.version.{major,minor,patch}`, and stamped into a Windows executable's version resource. |
 | `src`     | string | Source root, project-root-relative. Module paths resolve under it. |
 | `work`    | string | The work directory template: everything a build writes besides its artifacts, referenced as `{project.work}` by artifact `out`, step `argv`, `in` and `out`, and local link paths. Expanded over `{target.name}`/`{target.arch}`/`{target.sys}`/`{target.abi}`/`{profile.name}` (see [Path templates](#path-templates)). `-w` names another work directory for one build or test. |
-| `mach`    | string | The compiler versions this project builds with, as a [version range](#version-ranges) (`"^7"`). Required in every manifest, a dependency's included. See [Compiler range](#compiler-range). |
+| `mach`    | string | The compiler versions this project builds with, as a [version range](#version-ranges) (`"^8"`). Required in every manifest, a dependency's included. See [Compiler range](#compiler-range). |
 | `out`     | removed | Refused as a removed key: the work directory is `work`. Its refusal carries the rename as a fix. |
 
 `[project]` is exactly the five keys with a type, and every one is required. Any other
@@ -802,7 +802,7 @@ vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader   
 value a line, the keys in a column of their own:
 
 ```
-mach        7.17.1
+mach        8.0.0
 host        linux-x86_64
 isa         cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2
 sys         linux
@@ -3062,7 +3062,7 @@ and never on a windows one.
 [project]
 id      = "demo"
 version = "0.1.0"
-mach    = "^7"
+mach    = "^8"
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 
@@ -3175,7 +3175,7 @@ darwin frameworks apply only on darwin.
 [project]
 id      = "glfw"
 version = "0.3.0"
-mach    = "^7"
+mach    = "^8"
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 
@@ -3232,7 +3232,7 @@ consumer's output tree:
 [project]
 id      = "mz"
 version = "1.0.3"
-mach    = "^7"
+mach    = "^8"
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 
