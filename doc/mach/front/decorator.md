@@ -53,6 +53,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`list_has`](#list_has) | whether the decorator `id` is among the `len` decorators from `start` |
 | [`get`](#get) | the declaration's decorator `id`, the first when it repeats |
 | [`has`](#has) | whether the declaration carries the decorator `id` |
+| [`named_outside`](#named_outside) | whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object (`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`) |
 | [`count_flagged`](#count_flagged) | how many distinct decorators the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
 | [`names_append`](#names_append) | appends the names of the rows that carry every one of `flags` and stand somewhere in `places`, `, `-separated in row order |
 | [`takes_string`](#takes_string) | whether argument `ord` of `dec` is a string, which the load records where it can |
@@ -322,6 +323,17 @@ pub fun has(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, id: Id) bool
 ```
 
 whether the declaration carries the decorator `id`
+
+### named_outside
+
+```mach
+pub fun named_outside(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) bool
+```
+
+whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object
+(`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or
+offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`). an `ext` declaration is
+foreign too, which its flag states
 
 ### count_flagged
 

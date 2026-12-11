@@ -13,6 +13,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`DeclarationFlags`](#declarationflags) | `def` | the facts a declaration's interface entry states, one bit each |
 | [`Native`](#native) | `rec` | an instruction of the selected target's catalog |
 | [`Operation`](#operation) | `rec` | one of mirl's operations with the options its `#[intrinsic]` states after its name |
 | [`Intrinsic`](#intrinsic) | `tag` | what an `#[intrinsic]` of the build makes a call of its function |
@@ -50,8 +51,18 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `DECLARATION_HARD` | `DeclarationFlags` | `32` |  |
 | `DECLARATION_WEAK` | `DeclarationFlags` | `64` | a `#[weak]` function, a link-time default another definition may replace |
 | `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
+| `DECLARATION_PLACED` | `DeclarationFlags` | `256` | a var `#[at]` places, at the address its author states, so no convention's floor holds of it |
+| `DECLARATION_FOREIGN` | `DeclarationFlags` | `512` | a function code mach does not compile may name (decorator.named_outside), so every reference to it keeps to what foreign code expects of it |
 
 ## Types
+
+### DeclarationFlags
+
+```mach
+pub def DeclarationFlags: u16
+```
+
+the facts a declaration's interface entry states, one bit each
 
 ### Native
 
@@ -118,6 +129,7 @@ pub rec Declaration {
     params_len:   u32;
     intrinsic:    Intrinsic;
     value:        mach.front.comptime.deep.Node;
+    align:        u32;
 }
 ```
 
@@ -131,6 +143,7 @@ one module-level function, `val` or `var`
 | `params_start` | `u32` | where a function's parameters start in `params` |
 | `intrinsic` | `Intrinsic` | what an `#[intrinsic]` of the build makes a call of the function |
 | `value` | `mach.front.comptime.deep.Node` | the node in `values` of a `val`'s constant value, or of the value a `var`'s initializer gives it, comptime_deep.NONE when it has none |
+| `align` | `u32` | the alignment a `var`'s `#[align]` states, 0 for none |
 
 ### Param
 
