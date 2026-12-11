@@ -12,7 +12,8 @@ where a new module goes.
 
 Mach is self-hosting, so building it needs an existing Mach compiler. Install
 the latest [release](https://github.com/briar-systems/mach/releases) for your
-host and put `mach` on `PATH`. CI seeds from the release named by `SEED` at the
+host and put `mach` on `PATH`. It has to read the pins in `mach.toml` and fetch
+every dependency they name, which mach 8.0.1 is the first release to do. CI seeds from the release named by `SEED` at the
 top of `.github/workflows/ci.yml` and `cd.yml` (see [Fixpoint](#fixpoint)).
 
 ```bash
@@ -40,6 +41,7 @@ seed=$(sed -n 's/^  SEED: //p' .github/workflows/ci.yml)
 MACH_VERSION=$seed MACH_INSTALL_DIR=$PWD/out/seed sh dist/install.sh
 out/seed/mach dep pull .
 out/seed/mach build . --profile debug -o a
+./a dep pull .
 ./a build . --profile release --threads 2 -o b
 ./b build . --profile release --threads 3 -o c
 cmp b c
