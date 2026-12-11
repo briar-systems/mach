@@ -301,8 +301,8 @@ to whichever *declared* target matches the host.
 | `stack_reserve` | absent: the format's default (8 MiB on PE), no stack on a freestanding ELF or flat image, and the system's base (64 KiB) on a wasm module | Main stack size in bytes, not negative: the reserve a PE or Mach-O header records, the size of the `.stack` section of a freestanding ELF or flat image, or the size of the stack a wasm module lays out below its data. See [Image stack size](#image-stack-size). |
 | `stack_commit` | absent: the format's default | Main stack commit in bytes, not negative, on PE only. See [Image stack size](#image-stack-size). |
 | `code_model` | absent: the host's default for the target | The code model the target's code is built under (string), by the psABI name mink's catalog gives it, such as `medany` on linux and freestanding `riscv64` or `medlow` on freestanding `riscv32`. Any target may state it. A model that forms a symbol's absolute address, as `medlow` on `riscv64` does within the 2 GiB about address zero, cannot reach an image linked above that, so a link whose image runs where its code model cannot reach is refused naming the model and the first address out of its reach. A model the target's host does not offer is refused naming those it does, and one mirl does not carry is refused with mirl's reason. `mach info targets` lists each target's models, its default first, and `--code-model` narrows an entry build's target to one. |
-| `default` | removed | Refused as a removed key, with its removal as the fix `mach migrate` applies. A target has no default: with no `-t` a command takes the declared target matching the host. See [`native` target resolution](build.md#native-target-resolution). |
-| `os`, `baseline`, `extensions` | removed | v6's names of `sys`, `isa` and `ext`, refused with the rename `mach migrate` writes. |
+| `default` | removed | Refused as a removed key, with its removal as the fix. A target has no default: with no `-t` a command takes the declared target matching the host. See [`native` target resolution](build.md#native-target-resolution). |
+| `os`, `baseline`, `extensions` | removed | v6's names of `sys`, `isa` and `ext`, refused naming the rename. |
 | `ext` | absent: none selected | Array of instruction-set extension names the target may assume, such as `["sha", "ssse3"]`. Each name must be in the architecture's vocabulary. See [Instruction-set extensions](#instruction-set-extensions). |
 | `facts` | absent: the host's own facts, and none it leaves optional | Array of the optional facts of the target's host that the consumer of its modules holds, such as `["scalarBlockLayout"]` for a Vulkan device that enables that feature. A host offers some facts it cannot state of every module, a feature its system leaves optional in every version, and a target declares those its consumer enables by name. A name the host does not offer is refused at the key naming those it does, and a name written twice is refused. `mach project info` lists the facts the target's host offers. See [Declared facts](#declared-facts). |
 | `runner` | absent: the host runs its own programs, and no other target's | Array of argv templates the target's programs are launched through by `mach run` and `mach test`, whether or not the target is the host. See [Execution command](#execution-command). |
@@ -644,7 +644,7 @@ and the catalog's rows mach has no target for, the `x86` architecture with its
 values here. `arm64ec` is the architecture of `windows-arm64ec`, under its own
 `arm64ec` convention, and `riscv32e` is the RV32E base, under `ilp32e`, on
 `freestanding` alone. A spelling mink names otherwise is refused where it is written,
-naming the new spelling and carrying the rewrite `mach migrate` applies:
+naming the new spelling:
 
 | Key | Retired | Written now |
 |-----|---------|-------------|
@@ -656,7 +656,7 @@ naming the new spelling and carrying the rewrite `mach migrate` applies:
 | `arch` | a RISC-V selection such as `rv32imc` | `arch = "riscv32"` and `isa = "rv32imc"` |
 
 v6 wrote a RISC-V selection as `isa = "rv32imc"` with no architecture at all, and
-`mach migrate` writes the `arch` that enters it beside it.
+the `arch` that enters it is written beside it.
 
 ```
 error[target.retired_spelling] mach.toml: [target.metal].of = "raw" is a retired spelling. write "flat"
@@ -1443,7 +1443,7 @@ error[manifest.missing_required] mach.toml: [profile.debug] is missing required 
 A relaxation that does not exist is refused where it is written.
 
 The previous major's keys are refused by name, each with what replaced it, and
-with the rewrite `mach migrate` applies as a fix wherever the value has a
+with the rewrite as a fix wherever the value has a
 mechanical one: `opt = 0` is `optimize = false`, `opt = 1` and `opt = 2` are
 `optimize = true`, `vectorize = true` and `vectorize = false` are removed, since
 `optimize` schedules vectorization and `passes.vectorise` turns it off, with
@@ -1816,7 +1816,7 @@ reads the selected artifact's name.
 | `kind`    | yes | What the artifact is, by mink's product name: `"bin"` (an executable), `"static"` (a static library), `"shared"` (a shared library), `"object"` (each module's object, for a later link) or `"module"` (a module a runtime instantiates: a SPIR-V module, or a WebAssembly module its host calls through its exports). Any other value is refused listing mink's products (see below). |
 | `linkage` | absent: the target's default | How a `bin` is linked, by mink's linkage name: `"pie"`, `"dynamic"` or `"static"`. A name mink has no linkage of is refused listing those the target runs, and the key is refused on any other `kind`, naming it. A linkage the target's loader does not run is refused when the target resolves, pointing at the key and listing those it runs, its default first, as `mach info targets` shows them. |
 | `entry`   | yes | Entry source, relative to the project `src` dir (e.g. `main.mach` for `src/main.mach`). The entry module's FQN is `<id>.<entry without .mach>`, `/` turned into `.`. |
-| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused, and `mach migrate` removes it. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. v6 rooted it under the expanded `[project].out` without saying so, so `mach migrate` writes `{project.work}/` before each `out` of a manifest that still writes `[project].out`. Use `{artifact.suffix}` for the target extension, or write a literal filename. No two artifacts may resolve to one file for a target and profile both are built for, which `output.collision` refuses. See [Artifact filenames and identity](#artifact-filenames-and-identity). |
+| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. Use `{artifact.suffix}` for the target extension, or write a literal filename. No two artifacts may resolve to one file for a target and profile both are built for, which `output.collision` refuses. See [Artifact filenames and identity](#artifact-filenames-and-identity). |
 | `targets` | yes | Array of declared target names this artifact builds for; `["*"]` means every declared target. |
 | `link`    | absent: links nothing | Array of `[link.X]` names this artifact links (see below). A name with no table is a manifest error naming the artifact and the declared tables (`[artifact.p1].link names 'nosuch', which is no [link.*] table (the declared tables are [link.kernel32])`). |
 | `need`    | absent: needs nothing | Array of category-qualified requirements such as `step.generate`, `artifact.support`, and `artifact.shader-*`. Each glob matches only its named category. See [Artifact requirements](#artifact-requirements). |
@@ -2064,8 +2064,7 @@ spellings: `"console"`, `"windows"`, `"native"`, `"posix"`, `"efi_application"`,
 key declares the console subsystem. A graphical application sets `"windows"` to
 stop an empty console from opening behind it on launch.
 
-v6 spelled the graphical subsystem `"gui"`. v7 refuses it, naming `"windows"`,
-and `mach migrate` rewrites `subsystem = "gui"` to `subsystem = "windows"`.
+v6 spelled the graphical subsystem `"gui"`. v7 refuses it, naming `"windows"`.
 
 Only a PE image carries the field. A key written on an artifact that builds
 for a target whose format has none (ELF, Mach-O, a flat image, a wasm module) is refused as
@@ -2213,7 +2212,7 @@ the same entries, so nothing behaves differently as a dependency.
 | `current_version`, `compatibility_version` | absent: `0.0.0` | The versions a Mach-O load command records for this library, each `X`, `X.Y` or `X.Y.Z` with `X` below 65536 and `Y` and `Z` below 256. Both or neither, and only on a `source = "system"` entry of the shared kind. dyld compares the compatibility version against the loaded library's current version. Other formats ignore them. |
 | `kind`    | absent: `"shared"` | What a `source = "system"` library named by a bare name must be: `"shared"` or `"static"`, with no fallback in either direction (see below), or `"module"`, an import module a wasm module's host supplies (see [Import modules](#import-modules)). Any other value is a manifest error (`[link.k].kind must be "shared", "static" or "module"`). Refused on any other source, and on a `name` that names a file, whose contents state its kind. |
 | `library` | removed | Refused as a removed key. The table key is the library's identity, and `#[library]` names the entry by that key. |
-| `os`, `isa` | removed | v6's names of `sys` and `arch`, refused with the rename `mach migrate` writes. |
+| `os`, `isa` | removed | v6's names of `sys` and `arch`, refused naming the rename. |
 
 The `sys`/`arch`/`abi` axes select the build cells an entry applies to. Each is an
 array, like an artifact's `targets`: canonical values, `"*"` for any, and `[]`

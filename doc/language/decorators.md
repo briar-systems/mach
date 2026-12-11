@@ -1556,8 +1556,7 @@ is refused with `decorator.unknown`, and the refusal lists every decorator.
 
 ### v6 spellings
 
-A v6 spelling is refused with `decorator.unknown`, naming the v7 spelling, and
-`mach migrate` rewrites each one. A bare `#[inline]` is refused with
+A v6 spelling is refused with `decorator.unknown`, naming the v7 spelling. A bare `#[inline]` is refused with
 `decorator.arity`, for the same reason.
 
 | v6 | v7 |
@@ -1566,7 +1565,7 @@ A v6 spelling is refused with `decorator.unknown`, naming the v7 spelling, and
 | `#[inline]` | `#[inline("always")]` |
 | `#[noinline]` | `#[inline("never")]` |
 | `#[scalar]` | `#[vectorize("never")]` |
-| `#[oblivious]` | `#[constant_time("soft")]` or `#[constant_time("hard")]`, and `mach migrate` writes the first |
+| `#[oblivious]` | `#[constant_time("soft")]` or `#[constant_time("hard")]` |
 | `#[op(tgt, set, name)]` | `#[intrinsic(tgt, set, name)]` |
 | `#[stage]` … `#[shared]` | `#[gpu.stage]` … `#[gpu.shared]` |
 
