@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Changed
+
+- mach's own tree pins its dependencies in `mach.toml` and no longer commits `dep/`, its gitlinks or `.gitmodules`. It states `mach = "^8"`, and building it needs mach 8.0.1, the first release that reads the pins and fetches every source the tree names. CI and CD seed from 8.0.1 and pull `dep/` before each stage (#5274).
+
 ## [8.0.1] - 2026-12-11
 
 ### Fixed
