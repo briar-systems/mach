@@ -43,6 +43,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`rewrite_of`](#rewrite_of) | the rewrite of the decorator named at `name` in `source` with `args` arguments, nil name when it is written as this major spells it |
 | [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
+| [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
 | [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
 | [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
@@ -104,6 +105,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `NORETURN` | `Id` | `35` |  |
 | `GPU_DEPTH` | `Id` | `36` |  |
 | `GPU_COHERENT` | `Id` | `37` |  |
+| `CONVENTION` | `Id` | `38` |  |
 | `PLACE_CASE` | `Places` | `0x800` |  |
 | `PLACES_ANY` | `Places` | `0x17FF` |  |
 | `FLAG_ROLE` | `Flags` | `0x2` |  |
@@ -242,6 +244,15 @@ pub fun constant_time_mode(itn: *mach.base.intern.Interner, c: *mach.front.compt
 
 the constant-time mode `d` declares, "soft" or "hard", none when it declares none. every
 reader of the mode asks here, so none disagree
+
+### convention_mode
+
+```mach
+pub fun convention_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+```
+
+the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none. every reader
+of the convention asks here, so none disagree
 
 ### inline_mode
 

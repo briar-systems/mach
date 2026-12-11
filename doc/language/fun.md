@@ -396,6 +396,15 @@ run at any depth is written as a `for` loop.
 Since every frame stays on the stack, a debugger or unwinder sees each call in a
 backtrace, under `debug = true` and with any `optimize` setting.
 
+## Calling convention
+
+A function type carries the calling convention it is called by, `mach` or
+`platform`, as part of the type. One that states none is mach's, and
+`#[convention]` on a function or on a `def` of a function type states it (see
+[decorators.md](decorators.md#conventionname--calling-convention)). A function
+named where a function type of the other convention is expected converts to
+it. In 7.x the convention changes no code.
+
 ## See also
 
 - [ext-fun.md](ext-fun.md): body-less external functions
