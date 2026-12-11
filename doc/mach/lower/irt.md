@@ -22,6 +22,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`structure_at`](#structure_at) | a structure whose members stand at the offsets mach states, as a constant's byte runs do |
 | [`signature`](#signature) | a signature: its parameters and results, each narrow integer with its extension |
 | [`restated`](#restated) | the signature `sig` with its `n` parameters of the types at `params`, its results, extensions and convention kept |
+| [`convened`](#convened) | the signature `sig` called under the row `c` |
 | [`variadic`](#variadic) | the signature `sig` taking unnamed arguments after its parameters, as a C function declared with `...` does |
 | [`shape`](#shape) | the shape of `ty` as the table holds it, valid until the table next interns a type |
 | [`is_int`](#is_int) | whether `ty` is an integer |
@@ -197,6 +198,14 @@ pub fun restated(t: *mirl.ir.type.table.Table, sig: Type, params: *Type, n: u32)
 
 the signature `sig` with its `n` parameters of the types at `params`, its results,
 extensions and convention kept
+
+### convened
+
+```mach
+pub fun convened(t: *mirl.ir.type.table.Table, sig: Type, c: mirl.ir.type.calling.Calling) res[Type, mach.base.fail.Fail]
+```
+
+the signature `sig` called under the row `c`
 
 ### variadic
 

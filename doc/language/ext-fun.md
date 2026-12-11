@@ -779,7 +779,9 @@ same-named dynamic import.
 
 A function type C calls, such as a callback a C library takes, is the
 platform's convention, so its alias is marked `#[convention("platform")]`. A
-mach function named where it is expected converts to it. See
+mach function named where it is expected converts to it. An `ext fun` is the
+platform's, and one taking or returning a function type of mach's convention is
+refused (`convention.boundary`). See
 [decorators.md](decorators.md#conventionname--calling-convention).
 
 ```mach

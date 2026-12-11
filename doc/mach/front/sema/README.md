@@ -11,7 +11,7 @@
 | [`coerce`](coerce.md) | literal coercion, and the rule for when a value of one type may be assigned to another |
 | [`constant`](constant.md) | the module constants sema binds: every module `val` whose initializer evaluates at compile time, bound once in sema's own bindings, which its result publishes to lowering and to every importer |
 | [`context`](context.md) | the state of one sema walk: the module typing it shares, the module it reads, the instance it types and its own walk state, with the reads and reports every check makes |
-| [`convention`](convention.md) | calling conventions: what `#[convention]` may state |
+| [`convention`](convention.md) | calling conventions: what `#[convention]` may state, the function types a platform signature may name, and the functions named across the convention line |
 | [`declared`](declared.md) | the types declarations and type nodes declare: resolving type nodes, typing nominals and laying them out, and the occurs and secrecy checks over them |
 | [`decorator`](decorator.md) | checking each decorator against its declaration: its places, arguments and rule |
 | [`embed`](embed.md) | the checks on `#[embed]` declarations and the file each one names |

@@ -17,7 +17,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | Type | | |
 | :--- | :--- | :--- |
 | [`LoopFrame`](#loopframe) | `rec` | a loop the walk is inside, which `brk` and `cnt` branch out of |
-| [`Machine`](#machine) | `rec` | the target lowering builds for: the tuple its modules are named for, the target mirl assembled from it, and the context the build's selection opened, none for a target with no baseline slots:    the address space the target's frame slots live in directed: the format exports only what export directives name sealed:   the visibility an exported definition no load may preempt takes |
+| [`Machine`](#machine) | `rec` | the target lowering builds for: the tuple its modules are named for, the target mirl assembled from it, and the context the build's selection opened, none for a target with no baseline slots:    the address space the target's frame slots live in directed: the format exports only what export directives name sealed:   the visibility an exported definition no load may preempt takes merges:   the target's objects hold merged definitions (mink.model.merged) |
 | [`FnInfo`](#fninfo) | `rec` | what the driver reads of a lowered module beside its mirl module: its name and, for each function of the module by index, what mach declared it as |
 | [`Unit`](#unit) | `rec` | what mach keeps of a lowered module once its mirl module is compiled and gone: its name and the facts of its functions |
 | [`NormalObject`](#normalobject) | `rec` | a module's test object holds its tests and `#[testing]` declarations beside its normal object, which it never changes |
@@ -29,6 +29,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`EachElement`](#eachelement) | `rec` | the element of a constant array a `$each` loop variable names: the array's expression and the element's index in it, where the element is stored |
 | [`ScopeMark`](#scopemark) | `rec` | what scope_enter hands back for the matching scope_leave |
 | [`ClassCopy`](#classcopy) | `rec` | a copy of a function whose pointer parameters take the classes its call sites pass, lowered into this module once the module's own declarations are |
+| [`Entry`](#entry) | `rec` | an entry of a function under the other convention, made for a function named across the convention line, its body a call of the function, lowered into this module once the module's own declarations are |
 | [`Defining`](#defining) | `tag` | how an instance's definition is bound in an object that reaches it |
 | [`Reached`](#reached) | `rec` | an instance the object's code reaches, as a set being read names it: the set and its id there, and whether constant-time code calls it |
 | [`InstanceReader`](#instancereader) | `rec` | how lowering reads an instance: the instance product of the instance a set names, which the reader's owner keeps alive for the lowering's life, and how its definition is bound where no constant-time code calls it |
@@ -168,10 +169,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`hold_reference`](#hold_reference) | the object refers, at the node the lowering stands on, to the declaration `decl` of the module `origin` by the symbol `name` |
 | [`bytes_name`](#bytes_name) | the symbol of the bytes the string `val` linked as `name` points at, which the val's module defines beside it |
 | [`define_global`](#define_global) | the module's definition of the global `name`, in place of a declaration a reference made |
+| [`entry_function`](#entry_function) | the entry under the convention of `entered` of the function `link`, which `callee` names under its own signature `own`: a function of this module whose body calls it, defined in every object that names it across the line as one merged definition, so its address is one across the link, and weak where the target's objects hold no merged definitions |
+| [`entry_of`](#entry_of) | the entry `entry_function` makes, as a function value of the convention of `entered` |
+| [`emit_entry`](#emit_entry) | the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns |
 | [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed` its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it |
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
 | [`mode_of`](#mode_of) | the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it |
+| [`convention_of`](#convention_of) | the convention the function `decl` of module `origin` is called by, as its module's interface publishes it |
 | [`class_copy`](#class_copy) | the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters take the classes `sig` states, declared here and lowered once the module's own declarations are, of the instance `instance` of the set being read where it is one |
 | [`building_constant_time`](#building_constant_time) | the function being built requires constant time |
 | [`reach_instance`](#reach_instance) | the instance `id` of the set being read, named `name`, is reached from the code being lowered: it is lowered into this object once the object's own code is, and when `local`, constant-time code calls it, its copy is local, since the walk that verifies the caller reads only the code its object holds |
@@ -221,6 +226,7 @@ pub rec Machine {
     slots:    u32;
     directed: bool;
     sealed:   *mink.model.symbol.Visibility;
+    merges:   bool;
 }
 ```
 
@@ -230,6 +236,7 @@ no baseline
 slots:    the address space the target's frame slots live in
 directed: the format exports only what export directives name
 sealed:   the visibility an exported definition no load may preempt takes
+merges:   the target's objects hold merged definitions (mink.model.merged)
 
 ### FnInfo
 
@@ -443,6 +450,25 @@ lowered into this module once the module's own declarations are
 | `instance` | `u32` | the instance of `set` the copy is of, sema_instance.NONE for a plain function |
 | `set` | `*mach.front.sema.instance.Set` | the instance set whose frames the code asking for the copy was read through |
 
+### Entry
+
+```mach
+pub rec Entry {
+    function: u32;
+    callee:   mach.lower.value.Value;
+    sig:      Type;
+}
+```
+
+an entry of a function under the other convention, made for a function named across the convention line, its
+body a call of the function, lowered into this module once the module's own declarations are
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `function` | `u32` | the entry, a function of the module |
+| `callee` | `mach.lower.value.Value` | the function it calls, as the call names it |
+| `sig` | `Type` | the function's own signature, the call's |
+
 ### Defining
 
 ```mach
@@ -638,6 +664,8 @@ pub rec LowerContext {
     elements: std.collections.vector.Vector[EachElement];
     # the class copies the module's calls asked for, in the order they asked
     copies: std.collections.vector.Vector[ClassCopy];
+    # the entries the module's references across the convention line asked for, in the order they asked
+    entries: std.collections.vector.Vector[Entry];
     # the instances the object's code reaches, each lowered into this object, in the order they
     # were reached, and each one's place there by its symbol
     reached:    std.collections.vector.Vector[Reached];
@@ -2122,6 +2150,33 @@ pub fun define_global(lc: *LowerContext, name: mach.base.intern.StrId, g: Global
 
 the module's definition of the global `name`, in place of a declaration a reference made
 
+### entry_function
+
+```mach
+pub fun entry_function(lc: *LowerContext, link: mach.base.intern.StrId, callee: mach.lower.value.Value, own: FnSig, entered: FnSig) res[u32, mach.base.fail.Fail]
+```
+
+the entry under the convention of `entered` of the function `link`, which `callee` names under its own signature
+`own`: a function of this module whose body calls it, defined in every object that names it across the line as one
+merged definition, so its address is one across the link, and weak where the target's objects hold no merged
+definitions
+
+### entry_of
+
+```mach
+pub fun entry_of(lc: *LowerContext, link: mach.base.intern.StrId, callee: mach.lower.value.Value, own: FnSig, entered: FnSig) res[mach.lower.value.Value, mach.base.fail.Fail]
+```
+
+the entry `entry_function` makes, as a function value of the convention of `entered`
+
+### emit_entry
+
+```mach
+pub fun emit_entry(lc: *LowerContext, e: Entry) err[mach.base.fail.Fail]
+```
+
+the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns
+
 ### ensure_extern_function
 
 ```mach
@@ -2158,6 +2213,14 @@ pub fun mode_of(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: m
 ```
 
 the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it
+
+### convention_of
+
+```mach
+pub fun convention_of(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId) res[u8, mach.base.fail.Fail]
+```
+
+the convention the function `decl` of module `origin` is called by, as its module's interface publishes it
 
 ### class_copy
 
