@@ -12,6 +12,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Fixed
 
 - `mach dep pull` and `mach dep update` realize a closure of more than 16 git sources over https. Every source held a TLS session of its own while its table was open, and a process has 16, so the 17th failed with `network: request failed, cause 13`. mach's own tree has 17. Every https source now runs on one shared connection loop, so sources on one host share one connection. Needs mach-git 0.5 (#5309).
+- On Windows, `mach dep pull`, `dep update` and every other command that reaches an https source verify against the whole ROOT store. mach-tls held at most 256 trust anchors, and a Windows ROOT store holds more, so every https source was refused with `this host's trust anchors are past mach-tls's bounds`. mach-tls now holds every anchor the store holds (#5312).
 
 ## [8.0.0] - 2026-12-11
 
