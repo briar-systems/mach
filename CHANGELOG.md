@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-11
+
+### Added
+
+- `mach dep info` shows one dependency in depth, in the readout `mach project info` uses. `mach dep info <source>` reads a remote the project need not declare at its latest release: its manifest, the targets and dependencies it declares, and its releases newest first, each with its date, the compiler range it states and whether that range admits the running compiler. `mach dep info <path> <name>` reads a dependency of the project's closure and adds how the root declares it, its pin and the state of its copy, who in the closure requires it and by what range, and for each release whether the root's range and every other requirer's range hold it, checked against the release directly. A release a range refuses, or that the source takes as no candidate, is explained by a sentence naming the constraint and who states it. `--targets`, `--deps`, `--requirers` and `--releases` choose sections, `--version <v>` reads another release, `--all` lists every release, and `--offline` answers a declared dependency from its copy. mach requires mach-git ^0.5.2, which reports each commit's time (#5319).
+
+### Changed
+
+- Report records are schema 4. `mach project info`'s targets, profiles, artifacts and deps are row records of their own (`project_target`, `profile`, `artifact`, `dependency`), no longer members of the `project` record, and an `override` record follows a declaration for each requirement it replaces. Every command taking `--report` writes records under `json` and `lines` and nothing on stdout but what it exists to print: `mach dep list` writes `dependency` records, `mach dep outdated` `outdated` records, `mach build --plan` a `plan` and its `plan_unit` records, `mach check --declassified` `declassified` records, `mach --version` a `version` record and `mach test --list` its `case` records alone, and `mach dep verify` and `mach skill --export` leave out their results. `mach migrate` writes what it leaves for the person as `migrate.note` notes on stderr, where it printed them on stdout (#5320).
+
 ## [8.0.2] - 2026-12-11
 
 ### Changed
