@@ -47,7 +47,7 @@ fun leak(k: ^u64) i32 {
 
 **Never write darwin's leading underscore.** Write the C name on every target. Mach adds the target's C symbol prefix to an `ext` name, to a `#[symbol]` and to a manifest `symbols` claim. It never strips one, so `#[symbol("_write")]` binds `__write` on darwin. Nothing refuses it: the link fails or binds the wrong function.
 
-**A C array parameter is a pointer.** `void f(char buf[4])` takes a `char *`. In Mach `[N]T` is a value, and a `[4]u8` parameter passes four bytes by value. Declare `*u8` and pass `?buf[0]`. Nothing refuses the array spelling.
+**A C array parameter is a pointer.** `void f(char buf[4])` takes a `char *`. In Mach `[N]T` is a value, and an `ext fun` parameter or result of an array type is refused with `ext.type`. Declare `*u8` and pass `?buf[0]`. An array field of a `rec` passed by value is the C struct member it reads as.
 
 **Callback types match exactly.** `ptr` and `*T` convert implicitly as values, but `fun(*i64, *i64) i32` is not `fun(ptr, ptr) i32`. Write the callback with the parameter types the C function pointer has and convert inside.
 
@@ -133,7 +133,7 @@ fun bump() u32 {
 }
 ```
 
-Nothing checks that a parameter type is representable in C: the declaration is the author's word. Write each C type as the Mach type of the same size and kind.
+Each parameter and the result must be a type with a C meaning, or the declaration is refused with `ext.type`: a tag, a record or union holding one, an integer wider than the target's C convention states (`u256` and up everywhere, `u128` where the convention states no `__int128`: Win64, arm64ec and wasm) and an array by value. A pointer to any of them is fine. Past that the declaration is the author's word: write each C type as the Mach type of the same size and kind.
 
 | C | Mach |
 |---|---|
@@ -142,7 +142,7 @@ Nothing checks that a parameter type is representable in C: the declaration is t
 | `long` | `i64` on linux and darwin, `i32` on windows |
 | `size_t`, `uintptr_t`, `ssize_t`, `intptr_t` | `usize`, `isize` from `std.types.size` |
 | `float`, `double`, `_Float16` | `f32`, `f64`, `f16` |
-| `__int128`, `unsigned __int128` | `i128`, `u128` (16 bytes, 16-aligned, each convention's C placement) |
+| `__int128`, `unsigned __int128` | `i128`, `u128` (16 bytes, 16-aligned, each convention's C placement), refused where the convention states none |
 | `char *`, `const char *` | `*u8` (std's `str`) |
 | `void *` | `ptr` |
 | `T *`, `T **` | `*T`, `**T` |
@@ -154,7 +154,7 @@ Nothing checks that a parameter type is representable in C: the declaration is t
 | `va_list` parameter | an `#[abi_type("va_list")]` def |
 | `__m128`, `float32x4_t` | `f32x4` and friends, see ABI facts |
 
-A Mach `tag` has no C counterpart: pass its parts.
+A Mach `tag` has no C counterpart and is refused with `ext.type`: pass its parts, or the tag by pointer.
 
 ## Symbol names
 
@@ -264,7 +264,7 @@ Passing and returning by value follows the C convention on every edge. The calle
 
 | Type | Boundary rule |
 |---|---|
-| `i128`/`u128` | `__int128`: register pair on System V, AAPCS64 and RISC-V, pointer to a caller copy on Win64, returned in `XMM0` there |
+| `i128`/`u128` | `__int128`: register pair on System V, AAPCS64 and RISC-V. Refused in an `ext fun` on Win64, arm64ec and wasm, whose conventions state none |
 | `f16` | `_Float16` as clang places it. GCC for Windows places a scalar `_Float16` as an integer, so declare the C side `float` there |
 | 16-byte vector (`f32x4`) | `__m128`/`float32x4_t`: a vector register, by reference on Win64 |
 | wider vector (`i32x8`) | the C `vector_size` rule: MEMORY on System V without `avx`, one `ymm` with `avx`, a caller copy on AAPCS64, RISC-V and Win64 |

@@ -15,7 +15,9 @@ ext fun NAME(args) RET;
 
 - No body block. The declaration ends with a semicolon. A body is refused with
   `ext.fun_body`.
-- Argument and return types must be representable in C.
+- Each parameter and the result must be a type with a C meaning (see
+  [Types with a C meaning](#types-with-a-c-meaning)), or the declaration is
+  refused with `ext.type`.
 - No type parameters and no `$` comptime parameters. Each instance would be a
   function of its own that no foreign library exports, so either is refused with
   `ext.generic`.
@@ -251,6 +253,39 @@ the **caller** owning the copy, so a `ptr` forwards the received pointer instead
 a fresh copy and the next callee advances the caller's list. That usually appears to
 work, which is worse than failing.
 
+## Types with a C meaning
+
+A foreign function is called by the target's C convention, so each parameter
+and the result of an `ext fun` is a type C has:
+
+- an integer of up to 64 bits, and `u128` or `i128` where the target's C
+  convention states `__int128` (see
+  [128-bit integers](#128-bit-integers-and-__int128)),
+- a float, `f16` included,
+- a pointer or a function,
+- a vector, or an `#[abi_type]` such as `va_list`,
+- a record or union of those, whose fields may also be arrays of them, as a C
+  struct holds an array member.
+
+Everything else is refused at the declaration with `ext.type`:
+
+- a tag, or a record or union holding one, an instance of a generic tag such
+  as `opt[T]` included. A tag's layout is mach's own, so pass its parts, or the
+  tag by pointer.
+- an integer wider than the convention states: `u256`, `i256`, `u512` and
+  `i512` on every target, and `u128` and `i128` where the convention states no
+  128-bit integer, or a record or union holding one.
+- an array by value. C passes an array parameter as a pointer to its first
+  element, so take `*T`, or wrap the array in a record.
+
+```mach fragment
+ext fun c_area(s: Shape) f64;      # ext.type when Shape is a tag
+ext fun c_sum(v: [4]i32) i32;      # ext.type: take *i32
+ext fun c_sum(v: *i32, n: i64) i32;
+```
+
+A pointer to any type is a pointer, so the check does not look through it.
+
 ## Aggregate arguments and the caller's copy
 
 **The caller owns the copy**, on every convention and on every call edge. An
@@ -278,10 +313,10 @@ argument cannot change what an earlier one passed
 
 ## 128-bit integers and `__int128`
 
-`u128` and `i128` are C's `unsigned __int128` and `__int128` at every boundary:
-16 bytes, 16-byte aligned, low half first in memory. Each convention passes them
-the way its C compilers do, and mach follows the convention rather than a rule
-of its own:
+`u128` and `i128` are C's `unsigned __int128` and `__int128` wherever the
+target's C convention states that type: 16 bytes, 16-byte aligned, low half
+first in memory. Each convention passes them the way its C compilers do, and
+mach follows the convention rather than a rule of its own:
 
 | Convention | Argument | Return |
 |---|---|---|
@@ -290,8 +325,12 @@ of its own:
 | RISC-V LP64 | two consecutive argument registers; with one left, that register carries the low half and the stack the high half; with none, the stack | `a0:a1` |
 | Win64 | a pointer to a caller-owned, 16-byte-aligned copy, in the argument's positional slot, like every other 16-byte object | `XMM0`, low half in the low 64 bits |
 
-Microsoft's x64 convention has no 128-bit integer (MSVC has no such type). The
-Win64 row is the convention GCC (mingw-w64) and Clang share: LLVM 18 made
+Microsoft's x64 convention has no 128-bit integer (MSVC has no such type), and
+neither has the basic C ABI of wasm, so an `ext fun` taking or returning one is
+refused with `ext.type` on Win64 (`windows-x86_64`, `uefi-x86_64`),
+`windows-arm64ec` and wasm. A mach function of the platform convention still
+passes one there, by the Win64 row, which is the convention GCC (mingw-w64) and
+Clang share: LLVM 18 made
 `i128` match `__int128` ("Changes to the X86 Backend", LLVM 18.1 release
 notes), and the Clang change that gave `fp128` the same treatment describes it
 as "identical to `i128`" and "the same as GCC": passed on the stack by

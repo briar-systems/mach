@@ -555,7 +555,8 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `CONVENTION_BOUNDARY` | `Kind` | `567` | a function type in the signature of a platform-convention function or function type that is not platform convention itself |
 | `CONVENTION_WEAK` | `Kind` | `568` | a definition replacing a visible `#[weak]` default under another convention |
 | `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer |
-| `COUNT` | `usize` | `569` |  |
+| `EXT_TYPE` | `Kind` | `570` | an `ext fun` parameter or result of a type with no C meaning: a tag, an integer wider than the target's C convention states, or an array by value |
+| `COUNT` | `usize` | `570` |  |
 
 ## Types
 
