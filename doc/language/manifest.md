@@ -2821,7 +2821,7 @@ others:
 
 | Key    | Meaning |
 |--------|---------|
-| `git`  | Git URL. The dependency is a git **submodule** at `dep/<id>/`, pinned by the gitlink the root repository commits. A relative local path is resolved against this manifest's directory, as a `path` is (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Relative sources). Requires `ref` or `version`. |
+| `git`  | Git URL: `scheme://...`, `file://` included, or `host:path`. A local path is refused (see [dependencies.md](dependencies.md#what-mach-dep-verify-checks), Sources), and a local source is a `path` dependency. The dependency is a git **submodule** at `dep/<id>/`, pinned by the gitlink the root repository commits. Requires `ref` or `version`. |
 | `ref`  | Selector for `git`: `branch/<name>`, `tag/<name>`, or `commit/<full-object-id>`. Any other spelling is rejected (`[dep.std].ref must be branch/<name>, tag/<name>, or commit/<full-object-id>`). |
 | `version` | A [version range](#version-ranges) over the dependency's releases (see [Releases and resolution](dependencies.md#releases-and-resolution)). Valid only with `git`; a path dependency has no releases. |
 | `path` | Local project tree, never fetched. A relative `path` is resolved relative to this manifest's directory. `mach dep add <path> <id> --path` copies its files into `dep/<id>/` without the source's own `dep/` or Git metadata. No repository or index is required for a path dependency, and copied files are not automatically staged. Forbids `ref` and `version`. |

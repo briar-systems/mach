@@ -61,6 +61,6 @@ what `mach dep verify` checks of one realized git dependency
 | `dep_dir` | the dependency's checkout directory |
 | `dir_dep` | the dependency root's name under the parent, dep |
 | `d` | the declaration |
-| `source` | the source its `git` names, as the closure resolved it (package.git_source) |
+| `source` | the URL its `git` names |
 | **returns** | the realized content `git/<commit>`, interned, which the closure's selectors are checked against, err naming the first mismatch |
 

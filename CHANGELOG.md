@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** a `[dep.X] git` source must be a URL: `scheme://...`, `file://` included, or git's `host:path`. A local filesystem path, relative or absolute, is now refused as `manifest.invalid_value` at the key, in the root manifest and in every dependency's manifest, and `mach dep add --git` refuses one too. A manifest that declared `git = "../lib"` and built before is refused now. Declare the source as `path = "../lib"` for local development, or as `git = "file:///abs/path/lib"` to keep git selection. The rule that resolved a relative `git` against its manifest's directory is gone (#5258).
+
 ## [7.17.0] - 2026-12-10
 
 ### Added
