@@ -12,6 +12,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Changed
 
 - mach's own tree pins its dependencies in `mach.toml` and no longer commits `dep/`, its gitlinks or `.gitmodules`. It states `mach = "^8"`, and building it needs mach 8.0.1, the first release that reads the pins and fetches every source the tree names. CI and CD seed from 8.0.1 and pull `dep/` before each stage (#5274).
+- mach's dependencies move to the releases that admit only mach 8: std 10.9.0, mirl 0.18.1, mink 0.10.4, mach-git 0.5.1, whose remotes share one fetch loop, tls 0.19.2, http 0.26.2, fetch 0.1.4, pki 0.5.2, and the rest of the closure (briar-systems/mach#5311).
 
 ## [8.0.1] - 2026-12-11
 
