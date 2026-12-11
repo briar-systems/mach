@@ -103,6 +103,18 @@ bundle that replaces them on every OS. A host with no anchors refuses every
 host that cannot run mach-git, such as `wasi-wasm32`, reaches no source: every
 command there behaves as under `--offline`, and `mach init` cannot make a repository there.
 
+**Private repositories.** An `https://` source is sent the token in
+`MACH_GIT_TOKEN_<HOST>`, where `<HOST>` is the source's host uppercased with
+every byte but a letter or a digit written as `_`, so `github.com` reads
+`MACH_GIT_TOKEN_GITHUB_COM`. The port is not part of the name. A token goes as
+HTTP basic authorization with the user `x-access-token`, which GitHub, GitLab
+and Gitea accept, and a value holding a colon goes as its own `user:secret`
+pair, for hosts that need a real user. The token reaches only that host: no
+redirect is followed. A source that answers 401 or 403 is refused as
+`dep.fetch`, naming the variable to set, or saying the token it holds was
+refused. A private repository named by `ssh://` or `host:path` is reached by
+its `https://` URL and a token instead.
+
 **`--offline`.** `add`, `update` and `outdated` read candidates from each
 dependency's repository: one listing of its tags per URL and command, shown on
 the live line while it runs and logged under `-v` as a `fetch` line (see

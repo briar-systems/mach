@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Added
+
+- A private `https://` git source is reached with the token in `MACH_GIT_TOKEN_<HOST>`, such as `MACH_GIT_TOKEN_GITHUB_COM`, sent only to that host as basic authorization (user `x-access-token`, or the value's own `user:secret`). A 401 or 403 is refused as `dep.fetch`, naming the variable, and the refusal of an `ssh://` or `host:path` source points at the `https://` URL and a token (#5261).
+
 ### Changed
 
 - **Breaking:** a dependency's pin lives in the manifest. `mach dep add` and `mach dep update` write it as the `pin` key of its `[dep.<id>]` table, the identity its source realizes it at (a full commit id for git), and `mach dep pull` realizes exactly that pin. An identity the root reaches only through another dependency is pinned by a `[dep.<id>]` table holding `pin` alone. A project pins the same way in a repository, in a subdirectory of one, or in none, and there is still no lock file. A manifest with no pins is pinned whole by one `mach dep update <path> --all`, and `pull` refuses a git dependency the root manifest does not pin, naming that command (#5260).
