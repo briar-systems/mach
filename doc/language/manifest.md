@@ -175,7 +175,7 @@ expanded `work`, in one layout:
 | Path | Holds |
 | --- | --- |
 | `obj/` | one object per module, each carrying its cache key, or for a target whose back end compiles an artifact whole (SPIR-V) one object for every module, named for the last; it is the [object cache](#stepname--build-steps) and is read by developers and tooling too |
-| `ir/`, `ir-opt/`, `asm/` | the human-readable views `--emit ir`, `--emit ir-opt` and `--emit asm` write |
+| `ir/`, `ir-opt/`, `asm/` | the human-readable views `--emit ir`, `--emit ir-opt` and `--emit asm` write, a subtree per artifact |
 | `.cache/` | compiler-only state, read and written by nothing but the compiler |
 | `.cache/steps/` | one fingerprint stamp per [build step](#stepname--build-steps) |
 | `.stage/` | build step scratch space, one directory per step, reset before the step runs |

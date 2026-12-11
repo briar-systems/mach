@@ -182,9 +182,10 @@ Nothing is rolled back.
 
 A cell that fails, or is not built because an artifact it needs failed, leaves
 nothing at its output path that could be taken for its product: the artifact
-there is removed, whether this build or an earlier one wrote it, and so are the
-`ir/`, `ir-opt/` and `asm/` trees of its work directory when `--emit ir`,
-`--emit ir-opt` or `--emit asm` asked for them, since a refusal can come after a module's text was written. Its
+there is removed, whether this build or an earlier one wrote it, and so is its
+artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
+when `--emit ir`, `--emit ir-opt` or `--emit asm` asked for them, since a refusal
+can come after a module's text was written. Another artifact's views stay. Its
 objects in `obj/` stay, as the object cache keys each one by everything that
 made it. The cell's result names each path the removal took something from, one
 `removed` field apiece, and under `--report json` or `lines` one `removed`
