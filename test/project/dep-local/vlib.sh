@@ -6,7 +6,7 @@ out=${1:-$here/vlib.bundle}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-# fixed identity and dates, so the commit ids stay 8051212a36f5 (v0.1.0) and b19c57ef8439 (v0.2.0)
+# fixed identity and dates, so the commit ids stay c99ec6aeabf5 (v0.1.0) and b599d6b31df0 (v0.2.0)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_AUTHOR_DATE='1795309889 -0500' GIT_COMMITTER_DATE='1795309889 -0500'
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -16,7 +16,7 @@ manifest() {
 [project]
 id      = "vlib"
 version = "$1"
-mach    = "^7"
+mach    = "^8"
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 

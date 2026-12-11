@@ -24,7 +24,7 @@ Both forward to the installer in the [mach repository](../../dist). It downloads
 | Windows | `%LOCALAPPDATA%\mach\bin` |
 
 - `MACH_INSTALL_DIR` names the directory and skips the question.
-- `MACH_VERSION` picks a release other than the latest. An exact version (`7.11.1` or `v7.11.1`) installs that release. A range in the grammar of a `mach.toml` range (`^7`, `~7.11`, `>=7.2, <8`) installs the newest published release that satisfies it, by the same rules as a dependency range, so a pre-release only when a clause names a pre-release of that version. CI can pass the project's own `[project].mach` range.
+- `MACH_VERSION` picks a release other than the latest. An exact version (`8.0.0` or `v8.0.0`) installs that release. A range in the grammar of a `mach.toml` range (`^8`, `~8.0`, `>=7.17, <9`) installs the newest published release that satisfies it, by the same rules as a dependency range, so a pre-release only when a clause names a pre-release of that version. CI can pass the project's own `[project].mach` range.
 - `GITHUB_TOKEN`, when set, is sent while listing releases to resolve a range, which lifts the GitHub API's unauthenticated rate limit that CI runners share.
 
 The installer does not change `PATH`, so add the directory yourself.

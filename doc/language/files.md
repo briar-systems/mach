@@ -74,7 +74,7 @@ no `env`, the two darwin targets state `env = "macos"` and the windows target
 [project]
 id = "myproj"
 version = "0.1.0"
-mach = "^7"
+mach = "^8"
 src = "src"
 work = "out/{target.name}/{profile.name}"
 

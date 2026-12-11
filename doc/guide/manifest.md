@@ -8,7 +8,7 @@ Every project has a `mach.toml` at its root. It states what the project builds a
 [project]
 id      = "demo"
 version = "0.1.0"
-mach    = "^7"
+mach    = "^8"
 src     = "src"
 work    = "out/{target.name}/{profile.name}"
 

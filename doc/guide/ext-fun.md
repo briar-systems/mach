@@ -78,7 +78,7 @@ Start from `mach init ffi`, which fetches std, and replace its `mach.toml`:
 [project]
 id = "ffi"
 version = "0.1.0"
-mach = "^7"
+mach = "^8"
 src = "src"
 work = "out/{target.name}/{profile.name}"
 
