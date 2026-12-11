@@ -25,6 +25,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Defines`](#defines) | `tag` | what the object defines under a symbol, from a declaration written where its name is |
 | [`Meaning`](#meaning) | `rec` | what the object means by a symbol: its own definition, or what another module declares |
 | [`ModuleScope`](#modulescope) | `rec` | the module or template a lowering reads code from |
+| [`Exposure`](#exposure) | `rec` | which private functions of one module code outside the module's unit may name (mach.lower.naming) |
 | [`SpecClaim`](#specclaim) | `rec` | the `#[gpu.spec]` var that claims a specialization id: the module that declares it, its declaration there and its qualified name |
 | [`EachElement`](#eachelement) | `rec` | the element of a constant array a `$each` loop variable names: the array's expression and the element's index in it, where the element is stored |
 | [`ScopeMark`](#scopemark) | `rec` | what scope_enter hands back for the matching scope_leave |
@@ -158,6 +159,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`symbol_name`](#symbol_name) | the handle of the symbol name `name` in the module's names, interned once, by which its function or global is declared |
 | [`external_linkage`](#external_linkage) | the linkage of a symbol another module defines, or a definition every module sees |
 | [`image_linkage`](#image_linkage) | the linkage of a definition every module of the image may reach and no other image sees, `pub` or not, unless `#[export]` says so, and of a reference to a private declaration, which an instance another module lowers reaches |
+| [`instance_reference_linkage`](#instance_reference_linkage) | the linkage of a reference to an instance another object may define: seen across the image and named only by mach's code |
 | [`internal_visibility`](#internal_visibility) | the visibility that keeps a definition inside its image: hidden, or the default where the format exports only what its export directives name and states no visibility, as PE does |
 | [`add_function`](#add_function) | add a function to the module with what mach declares of it |
 | [`function_named`](#function_named) | the function of the module named `name`, none when no function is |
@@ -172,6 +174,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
 | [`mode_of`](#mode_of) | the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it |
+| [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
+| [`declared_naming`](#declared_naming) | which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext` and one whose decorators let code mach does not compile name it, program for every other (mach.lower.naming) |
+| [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image, named as its interface publishes |
 | [`class_copy`](#class_copy) | the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters take the classes `sig` states, declared here and lowered once the module's own declarations are, of the instance `instance` of the set being read where it is one |
 | [`building_constant_time`](#building_constant_time) | the function being built requires constant time |
 | [`reach_instance`](#reach_instance) | the instance `id` of the set being read, named `name`, is reached from the code being lowered: it is lowered into this object once the object's own code is, and when `local`, constant-time code calls it, its copy is local, since the walk that verifies the caller reads only the code its object holds |
@@ -371,6 +376,22 @@ the module or template a lowering reads code from
 | `subst_owner` | `mach.type.GenericOwner` | the generic whose parameters they stand for |
 | `instances` | `*mach.front.sema.instance.Set` | the instance set holding the frames of its own typing, frame 0 the module's |
 | `frame` | `u32` | the typing frame, described in place |
+
+### Exposure
+
+```mach
+pub rec Exposure {
+    module:  mach.session.module.ModuleId;
+    exposed: std.collections.vector.Vector[bool];
+}
+```
+
+which private functions of one module code outside the module's unit may name (mach.lower.naming)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `module` | `mach.session.module.ModuleId` | the module |
+| `exposed` | `std.collections.vector.Vector[bool]` | per declaration of its tree, by index, whether code outside its unit may name it |
 
 ### SpecClaim
 
@@ -638,6 +659,9 @@ pub rec LowerContext {
     elements: std.collections.vector.Vector[EachElement];
     # the class copies the module's calls asked for, in the order they asked
     copies: std.collections.vector.Vector[ClassCopy];
+    # per module whose functions this lowering names, which of its private functions code outside its unit may name
+    # (mach.lower.naming), worked out once each
+    exposures: std.collections.vector.Vector[Exposure];
     # the instances the object's code reaches, each lowered into this object, in the order they
     # were reached, and each one's place there by its symbol
     reached:    std.collections.vector.Vector[Reached];
@@ -2030,6 +2054,15 @@ the linkage of a definition every module of the image may reach and no other ima
 `pub` or not, unless `#[export]` says so, and of a reference to a private declaration, which an
 instance another module lowers reaches
 
+### instance_reference_linkage
+
+```mach
+pub fun instance_reference_linkage(lc: *LowerContext) Linkage
+```
+
+the linkage of a reference to an instance another object may define: seen across the image and named only by
+mach's code
+
 ### internal_visibility
 
 ```mach
@@ -2158,6 +2191,32 @@ pub fun mode_of(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: m
 ```
 
 the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it
+
+### lowers_own_scope
+
+```mach
+pub fun lowers_own_scope(lc: *LowerContext) bool
+```
+
+whether the module in scope is one this lowering defines, so its private functions are this unit's own
+
+### declared_naming
+
+```mach
+pub fun declared_naming(flags: mach.front.sema.interface.DeclarationFlags) Naming
+```
+
+which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext`
+and one whose decorators let code mach does not compile name it, program for every other (mach.lower.naming)
+
+### function_reference_linkage
+
+```mach
+pub fun function_reference_linkage(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId) res[Linkage, mach.base.fail.Fail]
+```
+
+the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image,
+named as its interface publishes
 
 ### class_copy
 
