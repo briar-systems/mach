@@ -323,10 +323,10 @@ over `ptr` is legal only when no byte is secret, a wholly secret type takes the
 constant-time kernel, and a mixed one is handled element by element:
 
 ```mach fragment
-pub fun zero[T](p: *T, count: usize) {
-    $if (!$holds_secret(T)) { raw_zero(p::ptr, $size_of(T) * count); }
-    $or ($is_secret(T))     { ct.zeroize(p::*^u8, $size_of(T) * count); }
-    $or                     { zero_typed[T](p, count); }
+pub fun copy[T](dst: *T, src: *T, count: usize) {
+    $if (!$holds_secret(T)) { raw_copy(dst::ptr, src::ptr, $size_of(T) * count); }
+    $or ($is_secret(T))     { ct.copy_bytes(dst::*^u8, src::*^u8, $size_of(T) * count); }
+    $or                     { copy_typed[T](dst, src, count); }
 }
 ```
 
@@ -866,7 +866,9 @@ coverage fallback for a `$type_of` dispatch: the unhandled-type `$or {}` arm
 fails the build at compile time instead of falling through to a runtime error.
 
 `$error` is valid in both declaration and statement scope and takes one
-string-literal message. One that fires in declaration scope refuses its module,
+message, a string literal or a `val` string constant. A `$error` in a generic
+body fires per instance, so in a generic nothing instantiates it never fires.
+One that fires in declaration scope refuses its module,
 and the modules that import it report nothing: see
 [comptime-control.md](comptime-control.md#a-module-refused-by-its-own-error).
 

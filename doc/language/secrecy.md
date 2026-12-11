@@ -190,11 +190,12 @@ It exists because secrecy was otherwise invisible to a library. Every other
 predicate asks about the shape *under* the `^` and so answers false for every
 secret, which makes `$is_record(^u64)` and `$is_record(u64)` the same answer: a
 reflection walk could only ever meet a secret field as a fallthrough it had to
-refuse. `$is_secret` is the positive question, and it is what lets `std.derive`
-decide rather than refuse: a formatter redacts a secret field, a hash refuses one
-(a data-dependent fold is a leak in the shape of a digest), and an equality picks
-the constant-time comparison instead of the early-out whose timing *is* the
-secret.
+refuse. `$is_secret` is the positive question, and it is what lets a walk
+decide rather than refuse: a formatter can redact a secret field, a hash refuse
+one (a data-dependent fold is a leak in the shape of a digest), and an equality
+pick the constant-time comparison instead of the early-out whose timing *is* the
+secret. `std.derive`'s helpers do not ask it yet: each refuses a `^` field with
+`comptime.user_error`.
 
 ```mach fragment
 rec Session { id: u64; key: ^[32]u8; }
@@ -226,16 +227,16 @@ than two, so a gate on it and the cast check can never disagree. That walk
 follows typed pointers, so `*^u8` holds a secret too: erasing a `**^u8` to `ptr`
 is refused for the same reason.
 
-That makes it the question a primitive like `std.memory.zero[T]` needs. A word
+That makes it the question a primitive like `std.memory.copy[T]` needs. A word
 kernel over `ptr` is legal only for a type with no secret byte, a wholly secret
 type goes to the constant-time kernel, and a type that mixes the two is handled
 element by element:
 
 ```mach fragment
-pub fun zero[T](p: *T, count: usize) {
-    $if (!$holds_secret(T)) { raw_zero(p::ptr, $size_of(T) * count); }
-    $or ($is_secret(T))     { ct.zeroize(p::*^u8, $size_of(T) * count); }
-    $or                     { zero_typed[T](p, count); }
+pub fun copy[T](dst: *T, src: *T, count: usize) {
+    $if (!$holds_secret(T)) { raw_copy(dst::ptr, src::ptr, $size_of(T) * count); }
+    $or ($is_secret(T))     { ct.copy_bytes(dst::*^u8, src::*^u8, $size_of(T) * count); }
+    $or                     { copy_typed[T](dst, src, count); }
 }
 ```
 
@@ -1050,7 +1051,7 @@ which it has data-independent timing:
 - **always**: nothing to check;
 - **PSTATE.DIT on**: the cell is data-independent only while the processor's
   DIT mode is set, which a `soft` function sets where the processor has it and
-  a `hard` function requires in the target's baseline (see [Soft and
+  a `hard` function requires the target to select (see [Soft and
   hard](#soft-and-hard));
 - **extensions selected**: the cell is data-independent only on a machine that
   has the named extensions. A `hard` function admits the row only when the
@@ -1159,8 +1160,8 @@ instruction set's registration, and the kind of each claim is marked:
   set. The 8- and 16-bit low halves are the 32-bit `madd`, the 64-bit high
   halves are `umulh` and `smulh`, and the 32-bit widening rows are `umaddl`
   and `smaddl`. A `soft` function sets the mode around itself where the
-  processor has it, and a `hard` one builds only where the target's baseline
-  holds DIT, and its refusal names the feature.
+  processor has it, and a `hard` one builds only where the target selects
+  `dit`, and its refusal names the feature.
 - **riscv64, `m` and `zkt` selected.** The RISC-V Cryptography Extensions
   Volume I (scalar), chapter "Data Independent Execution Latency Subset: Zkt",
   table RVM, lists `mul`, `mulh`, `mulhsu`, `mulhu` and (rv64) `mulw`, and
@@ -1217,11 +1218,14 @@ held and the instruction timing left to the processor. A call from one
 constant-time function to another does not toggle the mode again.
 
 **`hard`** is decided when the program is compiled, and never at run time. The
-build's target must guarantee data-independent timing for every operation the
-function uses, or the build is refused with a diagnostic naming the missing
-feature:
+build's target must guarantee its instruction set's timing mode, or the build is
+refused with `secret.target_unguaranteed` naming the missing feature. The mode is
+required whatever the function holds, so a `hard` function with no multiply in
+it is refused the same, and a `$mach.build.ct_mul` test inside one cannot choose
+a path that avoids the refusal:
 
-- aarch64 needs DIT in the target's baseline, as darwin-arm64 has it;
+- aarch64 needs `dit` selected, in the baseline as darwin-arm64 has it, or by
+  the target's `ext`;
 - riscv needs Zkt in the selection. Without Zvkt the vector instructions
   carry no promise, so a constant-time function, hard or soft, keeps the lanes
   of its vectors in scalar registers and computes them one by one, and a
