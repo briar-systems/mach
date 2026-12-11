@@ -440,8 +440,9 @@ A bracketed list of bare type-parameter names with no constraints. An empty
 
 ## Comptime declarations and directives
 
-A `$` at declaration scope is either a comptime `$if` chain or a comptime
-directive (`$<name>(args);`).
+A `$` at declaration scope is either a comptime `$if` chain or a `$error`
+directive. Any other `$` form there declares nothing and is refused with
+`syntax.expected_decl`.
 
 ```ebnf
 comptime-decl ::= comptime-if-decl | comptime-directive
@@ -452,12 +453,11 @@ comptime-if-decl ::= "$" "if" "(" expr ")" decl-branch-body
 
 decl-branch-body ::= "{" { decl } "}"
 
-comptime-directive ::= expr-no-assign ";"
+comptime-directive ::= expr-no-assign ";"   (* begins "$" "error", as $error("msg"); *)
 ```
 
-- `comptime-directive` is a bare **comptime intrinsic / directive call**
-  (`$error("msg");`). Per-declaration codegen properties are written as
-  `#[...]` decorators (see [decorators.md](decorators.md)); a directive takes
+- `comptime-directive` is a `$error("msg");` call, as the statement form is.
+  Per-declaration codegen properties are written as `#[...]` decorators (see [decorators.md](decorators.md)); a directive takes
   no `=`, so a stray one after the target is a parse error at the directive's
   `;`. The target is parsed at a binding power above assignment so that `=`
   is never swallowed into the expression.
