@@ -6,7 +6,7 @@ the manifest's schema: every key's row with its shape, rule and rewrite, and the
 
 the check refuses a key no row names, a value of the wrong shape, a missing required
 key and a removed key, where each is written. the rows also say which keys `--set`
-writes and what `mach migrate` rewrites. the readers of a checked table, and the rules
+writes and what a removed key's refusal carries as a fix. the readers of a checked table, and the rules
 for identifiers and project paths, are here too.
 
 Source: [`src/manifest/schema.mach`](../../../src/manifest/schema.mach)
@@ -23,7 +23,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Setting`](#setting) | `rec` | a `--set` key and value, read as the manifest reads the key |
 | [`Given`](#given) | `rec` | a value given outside a manifest, read as the manifest reads its key and checked against the key's row |
 | [`Fix`](#fix) | `rec` | one replacement of the bytes `at` to `at + len` of a manifest's text by `text` and `pad` spaces after it |
-| [`Leftover`](#leftover) | `rec` | a removed key a manifest writes that no rewrite migrates, which the check refuses until its author decides what replaces it |
 | [`StrArr`](#strarr) | `rec` | a decoded array of strings, each interned |
 | [`Reach`](#reach) | `def` | what a dotted manifest key names |
 | [`Key`](#key) | `rec` | a dotted manifest key read against the schema, as `mach project` spells one |
@@ -42,8 +41,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`section_check`](#section_check) | check one section of the document root, as `check` holds it, for a reader that needs only that section |
 | [`shape_text`](#shape_text) | what a value of `shape` is, as a refusal names it |
 | [`removed_note`](#removed_note) | what replaces the removed key `v` of `tab` as written: its rewrite's word where the value decides it, else the row's note |
-| [`rewrites`](#rewrites) | every rewrite the schema's rows call for in a parsed manifest document, as fixes of its text: each removed key's rewrite and each retired value's, in every table the schema holds |
-| [`leftovers`](#leftovers) | every removed key a parsed manifest document writes that no rewrite migrates, in every table the schema holds |
 | [`key_text`](#key_text) | a string key as the manifest reads it: absent and empty are the same err (`is missing required key`), so both read as the empty string |
 | [`flag`](#flag) | a boolean key's value, false when it is not written; the schema check has refused any other shape |
 | [`written_value`](#written_value) | the value of a key the schema check has seen written with its row's shape, nil when it is not written |
@@ -143,7 +140,7 @@ one key of a manifest table
 | `shape` | `Shape` | the shape its value must have |
 | `rule` | `Rule` | whether a manifest must write it |
 | `note` | `str` | for a required key, a hint added to the refusal of its absence, "" for none; for an optional key, what its absence means; for a derived key, the value that decides it; for a removed key, what replaces it |
-| `migrate` | `Migrate` | the rewrite of the key as a previous major wrote it, which `mach migrate` applies: for a removed key, the rewrite its refusal carries as a fix; for any other key, a rewrite its value as written calls for, which refuses the key as written; nil for none |
+| `migrate` | `Migrate` | the rewrite of the key as a previous major wrote it: for a removed key, the rewrite its refusal carries as a fix; for any other key, a rewrite its value as written calls for, which refuses the key as written; nil for none |
 | `set` | `bool` | `--set` writes the key over every table of its section for one invocation |
 | `description` | `str` | what the key states, for a person reading or editing it; nil for a removed key |
 | `domain` | `mach.manifest.domain.Of` | the values it admits where it is edited, read from what states them; nil for a boolean's two or a free value |
@@ -248,29 +245,6 @@ pub rec Fix {
 
 one replacement of the bytes `at` to `at + len` of a manifest's text by
 `text` and `pad` spaces after it
-
-### Leftover
-
-```mach
-pub rec Leftover {
-    section: str;
-    name:    str;
-    key:     str;
-    note:    str;
-    at:      toml.value.Span;
-}
-```
-
-a removed key a manifest writes that no rewrite migrates, which the check refuses until its
-author decides what replaces it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `section` | `str` | the root key of its table, "" for the document root |
-| `name` | `str` | its table's name under a section of named tables, "" for a section itself |
-| `key` | `str` | the key |
-| `note` | `str` | what replaces it, as its refusal says |
-| `at` | `toml.value.Span` | the key token as written |
 
 ### StrArr
 
@@ -480,39 +454,6 @@ pub fun removed_note(row: *KeyRow, tab: *toml.value.Table, v: *toml.value.Value)
 
 what replaces the removed key `v` of `tab` as written: its rewrite's word where the value
 decides it, else the row's note
-
-### rewrites
-
-```mach
-pub fun rewrites(alloc: *std.allocator.Allocator, doc: *toml.value.Table, out: *Vector[Fix]) err[std.allocator.Error]
-```
-
-every rewrite the schema's rows call for in a parsed manifest document, as
-fixes of its text: each removed key's rewrite and each retired value's, in
-every table the schema holds. a key no row names or of the wrong shape adds
-none, since the check refuses it as it stands
-
-| Parameter | |
-| :--- | :--- |
-| `alloc` | owns the fixes' storage |
-| `doc` | the document root |
-| `out` | receives the fixes, in no order |
-| **returns** | ok, or the allocator's refusal |
-
-### leftovers
-
-```mach
-pub fun leftovers(doc: *toml.value.Table, out: *Vector[Leftover]) err[std.allocator.Error]
-```
-
-every removed key a parsed manifest document writes that no rewrite migrates, in every table
-the schema holds
-
-| Parameter | |
-| :--- | :--- |
-| `doc` | the document root |
-| `out` | receives the keys, in document order; its strings are borrowed from `doc` and the rows |
-| **returns** | ok, or the allocator's refusal |
 
 ### key_text
 

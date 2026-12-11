@@ -18,6 +18,7 @@ Uses types from [`mach.base.source`](../base/source.md).
 | Functions | |
 | :--- | :--- |
 | [`dialect`](#dialect) | the one instruction set of masc's whose catalog reads the head at `head` of `source` as a selection, whose source dialect says where the body's comments and literals lie |
+| [`skip`](#skip) | the offset past the comment or literal of `dialect` at `i` of `source`, `i` where none starts |
 | [`ref_next`](#ref_next) | the next brace group of `body` at or after `at`, outside any comment or literal of `dialect`; `at` moves past it |
 
 ---
@@ -52,8 +53,7 @@ pub fun dialect(a: *std.allocator.Allocator, source: str, head: mach.base.source
 ```
 
 the one instruction set of masc's whose catalog reads the head at `head` of `source` as a
-selection, whose source dialect says where the body's comments and literals lie. a head a
-previous major wrote names the set of the selection that stands for it
+selection, whose source dialect says where the body's comments and literals lie
 
 | Parameter | |
 | :--- | :--- |
@@ -61,6 +61,14 @@ previous major wrote names the set of the selection that stands for it
 | `source` | the text the head indexes |
 | `head` | the head's span in `source` |
 | **returns** | the reader masc finds, or the allocator's refusal |
+
+### skip
+
+```mach
+pub fun skip(dialect: *masc.core.source.Source, source: str, i: usize, end: usize) usize
+```
+
+the offset past the comment or literal of `dialect` at `i` of `source`, `i` where none starts
 
 ### ref_next
 
