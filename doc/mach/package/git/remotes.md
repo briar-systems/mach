@@ -3,7 +3,8 @@
 # mach.package.git.remotes
 
 remotes: the git sources one table reaches, each opened once through mach-git and kept until
-the table closes. an https source is verified against the host's trust anchors, which
+the table closes. every https source runs on the pool's one fetch loop, so sources on one host
+share one connection and one TLS session, however many the closure holds. an https source is verified against the host's trust anchors, which
 mach-tls loads once from wherever the OS keeps them. a source is opened without a
 credential, as git does, and only one that answers 401 is opened again with the credential
 found for its host, looked for once per host
@@ -34,6 +35,7 @@ pub rec Pool {
     s:        *mach.session.Session;
     anchors:  tls.cert.bundle.Loaded;
     anchored: bool;
+    loop:     *git.remote.Loop;
     opened:   Vector[*Opened];
     asked:    Vector[*Asked];
 }
@@ -44,6 +46,7 @@ pub rec Pool {
 | `s` | `*mach.session.Session` | the session, whose allocator holds every remote |
 | `anchors` | `tls.cert.bundle.Loaded` | the trust anchors, loaded at the first https source |
 | `anchored` | `bool` | whether anchors holds a loaded bundle |
+| `loop` | `*git.remote.Loop` | the fetch loop every https source runs on, opened at the first, nil before it |
 | `opened` | `Vector[*Opened]` | each source reached, by url |
 | `asked` | `Vector[*Asked]` | each host a source asked for authorization, with what was found for it |
 

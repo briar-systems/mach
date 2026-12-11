@@ -9,6 +9,10 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+### Fixed
+
+- `mach dep pull` and `mach dep update` realize a closure of more than 16 git sources over https. Every source held a TLS session of its own while its table was open, and a process has 16, so the 17th failed with `network: request failed, cause 13`. mach's own tree has 17. Every https source now runs on one shared connection loop, so sources on one host share one connection. Needs mach-git 0.5 (#5309).
+
 ## [8.0.0] - 2026-12-11
 
 ### Added
