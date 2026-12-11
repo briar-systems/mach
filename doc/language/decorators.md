@@ -1362,10 +1362,11 @@ pub fun min_number(a: f32x4, b: f32x4) f32x4;
 The operations it may name are the integer operations `popcnt`, `clz`, `ctz` and
 `bswap`, the float operations `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`,
 `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum` and `fmaxnum`, and the
-atomic operations `atomic.load`, `atomic.store`, `atomic.add`, `atomic.sub`,
-`atomic.and`, `atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`,
-`atomic.smax`, `atomic.smin`, `atomic.umax`, `atomic.umin`, `atomic.cmpxchg` and
-`fence`.
+atomic operations `atomic.load`, `atomic.store`, `atomic.add`, `atomic.and`,
+`atomic.or`, `atomic.xor`, `atomic.nand`, `atomic.xchg`, `atomic.smax`,
+`atomic.smin`, `atomic.umax`, `atomic.umin`, `atomic.cmpxchg` and `fence`. An
+atomic subtract is `atomic.add` of the negated value, which mirl computes as its
+form `atomic.sub` where the target has one.
 
 - `popcnt`, `clz`, `ctz` and `bswap` are the bit count, the leading zero count, the
   trailing zero count and the byte reversal. A zero input counts as the operand's
