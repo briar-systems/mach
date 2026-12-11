@@ -185,6 +185,15 @@ ext val foo_flags: u32;  # library-pinned import
 - No initializer. `ext val x: T = ...;` is refused with `ext.data_initializer`,
   since the definition, and its value, live in the providing object (mirroring
   `ext fun`'s absent body).
+- The declared type is the definition's type, whether Mach or a foreign object
+  defines it. The compiler takes the declaration as that many accessible bytes, and
+  the optimiser may read any of them, including bytes the program never reaches: the
+  vectoriser reads ahead of a loop's early exit, and a load is hoisted out of a loop
+  that might not run. C compilers assume the same of `extern int a[N]`. A
+  declaration that states a larger type than its definition is a bug in the
+  program, which the compiler does not guard against. A weak declaration, which the
+  link may leave with no definition, would be the exception, but `#[weak]` applies
+  only to functions, so every `ext val` and `ext var` is held to it.
 - The symbol name (the target's C spelling of the identifier), the `symbol` and
   `library` decorators, and the static/dynamic linking inputs all work exactly as
   for [`ext fun`](ext-fun.md).

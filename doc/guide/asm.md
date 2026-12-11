@@ -154,4 +154,79 @@ fun add_naked(a: i64, b: i64) i64 {
 
 It is the form for an entry point, an interrupt handler or a context switch.
 
+## Code width and boot code
+
+On x86 a naked function's block may switch the width its code is read at with `.code16`, `.code32` and `.code64`. That is how the code every x86 system runs below 64-bit mode is written: a boot sector, the switch into protected and long mode, the trampoline that starts another core.
+
+```mach
+# real mode to protected mode to long mode, entered at 0x7c00. 0x7e00 holds the
+# gdt's pseudo-descriptor and 0x1000 the page tables, set up before this runs
+#[naked]
+#[noreturn]
+#[symbol("_start")]
+fun boot() {
+    #[noreturn]
+    asm x86-64 {
+    .code16
+        cli
+        lgdtw [0x7e00]
+        mov eax, cr0
+        or eax, 1                   # PE
+        mov cr0, eax
+        ljmp 0x08, 1f               # cs: the 32-bit code selector
+    .code32
+    1:
+        mov ax, 0x10
+        mov ds, ax
+        mov ss, ax
+        mov eax, cr4
+        or eax, 0x20                # PAE
+        mov cr4, eax
+        mov eax, 0x1000
+        mov cr3, eax
+        mov ecx, 0xc0000080         # EFER
+        rdmsr
+        or eax, 0x100               # LME
+        wrmsr
+        mov eax, cr0
+        or eax, 0x80000000          # PG
+        mov cr0, eax
+        ljmp 0x18, 2f               # cs: the 64-bit code selector
+    .code64
+    2:
+        mov rsp, 0x7c00
+        jmp kmain
+    }
+}
+
+#[symbol("kmain")]
+#[noreturn]
+fun kmain() {
+    for { }
+}
+```
+
+- Only a `#[naked]` function switches, and its block ends at the width it started at, `.code64` on x86_64.
+- Each statement is spelled as at its width. Below 64-bit the descriptor-table instructions take a width suffix (`lgdtw`, `lgdtd`), a 64-bit register such as `rax` is refused, and a direct far jump is `ljmp sel, off`. The reference lists [the spellings that differ](../language/asm.md#code-width-x86) from nasm's and GNU as's.
+- In a `#[noreturn]` function the block is marked `#[noreturn]` too, since the body must not reach its end.
+
+The image has to be linked where the code runs. A `freestanding` target links at mink's default base, 1 MiB on x86_64, and its `base` key moves it:
+
+```toml
+[target.boot]
+arch = "x86_64"
+sys  = "freestanding"
+abi  = "sysv64"
+isa  = "x86-64"
+base = "0x7c00"
+
+[artifact.boot]
+kind    = "bin"
+entry   = "bin/boot.mach"
+out     = "{project.work}/boot{artifact.suffix}"
+targets = ["boot"]
+```
+
+`mach build . -t boot` then places `boot` at 0x7c00. The address matters beyond where the code is loaded. A far jump or call under `.code16` stores its target as a 16-bit offset, so the labels it names must lie below 64 KiB. Linked at the default base, `1f` above would not fit in its field. To put the boot code at a low address inside a larger image instead, give the function a `#[section(".boot")]` and run that section in a [memory region](../language/manifest.md#memory-regions) that starts there. `#[at(510)]` places a global, such as a boot sector's signature, at a fixed offset (see [decorators](../language/decorators.md)).
+
 Operand sizes, privileged and system instructions, vector registers, extensions and raw encodings are in the reference for [inline assembly](../language/asm.md) and [decorators](../language/decorators.md).

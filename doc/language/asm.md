@@ -242,7 +242,9 @@ function's.
 
 A register operand states its own width, so `mov eax, [rcx]` is a four-byte load
 and needs nothing else. A memory operand states none, and where the instruction
-does not settle it either the width must be written out, in nasm's spelling:
+does not settle it either the width must be written out, in nasm's spelling (the
+few x86 spellings that differ from nasm's and GNU as's are listed under
+[Code width](#code-width-x86)):
 
 ```mach fragment
 asm x86-64 {
@@ -713,7 +715,21 @@ fun boot() {
 The rows are masc's for that width, spelled as at that width: `lgdtd` is the 32-bit
 form, and an instruction or register that exists only in 64-bit code, such as `rax`,
 is refused under `.code32` as not available under the selection. A numbered label and its
-references may sit at different widths. The rules:
+references may sit at different widths. [Inline assembly](../guide/asm.md#code-width-and-boot-code)
+in the guide has a whole boot path from real mode to long mode, and where to link it.
+
+Where the spelling differs from nasm's and GNU as's Intel syntax:
+
+- **Descriptor tables.** `lgdt`, `lidt`, `sgdt` and `sidt` take a width suffix below
+  64-bit: `lgdtw` under `.code16` and `lgdtd` under `.code32`. The plain mnemonic is
+  the `.code64` form only, and below it is refused as not available under the selection.
+- **Direct far transfers** are `ljmp sel, off` and `lcall sel, off`, below `.code64`
+  only, since 64-bit code has none. `jmp sel:off` is refused with `asm.syntax`.
+- **Indirect far jumps** through memory are `jmp fword [m]`. `jmp far [m]` is refused
+  with `asm.syntax`.
+- **Far returns** are `retf` at every width. There is no `retfq`.
+
+The rules:
 
 - **Only a `#[naked]` function may switch.** The compiler builds a frame for any
   other function, and its prologue, its epilogue and the code it writes around the

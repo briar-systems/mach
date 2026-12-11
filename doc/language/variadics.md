@@ -198,8 +198,9 @@ fun mk[T](seed: T, va: ...) T {
 ```
 
 Because a pack-tailed function has no single entry point, it is **not a
-stable-ABI symbol**. A pack cannot appear on a body-less `fun` or an
-`ext fun` (`pack.bodyless`), and a pack-tailed function cannot be taken as a
+stable-ABI symbol**. A pack cannot appear on an `ext fun` (`pack.bodyless`).
+A body-less plain `fun` with a pack is refused for want of its body, as any
+other is (`fun.bodyless`). A pack-tailed function cannot be taken as a
 function pointer value, since its type `fun(...) R` matches no function
 pointer type. It is source-level only.
 
