@@ -9,6 +9,7 @@
 use mach.base.growth;
 use std.collections.map;
 use collections_vector: std.collections.vector;
+use std.crypto.hash.fnv1a;
 use std.text.string.str_dup_range;
 use std.text.string.str_free;
 use std.types.bool.bool;
@@ -97,9 +98,12 @@ use mirl.ir.id;
 use mirl_language: mirl.ir.language;
 use mirl.ir.linkage.Linkage;
 use mirl.ir.linkage.Naming;
-use mirl_module: mirl.ir.module;
-use types:       mirl.ir.type.table;
+use mirl_module:   mirl.ir.module;
+use types_calling: mirl.ir.type.calling;
+use types:         mirl.ir.type.table;
 use mirl.ir.type.table.Type;
+use mirl_call:       mirl.target.abi.call;
+use mirl_convention: mirl.target.abi.convention;
 use mirl_capability: mirl.target.capability;
 use mirl_layout:     mirl.target.layout;
 use mirl_record:     mirl.target.record;
@@ -129,6 +133,7 @@ pub rec LoopFrame {
 # slots:    the address space the target's frame slots live in
 # directed: the format exports only what export directives name
 # sealed:   the visibility an exported definition no load may preempt takes
+# merges:   the target's objects hold merged definitions (mink.model.merged)
 pub rec Machine {
     tuple:    mirl_module.Tuple;
     target:   *mirl_record.Target;
@@ -136,6 +141,7 @@ pub rec Machine {
     slots:    u32;
     directed: bool;
     sealed:   *symbol.Visibility;
+    merges:   bool;
 }
 
 # the machine of a target the owners assembled, borrowing it
@@ -364,6 +370,18 @@ pub rec ClassCopy {
     set:      *sema_instance.Set;
 }
 
+# an entry of a function under the other convention, made for a function named across the convention line, its
+# body a call of the function, lowered into this module once the module's own declarations are
+# ---
+# function: the entry, a function of the module
+# callee:   the function it calls, as the call names it
+# sig:      the function's own signature, the call's
+pub rec Entry {
+    function: u32;
+    callee:   value.Value;
+    sig:      Type;
+}
+
 # how an instance's definition is bound in an object that reaches it
 # ---
 # local:    the copy constant-time code of this object calls, local to it
@@ -540,6 +558,8 @@ pub rec LowerContext {
     # per module whose functions this lowering names, which of its private functions code outside its unit may name
     # (mach.lower.naming), worked out once each
     exposures: collections_vector.Vector[Exposure];
+    # the entries the module's references across the convention line asked for, in the order they asked
+    entries: collections_vector.Vector[Entry];
     # the instances the object's code reaches, each lowered into this object, in the order they
     # were reached, and each one's place there by its symbol
     reached:    collections_vector.Vector[Reached];
@@ -950,6 +970,7 @@ pub fun init_context(lc: *LowerContext, reqs: *LowerRequest, count: usize, m: *m
     lc.zeroed          = collections_vector.init[id.Value](s.alloc);
     lc.copies          = collections_vector.init[ClassCopy](s.alloc);
     lc.exposures       = collections_vector.init[Exposure](s.alloc);
+    lc.entries         = collections_vector.init[Entry](s.alloc);
     lc.reached         = collections_vector.init[Reached](s.alloc);
     lc.reached_at      = map.init[intern.StrId, u32](s.alloc);
     lc.zeros           = comptime_deep.init(s.alloc);
@@ -1052,6 +1073,7 @@ pub fun dnit_context(lc: *LowerContext) {
         e = e + 1;
     }
     collections_vector.dnit[Exposure](?lc.exposures);
+    collections_vector.dnit[Entry](?lc.entries);
     collections_vector.dnit[Reached](?lc.reached);
     map.dnit[intern.StrId, u32](?lc.reached_at);
     comptime_deep.dnit(?lc.zeros);
@@ -3251,7 +3273,26 @@ fun signature_of(lc: *LowerContext, fn_ty: type_kind.TypeId, ret_sem: type_kind.
     if (irt.is_none(result)) { rn = 0; }
     val res_sig: res[Type, fail.Fail] = irt.signature(?lc.m.types, params.data, exts.data, total, ?result, ?result_ext, rn);
     if (sel res_sig.err) { ret res[FnSig, fail.Fail].err{res_sig.err}; }
-    ret res[FnSig, fail.Fail].ok{FnSig{sig: res_sig.ok, sem: fn_ty, fixed: fixed, extra: extra, extra_len: extra_len, ret: ret_sem}};
+    var sig:     Type                       = res_sig.ok;
+    val opt_own: opt[types_calling.Calling] = own_row(lc, fn);
+    if (sel opt_own.some) {
+        val res_own: res[Type, fail.Fail] = irt.convened(?lc.m.types, sig, opt_own.some);
+        if (sel res_own.err) { ret res[FnSig, fail.Fail].err{res_own.err}; }
+        sig = res_own.ok;
+    }
+    ret res[FnSig, fail.Fail].ok{FnSig{sig: sig, sem: fn_ty, fixed: fixed, extra: extra, extra_len: extra_len, ret: ret_sem}};
+}
+
+# the row mach's own convention calls a function of type `fn` by: the target's own row in mach's role where the
+# target states one, none for the platform's convention, which is the target's own row, and for a target with no
+# row of mach's, whose functions mach's convention calls by the platform's
+fun own_row(lc: *LowerContext, fn: *type.Type) opt[types_calling.Calling] {
+    if (fn.data.fn.convention != type.CONVENTION_MACH || fn.data.fn.c_variadic) { ret opt[types_calling.Calling].none{}; }
+    val d: mirl_convention.Declared = lc.machine.target.convention;
+    if (!(sel d.rows)) { ret opt[types_calling.Calling].none{}; }
+    val row: *mirl_convention.Convention = d.rows.default;
+    if (sel row.internal.none) { ret opt[types_calling.Calling].none{}; }
+    ret opt[types_calling.Calling].some{types_calling.Calling{abi: row.abi, role: types_calling.Role.mach{}}};
 }
 
 # whether `tid` is a pointer to storage holding no secret, which a definition reads through as public
@@ -3815,6 +3856,106 @@ pub fun define_global(lc: *LowerContext, name: intern.StrId, g: GlobalData, span
     ret res[u32, fail.Fail].ok{at};
 }
 
+# the entry under the convention of `entered` of the function `link`, which `callee` names under its own signature
+# `own`: a function of this module whose body calls it, defined in every object that names it across the line as one
+# merged definition, so its address is one across the link, and weak where the target's objects hold no merged
+# definitions
+pub fun entry_function(lc: *LowerContext, link: intern.StrId, callee: value.Value, own: FnSig, entered: FnSig) res[u32, fail.Fail] {
+    val res_alike: res[bool, fail.Fail] = alike(lc, own.sig, entered.sig);
+    if (sel res_alike.err) { ret res[u32, fail.Fail].err{res_alike.err}; }
+    # where the two conventions place everything alike the function is its own entry, and no entry is made
+    if (res_alike.ok && callee.kind == value.VAL_FN) { ret res[u32, fail.Fail].ok{callee.index}; }
+    val res_name: res[intern.StrId, fail.Fail] = entry_name(lc, link, type.convention_of(lc.s.types, entered.sem));
+    if (sel res_name.err) { ret res[u32, fail.Fail].err{res_name.err}; }
+    val name:         intern.StrId = res_name.ok;
+    val opt_existing: opt[u32]     = function_named(lc, name);
+    if (sel opt_existing.some) { ret res[u32, fail.Fail].ok{opt_existing.some}; }
+    var linkage: Linkage = Linkage{binding: ?symbol.WEAKLY, visibility: internal_visibility(lc)};
+    if (lc.machine.merges) {
+        val text: str = intern.text(lc.s.interner, name);
+        linkage = Linkage{binding: ?symbol.GLOBAL, visibility: internal_visibility(lc), merged: opt[u64].some{fnv1a.step_bytes(fnv1a.FNV_INIT, text, str_len(text))}};
+    }
+    val res_added: res[u32, fail.Fail] = add_function(lc, FunctionData{name: symbol_name(lc, name), signature: entered.sig, linkage: linkage, constant_time: ConstantTime.none{}, extensions: NO_EXTENSIONS, alignment: opt[u64].none{}, section: opt[Section].none{}},
+        FnInfo{name: name, line: 0, test: false, noreturn: false, defined: true});
+    if (sel res_added.err) { ret res[u32, fail.Fail].err{res_added.err}; }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Entry](?lc.entries, Entry{function: res_added.ok, callee: callee, sig: own.sig});
+    if (sel res_pushed.err) { ret res[u32, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret res[u32, fail.Fail].ok{res_added.ok};
+}
+
+# whether a call through the signature `entered` reaches a function of the signature `own` as it would one of
+# `entered`, which the target's rows decide
+fun alike(lc: *LowerContext, own: Type, entered: Type) res[bool, fail.Fail] {
+    val l:          mirl_layout.Layout               = mirl_layout.of(lc.machine.target, ?lc.m.types, lc.machine.ctx);
+    val res_own:    res[types.Function, types.Error] = types.signature(?lc.m.types, own);
+    val res_called: res[types.Function, types.Error] = types.signature(?lc.m.types, entered);
+    if (sel res_own.err)    { ret res[bool, fail.Fail].err{fail.message("lower: an entry's signature is no function")}; }
+    if (sel res_called.err) { ret res[bool, fail.Fail].err{fail.message("lower: an entry's signature is no function")}; }
+    val opt_callee: opt[*mirl_convention.Convention] = mirl_call.row_of(lc.machine.target, res_own.ok.convention);
+    val opt_caller: opt[*mirl_convention.Convention] = mirl_call.row_of(lc.machine.target, res_called.ok.convention);
+    if (sel opt_callee.none) { ret res[bool, fail.Fail].ok{false}; }
+    if (sel opt_caller.none) { ret res[bool, fail.Fail].ok{false}; }
+    val res_callee: res[mirl_convention.Resolved, mirl_convention.Error] = mirl_convention.resolve(lc.s.alloc, opt_callee.some, lc.machine.ctx);
+    if (sel res_callee.err) { ret res[bool, fail.Fail].ok{false}; }
+    var callee: mirl_convention.Resolved = res_callee.ok;
+    fin { mirl_convention.resolved_dnit(?callee); }
+    val res_caller: res[mirl_convention.Resolved, mirl_convention.Error] = mirl_convention.resolve(lc.s.alloc, opt_caller.some, lc.machine.ctx);
+    if (sel res_caller.err) { ret res[bool, fail.Fail].ok{false}; }
+    var caller: mirl_convention.Resolved = res_caller.ok;
+    fin { mirl_convention.resolved_dnit(?caller); }
+    val res_alike: res[bool, mirl_call.Error] = mirl_call.interchangeable(lc.s.alloc, ?l, ?caller, ?callee, entered, own);
+    if (sel res_alike.err) { ret res[bool, fail.Fail].ok{false}; }
+    ret res[bool, fail.Fail].ok{res_alike.ok};
+}
+
+# the entry `entry_function` makes, as a function value of the convention of `entered`
+pub fun entry_of(lc: *LowerContext, link: intern.StrId, callee: value.Value, own: FnSig, entered: FnSig) res[value.Value, fail.Fail] {
+    val res_made: res[u32, fail.Fail] = entry_function(lc, link, callee, own, entered);
+    if (sel res_made.err) { ret res[value.Value, fail.Fail].err{res_made.err}; }
+    ret res[value.Value, fail.Fail].ok{value.fn(res_made.ok, builder.ptr_type(?lc.builder), entered.sig)};
+}
+
+# the linkage name of the entry under convention `conv` of the function `link`: its own name, a `$` and the
+# convention's
+fun entry_name(lc: *LowerContext, link: intern.StrId, conv: u8) res[intern.StrId, fail.Fail] {
+    var b: textbuild.TextBuilder = textbuild.tb_init(lc.s.alloc);
+    fin { textbuild.tb_dnit(?b); }
+    val err_link: err[textbuild.Error] = textbuild.tb_append(?b, intern.text(lc.s.interner, link));
+    val err_sep:  err[textbuild.Error] = textbuild.tb_append(?b, "$");
+    val err_conv: err[textbuild.Error] = textbuild.tb_append(?b, type.CONVENTIONS[conv::usize]);
+    val err_held: err[textbuild.Error] = textbuild.tb_fault(?b);
+    if (sel err_held.err) { ret res[intern.StrId, fail.Fail].err{fail.message(textbuild.text(err_held.err))}; }
+    val res_named: res[intern.StrId, A.Error] = intern.bytes_add(lc.s.interner, b.data::str, textbuild.tb_len(?b));
+    if (sel res_named.err) { ret res[intern.StrId, fail.Fail].err{fail.refused(res_named.err)}; }
+    ret res[intern.StrId, fail.Fail].ok{res_named.ok};
+}
+
+# the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns
+pub fun emit_entry(lc: *LowerContext, e: Entry) err[fail.Fail] {
+    val opt_shape: opt[*types.Shape] = irt.shape(?lc.m.types, lc.m.functions.data[e.function].data.signature);
+    if (sel opt_shape.none) { ret err[fail.Fail].err{fail.message("lower: an entry's signature is no function")}; }
+    val shape: *types.Shape = opt_shape.some;
+    if (!(sel shape.function)) { ret err[fail.Fail].err{fail.message("lower: an entry's signature is no function")}; }
+    val f:     types.Function                         = shape.function;
+    val entry: id.Block                               = builder.enter(?lc.builder, e.function, f.params.data, nil, f.params.size::u32);
+    var args:  collections_vector.Vector[value.Value] = collections_vector.init[value.Value](lc.s.alloc);
+    fin { collections_vector.dnit[value.Value](?args); }
+    var i: usize = 0;
+    for (i < f.params.size) {
+        val res_pushed: res[usize, A.Error] = collections_vector.push[value.Value](?args, builder.block_param(?lc.builder, entry, i::u32, f.params.data[i]));
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        i = i + 1;
+    }
+    val res_called: res[value.Value, fail.Fail] = builder.emit_call(?lc.builder, e.callee, e.sig, args.data, args.len::u32);
+    if (sel res_called.err) { ret err[fail.Fail].err{res_called.err}; }
+    var err_returned: err[fail.Fail] = err[fail.Fail].ok{};
+    if (f.results.size == 0)  { err_returned = builder.emit_ret_void(?lc.builder); }
+    or                        { err_returned = builder.emit_ret(?lc.builder, res_called.ok); }
+    if (sel err_returned.err) { ret err_returned; }
+    builder.leave(?lc.builder);
+    ret builder.done(?lc.builder);
+}
+
 # the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed`
 # its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it
 pub fun ensure_extern_function(lc: *LowerContext, name: intern.StrId, sig: FnSig, linkage: Linkage, timed: ConstantTime) res[u32, fail.Fail] {
@@ -3930,6 +4071,19 @@ pub fun function_reference_linkage(lc: *LowerContext, origin: module.ModuleId, d
     var out: Linkage = external_linkage();
     out.naming = declared_naming(opt_found.some.flags);
     ret res[Linkage, fail.Fail].ok{out};
+}
+
+# the convention the function `decl` of module `origin` is called by, as its module's interface publishes it
+pub fun convention_of(lc: *LowerContext, origin: module.ModuleId, decl: ast_id.DeclId) res[u8, fail.Fail] {
+    var iface: *sema_interface.Interface = lc.scope.iface;
+    if (!module.same(origin, lc.scope.own_module)) {
+        val res_acquired: res[*sema_interface.Interface, fail.Fail] = interface_of(lc, origin);
+        if (sel res_acquired.err) { ret res[u8, fail.Fail].err{res_acquired.err}; }
+        iface = res_acquired.ok;
+    }
+    val opt_found: opt[*sema_interface.Declaration] = sema_interface.declaration_at(iface, decl);
+    if (sel opt_found.none) { ret res[u8, fail.Fail].err{fail.message("lower: a function has no declaration in its module's interface")}; }
+    ret res[u8, fail.Fail].ok{opt_found.some.convention};
 }
 
 # the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters

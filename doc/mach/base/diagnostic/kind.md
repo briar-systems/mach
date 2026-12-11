@@ -552,7 +552,10 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `PROJECT_EDITOR` | `Kind` | `564` | the editor `mach project edit` opens the manifest in, which could not run or did not exit 0 |
 | `PROJECT_EDIT_DISCARDED` | `Kind` | `565` | a manifest edit made in an editor, refused by the check and discarded at the person's word |
 | `PROJECT_TERMINAL` | `Kind` | `566` | the terminal `mach project edit` draws on, lost while it ran |
-| `COUNT` | `usize` | `566` |  |
+| `CONVENTION_BOUNDARY` | `Kind` | `567` | a function type in the signature of a platform-convention function or function type that is not platform convention itself |
+| `CONVENTION_WEAK` | `Kind` | `568` | a definition replacing a visible `#[weak]` default under another convention |
+| `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer |
+| `COUNT` | `usize` | `569` |  |
 
 ## Types
 

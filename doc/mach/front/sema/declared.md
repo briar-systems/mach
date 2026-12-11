@@ -16,7 +16,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`fun_value_type`](#fun_value_type) | the type of a function's value, its signature marked with the mode the function is declared constant time in, so it converts to a function type marked no stronger |
 | [`alias_type`](#alias_type) | the type an alias names for its written type: the function type marked with the mode its `#[constant_time]` states, the one alias that is not the type it is written as, else the written type itself |
 | [`stated_convention`](#stated_convention) | the convention `#[convention]` states on a declaration, none where it states none |
-| [`fun_convention`](#fun_convention) | the convention a function is called by: the one its `#[convention]` states, else the platform's for one taking C variadic arguments and mach's own for any other |
+| [`boundary`](#boundary) | whether a function is a symbol boundary, which code mach did not compile may call or define: an `ext fun`, one named by `#[symbol]`, exported, a `#[weak]` default or `#[naked]`, or one taking C variadic arguments |
+| [`fun_convention`](#fun_convention) | the convention a function is called by: the one its `#[convention]` states, else the platform's for a symbol boundary and mach's own for any other |
 | [`infer_fun_sig`](#infer_fun_sig) | the function type a declaration's signature declares, its comptime parameters left out and no constant-time mode stated, which `fun_value_type` adds for the function's value |
 | [`infer_nominal`](#infer_nominal) | the nominal type a record declaration declares, interned under this module and elaborated |
 | [`infer_nominal_uni`](#infer_nominal_uni) | the nominal type a union declaration declares, interned under this module and elaborated |
@@ -125,14 +126,23 @@ the convention `#[convention]` states on a declaration, none where it states non
 | `a` | the declaration's syntax |
 | `d` | the declaration |
 
+### boundary
+
+```mach
+pub fun boundary(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) bool
+```
+
+whether a function is a symbol boundary, which code mach did not compile may call or define: an `ext fun`, one
+named by `#[symbol]`, exported, a `#[weak]` default or `#[naked]`, or one taking C variadic arguments
+
 ### fun_convention
 
 ```mach
 pub fun fun_convention(sc: *mach.front.sema.context.SemaContext, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) u8
 ```
 
-the convention a function is called by: the one its `#[convention]` states, else the platform's for one taking C
-variadic arguments and mach's own for any other
+the convention a function is called by: the one its `#[convention]` states, else the platform's for a symbol
+boundary and mach's own for any other
 
 ### infer_fun_sig
 
