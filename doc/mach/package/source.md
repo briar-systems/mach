@@ -62,6 +62,7 @@ pub rec Shipped {
     detail:     str;
     mach:       str;
     mach_range: opt[mach.manifest.version.Range];
+    time:       i64;
 }
 ```
 
@@ -69,10 +70,11 @@ a release's manifest as resolution reads it: `manifest` when the release is a ca
 and otherwise `excluded` says why it is not one, its manifest not loading or naming
 another version, and `detail` is what the manifest's load said, or nil. releases excluded
 for one reason are reported together, with the newest one's detail. `mach` is the compiler
-range the release states when the running compiler is outside it, read before the schema
-the release may predate: resolution refuses the release by it, and `manifest` is not read.
-`mach_range` is that range parsed, none when the running compiler is not outside one. the
-manifest is owned by the caller
+range the release states, read before the schema the release may predate, "" where its
+manifest is missing or not valid TOML. `mach_range` is that range parsed when the running
+compiler is outside it, and none otherwise: resolution refuses the release by it, and
+`manifest` is not read. `time` is when the release's commit was made, in seconds since the
+unix epoch. the manifest is owned by the caller
 
 ### Releases
 

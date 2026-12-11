@@ -30,6 +30,7 @@ The directory's root module is [`mach.package`](../package.md).
 | [`agreement`](agreement.md) | agreement: one package pinned at one identity across a whole dependency closure |
 | [`closure`](closure.md) | closure: the walk every dependency command shares |
 | [`edit`](edit.md) | edit: the commands that change a project's dependencies: add and remove edit the manifest's [dep] tables, update moves selectors, and each writes the pins the closure it leaves needs into the manifest |
+| [`info`](info.md) | info: one dependency in depth, as `mach dep info` shows it |
 | [`list`](list.md) | list: what `mach dep list` shows: each root declaration with its winning selection, the pin the manifest holds for it, its state and its source, and under it every requirement of the identity that selection overrides |
 | [`path`](path.md) | path: the member that realizes a dependency declared by a local `path` |
 | [`pull`](pull.md) | pull: `mach dep pull`, which realizes a project's dependency closure at the pins its manifest holds and refuses one that pins a package at more than one identity |

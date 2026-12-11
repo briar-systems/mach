@@ -13,7 +13,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.closure`](cl
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Row`](#row) | `rec` | one row of `mach dep list`: a root declaration's cells, or under it, with no name, a requirement it overrides |
+| [`Row`](#row) | `rec` | one row of `mach dep list`: a root declaration, or under it a requirement it overrides |
 
 | Functions | |
 | :--- | :--- |
@@ -32,21 +32,22 @@ pub rec Row {
     pin:     str;
     state:   str;
     source:  str;
-    text:    str;
+    chain:   str;
+    asked:   str;
 }
 ```
 
-one row of `mach dep list`: a root declaration's cells, or under it, with no name, a
-requirement it overrides
+one row of `mach dep list`: a root declaration, or under it a requirement it overrides
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `str` | the declared id, nil for an override |
+| `name` | `str` | the declared id |
 | `version` | `str` | the range or the ref it selects by, `-` for a path |
 | `pin` | `str` | the pin the manifest holds, short, `-` for none |
 | `state` | `str` | realized, missing, stale, out of range, unreadable or invalid |
 | `source` | `str` | its git url or its path |
-| `text` | `str` | an override's line, nil for a declaration |
+| `chain` | `str` | for an override, the chain of the requirer whose requirement the declaration replaces; nil for a declaration |
+| `asked` | `str` | for an override, what that requirer asked for |
 
 ## Functions
 

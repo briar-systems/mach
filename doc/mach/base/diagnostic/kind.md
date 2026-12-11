@@ -556,7 +556,8 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `CONVENTION_WEAK` | `Kind` | `568` | a definition replacing a visible `#[weak]` default under another convention |
 | `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer |
 | `EXT_TYPE` | `Kind` | `570` | an `ext fun` parameter or result of a type with no C meaning: a tag, an integer wider than the target's C convention states, or an array by value |
-| `COUNT` | `usize` | `570` |  |
+| `MIGRATE_NOTE` | `Kind` | `571` | what `mach migrate` found and left for the person: a dependency it did not migrate, or the `ext fun` declarations it read as written |
+| `COUNT` | `usize` | `571` |  |
 
 ## Types
 

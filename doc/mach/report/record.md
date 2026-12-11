@@ -43,7 +43,7 @@ Source: [`src/report/record.mach`](../../../src/report/record.mach)
 | :--- | :--- | :--- | :--- |
 | `JSON` | `Encoding` | `0` |  |
 | `LINES` | `Encoding` | `1` |  |
-| `SCHEMA` | `i64` | `3` | the version every record carries in `schema` |
+| `SCHEMA` | `i64` | `4` | the version every record carries in `schema` |
 
 ## Types
 

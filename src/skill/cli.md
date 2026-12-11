@@ -339,6 +339,7 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 | `mach dep update . <id>` / `--all` | move pins to the newest the declarations select and write them into `mach.toml`, pinning any that has none. `--lowest` picks the lowest every range accepts |
 | `mach dep outdated .` | pinned, newest compatible and latest release of each |
 | `mach dep list .` | each declaration, its pin (12 characters), state (`realized`, `missing`, `stale`, `out of range`) and source |
+| `mach dep info <url>` / `mach dep info . <id>` | one dependency: its manifest at a release, its requirers, and each release judged by the compiler, the root's range and the closure (`--targets`, `--deps`, `--requirers`, `--releases`, `--version <v>`, `--all`) |
 | `mach dep verify .` | check `dep/` against manifests and pins, offline, change nothing. `--release` also refuses non-release selectors |
 | `mach dep remove . <id>` | drop the declaration, `--purge` also deletes `dep/<id>` |
 
@@ -357,13 +358,13 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 
 - Every stderr line is a record and the last is `summary`. Output from a step or a test program is not a record.
 - Human results (`built`, `realized`, `unchanged`, `formatted`) are not written. The summary's `built` array carries what was built.
-- Listings stay plain text on stdout: `test --list`, `dep list`, `dep outdated`, `check --declassified`. `mach info` writes `host` and `target` records instead.
+- Pages and listings are records in place of their text, stdout left empty: a page's own record, then one record per table row (`project`, then `project_target`, `profile`, `artifact`, `dependency`; `dep_info`, then `requirer`, `release`). `test --list` writes `case`, `dep list` `dependency`, `dep outdated` `outdated`, `check --declassified` `declassified`, `mach info` `host` and `target`.
 - Skip a record type or member you do not know: new ones are compatible additions.
 
 ### diagnostic
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"name.unresolved","message":"unresolved identifier `helpr`","origin":"resolve","primary":{"file":"src/calc.mach","line":8,"column":9,"end_line":8,"end_column":14,"byte_start":109,"byte_end":114},"related":[],"notes":[],"help":["did you mean `helper`?"],"fixes":[{"label":"replace with `helper`","edits":[{"file":"src/calc.mach","line":8,"column":9,"end_line":8,"end_column":14,"byte_start":109,"byte_end":114,"replacement":"helper"}]}]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"name.unresolved","message":"unresolved identifier `helpr`","origin":"resolve","primary":{"file":"src/calc.mach","line":8,"column":9,"end_line":8,"end_column":14,"byte_start":109,"byte_end":114},"related":[],"notes":[],"help":["did you mean `helper`?"],"fixes":[{"label":"replace with `helper`","edits":[{"file":"src/calc.mach","line":8,"column":9,"end_line":8,"end_column":14,"byte_start":109,"byte_end":114,"replacement":"helper"}]}]}
 ```
 
 | Member | Meaning |
@@ -378,16 +379,16 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 
 A span: `file` (relative to the project root, absolute outside it), `line`, `column` (1-based, UTF-8 bytes), `end_line`, `end_column` (exclusive), `byte_start`, `byte_end` (0-based, exclusive). A manifest refusal points into the `mach.toml` that made the claim, a dependency's at `dep/<id>/mach.toml`. A `--set` refusal points at `--set:1:<col>`.
 
-Notes are diagnostic records with `severity: "note"`: `dep.note`, `dep.effect`, `dep.realized`, `project.created`, `manifest.edited` (holds the diff under `--dry-run`), `manifest.note`.
+Notes are diagnostic records with `severity: "note"`: `dep.note`, `dep.effect`, `dep.realized`, `project.created`, `manifest.edited` (holds the diff under `--dry-run`), `manifest.note`, `migrate.note`.
 
 ### test run
 
 ```json
-{"schema":3,"record":"run_start","tests":3}
-{"schema":3,"record":"test","name":"app.calc#is_even__three","module":"app.calc","file":"src/calc.mach","line":19,"index":1,"target":"linux-x86_64","profile":"debug","outcome":"exit","cause":null,"code":3,"timeout_ns":0,"duration_ns":441595,"exe":"./out/linux-x86_64/debug/test/app/app","output":"./out/linux-x86_64/debug/test/app/log/1.log","origin":"test"}
-{"schema":3,"record":"run_end","passed":1,"failed":1,"skipped":1,"total":3,"duration_ns":1063992,"mismatch":1,"infrastructure_failure":0,"resource_exhaustion":0,"timed_out":0,"origin":"test"}
-{"schema":3,"record":"skip","target":"linux-aarch64","profile":"debug","reason":"not native to this host"}
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"failure","exit_code":1,"time_us":135757,"built":[{"out":"./out/linux-x86_64/debug/test/app/app","modules":56,"rebuilt":0,"bytes":54488,"time_us":135757}]}
+{"schema":4,"record":"run_start","tests":3}
+{"schema":4,"record":"test","name":"app.calc#is_even__three","module":"app.calc","file":"src/calc.mach","line":19,"index":1,"target":"linux-x86_64","profile":"debug","outcome":"exit","cause":null,"code":3,"timeout_ns":0,"duration_ns":441595,"exe":"./out/linux-x86_64/debug/test/app/app","output":"./out/linux-x86_64/debug/test/app/log/1.log","origin":"test"}
+{"schema":4,"record":"run_end","passed":1,"failed":1,"skipped":1,"total":3,"duration_ns":1063992,"mismatch":1,"infrastructure_failure":0,"resource_exhaustion":0,"timed_out":0,"origin":"test"}
+{"schema":4,"record":"skip","target":"linux-aarch64","profile":"debug","reason":"not native to this host"}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"failure","exit_code":1,"time_us":135757,"built":[{"out":"./out/linux-x86_64/debug/test/app/app","modules":56,"rebuilt":0,"bytes":54488,"time_us":135757}]}
 ```
 
 - `outcome`: `pass`, `skip` (status 77), `exit` (non-zero status in `code`), `signal`, `timeout`, `spawn` (launch refused, reason in `cause`), `other`.
@@ -410,8 +411,8 @@ Other records: `removed` (`path`, plus `artifact`, `target`, `profile` for a bui
 
 The record type bare, then `key=value` fields, tab-separated. Nested members join with `.` (`primary.line=8`, `fixes.edits.replacement=helper`). Each array element repeats the key. Empty arrays and `null` members are left out. Tab, newline and backslash in a value are `\t`, `\n`, `\\`.
 ```text
-diagnostic	schema=3	severity=error	code=name.unresolved	message=unresolved identifier `helpr`	origin=resolve	primary.file=src/calc.mach	primary.line=8	primary.column=9	...	help=did you mean `helper`?	fixes.label=replace with `helper`	...	fixes.edits.replacement=helper
-summary	schema=3	errors=1	warnings=0	notes=0	outcome=failure	exit_code=1
+diagnostic	schema=4	severity=error	code=name.unresolved	message=unresolved identifier `helpr`	origin=resolve	primary.file=src/calc.mach	primary.line=8	primary.column=9	...	help=did you mean `helper`?	fixes.label=replace with `helper`	...	fixes.edits.replacement=helper
+summary	schema=4	errors=1	warnings=0	notes=0	outcome=failure	exit_code=1
 ```
 `awk -F'\t' '$1=="diagnostic"'` selects every diagnostic.
 

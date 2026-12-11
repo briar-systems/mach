@@ -39,10 +39,12 @@ go to stderr. So a pipe that reads stdout sees the same lines at every level,
 and a log that keeps stderr holds the work's timing.
 
 `--report json` and `--report lines` turn stderr into records, the test run's
-among them, and leave out the results and the live line. A listing, as
-`mach test --list`, `mach dep list`, `mach dep outdated` or the declassified
-listing `mach check --declassified` writes
-([secrecy.md](secrecy.md#declassification)), is stdout at every level.
+among them, and leave out the results and the live line. A page or a listing,
+as `mach project info`, `mach dep info`, `mach test --list`, `mach dep list`,
+`mach dep outdated` or the declassified listing `mach check --declassified`
+writes ([secrecy.md](secrecy.md#declassification)), is stdout in human text and
+is written as records in its place under them
+([report-records.md](report-records.md#the-stream)).
 
 ## Results
 
@@ -122,7 +124,10 @@ realized std
 A run that changes nothing says `unchanged`, so silence never has to be
 interpreted. A listing is not a result: `mach dep list`, `mach dep outdated`,
 `mach test --list`, `mach info` and `mach info targets` print tables, one row
-per entry under one header row.
+per entry under one header row. A page, as `mach project info` and `mach dep
+info` print, is `key  value` lines, then tables parted by blank lines, each
+headed by a row whose first title names it, a trailing word marking a notable
+row, and under a table the sentences that explain its rows.
 
 ## Log lines
 

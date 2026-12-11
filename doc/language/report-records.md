@@ -11,7 +11,7 @@ records in a tab-separated encoding for line tools ([below](#the-lines-encoding)
 each diagnostic, a failure
 raised outside the compiler's diagnostics (a manifest, dependency, build-step,
 link or command-line refusal) included, each [note](#notes) a command writes, each test result under `mach test`, the build
-readout under `-v` and `-vv`, the host and the targets `mach info` shows, each path a failed build or `mach clean` [removed](#removal-records), and a closing summary. The records are the contract: the human text may change from
+readout under `-v` and `-vv`, every page and listing a command shows, as the host and the targets `mach info` shows, a project's page and a dependency's, each path a failed build or `mach clean` [removed](#removal-records), and a closing summary. The records are the contract: the human text may change from
 release to release, and a record changes only under the
 [stability rule](#stability). The flag changes no exit code.
 
@@ -27,11 +27,15 @@ and `-vv` write the [readout](readout.md) as [readout records](#readout-records)
 
 - Records go to stderr, one per line, in the order the human rendering shows
   the same reports. The results the human rendering writes to stdout are not
-  written. Stdout keeps the listings a command writes, such as `mach test
-  --list`, `mach dep list` or the listing `mach check --declassified` writes,
-  which stay plain lines. The page of `mach info` and the table of `mach info
-  targets` are not kept: [info records](#info-records) are written in their
-  place, and stdout stays empty.
+  written, and neither is a page, a table or a listing: each is written as
+  records in its place, and stdout stays empty. A page is a record of its own
+  for what it says of the whole, then one record for each row of each of its
+  tables, so a row is never folded into another record. A list that is part of
+  one row, as a target's environments or a key's choices, stays a member of
+  the row's record.
+- Stdout keeps only what a command exists to print: a program `mach run` runs,
+  the text `mach skill` and `mach help` show, and the source or diff `mach fmt`
+  writes to stdout.
 - Every line mach writes to stderr is a record, a JSON object on a line of its
   own, and the last one is the [summary](#the-summary-record). Output a build
   step or a test writes itself is not mach's and is not a record.
@@ -45,14 +49,14 @@ and `-vv` write the [readout](readout.md) as [readout records](#readout-records)
 ## A record
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"name.unresolved","message":"unresolved identifier `helpr`","origin":"resolve","primary":{"file":"src/bin/main.mach","line":5,"column":9,"end_line":5,"end_column":14,"byte_start":84,"byte_end":89},"related":[],"notes":[],"help":["did you mean `helper`?"],"fixes":[{"label":"replace with `helper`","edits":[{"file":"src/bin/main.mach","line":5,"column":9,"end_line":5,"end_column":14,"byte_start":84,"byte_end":89,"replacement":"helper"}]}]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"name.unresolved","message":"unresolved identifier `helpr`","origin":"resolve","primary":{"file":"src/bin/main.mach","line":5,"column":9,"end_line":5,"end_column":14,"byte_start":84,"byte_end":89},"related":[],"notes":[],"help":["did you mean `helper`?"],"fixes":[{"label":"replace with `helper`","edits":[{"file":"src/bin/main.mach","line":5,"column":9,"end_line":5,"end_column":14,"byte_start":84,"byte_end":89,"replacement":"helper"}]}]}
 ```
 
 A type error in a generic instance, whose primary span covers two lines and
 whose related site is in another file:
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"operator.operand_mismatch","message":"operands `u8` and `i64` have different types. cast one operand with `::` so both have one type","origin":"sema","primary":{"file":"src/bin/main.mach","line":6,"column":17,"end_line":7,"end_column":16,"byte_start":103,"byte_end":131},"related":[{"file":"src/lib.mach","line":2,"column":9,"end_line":2,"end_column":14,"byte_start":41,"byte_end":46,"label":"in this generic body, checked against this instance's type arguments"}],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"operator.operand_mismatch","message":"operands `u8` and `i64` have different types. cast one operand with `::` so both have one type","origin":"sema","primary":{"file":"src/bin/main.mach","line":6,"column":17,"end_line":7,"end_column":16,"byte_start":103,"byte_end":131},"related":[{"file":"src/lib.mach","line":2,"column":9,"end_line":2,"end_column":14,"byte_start":41,"byte_end":46,"label":"in this generic body, checked against this instance's type arguments"}],"notes":[],"help":[],"fixes":[]}
 ```
 
 | Member | Type | Meaning |
@@ -133,7 +137,7 @@ build step that also failed, such as `"the step also failed: ..."`. The
 `message` is always the primary failure's own text.
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"link.input_invalid","message":"the link does not define the entry symbol `_start`. an image takes its entry symbol from a module its artifact's entry reaches, so write a `use` of the module that defines it in that entry, or a `#[testing] use` where only the tests need one, as a library's do","origin":"link","primary":{"file":"mach.toml","line":43,"column":9,"end_line":43,"end_column":24,"byte_start":622,"byte_end":637},"related":[],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"link.input_invalid","message":"the link does not define the entry symbol `_start`. an image takes its entry symbol from a module its artifact's entry reaches, so write a `use` of the module that defines it in that entry, or a `#[testing] use` where only the tests need one, as a library's do","origin":"link","primary":{"file":"mach.toml","line":43,"column":9,"end_line":43,"end_column":24,"byte_start":622,"byte_end":637},"related":[],"notes":[],"help":[],"fixes":[]}
 ```
 
 `primary` is the span in the file that caused the failure, or `null` when no
@@ -148,7 +152,7 @@ after the headline, as `@ <file>:<line>:<column>` and the snippet, naming the
 file by the path it was read at, as it names a source file.
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"version.invalid_range","message":"mach.toml: [project].mach = \"^x\" is not a valid range. expected a number (clause 1)","origin":"build","primary":{"file":"mach.toml","line":4,"column":8,"end_line":4,"end_column":12,"byte_start":46,"byte_end":50},"related":[],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"version.invalid_range","message":"mach.toml: [project].mach = \"^x\" is not a valid range. expected a number (clause 1)","origin":"build","primary":{"file":"mach.toml","line":4,"column":8,"end_line":4,"end_column":12,"byte_start":46,"byte_end":50},"related":[],"notes":[],"help":[],"fixes":[]}
 ```
 
 A refusal raised later from the parsed manifest, while a build is laid out or
@@ -182,7 +186,7 @@ snippet after the primary's. A target or profile named on the command line that 
 not declare is caused by no entry in it, so its refusal has no `primary`.
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"error","code":"need.cycle","message":"mach.toml: step.a -> step.b -> step.a","origin":"build","primary":{"file":"mach.toml","line":67,"column":9,"end_line":67,"end_column":17,"byte_start":1007,"byte_end":1015},"related":[{"file":"mach.toml","line":73,"column":9,"end_line":73,"end_column":17,"byte_start":1075,"byte_end":1083,"label":null}],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"error","code":"need.cycle","message":"mach.toml: step.a -> step.b -> step.a","origin":"build","primary":{"file":"mach.toml","line":67,"column":9,"end_line":67,"end_column":17,"byte_start":1007,"byte_end":1015},"related":[{"file":"mach.toml","line":73,"column":9,"end_line":73,"end_column":17,"byte_start":1075,"byte_end":1083,"label":null}],"notes":[],"help":[],"fixes":[]}
 ```
 
 `origin` names the phase the failure came from, by the rule of
@@ -212,10 +216,11 @@ command did as that command's result, as `mach init` writes `created` for
 | `dep.realized` | `mach init`, for each dependency it declared and realized, naming the pin it realized |
 | `manifest.edited` | `mach project`, for the change it made to `mach.toml`, or under `--dry-run` would make, holding the diff |
 | `manifest.note` | `mach project`, for each thing a change did beyond what it was asked, as a reference it rewrote or a `default` it took off another entry |
+| `migrate.note` | `mach migrate`, for a dependency it did not migrate and the `ext fun` declarations it read as written |
 
 ```json
-{"schema":3,"record":"diagnostic","severity":"note","code":"project.created","message":"created project 'app'","primary":null,"related":[],"notes":[],"help":[],"fixes":[]}
-{"schema":3,"record":"diagnostic","severity":"note","code":"dep.realized","message":"realized dependency 'std' @ a78d528f4b89","primary":null,"related":[],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"note","code":"project.created","message":"created project 'app'","primary":null,"related":[],"notes":[],"help":[],"fixes":[]}
+{"schema":4,"record":"diagnostic","severity":"note","code":"dep.realized","message":"realized dependency 'std' @ a78d528f4b89","primary":null,"related":[],"notes":[],"help":[],"fixes":[]}
 ```
 
 ## Test records
@@ -228,13 +233,13 @@ a `test` record per test in the order the tests finish, and closes with a
 `skip` record, and under `--list` each collected test is a `case` record.
 
 ```json
-{"schema":3,"record":"run_start","tests":4}
-{"schema":3,"record":"test","name":"app.bin.main#passes","module":"app.bin.main","file":"src/bin/main.mach","line":9,"index":0,"target":"linux-x86_64","profile":"debug","outcome":"pass","cause":null,"code":0,"timeout_ns":0,"duration_ns":459535,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
-{"schema":3,"record":"test","name":"app.bin.main#fails_on_purpose","module":"app.bin.main","file":"src/bin/main.mach","line":13,"index":1,"target":"linux-x86_64","profile":"debug","outcome":"exit","cause":null,"code":3,"timeout_ns":0,"duration_ns":641207,"exe":"./out/linux-x86_64/debug/test/app/app","output":"./out/linux-x86_64/debug/test/app/log/1.log","origin":"test"}
-{"schema":3,"record":"test","name":"app.bin.main#skips_here","module":"app.bin.main","file":"src/bin/main.mach","line":17,"index":2,"target":"linux-x86_64","profile":"debug","outcome":"skip","cause":null,"code":77,"timeout_ns":0,"duration_ns":803249,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
-{"schema":3,"record":"test","name":"app.parser#rejects_trailing_comma","module":"app.parser","file":"src/parser.mach","line":5,"index":3,"target":"linux-x86_64","profile":"debug","outcome":"pass","cause":null,"code":0,"timeout_ns":0,"duration_ns":964561,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
-{"schema":3,"record":"run_end","passed":2,"failed":1,"skipped":1,"total":4,"duration_ns":1574518,"mismatch":1,"infrastructure_failure":0,"resource_exhaustion":0,"timed_out":0,"origin":"test"}
-{"schema":3,"record":"skip","target":"linux-aarch64","profile":"debug","reason":"not native to this host"}
+{"schema":4,"record":"run_start","tests":4}
+{"schema":4,"record":"test","name":"app.bin.main#passes","module":"app.bin.main","file":"src/bin/main.mach","line":9,"index":0,"target":"linux-x86_64","profile":"debug","outcome":"pass","cause":null,"code":0,"timeout_ns":0,"duration_ns":459535,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
+{"schema":4,"record":"test","name":"app.bin.main#fails_on_purpose","module":"app.bin.main","file":"src/bin/main.mach","line":13,"index":1,"target":"linux-x86_64","profile":"debug","outcome":"exit","cause":null,"code":3,"timeout_ns":0,"duration_ns":641207,"exe":"./out/linux-x86_64/debug/test/app/app","output":"./out/linux-x86_64/debug/test/app/log/1.log","origin":"test"}
+{"schema":4,"record":"test","name":"app.bin.main#skips_here","module":"app.bin.main","file":"src/bin/main.mach","line":17,"index":2,"target":"linux-x86_64","profile":"debug","outcome":"skip","cause":null,"code":77,"timeout_ns":0,"duration_ns":803249,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
+{"schema":4,"record":"test","name":"app.parser#rejects_trailing_comma","module":"app.parser","file":"src/parser.mach","line":5,"index":3,"target":"linux-x86_64","profile":"debug","outcome":"pass","cause":null,"code":0,"timeout_ns":0,"duration_ns":964561,"exe":"./out/linux-x86_64/debug/test/app/app","output":null,"origin":"test"}
+{"schema":4,"record":"run_end","passed":2,"failed":1,"skipped":1,"total":4,"duration_ns":1574518,"mismatch":1,"infrastructure_failure":0,"resource_exhaustion":0,"timed_out":0,"origin":"test"}
+{"schema":4,"record":"skip","target":"linux-aarch64","profile":"debug","reason":"not native to this host"}
 ```
 
 A `test` or `case` record names its test with these members:
@@ -286,11 +291,11 @@ written. Both are read from the catalog the text is written from, so a record
 says what its row of the table says, with no cell to cut and no mark to read.
 
 ```json
-{"schema":3,"record":"host","mach":"8.0.2","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
+{"schema":4,"record":"host","mach":"8.0.2","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
 ```
 
 ```
-host	schema=3	mach=8.0.2	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
+host	schema=4	mach=8.0.2	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
 ```
 
 A **host** record is the compiler's version and the target the host resolves to,
@@ -313,7 +318,7 @@ A **target** record is one target a build can be made for and what a target
 spelled so accepts:
 
 ```json
-{"schema":3,"record":"target","name":"linux-riscv32","sys":"linux","arch":"riscv32","envs":[{"default":true,"name":null,"linkages":[{"default":true,"name":"static","abi":null}]},{"default":false,"name":"gnu","linkages":[{"default":true,"name":"pie","abi":null},{"default":false,"name":"dynamic","abi":null},{"default":false,"name":"static","abi":null}]}],"abis":[{"default":false,"name":"ilp32"},{"default":false,"name":"ilp32f"},{"default":false,"name":"ilp32d"}],"code_models":[{"default":true,"name":"medany"}],"needs_isa":true}
+{"schema":4,"record":"target","name":"linux-riscv32","sys":"linux","arch":"riscv32","envs":[{"default":true,"name":null,"linkages":[{"default":true,"name":"static","abi":null}]},{"default":false,"name":"gnu","linkages":[{"default":true,"name":"pie","abi":null},{"default":false,"name":"dynamic","abi":null},{"default":false,"name":"static","abi":null}]}],"abis":[{"default":false,"name":"ilp32"},{"default":false,"name":"ilp32f"},{"default":false,"name":"ilp32d"}],"code_models":[{"default":true,"name":"medany"}],"needs_isa":true}
 ```
 
 | Member | Type | Meaning |
@@ -342,28 +347,43 @@ A **choice** is an object, one value of a part of the target:
 and each `envs.linkages.default` after it a linkage of that environment:
 
 ```
-target	schema=3	name=linux-riscv32	sys=linux	arch=riscv32	envs.default=true	envs.linkages.default=true	envs.linkages.name=static	envs.default=false	envs.name=gnu	envs.linkages.default=true	envs.linkages.name=pie	envs.linkages.default=false	envs.linkages.name=dynamic	envs.linkages.default=false	envs.linkages.name=static	abis.default=false	abis.name=ilp32	abis.default=false	abis.name=ilp32f	abis.default=false	abis.name=ilp32d	code_models.default=true	code_models.name=medany	needs_isa=true
+target	schema=4	name=linux-riscv32	sys=linux	arch=riscv32	envs.default=true	envs.linkages.default=true	envs.linkages.name=static	envs.default=false	envs.name=gnu	envs.linkages.default=true	envs.linkages.name=pie	envs.linkages.default=false	envs.linkages.name=dynamic	envs.linkages.default=false	envs.linkages.name=static	abis.default=false	abis.name=ilp32	abis.default=false	abis.name=ilp32f	abis.default=false	abis.name=ilp32d	code_models.default=true	code_models.name=medany	needs_isa=true
 ```
 
 A target that runs no executable and has no code model lists neither:
 
 ```json
-{"schema":3,"record":"target","name":"vulkan-spirv","sys":"vulkan","arch":"spirv","envs":[{"default":true,"name":null,"linkages":[]},{"default":false,"name":"vulkan1.0","linkages":[]},{"default":false,"name":"vulkan1.1","linkages":[]},{"default":false,"name":"vulkan1.2","linkages":[]},{"default":false,"name":"vulkan1.3","linkages":[]}],"abis":[{"default":true,"name":"shader"}],"code_models":[],"needs_isa":false}
+{"schema":4,"record":"target","name":"vulkan-spirv","sys":"vulkan","arch":"spirv","envs":[{"default":true,"name":null,"linkages":[]},{"default":false,"name":"vulkan1.0","linkages":[]},{"default":false,"name":"vulkan1.1","linkages":[]},{"default":false,"name":"vulkan1.2","linkages":[]},{"default":false,"name":"vulkan1.3","linkages":[]}],"abis":[{"default":true,"name":"shader"}],"code_models":[],"needs_isa":false}
 ```
 
 ## Project records
 
-Under `mach project info` the page is one `project` record, and under
-`mach project info <key>`, `mach project keys` and `mach project get` each key
-is one `key` record, in the order the text lists them. `get` writes a record for
-each key the manifest writes at or under the key it names. The text is not
-written. A change made by `set`, `unset`, `add`, `remove` or `rename` is a
-`manifest.edited` note, and each thing it did beyond what it was asked, as a
-reference it rewrote, a `manifest.note` note. Under `--dry-run` the
-`manifest.edited` note's message holds the diff.
+Under `mach project info` the page is a `project` record, then a
+`project_target` record for each declared target, a `profile` record for each
+profile, an `artifact` record for each artifact and a `dependency` record for
+each dependency, each followed by an `override` record for every requirement it
+replaces, in the order the text lists them. Under `mach project info <key>`,
+`mach project keys` and `mach project get` each key is one `key` record, in the
+order the text lists them. `get` writes a record for each key the manifest
+writes at or under the key it names. The text is not written. A change made by
+`set`, `unset`, `add`, `remove` or `rename` is a `manifest.edited` note, and
+each thing it did beyond what it was asked, as a reference it rewrote, a
+`manifest.note` note. Under `--dry-run` the `manifest.edited` note's message
+holds the diff.
 
 ```json
-{"schema":3,"record":"project","id":"app","version":"0.1.0","mach":"^8","compiler":"8.0.2","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug","targets":[{"name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}],"profiles":[{"name":"debug","default":true,"optimize":false,"debug":true},{"name":"release","default":false,"optimize":true,"debug":false}],"artifacts":[{"name":"app","kind":"bin","entry":"bin/main.mach","default":true,"targets":["*"],"out":"out/linux-x86_64/debug/bin/app"}],"deps":[{"name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}]}
+{"schema":4,"record":"project","id":"app","version":"0.1.0","mach":"^8","compiler":"8.0.2","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug"}
+{"schema":4,"record":"project_target","name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}
+{"schema":4,"record":"profile","name":"debug","default":true,"optimize":false,"debug":true}
+{"schema":4,"record":"profile","name":"release","default":false,"optimize":true,"debug":false}
+{"schema":4,"record":"artifact","name":"app","kind":"bin","entry":"bin/main.mach","targets":["*"],"out":"out/linux-x86_64/debug/bin/app","default":true}
+{"schema":4,"record":"dependency","name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}
+```
+
+```
+project	schema=4	id=app	version=0.1.0	mach=^8	compiler=8.0.2	admitted=true	root=.	src=src	work=out/linux-x86_64/debug
+project_target	schema=4	name=linux-x86_64	arch=x86_64	sys=linux	abi=sysv64	host=true
+profile	schema=4	name=debug	default=true	optimize=false	debug=true
 ```
 
 A **project** record is the project as its manifest and the running compiler
@@ -379,13 +399,45 @@ read it:
 | `root` | string | the project's root, as the command was given it |
 | `src` | string | the source directory under the root |
 | `work` | string | the work directory for the default target and profile |
-| `targets` | array of object | each declared target: `name`, `arch`, `sys`, `abi` and `host`, `true` for the one the host resolves to |
-| `profiles` | array of object | each profile: `name`, `default`, `optimize` and `debug` |
-| `artifacts` | array of object | each artifact: `name`, `kind`, `entry`, `default`, `targets`, the target names it lists as written, and `out`, the file it delivers for the default target and profile, `null` where it delivers none there |
-| `deps` | array of object | each dependency as `mach dep list` shows it: `name`, `version`, the range or selector it is declared at, `pin`, `state` and `source` |
+
+A **project_target** record is one target a manifest declares, under `mach
+project info` and `mach dep info`. It is a target of the manifest, where a
+`target` record of `mach info targets` is one of the catalog:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `name` | string | the target's table key |
+| `arch` | string | its architecture |
+| `sys` | string | its system |
+| `abi` | string | its calling convention |
+| `host` | boolean | whether it is the target the host resolves to |
+
+A **profile** record is one profile: `name`, `default` (whether a command with
+no `-p` takes it), `optimize` and `debug`.
+
+An **artifact** record is one artifact: `name`, `kind`, `entry`, `targets`, the
+target names it lists as written, `out`, the file it delivers for the default
+target and profile, `null` where it delivers none there, and `default`, whether
+a command with no `-a` builds it.
+
+A **dependency** record is one declared dependency, under `mach project info`,
+`mach dep list` and, for what a manifest declares, `mach dep info`:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `name` | string | the dependency's id |
+| `version` | string | the range or the `ref` it is declared by, `-` for a path |
+| `pin` | string or `null` | the pin the manifest holds, by its first 12 characters, `-` for none; `null` under `mach dep info`, which reads a manifest of a release |
+| `state` | string or `null` | `realized`, `missing`, `stale`, `out of range`, `unreadable` or `invalid`; `null` where `pin` is |
+| `source` | string | its git url or its path |
+
+An **override** record follows the `dependency` record of a root declaration
+by `ref` or `path` for each requirement of the same identity it replaces:
+`dependency`, the declaration's name, `chain`, the requirer that asked, and
+`asked`, what it asked for.
 
 ```json
-{"schema":3,"record":"key","key":"target.linux-x86_64.abi","shape":"string","rule":"required","description":"the calling convention the target's code follows","absent":null,"written":true,"value":"\"sysv64\"","closed":true,"choices":[{"name":"sysv64","default":true}]}
+{"schema":4,"record":"key","key":"target.linux-x86_64.abi","shape":"string","rule":"required","description":"the calling convention the target's code follows","absent":null,"written":true,"value":"\"sysv64\"","closed":true,"choices":[{"name":"sysv64","default":true}]}
 ```
 
 A **key** record is one key of the schema at one place in the manifest:
@@ -402,6 +454,91 @@ A **key** record is one key of the schema at one place in the manifest:
 | `closed` | boolean | whether `choices` is every value the key admits there. `false` where it admits others too, or where its values are not known and `choices` is empty |
 | `choices` | array of choice | the values the key admits at its place, each a `name` and whether it is the `default` the key takes left out |
 
+## Dependency records
+
+`mach dep list` writes a `dependency` record for each declaration and an
+`override` record for each requirement one replaces, as
+[project records](#project-records) describes. `mach dep outdated` writes an
+`outdated` record for each version-selected identity: `name`, `pinned`, the
+release its pin is (`-` for none, `unknown` when it cannot be read),
+`compatible`, the highest release this compiler and every range accept,
+`latest`, the highest release published, and `held`, whether `latest` is held
+back. `mach dep verify` writes no record beyond its diagnostics and the summary.
+
+Under `mach dep info` the page is a `dep_info` record, then a `project_target`
+and a `dependency` record for each target and dependency the manifest it read
+declares, a `requirer` record for each project of the closure that requires the
+dependency, and a `release` record for each release the table lists.
+
+```json
+{"schema":4,"record":"dep_info","id":"tls","source":"https://github.com/briar-systems/mach-tls","path":false,"version":"^0.19.0","pin":"d8f9c1c0e8fc140564a1f2226a3986b9dc6a94c0","pinned":"0.19.2","state":"realized","release":null,"commit":null,"time":null,"mach":"^8","compiler":"8.0.2","admitted":true}
+{"schema":4,"record":"requirer","name":"fetch","version":"0.1.4","range":"^0.19.0","root":false}
+{"schema":4,"record":"release","version":"0.19.0","commit":"ed4a6a0422368bfe286aec1ca2e0be1b1d9d1455","time":1796944417,"mach":"^7","compiler":false,"range":true,"closure":null,"reason":"0.19.0 states mach ^7, which does not admit this mach 8.0.2","stated_by":[],"candidate":true,"latest":false,"pinned":false}
+```
+
+A **dep_info** record is the dependency and the manifest read, at the release
+`--version` names, by default the latest for a remote and the pin for a
+declared dependency:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `id` | string or `null` | the dependency's project id, `null` where no manifest was read |
+| `source` | string | its git url, or a path dependency's source directory |
+| `path` | boolean | whether it is a path dependency, which has no releases |
+| `version` | string or `null` | what the root declares it by, a range or a `ref`; `null` for a remote, or where only a dependency of the root requires it |
+| `pin` | string or `null` | the commit the project pins it at, whole; `null` for none |
+| `pinned` | string or `null` | the release published at the pin, `null` where none is or the releases were not read |
+| `state` | string or `null` | its copy's state, as `mach dep list` gives it; `null` for a remote |
+| `release` | string or `null` | the release whose manifest was read, `null` where the manifest is the copy's |
+| `commit` | string or `null` | that release's commit |
+| `time` | integer or `null` | when that commit was made, in seconds since the Unix epoch |
+| `mach` | string or `null` | the compiler range the manifest read states |
+| `compiler` | string | the running compiler's version |
+| `admitted` | boolean | whether that range holds the running compiler. A manifest it does not hold is not read past it, and has no targets or dependencies |
+
+A **requirer** record is one project of the resolved closure that requires the
+dependency: `name`, its id, `version`, its own version (`null` for the root),
+`range`, what it asks for, a version range or the `ref` or `path` it selects by,
+and `root`, whether it is the root.
+
+A **release** record is one release published at the source, newest first:
+
+| Member | Type | Meaning |
+|---|---|---|
+| `version` | string | its version, as its tag names it |
+| `commit` | string | the commit it is published at |
+| `time` | integer | when that commit was made, in seconds since the Unix epoch |
+| `mach` | string or `null` | the compiler range its manifest states |
+| `compiler` | boolean or `null` | whether that range holds the running compiler; `null` where it ships no manifest that reads |
+| `range` | boolean or `null` | whether the root's declared range holds it; `null` where the root declares none |
+| `closure` | boolean or `null` | whether every other requirer's range holds it, each checked against the release directly; `null` where the compiler refuses it, it is no candidate, or a project of the closure is not at its pin, which a sentence under the table names |
+| `reason` | string or `null` | why it cannot be taken, one sentence naming each constraint and who states it; `null` where nothing refuses it |
+| `stated_by` | array of string | the requirers whose ranges refuse it |
+| `candidate` | boolean | whether the source takes it as a candidate: `false` for a release whose manifest is missing, does not load, or names another version than its tag |
+| `latest` | boolean | whether it is the highest candidate that is no pre-release |
+| `pinned` | boolean | whether the project pins the dependency at its commit |
+
+Without `--all` the table lists the newest three releases, the pinned one and
+the one `--version` names, and the records are those rows.
+
+## Build plan records
+
+Under `mach build --plan` the plan is a `plan` record, `root`, `project` and the
+count of `units`, then a `plan_unit` record for each selected cell, with what
+the text writes of it: `index`, `artifact`, `kind`, `target`, `profile`,
+`goal`, `owner` (`null` for the project's own), `isa`, `os`, `abi`, `optimize`,
+`passes` (each a `name` and whether it is `on`), `checks`, `entry`, `out`,
+`obj`, `views` (each a `name` and its `dir`), `requires`, `dep_requires`,
+`dep_steps`, `steps`, `links` (each `from`, one of `manifest`, `export`,
+`file`, `framework` and `library`, and its `text`), `phases` and `configured`.
+
+## Other records
+
+Under `mach check --declassified` each declassification is a `declassified`
+record: `file`, `line`, `column`, `function` and `secret`, the type it
+declassifies. `mach --version` writes a `version` record, `mach`, the
+compiler's version.
+
 ## Readout records
 
 Under `-v` the [readout](readout.md) is written as records, each when its event
@@ -412,11 +549,11 @@ items, the target's facts and each module's counters are added. Times are
 integer microseconds.
 
 ```json
-{"schema":3,"record":"unit","verb":"building","artifact":"demo","target":"linux-x86_64","profile":"debug"}
-{"schema":3,"record":"phase","name":"target","count":1,"unit":"target","time_us":14936}
-{"schema":3,"record":"phase","name":"load","count":55,"unit":"modules","time_us":55735,"slowest":"std.types.string","slowest_us":1374}
-{"schema":3,"record":"phase","name":"lower","parent":"codegen","count":1,"unit":"object","time_us":266,"threads":16}
-{"schema":3,"record":"phase","name":"other","time_us":4347}
+{"schema":4,"record":"unit","verb":"building","artifact":"demo","target":"linux-x86_64","profile":"debug"}
+{"schema":4,"record":"phase","name":"target","count":1,"unit":"target","time_us":14936}
+{"schema":4,"record":"phase","name":"load","count":55,"unit":"modules","time_us":55735,"slowest":"std.types.string","slowest_us":1374}
+{"schema":4,"record":"phase","name":"lower","parent":"codegen","count":1,"unit":"object","time_us":266,"threads":16}
+{"schema":4,"record":"phase","name":"other","time_us":4347}
 ```
 
 A **unit** record opens each unit, before its rows. It is written for every
@@ -425,11 +562,11 @@ whether `-t` selected it or the host's default did, here a project with no
 `[target]` table, whose one target is `native`:
 
 ```json
-{"schema":3,"record":"unit","verb":"building","artifact":"records","target":"native","profile":"debug"}
+{"schema":4,"record":"unit","verb":"building","artifact":"records","target":"native","profile":"debug"}
 ```
 
 ```
-unit	schema=3	verb=building	artifact=records	target=native	profile=debug
+unit	schema=4	verb=building	artifact=records	target=native	profile=debug
 ```
 
 | Member | Type | Meaning |
@@ -464,7 +601,7 @@ an item of each part that timed it, which the human text adds up into one
 `codegen` line for the module:
 
 ```json
-{"schema":3,"record":"phase_item","phase":"load","name":"std.print","time_us":422}
+{"schema":4,"record":"phase_item","phase":"load","name":"std.print","time_us":422}
 ```
 
 | Member | Type | Meaning |
@@ -481,8 +618,8 @@ counter of a unit whose objects all came from the cache, writes no total record,
 while a module's record is written with its value even when that is zero:
 
 ```json
-{"schema":3,"record":"counter","counter":"ir instrs","name":"demo.bin.main","value":11}
-{"schema":3,"record":"counter","counter":"ir instrs","value":11}
+{"schema":4,"record":"counter","counter":"ir instrs","name":"demo.bin.main","value":11}
+{"schema":4,"record":"counter","counter":"ir instrs","value":11}
 ```
 
 | Member | Type | Meaning |
@@ -495,7 +632,7 @@ Under `-vv` a **fact** record is a fact of the unit's target, written after the
 `target` phase's record, one per fact, as `-vv` lists them beneath its log line:
 
 ```json
-{"schema":3,"record":"fact","key":"abi","value":"sysv64"}
+{"schema":4,"record":"fact","key":"abi","value":"sysv64"}
 ```
 
 | Member | Type | Meaning |
@@ -507,7 +644,7 @@ Under `-v` a **growth** record is a growing cycle of instances, written each tim
 instance count doubles:
 
 ```json
-{"schema":3,"record":"growth","module":"app.bin.main","members":"peel","instances":32}
+{"schema":4,"record":"growth","module":"app.bin.main","members":"peel","instances":32}
 ```
 
 | Member | Type | Meaning |
@@ -529,12 +666,12 @@ held nothing writes none. The path is spelled as a `built` object's `out` is,
 from where the command was run:
 
 ```json
-{"schema":3,"record":"removed","path":"./out/linux-x86_64/debug/bin/app","artifact":"app","target":"linux-x86_64","profile":"debug"}
-{"schema":3,"record":"removed","path":"./out/linux-x86_64/debug/obj"}
+{"schema":4,"record":"removed","path":"./out/linux-x86_64/debug/bin/app","artifact":"app","target":"linux-x86_64","profile":"debug"}
+{"schema":4,"record":"removed","path":"./out/linux-x86_64/debug/obj"}
 ```
 
 ```
-removed	schema=3	path=./out/linux-x86_64/debug/bin/app	artifact=app	target=linux-x86_64	profile=debug
+removed	schema=4	path=./out/linux-x86_64/debug/bin/app	artifact=app	target=linux-x86_64	profile=debug
 ```
 
 | Member | Type | Meaning |
@@ -549,7 +686,7 @@ removed	schema=3	path=./out/linux-x86_64/debug/bin/app	artifact=app	target=linux
 Every run ends with one summary record, the last line on stderr:
 
 ```json
-{"schema":3,"record":"summary","errors":1,"warnings":0,"notes":0,"outcome":"failure","exit_code":1}
+{"schema":4,"record":"summary","errors":1,"warnings":0,"notes":0,"outcome":"failure","exit_code":1}
 ```
 
 | Member | Type | Meaning |
@@ -569,7 +706,7 @@ ends with the summary record alone (the counts are of the records written
 before it):
 
 ```json
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"interrupted","event":"SIGINT","exit_code":130}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"interrupted","event":"SIGINT","exit_code":130}
 ```
 
 The human text ends the same way, with the single line `interrupted by SIGINT`.
@@ -582,19 +719,19 @@ library or a finished module, never an `object` artifact's objects) and `time_us
 (integer).
 
 ```json
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":262071,"built":[{"out":"demo/out/linux-x86_64/debug/bin/demo","modules":51,"rebuilt":1,"bytes":52040,"time_us":262071}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":262071,"built":[{"out":"demo/out/linux-x86_64/debug/bin/demo","modules":51,"rebuilt":1,"bytes":52040,"time_us":262071}]}
 ```
 
 A static library, and `mach test -a archive --list`, which links nothing and so has no `out`:
 
 ```json
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48814,"built":[{"out":"./out/j2/lib/calc.a","modules":1,"rebuilt":1,"bytes":3640,"time_us":48814}]}
-{"schema":3,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48183,"built":[{"modules":1,"rebuilt":1,"time_us":48183}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48814,"built":[{"out":"./out/j2/lib/calc.a","modules":1,"rebuilt":1,"bytes":3640,"time_us":48814}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48183,"built":[{"modules":1,"rebuilt":1,"time_us":48183}]}
 ```
 
 ```
-summary	schema=3	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=48409	built.out=./out/l2/lib/calc.a	built.modules=1	built.rebuilt=1	built.bytes=3640	built.time_us=48409
-summary	schema=3	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=47618	built.modules=1	built.rebuilt=1	built.time_us=47618
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=48409	built.out=./out/l2/lib/calc.a	built.modules=1	built.rebuilt=1	built.bytes=3640	built.time_us=48409
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=47618	built.modules=1	built.rebuilt=1	built.time_us=47618
 ```
 
 ## The lines encoding
@@ -612,23 +749,22 @@ quoted, padded or aligned, and `awk -F'\t' '$1=="test"'` selects every test
 record.
 
 ```
-diagnostic	schema=3	severity=error	code=name.unresolved	message=unresolved identifier `helpr`	origin=resolve	primary.file=src/bin/main.mach	primary.line=5	primary.column=9	primary.end_line=5	primary.end_column=14	primary.byte_start=84	primary.byte_end=89	help=did you mean `helper`?	fixes.label=replace with `helper`	fixes.edits.file=src/bin/main.mach	fixes.edits.line=5	fixes.edits.column=9	fixes.edits.end_line=5	fixes.edits.end_column=14	fixes.edits.byte_start=84	fixes.edits.byte_end=89	fixes.edits.replacement=helper
-run_end	schema=3	passed=2	failed=1	skipped=1	total=4	duration_ns=1374916	mismatch=1	infrastructure_failure=0	resource_exhaustion=0	timed_out=0	origin=test
-summary	schema=3	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us=102176	built.out=./out/linux-x86_64/debug/test/app/app	built.modules=28	built.rebuilt=0	built.bytes=36408	built.time_us=102176
+diagnostic	schema=4	severity=error	code=name.unresolved	message=unresolved identifier `helpr`	origin=resolve	primary.file=src/bin/main.mach	primary.line=5	primary.column=9	primary.end_line=5	primary.end_column=14	primary.byte_start=84	primary.byte_end=89	help=did you mean `helper`?	fixes.label=replace with `helper`	fixes.edits.file=src/bin/main.mach	fixes.edits.line=5	fixes.edits.column=9	fixes.edits.end_line=5	fixes.edits.end_column=14	fixes.edits.byte_start=84	fixes.edits.byte_end=89	fixes.edits.replacement=helper
+run_end	schema=4	passed=2	failed=1	skipped=1	total=4	duration_ns=1374916	mismatch=1	infrastructure_failure=0	resource_exhaustion=0	timed_out=0	origin=test
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us=102176	built.out=./out/linux-x86_64/debug/test/app/app	built.modules=28	built.rebuilt=0	built.bytes=36408	built.time_us=102176
 ```
 
 ## Stability
 
-- Every record carries `"schema": 3`. Schema 3 drops the `run_end` members
+- Every record carries `"schema": 4`. Schema 4 writes the rows of a page as
+  records of their own: the `project` record drops `targets`, `profiles`,
+  `artifacts` and `deps`, which are the `project_target`, `profile`,
+  `artifact` and `dependency` records after it, and `mach dep list`, `mach dep
+  outdated`, `mach build --plan` and `mach check --declassified` write records
+  in place of their text. Schema 3 drops the `run_end` members
   `unsupported`, `target_unavailable` and `invalid_injection`, which no run ever
   counted. Schema 2 wrote a failure as a diagnostic record, where schema 1 wrote
   it as a `"failure"` record.
-- `rebuilt` in a `built` object is a compatible addition under schema 3.
-- The `host` and `target` records of `mach info`, and the boolean members they
-  carry, are compatible additions under schema 3.
-- The `project` and `key` records of `mach project` are compatible additions
-  under schema 3.
-- The `removed` record is a compatible addition under schema 3.
 - **Compatible changes keep the version:** a new member in a record or a span,
   a new record type, and a new value of an enumerated member (`severity`,
   `origin`, `record`). A tool ignores members it does not know, skips records
