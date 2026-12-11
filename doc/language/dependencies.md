@@ -178,6 +178,50 @@ pinned release, the highest release resolution would pick now, and the highest
 release published. A newer release held back by a range or by the compiler is
 marked as such.
 
+**`mach dep info`** shows one dependency in depth. `mach dep info <source>`
+reads a remote the project need not declare: its manifest at its latest
+release, the targets and dependencies it declares, and its releases newest
+first, each with the compiler range it states and whether that range admits
+the running compiler. `mach dep info <path> <name>` reads a dependency of the
+project's closure and adds the project's view: how the root declares it, its
+pin and the state of its copy, who in the closure requires it and by what
+range, and for each release whether the root's range holds it (`range`) and
+whether every other requirer's range does (`closure`), each checked against
+the release directly rather than by resolving again. A release a range
+refuses, or that the source takes as no candidate (a manifest that is missing,
+does not load or names another version than its tag), has a sentence under
+the table saying why and who states it:
+
+```
+$ mach dep info . tls
+id        tls
+source    https://github.com/briar-systems/mach-tls
+version   ^0.19.0
+pin       0.19.2, commit d8f9c1c0e8fc
+state     realized
+mach      ^8, which admits this mach 8.0.2
+
+...
+
+required by  version
+mach         ^0.19.0  root
+git 0.5.1    ^0.19.0
+fetch 0.1.4  ^0.19.0
+
+release  mach          compiler  range  closure
+0.19.2   ^8            ok        ok     ok       pinned
+0.19.1   >=7.17.0, <9  ok        ok     ok
+0.19.0   ^7            refused   ok     -
+33 older releases, shown with --all
+```
+
+`--targets`, `--deps`, `--requirers` and `--releases` show only those sections,
+and combine. `--version <v>` reads that release's manifest. `--all` lists every
+release, where the newest three, the pinned one and the one `--version` names
+are listed otherwise. `--offline` reads nothing from a source: a declared
+dependency answers from its copy and leaves its releases out, with a note. A
+path dependency has no releases.
+
 **No yanking.** A bad release that is otherwise compatible is fixed forward
 with a new release. Nothing marks a published version as withdrawn. A
 consumer that must avoid one raises its range's lower bound (`^3.2.1`).

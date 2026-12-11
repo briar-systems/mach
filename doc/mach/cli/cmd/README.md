@@ -13,7 +13,7 @@ The directory's root module is [`mach.cli.cmd`](../cmd.md).
 | :--- | :--- |
 | [`build`](build.md) | `mach build` and `mach check`, and the planning of a selection other commands share |
 | [`clean`](clean.md) | `mach clean`, which removes every path a build of every cell of the project writes |
-| [`dep`](dep.md) | `mach dep` and its actions: list, add, remove, update, pull, outdated and verify |
+| [`dep`](dep.md) | `mach dep` and its actions: list, info, add, remove, update, pull, outdated and verify |
 | [`doc`](doc.md) | `mach doc`: the project's reference, every module its source root holds, written by the documentation generator (`mach.tool.doc`) into `doc/<project id>/` |
 | [`fmt`](fmt.md) | `mach fmt`, which rewrites source into the canonical layout |
 | [`help`](help.md) | `mach help`, and the page any command renders for `--help` |

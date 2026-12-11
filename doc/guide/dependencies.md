@@ -86,6 +86,7 @@ pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
 | `mach dep update <path> <id>` | Move the pin to the newest commit the declaration selects. `--all` updates every dependency and pins any that has none |
 | `mach dep outdated <path>` | Show the pinned, the newest compatible and the latest release of each |
 | `mach dep list <path>` | Show each declared dependency, its pin and its state |
+| `mach dep info <source>` or `mach dep info <path> <id>` | Show one dependency in depth: its manifest at a release, who requires it, and which releases this compiler and the project can take |
 | `mach dep verify <path>` | Check what `dep/` holds against the manifests and pins, changing nothing |
 
 ```sh
