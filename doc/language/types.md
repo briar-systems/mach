@@ -642,6 +642,11 @@ the storage class of every pointer on that target.
   one a function returns, one passed for a physical pointer parameter, `nil`, and
   one reached through a physical pointer.
 
+The walk below compares a physical pointer with `nil`, which reads its address as a
+`u64`, so it builds only on a target that selects `Int64` as well as
+`PhysicalStorageBufferAddresses`, as `env = "vulkan1.3"` with `ext = ["Int64"]`
+does. The paragraph after it says which uses need which.
+
 ```mach fragment
 rec Node { next: *Node; value: u32; }
 rec Head { first: *Node; total: u32; }

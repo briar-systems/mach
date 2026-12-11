@@ -299,6 +299,66 @@ fun main(argc: i64, argv: **u8) i64 {
 }
 ```
 
+### Code width
+
+A naked function's block reads each statement after `.code16`, `.code32` or `.code64` as code of that width, which is how a boot path from real mode to long mode is written. The rows are those of that width, under one spelling at every width:
+
+- `lgdt`, `lidt`, `sgdt` and `sidt` take a 16-bit address under `.code16` and a 32-bit one under `.code32`, with no suffix.
+- A register or instruction that exists only in 64-bit code (`rax`, `r8`) is refused below `.code64` the same way.
+- A direct far jump is `jmp sel:off` and a direct far call `call sel:off`, both below `.code64` only, since 64-bit code has no direct far transfer. Through memory they are `jmp far` and `call far` with a size word, and `retf` and `retfq` return far (see Far transfers above).
+- A block in a `#[noreturn]` function needs its own `#[noreturn]`, or the body can reach its end (`noreturn.returns`). A block that switches modes never comes back, so it is the usual case.
+- A 16-bit far jump or call stores its target as a 16-bit offset, which fits only when the code is linked below 64 KiB. Set the target's `base` (`base = "0x7c00"` in its table, or `--set base=0x7c00`) so the boot code lands there.
+
+`--target freestanding-x86_64 --isa x86-64 --set base=0x7c00`:
+
+```mach
+# real mode to protected mode to long mode, entered at 0x7c00. 0x7e00 holds the
+# gdt's pseudo-descriptor and 0x1000 the page tables, set up before this runs
+#[naked]
+#[noreturn]
+#[symbol("_start")]
+fun boot() {
+    #[noreturn]
+    asm x86-64 {
+    .code16
+        cli
+        lgdt [0x7e00]
+        mov eax, cr0
+        or eax, 1                   # PE
+        mov cr0, eax
+        jmp 0x08:1f                 # cs: the 32-bit code selector
+    .code32
+    1:
+        mov ax, 0x10
+        mov ds, ax
+        mov ss, ax
+        mov eax, cr4
+        or eax, 0x20                # PAE
+        mov cr4, eax
+        mov eax, 0x1000
+        mov cr3, eax
+        mov ecx, 0xc0000080         # EFER
+        rdmsr
+        or eax, 0x100               # LME
+        wrmsr
+        mov eax, cr0
+        or eax, 0x80000000          # PG
+        mov cr0, eax
+        jmp 0x18:2f                 # cs: the 64-bit code selector
+    .code64
+    2:
+        mov rsp, 0x7c00
+        jmp kmain
+    }
+}
+
+#[symbol("kmain")]
+#[noreturn]
+fun kmain() {
+    for { }
+}
+```
+
 ## aarch64
 
 - Arm's own syntax. Memory only through loads and stores: `ldr`/`str` (`w` registers for 4 bytes, `x` for 8, `ldrb`/`ldrh`/`strb`/`strh` for narrower), `ldp`/`stp` for pairs. `mov` is register or immediate only.

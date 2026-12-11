@@ -725,7 +725,10 @@ exists only in 64-bit code, such as `rax`, is refused under `.code32` as not
 available under the selection. An instruction that has no form at the width is refused
 naming the widths it has a form at: `jmp 0x08:0x1000` under `.code64` is refused as
 having a form only at width=16 or width=32. A numbered label and its
-references may sit at different widths. The rules:
+references may sit at different widths. [Inline assembly](../guide/asm.md#code-width-and-boot-code)
+in the guide has a whole boot path from real mode to long mode, and where to link it.
+
+The rules:
 
 - **Only a `#[naked]` function may switch.** The compiler builds a frame for any
   other function, and its prologue, its epilogue and the code it writes around the

@@ -58,7 +58,7 @@ A pair flag is given once. `-v` and `-q` do not combine.
 # wrong: mach test . -v -q -> cli.flag_conflict
 ```
 
-`mach check` takes the selection flags, `-v`/`-q`, `--declassified` and `--dep-warnings` only. It writes nothing and takes no `-o` or `--set`.
+`mach check` takes the selection flags, `-v`/`-q`, `--declassified` and `--dep-warnings` only. It writes nothing and takes no `-o` or `--set`. It stops before code generation, so only `mach build` reports an `asm` block's instructions (`asm.syntax` on an instruction, `asm.extension`, `asm.unsupported`), `spirv.*` and `op.*`, `secret.unverifiable` and `secret.target_*`, and `link.*`. A clean check is not a clean build.
 ```sh
 # wrong: mach check . -o x -> cli.flag_unknown
 ```

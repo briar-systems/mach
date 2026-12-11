@@ -80,6 +80,8 @@ mach check .
 
 `check` type-checks the source the selected artifacts reach and writes nothing, so it is the fast loop while editing. `--declassified` lists every [declassification](secrecy.md) in the project.
 
+`check` stops before code generation, so what only the code generator sees is reported by `mach build` alone: the reading of an `asm` block's instructions (`asm.syntax` for an instruction, `asm.extension` and `asm.unsupported`, where `check` judges the block's head, operands and braces), a shader's SPIR-V and `op.*` refusals, the constant-time checks of encoded code (`secret.unverifiable` and `secret.target_*`), and the link (`link.*`). A clean `check` is not a clean build.
+
 ## `run`
 
 ```sh

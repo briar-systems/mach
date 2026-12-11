@@ -458,12 +458,14 @@ property the extension declares (Zkt's data-independent timing, which the
 constant-time multiply rows read) is taken as given. It never means a mode is on. A
 row such as a `dit` would admit `msr dit`, not set it.
 
-The `ext` list is the manifest's only lever over the constant-time multiply,
-and only on riscv64, where `zkt` is what admits a secret `*`. There is no key that
-declares or overrides a timing mode. On aarch64 the condition is PSTATE.DIT, which a
-`soft` constant-time function sets around itself where the processor has it and a
-`hard` one requires in the target's baseline
-([secrecy.md](secrecy.md#soft-and-hard)); a manifest cannot assert it. On x86-64 the multiply rows hold unconditionally
+The `ext` list is the manifest's only lever over the timing modes a build
+guarantees, and there is no key that turns a mode on. On riscv64, `zkt` is what
+admits a secret `*`. On aarch64 the condition is PSTATE.DIT, which a `soft`
+constant-time function sets around itself where the processor has it. Selecting
+`dit`, in the baseline (as darwin-arm64 has it) or by `ext = ["dit"]`, assumes
+FEAT_DIT of every machine the binary runs on, which a `hard` function requires
+([secrecy.md](secrecy.md#soft-and-hard)), and makes the soft function's set
+unconditional. It never sets the mode itself. On x86-64 the multiply rows hold unconditionally
 on Intel and AMD, so nothing is there to declare, and Intel's DOITM is a kernel-owned
 model-specific register user space cannot set, so mach offers no key for it either. The rows, their conditions and
 the DOITM note are in
@@ -800,7 +802,7 @@ vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader   
 value a line, the keys in a column of their own:
 
 ```
-mach        7.17.0
+mach        7.17.1
 host        linux-x86_64
 isa         cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2
 sys         linux
@@ -1113,8 +1115,10 @@ env = "vulkan1.2"
 The artifact's `out` template and `-o` name that delivered module, so
 `{artifact.suffix}` gives it `.spv`, and `{artifact.<id>.out}` names it for a
 consumer that embeds it (see [Artifact requirements](#artifact-requirements)). A
-`static` or `shared` artifact kind, and `mach test`, are refused by name, since
-there is no archive, shared object, or executable form for a module.
+`static` or `shared` artifact kind is refused by name, since there is no archive or
+shared object form for a module. There is no executable form either, so `mach test`
+builds the module, runs no test, and exits 1 with `target.not_runnable` unless
+`--allow-unrunnable` accepts it (see [test.md](test.md)).
 
 ### WebAssembly targets
 
