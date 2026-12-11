@@ -17,6 +17,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 ### Fixed
 
 - A path dependency's copy leaves out the `dep/` and the manifest's work directory of every project nested in its source, as it already did for the source's own. A library whose demos depend on it with `path = "../.."` copied every other demo's realized `dep/` into each demo's copy, which doubled in size per demo. A copy made before this keeps none of those directories after its next pull (#5322).
+- `mach dep list` and the dependency table of `mach project info` no longer read their rows after freeing them. Each row borrowed its name, version and source from the root manifest, and an override's text from the closure, and `list` freed both before the rows were printed. A row now holds its own strings (#5325).
 - `mach dep update` and `mach dep pull` no longer crash with SIGSEGV when they open an https source. mach-std's I/O runtime released a table it had never made when it started, so whether a run crashed depended on what the stack held, which is why the order of a manifest's `[dep]` tables changed the outcome. Needs std 10.9.1 (#5318).
 
 ## [8.0.1] - 2026-12-11
