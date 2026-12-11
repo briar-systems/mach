@@ -84,9 +84,6 @@ editor) reads it the same way.
 - **A head no set reads, or that more than one reads, is refused** with `asm.head`, since
   nothing then says where the body ends. A body its dialect never closes is refused with
   `asm.unterminated` at its `asm`. Either refusal is lexical, so the file goes no further.
-- **A head a previous major wrote** (see [From a previous major](#from-a-previous-major))
-  is read as the selection that stands for it, so its body is found and the head itself is
-  refused with the rewrite to make.
 
 | Instruction set | Heads, for example | Comment to the line's end | Also |
 | --- | --- | --- | --- |
@@ -1142,14 +1139,11 @@ dialect, so its head names a set of masc's and its body closes.
 
 ## From a previous major
 
-A v6 head names an architecture: `x86_64`, `aarch64`, `riscv64` or `riscv32`. It is
-refused with `asm.head`, and [`mach migrate`](migrate.md) writes `x86-64`, `armv8-a`,
-`rv64i` and `rv32i`, each the architecture's first level, which adds nothing to a
-target of it.
-
-A v6 body took `#` to the end of a line as a comment on every instruction set. A body is now
-read in its set's dialect, so on aarch64 and WebAssembly, whose comments start otherwise,
-`mach migrate` writes each such `#` as `//` and `;;`.
+Mach 7's masc spelled the x86 descriptor-table instructions with a width suffix below
+64-bit, as `lgdtw` and `lgdtd`, a direct far transfer as `ljmp sel, off` and `lcall sel, off`,
+and a far transfer through memory as `jmp fword [m]`. Each is refused now, and
+[`mach migrate`](migrate.md#from-mach-7) writes `lgdt`, `jmp sel:off`, `call sel:off` and
+`jmp far dword [m]`, which encode the same bytes at the width the old spelling was read at.
 
 ## When to use
 

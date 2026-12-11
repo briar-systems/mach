@@ -447,12 +447,12 @@ error[name.unresolved] unresolved identifier `helpr`
 
 ## mach migrate
 
-`mach migrate .` rewrites the root project's `mach.toml` and every source under `src` from the previous major (6) to this one (7). `--check` writes nothing and prints each change as a zero-context unified diff that `patch -p0` applies. It is idempotent.
+`mach migrate .` rewrites the root project's `mach.toml` and every source under `src` from the previous major (7) to this one (8). `--check` writes nothing and prints each change as a zero-context unified diff that `patch -p0` applies. It is idempotent. A mach 6 project migrates with mach 7 first.
 
-- Never edits `dep/`. A dependency still on 6 is reported, migrate it in its own project.
-- Refused with nothing written: a `[project] mach` neither accepted nor on the previous major (migrate with the previous mach first), an id or `[dep]` key holding `-` (`manifest.invalid_name`: rename it with its `dep/` directory and every `use`).
-- Reported, not rewritten: removed flags in scripts and in a `[step]` `argv` that runs mach, `MACH_TARGET_ISA`/`MACH_TARGET_OS` (now `_ARCH`/`_SYS`), a bare `use id;` it cannot resolve (`use.unresolved`), a `bin` listing a spirv target beside others, a linux target linking a system library with no `env = "gnu"`.
-- Rewritten, among others: `opt` to `optimize`, `[project] out` to `work`, `os`/`baseline`/`extensions` to `sys`/`isa`/`ext`, link filters to arrays, `#[inline]` to `#[inline("always")]`, `#[oblivious]` to `#[constant_time("soft")]`, `asm x86_64` to `asm x86-64`, `def bool: u8` to `u1`, `[project] mach` to `^7`.
-- Left to you, refused by the compiler: a `u8` condition (`condition.type`), a `u1` stored in a `u8` or under arithmetic (`type.mismatch`, cast with `::u8`), a secret through an unmarked function value (`secret.call_untrusted`).
-- Exit 0 when migrated (script reports do not fail it), 1 under `--check` with changes or when a removed key, unreadable source or unresolvable `use` remains.
-- Names a dependency renamed are its own: read its `MIGRATION.md`. For std 10, function fields became `fn_<action>` (`field.unknown`), and crypto hashes, compression, json, toml, mat4/quat and base64 moved to packages (`use.unresolved`).
+- Never edits `dep/`. A dependency still on 7 is reported, migrate it in its own project.
+- Refused with nothing written: a `[project] mach` neither accepted nor on the previous major (migrate with the previous mach first), an id or `[dep]` key this mach refuses.
+- Rewritten: `[project] mach` that only 7 admits to `^8` (a range 8 admits, as `>=7.17.0, <9`, is left), and in x86 `asm` bodies `lgdtw`/`lgdtd` and the rest of that family to `lgdt`, `lidt`, `sgdt`, `sidt`, `ljmp sel, off` and `lcall sel, off` to `jmp sel:off` and `call sel:off`, and `jmp fword [m]` to `jmp far dword [m]`, each encoding the same bytes.
+- Reported, not rewritten: a git dependency with no `pin` (`dep.unpinned`: run `mach dep update . --all`, then remove the gitlinks and `.gitmodules`), a `git` source that is no `https://` or `file://` URL (`manifest.invalid_value`: a `path` dependency or a `file://` URL), an `atomic.sub` intrinsic (`op.unknown`: `atomic.add` of the negated value at each call), and a count of the `ext fun` declarations, whose types `mach check` holds to the C convention (`ext.type`).
+- Left to you, with no report: function types C, the OS or firmware calls through need `#[convention("platform")]` (`convention.boundary`, `convention.weak`).
+- Exit 0 when migrated, 1 under `--check` with changes or when a reported form remains.
+- Names a dependency renamed are its own: read its `MIGRATION.md`.
