@@ -17,7 +17,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | Type | | |
 | :--- | :--- | :--- |
 | [`LoopFrame`](#loopframe) | `rec` | a loop the walk is inside, which `brk` and `cnt` branch out of |
-| [`Machine`](#machine) | `rec` | the target lowering builds for: the tuple its modules are named for, the target mirl assembled from it, and the context the build's selection opened, none for a target with no baseline slots:    the address space the target's frame slots live in directed: the format exports only what export directives name sealed:   the visibility an exported definition no load may preempt takes merges:   the target's objects hold merged definitions (mink.model.merged) |
+| [`Machine`](#machine) | `rec` | the target lowering builds for: the tuple its modules are named for, the target mirl assembled from it, and the context the build's selection opened, none for a target with no baseline slots:    the address space the target's frame slots live in directed: the format exports only what export directives name sealed:   the visibility an exported definition no load may preempt takes merges:   the target's objects hold merged definitions (mink.model.merged) added:    the extensions the build adds over the tuple's instruction set, which its modules state |
 | [`FnInfo`](#fninfo) | `rec` | what the driver reads of a lowered module beside its mirl module: its name and, for each function of the module by index, what mach declared it as |
 | [`Unit`](#unit) | `rec` | what mach keeps of a lowered module once its mirl module is compiled and gone: its name and the facts of its functions |
 | [`NormalObject`](#normalobject) | `rec` | a module's test object holds its tests and `#[testing]` declarations beside its normal object, which it never changes |
@@ -226,6 +226,7 @@ a loop the walk is inside, which `brk` and `cnt` branch out of
 ```mach
 pub rec Machine {
     tuple:    mirl.ir.module.Tuple;
+    added:    Slice[str];
     target:   *mirl.target.record.Target;
     ctx:      opt[*masc.core.state.Context];
     slots:    u32;
@@ -242,6 +243,7 @@ slots:    the address space the target's frame slots live in
 directed: the format exports only what export directives name
 sealed:   the visibility an exported definition no load may preempt takes
 merges:   the target's objects hold merged definitions (mink.model.merged)
+added:    the extensions the build adds over the tuple's instruction set, which its modules state
 
 ### FnInfo
 
