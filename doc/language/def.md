@@ -3,8 +3,8 @@
 `def` introduces a new name for an existing type. The alias and the
 underlying type are interchangeable, with no nominal distinction between them:
 a value of the alias passes, assigns and returns as the type it names. The one
-exception is an alias of a function type marked `#[constant_time]`, which names
-a function type of its own (see
+exception is an alias of a function type marked `#[constant_time]` or
+`#[convention]`, which names a function type of its own (see
 [A marked alias of a function type](#a-marked-alias-of-a-function-type)).
 
 ## Grammar
@@ -84,6 +84,16 @@ The alias must state a function type, which must not be C-variadic and must not
 carry a mode already: `#[constant_time]` on `def Word: u64;`, on an alias of a
 C-variadic function type or on an alias of `Seal` is refused as
 `decorator.misplaced`.
+
+`#[convention("platform")]` or `#[convention("mach")]` on an alias of a
+function type marks the type with that calling convention the same way, and an
+alias of a C-variadic function type is only ever `"platform"`. See
+[decorators.md](decorators.md#conventionname--calling-convention).
+
+```mach
+#[convention("platform")]
+def Callback: fun(*u8) i32;
+```
 
 ## A `def` with no type
 
