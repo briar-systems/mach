@@ -2272,6 +2272,7 @@ pub fun function_reference_linkage(lc: *LowerContext, origin: mach.session.modul
 
 the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image,
 named as its interface publishes
+
 ### convention_of
 
 ```mach
