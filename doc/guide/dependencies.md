@@ -72,7 +72,7 @@ pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
 
 - `mach dep update` moves a pin, and `mach dep add` writes the pin of what it adds.
 - `dep/` holds plain files: each dependency's files at its pin, and nothing of Git. `mach dep pull` rebuilds it from `mach.toml` alone, so it can be left out of the repository, as the `.gitignore` `mach init` writes does.
-- A path dependency has no pin. `pull` and `update` copy it from its source again.
+- A path dependency has no pin. `pull` and `update` copy it from its source again. The copy leaves out the source's `.git`, and the `dep/` and work directory of the source and of every project nested in it, so demos inside a library that depend on it with `path = "../.."` never copy each other's `dep/`. A nested `mach.toml` that is not valid TOML refuses the pull.
 - `dep/` is flat. It holds every project the dependencies themselves depend on, one directory each, and one id is at one pin.
 
 ## The `mach dep` commands

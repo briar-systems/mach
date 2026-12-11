@@ -504,9 +504,15 @@ as it is.
 The copy is the whole source directory except three entries at its top: its
 `.git`, its `dep/`, and the directory its manifest's `[project].work` opens
 with (`out` for `out/{target.name}/{profile.name}`, and `out` when the manifest
-names none). Nothing else is left out: no ignore file is read and no git is
-asked, so a file the source holds is copied whether or not a repository tracks
-it. A symlink anywhere in the source is refused and the existing copy kept.
+names none). A project nested inside the source, any directory below its top
+that holds a `mach.toml`, leaves out its `dep/` and its own manifest's work
+directory the same way, so a library whose demos are projects that depend on it
+through `path = "../.."` copies no demo's realized dependencies into another
+demo's copy. Every nested `mach.toml` is read for its `work`, and one that is
+not valid TOML refuses the pull, as the source's own manifest does. Nothing else
+is left out: no ignore file is read and no git is asked, so a file the source
+holds is copied whether or not a repository tracks it. A symlink anywhere in the
+source is refused and the existing copy kept.
 
 **Sources.** A `git` source is an `https://` or a `file://` URL. A URL of any
 other scheme (`ssh://`, `git://`, `http://`), git's scp-like `host:path`, and a
