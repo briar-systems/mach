@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.6.0] - 2026-12-12
+
+### Added
+
+- `relax = ["float-contract"]` permits fused multiply-add contraction. `a*b + c`, `c + a*b`, `a*b - c` and `c - a*b` become one fused operation, rounded once instead of twice, where the target computes fma as an instruction (x86-64 with FMA, aarch64, risc-v F and D, SPIR-V), the product has no other reader, and no secret or volatile value takes part. A contracted subtraction may flip the sign of a NaN result. The default stays exact. `[profile].passes.contract` turns the pass on or off. On aarch64 vectorised loops contract to `fmla` (#5339).
+- The pass key `carry`: a place a loop writes only with its own whole stores stays in a register across the loop, and its reloads go. mach-bench's `json_parse` scan loops stop reloading their parser state on every trip.
+
+### Changed
+
+- mach takes mirl 0.21.1 and requires ^0.21.1:
+  - Every vector unit packs float floor, ceil, trunc, round to nearest, IEEE minimum and maximum, copysign and fma, bit for bit with the scalar result (mirl#1149, mirl#1151).
+  - A range test `x >= lo && x <= hi` is one unsigned compare, and an ASCII letter test of either case is one subtract and one compare. mach-bench's `word_freq` runs 14% fewer instructions (mirl#1130).
+  - x86 writes a small constant fill or copy as a line of stores instead of `rep stosb` or `rep movsb` (mirl#1138).
+
+### Fixed
+
+- `mach doc` writes fenced and indented code blocks in doc comments as they are. It escaped `<`, `&` and backslashes inside them, so `a < b` in a code block rendered with a stray backslash (#5360).
+
 ## [8.5.0] - 2026-12-12
 
 ### Added
