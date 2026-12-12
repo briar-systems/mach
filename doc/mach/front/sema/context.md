@@ -1208,7 +1208,7 @@ fail the phase as internal when a comptime evaluation failed internally, nothing
 ### attribute_string_arg
 
 ```mach
-pub fun attribute_string_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Attribute, ord: u32, kind: mach.base.diagnostic.kind.Kind, kind_msg: str) opt[str]
+pub fun attribute_string_arg(sc: *SemaContext, attr: *mach.front.ast.decl.Attribute, ord: u32, kind: mach.base.diagnostic.kind.Kind, kind_msg: str) opt[str]
 ```
 
 the string argument `ord` of an attribute evaluates to. one that is
@@ -1218,7 +1218,7 @@ the attribute, and a constant that is no string with `kind` and `kind_msg`
 ### require_constant_arg
 
 ```mach
-pub fun require_constant_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Attribute, ord: u32)
+pub fun require_constant_arg(sc: *SemaContext, attr: *mach.front.ast.decl.Attribute, ord: u32)
 ```
 
 an integer argument that is not a constant expression is refused as one;

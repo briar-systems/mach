@@ -55,8 +55,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`named_outside`](#named_outside) | whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object (`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`) |
 | [`count_flagged`](#count_flagged) | how many distinct attributes the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
 | [`names_append`](#names_append) | appends the names of the rows that carry every one of `flags` and stand somewhere in `places`, `, `-separated in row order |
-| [`takes_string`](#takes_string) | whether argument `ord` of `dec` is a string, which the load records where it can |
-| [`string_id`](#string_id) | the string argument `ord` of `dec` evaluated to in the scope `c`, as the load or type checking recorded it; STR_NIL when it is not a constant string |
+| [`takes_string`](#takes_string) | whether argument `ord` of `attr` is a string, which the load records where it can |
+| [`string_id`](#string_id) | the string argument `ord` of `attr` evaluated to in the scope `c`, as the load or type checking recorded it; STR_NIL when it is not a constant string |
 | [`string_of`](#string_of) | the text of `string_id` |
 | [`strings_record`](#strings_record) | records into `into` the string every string argument of a module's attributes evaluates to, with the phase's own evaluator over the scope `c` |
 
@@ -339,24 +339,24 @@ in backticks and the conjunction precedes the last, as in "`a`, `b`, and `c`"
 ### takes_string
 
 ```mach
-pub fun takes_string(dec: *mach.front.ast.decl.Attribute, ord: u32) bool
+pub fun takes_string(attr: *mach.front.ast.decl.Attribute, ord: u32) bool
 ```
 
-whether argument `ord` of `dec` is a string, which the load records where it can
+whether argument `ord` of `attr` is a string, which the load records where it can
 
 ### string_id
 
 ```mach
-pub fun string_id(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Attribute, ord: u32) mach.base.intern.StrId
+pub fun string_id(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, attr: *mach.front.ast.decl.Attribute, ord: u32) mach.base.intern.StrId
 ```
 
-the string argument `ord` of `dec` evaluated to in the scope `c`, as the load or type checking
+the string argument `ord` of `attr` evaluated to in the scope `c`, as the load or type checking
 recorded it; STR_NIL when it is not a constant string
 
 ### string_of
 
 ```mach
-pub fun string_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Attribute, ord: u32) opt[str]
+pub fun string_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, attr: *mach.front.ast.decl.Attribute, ord: u32) opt[str]
 ```
 
 the text of `string_id`

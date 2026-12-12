@@ -5,6 +5,7 @@
 | Module | |
 | :--- | :--- |
 | [`abitype`](abitype.md) | `#[abi_type]` declarations: C types whose layout the target supplies, such as `va_list` |
+| [`attribute`](attribute.md) | checking each attribute against its declaration: its places, arguments and rule |
 | [`builtin`](builtin.md) | the built-ins a `#[gpu.builtin]` names: the spir-v built-in each stands for, whether a stage writes it, and the type the pipeline binds it at, which type checking holds a declaration to and lowering spells the built-in by |
 | [`capability`](capability.md) | the comptime capabilities a sema walk publishes for each of its phases |
 | [`check`](check.md) | the type rules sema holds each site to: assignments, calls, indexes, members and casts |
@@ -13,7 +14,6 @@
 | [`context`](context.md) | the state of one sema walk: the module typing it shares, the module it reads, the instance it types and its own walk state, with the reads and reports every check makes |
 | [`convention`](convention.md) | calling conventions: what `#[convention]` may state, the function types a platform signature may name, and the functions named across the convention line |
 | [`declared`](declared.md) | the types declarations and type nodes declare: resolving type nodes, typing nominals and laying them out, and the occurs and secrecy checks over them |
-| [`attribute`](attribute.md) | checking each attribute against its declaration: its places, arguments and rule |
 | [`embed`](embed.md) | the checks on `#[embed]` declarations and the file each one names |
 | [`exttype`](exttype.md) | the types an `ext fun` takes and returns |
 | [`fields`](fields.md) | field graphs: the field tables a set of types reaches, captured for another reader |

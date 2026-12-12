@@ -9,8 +9,8 @@ resolution, comptime evaluation, attributes, type checking, and doc comments
 | :--- | :--- |
 | [`asm`](asm.md) | the lexis of an inline-asm body: the instruction set its head names, whose source dialect says where the body's comments and literals lie, and the `{name}` references outside them that bind a local |
 | [`ast`](ast.md) | the syntax tree of one parsed file |
-| [`comptime`](comptime.md) | the comptime evaluator: an expression's value under the capabilities of the phase that asks, over the scope it runs in |
 | [`attribute`](attribute.md) | the attribute registry: one row per attribute the language knows, which every phase reads by id |
+| [`comptime`](comptime.md) | the comptime evaluator: an expression's value under the capabilities of the phase that asks, over the scope it runs in |
 | [`doc`](doc.md) | the model of one doc comment: its prose paragraphs, the summary first, and the component lines after `# ---` |
 | [`doclint`](doclint.md) | the docstring linter: the component lines of every documented `pub fun`, `pub rec`, `pub uni` and `pub tag` checked against the declaration they document |
 | [`expect`](expect.md) | `#[expect("<key>", ...)]`: a declaration's acknowledgement of named warnings |

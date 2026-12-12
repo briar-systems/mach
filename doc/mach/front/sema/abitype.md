@@ -62,7 +62,7 @@ whether `d` is a bodyless `def` marked `#[abi_type]`
 ### read
 
 ```mach
-pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute, report: bool) Read
+pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, attr: *mach.front.ast.decl.Attribute, report: bool) Read
 ```
 
 read the layout an `#[abi_type]` attribute on `d` names from the selected target
@@ -71,14 +71,14 @@ read the layout an `#[abi_type]` attribute on `d` names from the selected target
 | :--- | :--- |
 | `sc` | the walk |
 | `d` | the declaration the attribute is on |
-| `dec` | the `abi_type` attribute |
+| `attr` | the `abi_type` attribute |
 | `report` | whether a misplaced or malformed attribute, or an unavailable layout, is reported |
 | **returns** | the read, with status READ_REFUSED and zero layout when anything is wrong |
 
 ### validate
 
 ```mach
-pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute)
+pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, attr: *mach.front.ast.decl.Attribute)
 ```
 
 report everything wrong with an `#[abi_type]` attribute on `d`
@@ -87,7 +87,7 @@ report everything wrong with an `#[abi_type]` attribute on `d`
 | :--- | :--- |
 | `sc` | the walk |
 | `d` | the declaration the attribute is on |
-| `dec` | the `abi_type` attribute |
+| `attr` | the `abi_type` attribute |
 
 ### type_of
 
