@@ -337,7 +337,7 @@ whose types no comptime parameter sizes is judged once, where it is written.
 A comptime parameter never sizes a type in the function's own signature. One
 in a parameter type or the return type is refused as `array.length_not_const`:
 
-```mach error a comptime parameter sizes a type only in the body of its function, never in a parameter or return type
+```mach error a comptime parameter or a pack's `.len` sizes a type only in the body of its function, never in a parameter or return type
 fun first($N: i64, xs: [N]i64) i64 {
     ret xs[0];
 }
@@ -379,7 +379,7 @@ fun main(argc: i64, argv: **u8) i64 {
 }
 ```
 
-`va.len` folds to the element count. `g(va...)` forwards the whole pack to
+`va.len` is the element count, a comptime value in each instance. `g(va...)` forwards the whole pack to
 another pack-tailed callee. See [variadics.md](variadics.md) for the full
 reference.
 
