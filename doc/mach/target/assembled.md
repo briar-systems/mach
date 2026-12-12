@@ -20,6 +20,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.target.resolved`](re
 | :--- | :--- |
 | [`tuple_of`](#tuple_of) | the tuple a resolved target names its owners' parts by |
 | [`carried`](#carried) | whether a target spelled `s` can be built for: mirl carries its architecture under a calling convention one of its hosts accepts |
+| [`isa_at`](#isa_at) | the instruction set at `i` that a target spelled `s` offers, none past the last: the ones it names (`baseline.named_at`), led for a target that names no default by its floor, marked as the default |
 | [`lists`](#lists) | whether the mirl family that serves targets of mink's architecture `arch` writes masc's listing of the objects it makes, which `--emit asm` reads |
 | [`assemble`](#assemble) | the target mirl assembles for `t`, with the build its added extensions select opened |
 | [`added`](#added) | the names the target adds over its baseline |
@@ -84,6 +85,17 @@ model the target states) leaves the row buildable
 | :--- | :--- |
 | `a` | scratch for each assembly, given back before it answers |
 | `s` | the system and architecture |
+
+### isa_at
+
+```mach
+pub fun isa_at(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, i: usize) opt[mink.catalog.target.Choice]
+```
+
+the instruction set at `i` that a target spelled `s` offers, none past the last: the ones it
+names (`baseline.named_at`), led for a target that names no default by its floor, marked as
+the default. the floor is an instruction set the target's default convention accepts, so the
+list's default always builds, though such a target must still state one
 
 ### lists
 
