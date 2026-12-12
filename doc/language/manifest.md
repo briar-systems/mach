@@ -823,7 +823,7 @@ wasm32    mutable-globals sign-ext nontrapping-fptoint multivalue bulk-memory-op
 value a line, the keys in a column of their own:
 
 ```
-mach        8.2.0
+mach        8.2.1
 host        linux-x86_64
 isa         cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2
 sys         linux
