@@ -120,7 +120,7 @@ optimize = false                       # run the optimization passes
 # passes = { licm = true }             # optional: optimization passes turned on or off one by one
 debug = true                           # emit debug info for this profile
 simd  = "scalarize"                    # SIMD lever: "scalarize" or "require"
-# relax = ["float-reassoc"]            # optional: departures from exact semantics
+# relax = ["float-contract"]           # optional: departures from exact semantics
 # linker_relax = false                 # optional: whether the linker may relax the code
 # allow = ["import.unused"]            # optional: warning keys this profile silences
 # symbols = false                      # optional: leave the symbol table out of the image
@@ -1445,7 +1445,7 @@ naming come from `[target.*]` facts, and an absent optional feature such as a
 |---------|---------|---------|
 | `optimize` | bool | Whether the build runs mirl's optimization passes. Each pass the `passes` table does not name follows it. Where the profile states no `checks`, `false` also turns on the run-time checks on a target that can trap and `true` leaves them out. The legalization passes, which make the program something the target can execute, run at every setting. A non-boolean is a manifest error. |
 | `passes` | table of booleans | **Optional.** The optimization passes turned on or off one by one over `optimize`, one key per pass, named as mirl's pass record names it. See [Passes](#passes). Absent, every pass follows `optimize`. |
-| `relax` | array of strings | **Optional.** The departures from exact semantics the build permits. The one there is, `"float-reassoc"`, is described under [Float reassociation](#float-reassociation). Absent, the build keeps exact semantics. |
+| `relax` | array of strings | **Optional.** The departures from exact semantics the build permits, each named once: `"float-reassoc"`, described under [Float reassociation](#float-reassociation), and `"float-contract"`, described under [Float contraction](#float-contraction). Absent, the build keeps exact semantics. |
 | `linker_relax` | bool | **Optional.** Whether the linker may relax the code, as RISC-V linker relaxation shortens a call or an address pair once the link has placed its target. The build hands it to mirl's `relax` build option on every target, and a target whose linker relaxes nothing takes it without effect. `false` keeps every instruction sequence at the length the compiler laid it out. Absent, it is `true`. It has no command-line form. A non-boolean is a manifest error. |
 | `debug` | bool    | Emit debug info for this profile: DWARF in ELF, Mach-O and COFF objects alike, and the SPIR-V debug instructions its `env` holds on a `spirv` target (see [Finished-module targets](#finished-module-targets)). A PE image carries its DWARF in `.debug_*` sections, which gdb, lldb and the LLVM tools read and Visual Studio and WinDbg do not. Gates emission only, never the optimizer, so a `release` profile can keep symbols with `debug = true`. A non-boolean is a manifest error. |
 | `simd`  | string  | SIMD scalarization lever, `"scalarize"` or `"require"`. Under `"scalarize"`, mirl legalizes every vector operation, so a target with no packed instruction for an operator gets a defined unrolled scalar expansion. It applies **per operation on every target**, not only to targets with no vector unit: neither x86-64's SSE2 baseline nor NEON has a 64-bit lane integer multiply or any integer lane division, so a capable target scalarizes too. A build with debug information warns at each operation whose lanes a vector unit holds but which no unit computes, so it runs one lane at a time (`vector.scalarize`). Under `"require"`, every operation mirl would expand into scalar code is an error (`vector.scalarize_refused`) in every build, debug or not, naming the function and the operation, at its site where the build records one: an operation no unit computes, one whose lanes no unit holds, and every vector operation of a target with no vector unit. An operation with no instruction on any target, as an integer vector divide, is refused everywhere, so a project under `"require"` writes those lanes itself. The lever is the consumer's, so a dependency's code is held to it too. Any other string is a manifest error. |
@@ -1512,12 +1512,12 @@ licm = false                           # every other pass runs, loop invariant m
 The optimization passes are `inline`, `split`, `promote`, `reassociate`,
 `fold`, `algebraic`, `reduce`, `effects`, `cse`, `forward`, `dse`, `bypass`,
 `thread`, `ifconvert`, `demanded`, `licm`, `vectorise`, `hoist`, `unroll`,
-`rotate`, `dce`, `switch`, `resplit`, `coalesce`, `strength`, `recurse`, `jam` and `unswitch`. A
+`rotate`, `dce`, `switch`, `resplit`, `coalesce`, `strength`, `recurse`, `jam`, `unswitch` and `contract`. A
 key that names none of them is refused where it is written, with the list,
 whichever profile the build selects:
 
 ```
-error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch
+error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch, contract
    @ ./mach.toml:35:1
 35 | peel = false
    | ^^^^
@@ -1570,9 +1570,10 @@ Emission of the human-readable IR and assembly side-artifacts is **not** a profi
 concern: it is controlled only by the `--emit ir`, `--emit ir-opt` and `--emit asm` flags of
 `mach build`.
 
-`relax = ["float-reassoc"]` is the one lever here that *adds*, and the only profile
-key that can change a program's computed answer. It widens that same pass to float
-reductions and does nothing else. A relaxation never rides on `optimize`.
+`relax` is the one lever here that *adds*, and the only profile key that can change
+a program's computed answer. `"float-reassoc"` widens that same pass to float
+reductions and does nothing else, and `"float-contract"` lets a product and its add
+round once. A relaxation never rides on `optimize`.
 
 Every lever of a profile is always the **consumer's**.
 As [Dependency manifests](#dependency-manifests) sets out, a dependency's `[profile.*]`
@@ -1698,8 +1699,8 @@ compiler with its dependencies.
 floating-point `+` and `*` as **associative**, and regroup a reduction accordingly.
 Nothing else changes. It does not license reciprocal substitution for division,
 assumptions that operands are finite or non-NaN, contraction into a fused
-multiply-add, or flushing subnormals to zero. Each of those would be its own key, with
-its own argument.
+multiply-add, which is `"float-contract"`'s, or flushing subnormals to zero. Each of
+those is its own key, with its own argument.
 
 What it reaches is a float sum or product reduction: one that combines its lanes one
 after another may then combine them in any grouping, so a vector unit can keep partial
@@ -1740,6 +1741,53 @@ may be reassociated is the caller's tolerance to decide, not the callee author's
 
 Integer reductions are untouched by this relaxation, since integer add, xor, or and and
 reassociate exactly.
+
+### Float contraction
+
+`relax = ["float-contract"]` grants the build exactly one liberty: a float multiply
+whose product feeds an add or a subtract directly may be computed with it as one
+**fused multiply-add**. The exact departure is one rounding instead of two: `a * b + c`
+normally rounds the product to the type, then rounds the sum, and fused it rounds
+only the exact `a * b + c`. Where the operands are nans, which one the result carries
+is the one the target's fused instruction propagates. Nothing else changes. It does
+not regroup a sum, which is `"float-reassoc"`'s, and grants no other liberty of the
+list above.
+
+```toml
+[profile.release]
+optimize = true
+debug    = false
+simd     = "scalarize"
+relax    = ["float-contract"]
+```
+
+mirl's `contract` pass takes the liberty in an optimized build, so `passes.contract =
+false` keeps the two roundings under the relaxation. It contracts:
+
+- `a * b + c` and `c + a * b` as the fused `a * b + c`
+- `a * b - c` as the fused `a * b + (-c)`
+- `c - a * b` as the fused `(-a) * b + c`
+
+A negation is exact, so the subtractions depart by the one rounding too. It
+contracts only where:
+
+- **The product is read once.** The add or subtract is the only reader of the
+  product, so no multiply is computed twice. A product other code reads too keeps
+  its own rounding everywhere.
+- **The target fuses natively.** The target computes the fused multiply-add as an
+  instruction: x86-64 with the `fma` extension (`isa = "x86-64-v3"`, or `ext`
+  naming `fma`), aarch64's baseline, RISC-V's F and D extensions, and SPIR-V. A
+  target without one, as x86-64's baseline or wasm32, keeps both roundings under
+  the relaxation, and the relaxation never makes a call of a software fused
+  multiply-add.
+- **No secret or volatile value takes part.** A secret (`^T`) value never takes part,
+  in any function, nor does a value a volatile access reads.
+
+Absent, the build keeps exact semantics, as the default profiles of `mach init` do,
+and every product and sum rounds on its own. Code whose correctness depends on the
+exact bit pattern of a float expression, such as a checksum, a reproducibility
+requirement or a comparison against a reference implementation, must not relax it.
+The relaxation is profile-wide, the caller's tolerance to decide as reassociation is.
 
 ### Levers on the command line
 
