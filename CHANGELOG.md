@@ -9,6 +9,26 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.3.0] - 2026-12-12
+
+### Added
+
+- The profile pass key `unswitch` turns on or off mirl's new loop unswitching pass, which runs in optimised builds. A loop that tests a value it never changes, which is not constant, secret or volatile, is copied once for each outcome of the test, and one test before the loop picks the copy. A loop and the loops it holds may grow by 128 instructions in all. `[profile].passes.unswitch = false` turns it off. On a loop that tests a fixed mode on every trip, 500M trips go from 1.34 s to 0.76 s (#5336).
+
+### Changed
+
+- `#[...]` is called an attribute everywhere, never a decorator. No source spelling changes. The diagnostic keys `decorator.align`, `decorator.argument`, `decorator.arity`, `decorator.conflict`, `decorator.duplicate`, `decorator.misplaced`, `decorator.requires`, `decorator.unknown`, `decorator.not_constant` and `decorator.renamed` are renamed to `attribute.*`, with no alias. `attribute.renamed` is the only warning among them, so a profile `allow` or an `#[expect]` naming `decorator.renamed` is now refused as an unknown key. Diagnostic messages that said decorator now say attribute. The reference page `doc/language/decorators.md` is now `attributes.md` and the guide's `decorators` page is now `attributes`, and the site redirects the old guide page. The core skill is titled Mach 8, and its attribute table lists `convention("platform")`. A unit test fails when the compiler's attribute table names an attribute that the reference's grammar listing or the core skill's table leaves out (#5345).
+- mach takes mirl 0.20.0 and requires ^0.20.0:
+  - The vectoriser's search draws a candidate out of the loop only when it fails both the first test and the last test of the loop's chain, not just the needle's first byte. mach-bench's `str_search` goes from 1.39x to 0.34x of clang -O3 at x86-64-v3 (mirl#1115).
+  - A block parameter that every edge sets to one value is replaced by that value, which keeps optimised builds of long repeated code linear in time (mirl#1109).
+  - On risc-v and aarch64 a constant formed from the zero register is shared, and an operand that is zero in every bit is read from the zero register (mirl#1110).
+
+### Fixed
+
+- mach-bench's `nbody` gets back the code mirl 0.19.1 made for it. In 8.2.0 the vectoriser drew a search out of nbody's triangular pair loop, which tests only its index, and mirl 0.20.0 draws a search only when the test reads memory the loop steps through (mirl#1127).
+- An atomic the build's extensions cannot make is refused as `target.unsupported_op` at its source location, naming the operation and what to select in the target's `isa` or `ext`. mach used to report `compiler.internal`. Examples are riscv with Zaamo alone, x86-64's 16-byte compare and exchange without cx16, and rv32's 64-bit atomics without Zacas (#5332).
+- A module that its own module-scope `$error` refuses reports only its `$error`s. It used to report `use.unresolved` as well, for each `use` or `fwd` whose path named no module, which broke comptime-control.md's contract (#5346).
+
 ## [8.2.1] - 2026-12-12
 
 ### Fixed
