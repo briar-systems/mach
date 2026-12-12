@@ -13,7 +13,7 @@ walks one changed module again and says whether its load surface survived.
 
 Source: [`src/front/load.mach`](../../../src/front/load.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider`](../base/source/provider.md), [`mach.front.ast`](ast.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.comptime.gate`](comptime/gate.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.facts`](../target/facts.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider`](../base/source/provider.md), [`mach.front.ast`](ast.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.comptime.gate`](comptime/gate.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.facts`](../target/facts.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -71,12 +71,14 @@ how far the load has reached a module
 
 ```mach
 pub rec Binding {
-    decl:     mach.front.ast.id.DeclId;
-    kind:     BindingKind;
-    name:     mach.base.intern.StrId;
-    module:   mach.session.module.StableModuleId;
-    span:     mach.base.source.Span;
-    constant: bool;
+    decl:      mach.front.ast.id.DeclId;
+    kind:      BindingKind;
+    name:      mach.base.intern.StrId;
+    module:    mach.session.module.StableModuleId;
+    span:      mach.base.source.Span;
+    constant:  bool;
+    held:      str;
+    held_kind: mach.base.diagnostic.kind.Kind;
 }
 ```
 
@@ -90,6 +92,8 @@ the record of one import declaration, which resolve binds from rather than readi
 | `module` | `mach.session.module.StableModuleId` | the module it names |
 | `span` | `mach.base.source.Span` | its path |
 | `constant` | `bool` | a `use` of a member under the member's own name, so the member's public constant is bound for the importer's gates |
+| `held` | `str` | for an unbound path walked in the build target's frame, the report resolve makes unless a module-scope `$error` refuses the module, and empty otherwise |
+| `held_kind` | `mach.base.diagnostic.kind.Kind` | the kind of `held` |
 
 ### Tuple
 
