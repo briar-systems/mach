@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.5.0] - 2026-12-12
+
+### Added
+
+- `$mach.build.simd` reads the build's `simd` lever, the profile's `simd` or `--set simd=...` over it, as `$mach.simd.scalarize` or `$mach.simd.require`. A library can gate code that would scalarize on some targets out of a `require` build and keep it in a `scalarize` build (#5358).
+
+### Changed
+
+- mach takes mach-json 0.2.0 for the language server and its generators.
+
+### Fixed
+
+- A comptime `$` parameter may sit among the fixed parameters before a variadic pack. `f(10, 1, 2)` against `fun f($n: i64, va: ...)` was refused as `call.arity`. Each instance is named by its comptime values and its pack's types, and forwarding `va...` counts only run-time arguments (#5342).
+- The hello-world guide's TL;DR quote opens with a bold label, which the site's docs build requires. Since 8.4.0 the site could not build its guide.
+
 ## [8.4.0] - 2026-12-12
 
 ### Changed
