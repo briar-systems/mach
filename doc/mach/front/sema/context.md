@@ -39,7 +39,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`report_deferred_type`](#report_deferred_type) | report every deferred name anywhere inside type node `ast_tid`, each once at the name itself |
 | [`resolved_type_of`](#resolved_type_of) | the type type node `ast_tid` resolves to, under the instance's substitution |
 | [`type_frame_of`](#type_frame_of) | how the type node `tid` reads a comptime parameter or `$each` loop variable |
-| [`decl_value_sized`](#decl_value_sized) | whether the function `did` declares spells a type its comptime parameters size, so each value instance types its body afresh and reports what it finds there |
+| [`decl_value_sized`](#decl_value_sized) | whether the function `did` declares spells a type its comptime parameters or its pack's count size, so each value or pack instance types its body afresh and reports what it finds there |
 | [`expression`](#expression) | expression `eid` as name resolution read it |
 | [`comptime_expression`](#comptime_expression) | expression `eid` of syntax `a` for a comptime evaluation, as name resolution read it |
 | [`type_node`](#type_node) | the type node `tid` as name resolution read it, a literal head it split naming the type by its path's prefix and the case by the last segment; none, with the walk failed, when it cannot be read |
@@ -54,7 +54,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`expr_type_set`](#expr_type_set) | the type the walk gives expression `eid`, recorded in its frame when the frame is not the module's own typing |
 | [`guard_case_set`](#guard_case_set) | the case `code` (`sema_instance.case_code`) a live guard fixes of the tag place `eid` read whole, recorded in the walk's frame where the frame records its typing, and otherwise in the module's own table on the module's own walk |
 | [`decl_type_set`](#decl_type_set) | the type the walk gives declaration `did`, recorded in its frame when the frame is not the module's own typing |
-| [`walk_binds_values`](#walk_binds_values) | the walk is typing a value instance, so the comptime parameters of the function it instantiates are bound |
+| [`walk_binds_values`](#walk_binds_values) | the walk is typing a value or pack instance, so the comptime parameters or the pack count of the function it instantiates are bound |
 | [`walk_binds_pack`](#walk_binds_pack) | the walk is typing a pack instance, so the pack's element types are bound |
 | [`gate_set`](#gate_set) | the verdict the walk gives a comptime gate in its frame |
 | [`decl_type_for`](#decl_type_for) | the type of the binding `sym` names: a parameter's, a type parameter's, this module's declaration's, or the public type a foreign one's module publishes |
@@ -570,8 +570,8 @@ how the type node `tid` reads a comptime parameter or `$each` loop variable
 pub fun decl_value_sized(rr: *mach.front.resolve.ResolveResult, did: mach.front.ast.id.DeclId) bool
 ```
 
-whether the function `did` declares spells a type its comptime parameters size, so each value
-instance types its body afresh and reports what it finds there
+whether the function `did` declares spells a type its comptime parameters or its pack's count
+size, so each value or pack instance types its body afresh and reports what it finds there
 
 | Parameter | |
 | :--- | :--- |
@@ -747,8 +747,8 @@ module's own typing. a binding's or function's type is checked against a logical
 pub fun walk_binds_values(sc: *SemaContext) bool
 ```
 
-the walk is typing a value instance, so the comptime parameters of the function it
-instantiates are bound
+the walk is typing a value or pack instance, so the comptime parameters or the pack count of
+the function it instantiates are bound
 
 ### walk_binds_pack
 

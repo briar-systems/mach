@@ -67,7 +67,7 @@ fun demo() i64 {
 }
 ```
 
-**Variadics are compile-time packs, not `va_list` (C, Go `...T`).** A named trailing `va: ...` is unrolled with `$each`, once per argument at that argument's own type. It cannot be indexed, its `.len` is not a comptime value, and it is passed on only as `va...`. A bare C `...` exists only on an `ext fun` (see `mach skill ffi`).
+**Variadics are compile-time packs, not `va_list` (C, Go `...T`).** A named trailing `va: ...` is unrolled with `$each`, once per argument at that argument's own type. It cannot be indexed, its `.len` is a comptime value in each instance (it sizes an array and decides a `$if` in the body), and it is passed on only as `va...`. A bare C `...` exists only on an `ext fun` (see `mach skill ffi`).
 
 ```mach
 fun sum(va: ...) i64 {
@@ -257,7 +257,7 @@ fun demo() i64 {
 |---|---|
 | `fun f(fixed: T, va: ...) R` | any number of fixed parameters, then the pack |
 | `$each a in va { }` | one copy of the block per element, `a` at that element's type |
-| `va.len` | a `u64` holding the element count, folded per instance but not comptime |
+| `va.len` | the element count, a `u64` comptime value in each instance: `[va.len]T` and `$if (va.len == 0)` work in the body |
 | `g(va...)` | forward the whole pack, as the sole trailing argument, to a pack-tailed callee. Leading arguments fill the callee's fixed parameters: `h(1, va...)` into `fun h(x: i64, va: ...)` |
 
 `$each` copies share the enclosing run-time variables, so a cursor threads through every copy, each one reading where the previous left off. An empty pack makes `$each` expand to nothing. `std.print.printlnf`, `std.format.format` and `std.types.string.str_join` are pack functions. The print and format ones render integers, floats, `str` and `ptr`, and refuse a `^` argument.
@@ -271,8 +271,8 @@ fun demo() i64 {
 | `call.spread` | spreading into a callee with no pack, with arguments after the spread, or with an argument that would land in the callee's pack beside it |
 | `pack.bodyless` | a pack on an `ext fun`. A pack function has no single symbol |
 | `index.not_indexable` | `va[i]`. Read elements with `$each` |
-| `gate.runtime_value` | `$if (va.len == 0)`. `va.len` cannot decide a gate |
-| `array.length_not_const` | `[va.len]u8`. `va.len` cannot size an array |
+| `gate.runtime_value` | `$if (va == ...)`. A gate reads `va.len`, never the pack itself |
+| `array.length_not_const` | `[va.len]u8` in a parameter or return type. `va.len` sizes types only in the body |
 | `type.mismatch` | taking a pack function as a function pointer (its type is `fun(...) R`) |
 
 ## `$type_of` dispatch

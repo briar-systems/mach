@@ -91,9 +91,11 @@ iterations, and each iteration reads where the previous one left off.
 
 ## `va.len`: element count
 
-`va.len` is a `u64` that folds to the instance's element count. It is not a
-comptime value, so a `$if` gate cannot read it (`gate.runtime_value`) and it
-cannot size an array type (`array.length_not_const`).
+`va.len` is a `u64` comptime value: the instance's element count. Like a
+comptime parameter, it has its value in each instance, so it may size an array
+type and decide a `$if` gate in the function's body, and each instance is
+judged against its own count. It never sizes a type in the function's own
+signature (`array.length_not_const`).
 
 ```mach
 use std.print;
@@ -103,9 +105,23 @@ fun count(va: ...) i64 {
     ret va.len::i64;
 }
 
+fun ends(va: ...) u64 {
+    $if (va.len == 0) { ret 0; }
+    $or {
+        var xs: [va.len]u64;
+        var i:  u64 = 0;
+        $each a in va {
+            xs[i] = a::u64;
+            i     = i + 1;
+        }
+        ret xs[0] + xs[va.len - 1];
+    }
+}
+
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    print.printlnf("{} {}", count(1, 2, 3), count());  # 3 0
+    print.printlnf("{} {}", count(1, 2, 3), count());       # 3 0
+    print.printlnf("{} {}", ends(1u8, 5u8, 2u32), ends());  # 3 0
     ret 0;
 }
 ```

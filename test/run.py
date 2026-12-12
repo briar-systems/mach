@@ -18,6 +18,8 @@
 # a `# targets:` line in a file's header names the targets that take it: a refuse/ file is
 # tried on the host alone without one, and a run/, gpu/ or reactor/ file on every target taking its kind.
 # a `# flags:` line adds its words to the file's build after the target's, as `--set simd=require`.
+# an `# errors:` line in a refuse/ file's header is how many errors the build reports, as `1` for a
+# mistake that must be reported once.
 # a `# has:`, `# lacks:` or `# inside:` line is a rule of a target file's kind on the file's own
 # artifact, on every target that builds it, as a code shape that only one file's program has.
 # a path a `# flags:` line names, from test/, is an input the build links, such as a foreign
@@ -410,6 +412,8 @@ def one_target(cfg, target, files, refusals, host):
         elif not codes or codes[0] != kind:
             got = f'{codes[0]} ({errs[0][1]})' if codes else 'no diagnostic'
             fails.append(fail(rel, target, f'is refused with {got}, not {kind}'))
+        elif 'errors' in header(path) and len(codes) != int(header(path)['errors']):
+            fails.append(fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}'))
         else:
             refused += 1
     return target.name, built, ran, refused, fails

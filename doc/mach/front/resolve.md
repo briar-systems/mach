@@ -63,6 +63,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`asm_names`](#asm_names) | whether the asm block `sid` binds the local `sym` |
 | [`asm_binds_any`](#asm_binds_any) | whether the asm block `sid` binds any local |
 | [`symbol_is_runtime`](#symbol_is_runtime) | whether `sym` is a runtime binding: a local `val` or `var` or a parameter, none of them comptime |
+| [`symbol_is_instance_bound`](#symbol_is_instance_bound) | a comptime parameter or a variadic pack, whose value or count each instance of its function binds |
 | [`symbol_is_comptime_local`](#symbol_is_comptime_local) | a comptime parameter or `$each` loop variable, whose value a frame binds by name |
 | [`symbol_name_kind`](#symbol_name_kind) | what a comptime evaluation reads a name resolved to `sym` as |
 | [`expr_name_kind`](#expr_name_kind) | what a resolved expression names, as a comptime evaluation reads it |
@@ -97,7 +98,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `SYM_FLAG_STORED` | `u8` | `8` | something stores to the local or parameter, takes its address or names it in an asm block, so it has storage of its own |
 | `SYM_FLAG_REACHED` | `u8` | `16` | the address of something reached from the local or parameter by name, a field or an element, is taken, or an asm block names it |
 | `SYM_FLAG_WRITTEN` | `u8` | `32` | an assignment writes a field or element reached from the local or parameter by name, so what it holds changes in part where nothing stores to it whole |
-| `SYM_FLAG_VALUE_SIZED` | `u8` | `64` | a function whose body spells a type one of its comptime parameters sizes, so each value instance types the body afresh |
+| `SYM_FLAG_VALUE_SIZED` | `u8` | `64` | a function whose body spells a type one of its comptime parameters or its pack's count sizes, so each value or pack instance types the body afresh |
+| `SYM_FLAG_PACK` | `u8` | `128` | a variadic pack parameter |
 | `TYPE_FRAME_NONE` | `TypeFrame` | `0` |  |
 | `TYPE_FRAME_BODY` | `TypeFrame` | `1` |  |
 | `TYPE_FRAME_REFUSED` | `TypeFrame` | `2` |  |
@@ -640,6 +642,14 @@ pub fun symbol_is_runtime(sym: *Symbol) bool
 ```
 
 whether `sym` is a runtime binding: a local `val` or `var` or a parameter, none of them comptime
+
+### symbol_is_instance_bound
+
+```mach
+pub fun symbol_is_instance_bound(sym: *Symbol) bool
+```
+
+a comptime parameter or a variadic pack, whose value or count each instance of its function binds
 
 ### symbol_is_comptime_local
 

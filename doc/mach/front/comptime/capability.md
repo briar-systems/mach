@@ -11,7 +11,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`NameKind`](#namekind) | `def` | what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime parameter or `$each` loop variable, which a frame binds, or a declaration |
+| [`NameKind`](#namekind) | `def` | what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime parameter or `$each` loop variable, which a frame binds, a declaration, or a variadic pack, whose elements are run-time values and whose `.len` each instance binds |
 | [`NoCapabilityContext`](#nocapabilitycontext) | `rec` | the context of an evaluation that holds no phase capability |
 | [`PhaseCapabilities`](#phasecapabilities) | `rec` | the questions one phase answers for a comptime evaluation, each a function over the phase's context `T`, nil for a question the phase cannot answer |
 
@@ -63,6 +63,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | `NAME_RUNTIME` | `NameKind` | `1` |  |
 | `NAME_LOCAL` | `NameKind` | `2` |  |
 | `NAME_DECLARED` | `NameKind` | `3` |  |
+| `NAME_PACK` | `NameKind` | `4` |  |
 | `PHASE_CAP_NONE` | `PhaseCapabilityKind` | `0` |  |
 | `PHASE_CAP_LOADING` | `PhaseCapabilityKind` | `1` |  |
 | `PHASE_CAP_RESOLUTION` | `PhaseCapabilityKind` | `2` |  |
@@ -76,7 +77,8 @@ pub def NameKind: u8
 ```
 
 what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime
-parameter or `$each` loop variable, which a frame binds, or a declaration
+parameter or `$each` loop variable, which a frame binds, a declaration, or a variadic pack,
+whose elements are run-time values and whose `.len` each instance binds
 
 ### NoCapabilityContext
 
