@@ -1749,7 +1749,9 @@ whose product feeds an add or a subtract directly may be computed with it as one
 **fused multiply-add**. The exact departure is one rounding instead of two: `a * b + c`
 normally rounds the product to the type, then rounds the sum, and fused it rounds
 only the exact `a * b + c`. Where the operands are nans, which one the result carries
-is the one the target's fused instruction propagates. Nothing else changes. It does
+is the one the target's fused instruction propagates, and a subtraction's negated
+operand (below) carries a nan with its sign flipped, as IEEE 754 states no sign for
+an arithmetic result's nan. Nothing else changes. It does
 not regroup a sum, which is `"float-reassoc"`'s, and grants no other liberty of the
 list above.
 
@@ -1768,8 +1770,8 @@ false` keeps the two roundings under the relaxation. It contracts:
 - `a * b - c` as the fused `a * b + (-c)`
 - `c - a * b` as the fused `(-a) * b + c`
 
-A negation is exact, so the subtractions depart by the one rounding too. It
-contracts only where:
+A negation is exact on every number, so the subtractions depart by the one rounding
+too, and in a nan's sign alone. It contracts only where:
 
 - **The product is read once.** The add or subtract is the only reader of the
   product, so no multiply is computed twice. A product other code reads too keeps
