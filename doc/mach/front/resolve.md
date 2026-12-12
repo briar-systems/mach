@@ -56,7 +56,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`result_dnit`](#result_dnit) | release a resolution; a nil result holds nothing |
 | [`result_copy`](#result_copy) | an owned copy of `r` from `alloc`, every entry at the id it has in `r` |
 | [`resolve`](#resolve) | resolve a module's names in a scope over the load's, `load`, whose constants and gate decisions resolve reads and never writes; what resolve binds is its result's |
-| [`decorators_deprecation`](#decorators_deprecation) | the message is the string the argument evaluates to; one that is not a constant string is reported by type checking and leaves the notice bare |
+| [`attributes_deprecation`](#attributes_deprecation) | the message is the string the argument evaluates to; one that is not a constant string is reported by type checking and leaves the notice bare |
 | [`declaration_testing`](#declaration_testing) | whether a declaration carries `#[testing]`, which confines every reference to it to test code |
 | [`asm_constant`](#asm_constant) | whether `sym` may name a compile-time constant an asm block binds: a module `val` or a comptime parameter, whose value lowering reads |
 | [`asm_binds_at`](#asm_binds_at) | the locals an asm block binds, in the order its body names them |
@@ -583,10 +583,10 @@ pub fun resolve(
 resolve a module's names in a scope over the load's, `load`, whose constants and gate decisions
 resolve reads and never writes; what resolve binds is its result's
 
-### decorators_deprecation
+### attributes_deprecation
 
 ```mach
-pub fun decorators_deprecation(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, start: u32, len: u32) res[mach.type.deprecation.Deprecation, mach.base.fail.Fail]
+pub fun attributes_deprecation(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, start: u32, len: u32) res[mach.type.deprecation.Deprecation, mach.base.fail.Fail]
 ```
 
 the message is the string the argument evaluates to; one that is not a

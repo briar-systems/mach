@@ -40,7 +40,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`add_generic_name`](#add_generic_name) | append a generic parameter name to its side list |
 | [`names_remap`](#names_remap) | every name the tree holds an id of, renamed through `remap`: the ids a parse made in a name table of its own, as the table it was merged into names them |
 | [`add_path_name`](#add_path_name) | the id of one segment of a named type's path, after the segments before it |
-| [`add_decorator`](#add_decorator) | append a decorator to its side list |
+| [`add_attribute`](#add_attribute) | append an attribute to its side list |
 | [`literal_bytes_reserve`](#literal_bytes_reserve) | room for `n` more bytes at the end of the literal byte table, which literal_bytes_take then claims |
 | [`literal_bytes_take`](#literal_bytes_take) | claims the first `n` reserved bytes as one literal's value |
 | [`lit_str_value`](#lit_str_value) | the decoded bytes a string literal names |
@@ -75,7 +75,7 @@ pub rec Ast {
     generic_names:     Vector[mach.base.source.Span];
     path_names:        Vector[mach.base.intern.StrId];
     comptime_branches: Vector[mach.front.ast.decl.ComptimeBranch];
-    decorators:        Vector[mach.front.ast.decl.Decorator];
+    attributes:        Vector[mach.front.ast.decl.Attribute];
     decl_ids:          Vector[mach.front.ast.id.DeclId];
     stmt_ids:          Vector[mach.front.ast.id.StmtId];
     expr_ids:          Vector[mach.front.ast.id.ExprId];
@@ -102,7 +102,7 @@ pub rec AstMark {
     generic_name_len:    usize;
     path_name_len:       usize;
     comptime_branch_len: usize;
-    decorator_len:       usize;
+    attribute_len:       usize;
     decl_id_len:         usize;
     stmt_id_len:         usize;
     expr_id_len:         usize;
@@ -381,19 +381,19 @@ pub fun add_path_name(a: *Ast, name: mach.base.intern.StrId) res[u32, mach.base.
 
 the id of one segment of a named type's path, after the segments before it
 
-### add_decorator
+### add_attribute
 
 ```mach
-pub fun add_decorator(a: *Ast, d: mach.front.ast.decl.Decorator) res[u32, mach.base.fail.Fail]
+pub fun add_attribute(a: *Ast, d: mach.front.ast.decl.Attribute) res[u32, mach.base.fail.Fail]
 ```
 
-append a decorator to its side list
+append an attribute to its side list
 
 | Parameter | |
 | :--- | :--- |
 | `a` | the tree |
-| `d` | the decorator |
-| **returns** | its index in the decorator table, or the failure when the table cannot grow or its id domain is spent |
+| `d` | the attribute |
+| **returns** | its index in the attribute table, or the failure when the table cannot grow or its id domain is spent |
 
 ### literal_bytes_reserve
 

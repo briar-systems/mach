@@ -142,14 +142,14 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `CONST_OUT_OF_RANGE` | `Kind` | `100` |  |
 | `CONST_TUPLE_DEPENDENT` | `Kind` | `101` |  |
 | `DECL_VECTOR_SPELLED_NAME` | `Kind` | `102` |  |
-| `DECORATOR_ALIGN` | `Kind` | `103` |  |
-| `DECORATOR_ARGUMENT` | `Kind` | `104` |  |
-| `DECORATOR_ARITY` | `Kind` | `105` |  |
-| `DECORATOR_CONFLICT` | `Kind` | `106` |  |
-| `DECORATOR_DUPLICATE` | `Kind` | `107` |  |
-| `DECORATOR_MISPLACED` | `Kind` | `108` |  |
-| `DECORATOR_REQUIRES` | `Kind` | `109` |  |
-| `DECORATOR_UNKNOWN` | `Kind` | `110` |  |
+| `ATTRIBUTE_ALIGN` | `Kind` | `103` |  |
+| `ATTRIBUTE_ARGUMENT` | `Kind` | `104` |  |
+| `ATTRIBUTE_ARITY` | `Kind` | `105` |  |
+| `ATTRIBUTE_CONFLICT` | `Kind` | `106` |  |
+| `ATTRIBUTE_DUPLICATE` | `Kind` | `107` |  |
+| `ATTRIBUTE_MISPLACED` | `Kind` | `108` |  |
+| `ATTRIBUTE_REQUIRES` | `Kind` | `109` |  |
+| `ATTRIBUTE_UNKNOWN` | `Kind` | `110` |  |
 | `EACH_ELEMENT_TYPE` | `Kind` | `111` |  |
 | `EACH_INITIALIZER` | `Kind` | `112` |  |
 | `EACH_MUTABLE` | `Kind` | `113` |  |
@@ -483,7 +483,7 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `RESOURCE_METADATA_INVALID` | `Kind` | `492` |  |
 | `RESOURCE_SIZE_LIMIT` | `Kind` | `493` |  |
 | `NAME_BUILTIN_TYPE` | `Kind` | `495` |  |
-| `DECORATOR_NOT_CONSTANT` | `Kind` | `496` |  |
+| `ATTRIBUTE_NOT_CONSTANT` | `Kind` | `496` |  |
 | `SELECTION_NO_HOST_TARGET` | `Kind` | `497` |  |
 | `READ_WRITEONLY_STORAGE` | `Kind` | `499` |  |
 | `SPIRV_WRITEONLY_LOAD` | `Kind` | `500` |  |
@@ -499,7 +499,7 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `COMPTIME_CAST_RANGE` | `Kind` | `510` |  |
 | `COMPTIME_NAN_UNSPECIFIED` | `Kind` | `511` |  |
 | `ADDRESS_THREAD_LOCAL` | `Kind` | `512` |  |
-| `DECORATOR_RENAMED` | `Kind` | `513` |  |
+| `ATTRIBUTE_RENAMED` | `Kind` | `513` |  |
 | `READOUT_CLOCK_REFUSED` | `Kind` | `514` | mirl's stage clock refused a read, so a -vv stage row it would have timed is short |
 | `LINK_REPORT` | `Kind` | `515` | what a finished link reports of its inputs, as the traits it dropped |
 | `CONDITION_U8` | `Kind` | `516` |  |

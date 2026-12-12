@@ -11,7 +11,7 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 
 | Functions | |
 | :--- | :--- |
-| [`validate`](#validate) | hold the function `d` the decorator `dec` marks `noreturn` to the rule |
+| [`validate`](#validate) | hold the function `d` the attribute `dec` marks `noreturn` to the rule |
 | [`call_ends`](#call_ends) | whether the expression `eid` is a call of a function declared `noreturn` |
 
 ---
@@ -21,10 +21,10 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 ### validate
 
 ```mach
-pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator)
+pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute)
 ```
 
-hold the function `d` the decorator `dec` marks `noreturn` to the rule
+hold the function `d` the attribute `dec` marks `noreturn` to the rule
 
 ### call_ends
 

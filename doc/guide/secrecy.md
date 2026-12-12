@@ -98,7 +98,7 @@ The rules above check the source. `#[constant_time]` makes the build check the m
 - No secret reaches public storage or a public result except through `:>T`.
 - A secret is passed only to functions that are `#[constant_time]` themselves.
 
-Some processors promise an instruction's timing only under a condition: the DIT mode on aarch64, the Zkt extension on riscv. The decorator's argument is required, and it says what to do about that.
+Some processors promise an instruction's timing only under a condition: the DIT mode on aarch64, the Zkt extension on riscv. The attribute's argument is required, and it says what to do about that.
 
 | Mode | What the build proves |
 |---|---|
@@ -107,7 +107,7 @@ Some processors promise an instruction's timing only under a condition: the DIT 
 
 On linux x86-64 both modes build. On linux aarch64 a hard function builds only when the target selects `dit`, as in `ext = ["dit"]`.
 
-A function without the decorator may still compute on secrets. It is held to the source rules, with no promise about its machine code.
+A function without the attribute may still compute on secrets. It is held to the source rules, with no promise about its machine code.
 
 ## Wiping
 
@@ -123,7 +123,7 @@ fun forget(s: *Session) {
 
 **Guaranteed.** In a `#[constant_time]` function on a covered target, the machine code's branches and addresses never depend on a secret, and no instruction with operand-dependent timing receives one. A build that cannot prove this is refused.
 
-**Covered targets.** Linux x86-64 and linux aarch64, where independent analyzers have cross-checked the output on a small corpus. Every other target is experimental: the same checks run without that cross-check. On wasm the decorator compiles with a warning, because the runtime chooses the instructions. On SPIR-V it is refused.
+**Covered targets.** Linux x86-64 and linux aarch64, where independent analyzers have cross-checked the output on a small corpus. Every other target is experimental: the same checks run without that cross-check. On wasm the attribute compiles with a warning, because the runtime chooses the instructions. On SPIR-V it is refused.
 
 **Not guaranteed.**
 
@@ -131,7 +131,7 @@ fun forget(s: *Session) {
 - Cache and power side channels.
 - Accesses outside the object a pointer addresses.
 - Anything after `:>T`. That is the author's claim, not the compiler's.
-- The machine code of functions without the decorator, and inline `asm` outside a constant-time function.
+- The machine code of functions without the attribute, and inline `asm` outside a constant-time function.
 - The processor itself. The x86-64 timing table is Intel's published list, and AMD publishes none.
 
 The full rules are in the reference for [`^`](../language/secrecy.md).

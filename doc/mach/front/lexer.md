@@ -118,7 +118,7 @@ on that same line, with only spaces and tabs between
 | Parameter | |
 | :--- | :--- |
 | `stream` | the lexed file |
-| `start` | where the declaration's keyword begins, after any decorators |
+| `start` | where the declaration's keyword begins, after any attributes |
 | `end` | where the declaration ends |
 | **returns** | the comment's span, or an empty span at offset 0 when the declaration spans several lines or no comment trails it |
 

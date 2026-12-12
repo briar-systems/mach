@@ -12,7 +12,7 @@ The directory's root module is [`mach.front.ast`](../ast.md).
 
 | Module | |
 | :--- | :--- |
-| [`decl`](decl.md) | the declaration nodes of the syntax tree, with typed names, tag cases and decorators |
+| [`decl`](decl.md) | the declaration nodes of the syntax tree, with typed names, tag cases and attributes |
 | [`expr`](expr.md) | the expression nodes of the syntax tree and the operators they carry |
 | [`id`](id.md) | the ids of the syntax nodes in one tree |
 | [`interpretation`](interpretation.md) | how name resolution reads a parse that the syntax alone cannot settle |

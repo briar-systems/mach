@@ -1,22 +1,22 @@
-[mach](../README.md) / [front](README.md) / **decorator**
+[mach](../README.md) / [front](README.md) / **attribute**
 
-# mach.front.decorator
+# mach.front.attribute
 
-the decorator registry: one row per decorator the language knows, which every
+the attribute registry: one row per attribute the language knows, which every
 phase reads by id
 
 the parser decodes each `#[name(...)]` once into the id its name spells, and no
-later phase reads the name again. type checking holds each decorator to its row:
+later phase reads the name again. type checking holds each attribute to its row:
 the count and kind of its arguments, the declarations it stands on, whether it
 may repeat, and whether it is a shader interface role; a rule no row expresses
-is the decorator's own check, keyed by its id. a new decorator is a row here and
+is the attribute's own check, keyed by its id. a new attribute is a row here and
 its consumer
 
 a name is lowercase, `snake_case` where it is several words, and dotted only in
 the `gpu.` set, whose generic words apply only to shader stages. every argument
 is a constant expression: a number is an integer, and every name, mode or path
-is a string, so no decorator takes a bare word. a mode is a string argument of
-one decorator, never a sibling decorator, and its row lists the modes it takes
+is a string, so no attribute takes a bare word. a mode is a string argument of
+one attribute, never a sibling attribute, and its row lists the modes it takes
 
 a string argument is a constant expression evaluated in its module's comptime
 context: a literal, a `val`, a gated `val`, or an imported constant. the load
@@ -24,21 +24,21 @@ evaluates each once, after its walk has bound every constant, and records the
 string in its own bindings; every later stage reads it there, so resolution,
 type checking, lowering and the link all read one value
 
-Source: [`src/front/decorator.mach`](../../../src/front/decorator.mach)
+Source: [`src/front/attribute.mach`](../../../src/front/attribute.mach)
 
 Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.textbuild`](../base/textbuild.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.scope`](comptime/scope.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`Id`](#id) | `def` |  |
-| [`Places`](#places) | `def` | where a decorator may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no decorator names |
-| [`Flags`](#flags) | `def` | what a row asks of its decorator beyond its arguments and places |
-| [`Row`](#row) | `rec` | one decorator |
+| [`Places`](#places) | `def` | where an attribute may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no attribute names |
+| [`Flags`](#flags) | `def` | what a row asks of its attribute beyond its arguments and places |
+| [`Row`](#row) | `rec` | one attribute |
 
 | Functions | |
 | :--- | :--- |
 | [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
-| [`id_of`](#id_of) | the decorator the name at `name` in `source` spells, NONE when it spells none |
+| [`id_of`](#id_of) | the attribute the name at `name` in `source` spells, NONE when it spells none |
 | [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
 | [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
@@ -48,17 +48,17 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`admits`](#admits) | whether `id` may stand on the declaration `d` |
 | [`flagged`](#flagged) | whether `id`'s row carries every one of `flags` |
 | [`mode_admits`](#mode_admits) | whether `value` is one of the `\|`-separated `modes` |
-| [`list_get`](#list_get) | the first decorator `id` among the `len` decorators from `start` |
-| [`list_has`](#list_has) | whether the decorator `id` is among the `len` decorators from `start` |
-| [`get`](#get) | the declaration's decorator `id`, the first when it repeats |
-| [`has`](#has) | whether the declaration carries the decorator `id` |
+| [`list_get`](#list_get) | the first attribute `id` among the `len` attributes from `start` |
+| [`list_has`](#list_has) | whether the attribute `id` is among the `len` attributes from `start` |
+| [`get`](#get) | the declaration's attribute `id`, the first when it repeats |
+| [`has`](#has) | whether the declaration carries the attribute `id` |
 | [`named_outside`](#named_outside) | whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object (`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`) |
-| [`count_flagged`](#count_flagged) | how many distinct decorators the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
+| [`count_flagged`](#count_flagged) | how many distinct attributes the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
 | [`names_append`](#names_append) | appends the names of the rows that carry every one of `flags` and stand somewhere in `places`, `, `-separated in row order |
 | [`takes_string`](#takes_string) | whether argument `ord` of `dec` is a string, which the load records where it can |
 | [`string_id`](#string_id) | the string argument `ord` of `dec` evaluated to in the scope `c`, as the load or type checking recorded it; STR_NIL when it is not a constant string |
 | [`string_of`](#string_of) | the text of `string_id` |
-| [`strings_record`](#strings_record) | records into `into` the string every string argument of a module's decorators evaluates to, with the phase's own evaluator over the scope `c` |
+| [`strings_record`](#strings_record) | records into `into` the string every string argument of a module's attributes evaluates to, with the phase's own evaluator over the scope `c` |
 
 ---
 
@@ -128,8 +128,8 @@ pub def Id: u8
 pub def Places: u32
 ```
 
-where a decorator may stand: one bit per declaration kind, one for an `ext`
-import, one for a tag case, and one for every declaration no decorator names.
+where an attribute may stand: one bit per declaration kind, one for an `ext`
+import, one for a tag case, and one for every declaration no attribute names.
 PLACES_ANY is every declaration; a tag case admits only a row that names it
 
 ### Flags
@@ -138,14 +138,14 @@ PLACES_ANY is every declaration; a tag case admits only a row that names it
 pub def Flags: u32
 ```
 
-what a row asks of its decorator beyond its arguments and places
+what a row asks of its attribute beyond its arguments and places
 
 | Field | Type | |
 | :--- | :--- | :--- |
 | `FLAG_ROLE` |  | it gives a module binding a shader interface role, and a binding has one |
 | `FLAG_TESTING_EXCLUSIVE` |  | it names a consumer outside Mach source, which `#[testing]` cannot confine |
-| `FLAG_STRINGS_CHECKED` |  | its string arguments are checked by the row, not by the decorator's own rule |
-| `FLAG_PLACE_CHECKED` |  | the decorator refuses a misplacement itself, in a diagnostic of its own kind |
+| `FLAG_STRINGS_CHECKED` |  | its string arguments are checked by the row, not by the attribute's own rule |
+| `FLAG_PLACE_CHECKED` |  | the attribute refuses a misplacement itself, in a diagnostic of its own kind |
 | `FLAG_DEFINES` |  | it supplies the type of a `def` that states none |
 | `FLAG_LOAD_STRINGS` |  | its strings are read before type checking, or by another module's, so each must be one the load evaluates; any other may be one only type checking evaluates |
 
@@ -171,7 +171,7 @@ pub rec Row {
 }
 ```
 
-one decorator
+one attribute
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -179,7 +179,7 @@ one decorator
 | `integers` | `u32` | one bit per argument the row checks as an integer constant, `argument` the refusal of a string or integer argument of the wrong kind |
 | `words` | `u32` | one bit per integer argument the row holds to an unsigned 32-bit value, the one literal word its target states it in |
 | `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
-| `duplicate` | `str` | the refusal of a second one, since every decorator stands at most once |
+| `duplicate` | `str` | the refusal of a second one, since every attribute stands at most once |
 
 ## Functions
 
@@ -197,7 +197,7 @@ the row of `id`; nil for NONE and any id no row declares
 pub fun id_of(source: str, name: mach.base.source.Span) Id
 ```
 
-the decorator the name at `name` in `source` spells, NONE when it spells none
+the attribute the name at `name` in `source` spells, NONE when it spells none
 
 ### refusal_of
 
@@ -277,10 +277,10 @@ whether `value` is one of the `|`-separated `modes`
 ### list_get
 
 ```mach
-pub fun list_get(a: *mach.front.ast.Ast, start: u32, len: u32, id: Id) opt[*mach.front.ast.decl.Decorator]
+pub fun list_get(a: *mach.front.ast.Ast, start: u32, len: u32, id: Id) opt[*mach.front.ast.decl.Attribute]
 ```
 
-the first decorator `id` among the `len` decorators from `start`
+the first attribute `id` among the `len` attributes from `start`
 
 ### list_has
 
@@ -288,15 +288,15 @@ the first decorator `id` among the `len` decorators from `start`
 pub fun list_has(a: *mach.front.ast.Ast, start: u32, len: u32, id: Id) bool
 ```
 
-whether the decorator `id` is among the `len` decorators from `start`
+whether the attribute `id` is among the `len` attributes from `start`
 
 ### get
 
 ```mach
-pub fun get(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, id: Id) opt[*mach.front.ast.decl.Decorator]
+pub fun get(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, id: Id) opt[*mach.front.ast.decl.Attribute]
 ```
 
-the declaration's decorator `id`, the first when it repeats
+the declaration's attribute `id`, the first when it repeats
 
 ### has
 
@@ -304,7 +304,7 @@ the declaration's decorator `id`, the first when it repeats
 pub fun has(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, id: Id) bool
 ```
 
-whether the declaration carries the decorator `id`
+whether the declaration carries the attribute `id`
 
 ### named_outside
 
@@ -323,7 +323,7 @@ foreign too, which its flag states
 pub fun count_flagged(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, flags: Flags) u32
 ```
 
-how many distinct decorators the declaration carries that carry every one of `flags`;
+how many distinct attributes the declaration carries that carry every one of `flags`;
 a repeat is refused as a duplicate, so it is not counted again
 
 ### names_append
@@ -339,7 +339,7 @@ in backticks and the conjunction precedes the last, as in "`a`, `b`, and `c`"
 ### takes_string
 
 ```mach
-pub fun takes_string(dec: *mach.front.ast.decl.Decorator, ord: u32) bool
+pub fun takes_string(dec: *mach.front.ast.decl.Attribute, ord: u32) bool
 ```
 
 whether argument `ord` of `dec` is a string, which the load records where it can
@@ -347,7 +347,7 @@ whether argument `ord` of `dec` is a string, which the load records where it can
 ### string_id
 
 ```mach
-pub fun string_id(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Decorator, ord: u32) mach.base.intern.StrId
+pub fun string_id(c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Attribute, ord: u32) mach.base.intern.StrId
 ```
 
 the string argument `ord` of `dec` evaluated to in the scope `c`, as the load or type checking
@@ -356,7 +356,7 @@ recorded it; STR_NIL when it is not a constant string
 ### string_of
 
 ```mach
-pub fun string_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Decorator, ord: u32) opt[str]
+pub fun string_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, dec: *mach.front.ast.decl.Attribute, ord: u32) opt[str]
 ```
 
 the text of `string_id`
@@ -368,7 +368,7 @@ pub fun strings_record[T](itn: *mach.base.intern.Interner, into: *mach.front.com
     c: *mach.front.comptime.scope.ComptimeCtx, cap_ctx: *T, caps: mach.front.comptime.capability.PhaseCapabilities[T], reached: *bool) err[mach.base.fail.Fail]
 ```
 
-records into `into` the string every string argument of a module's decorators evaluates to, with
+records into `into` the string every string argument of a module's attributes evaluates to, with
 the phase's own evaluator over the scope `c`. an argument that is not a constant string is left
 out, and so is a declaration `reached` does not mark, where it marks any
 

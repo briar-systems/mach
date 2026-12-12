@@ -69,7 +69,7 @@ Uses types from [`mach.base.source`](../base/source.md).
 | `KIND_COLON_COLON` | `Kind` | `39` |  |
 | `KIND_DOT_DOT_DOT` | `Kind` | `40` |  |
 | `KIND_COLON_TILDE` | `Kind` | `41` |  |
-| `KIND_DECORATOR_OPEN` | `Kind` | `42` |  |
+| `KIND_ATTRIBUTE_OPEN` | `Kind` | `42` |  |
 | `KIND_COLON_GT` | `Kind` | `43` |  |
 | `KIND_ASM_HEAD` | `Kind` | `44` | an inline-asm block's head and body, each raw text the lexer hands on whole |
 | `KIND_ASM_BODY` | `Kind` | `45` |  |

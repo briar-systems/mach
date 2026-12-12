@@ -90,12 +90,12 @@ declaration whether or not it is documented.
 The lexer folds line-adjacent `#` lines that each start their own line into
 one run, and a run becomes a declaration's docstring when it ends on the line
 directly above the declaration or directly above the declaration's `#[...]`
-decorators. A blank line between the run and the declaration breaks the
-attachment, and a decorator line is not a comment, so it never joins a run. A
+attributes. A blank line between the run and the declaration breaks the
+attachment, and an attribute line is not a comment, so it never joins a run. A
 comment that shares its line with code (`val x: i32 = 1;  # note`) is not
 documentation: it neither starts a run, nor joins the comment on the next
 line, nor attaches to the declaration below it. The docstring is therefore
-the first thing above the declaration, with decorators between it and the
+the first thing above the declaration, with attributes between it and the
 declaration. A docstring inside a `$if` arm is written at the arm's
 indentation:
 
@@ -216,7 +216,7 @@ pub tag Outcome[E]: u8 {
 ## Module
 
 A `.mach` file begins with a module docstring as the first content in the
-file, before any `use`, `fwd`, or decorator.
+file, before any `use`, `fwd`, or attribute.
 
 ```mach
 # cross-platform OS interface
@@ -237,7 +237,7 @@ docstring as that directory's description.
 
 ```mach
 # the front end: the lexer, the parser and the syntax tree, module loading and name
-# resolution, comptime evaluation, decorators, type checking, and doc comments
+# resolution, comptime evaluation, attributes, type checking, and doc comments
 ```
 
 ## Value
@@ -280,7 +280,7 @@ is written.
   Constants, Variables, Types, Functions and Forwards.
 
 An entry shows its declaration in a code block, a record with its fields and
-a function without its body, with its decorators above it as the source has
+a function without its body, with its attributes above it as the source has
 them, all but `#[deprecated]`, which becomes the entry's deprecation note. A type the source spells through an import alias is written with the
 path of the module the alias names in place of the alias (`*A.Allocator`
 reads `*std.allocator.Allocator`), and a name the source writes bare stays
@@ -291,7 +291,7 @@ with a code block per arm. Then comes its whole docstring.
 
 A `$if` chain is tried in order and the first arm whose condition holds is
 taken, and the pages say so once rather than repeat it per arm. Arms that
-declare alike, with the same decorators, signature and value, are shown once
+declare alike, with the same attributes, signature and value, are shown once
 as one block. Where differing arms are shown together (the arms of one entry,
 the values of a constant), a line states that the first whose condition holds
 is taken, and each arm then carries its own condition alone ("where ..."), the
@@ -340,7 +340,7 @@ the declaration is on its own, and the explanation belongs after it.
 A comment that is not directly above a declaration is an ordinary comment.
 Comments are brief, lowercase, and single-line, and appear only where the
 code is not self-evident. There are no sectional or separator comments. A
-line comment that begins `#[` with no space opens a decorator, so write such a
+line comment that begins `#[` with no space opens an attribute, so write such a
 comment as `# [...]`.
 
 ## See also

@@ -45,7 +45,7 @@ exception is the ring described below the table.
 | `type/`, `type.mach` | The type system: types, their kinds, fields and shapes, the queries over them, and deprecation notices. |
 | `target/`, `target.mach` | What a target is: its inputs and defaults, the resolved target, its facts, tags and baselines, and the capability each constant-time operation needs of it. |
 | `manifest/` | `mach.toml`: its schema and model, loading, the selection of targets, profiles and artifacts, templates, steps, and edits. |
-| `front/` | The front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, decorators, type checking (`sema/`), and doc comments. |
+| `front/` | The front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, attributes, type checking (`sema/`), and doc comments. |
 | `lower/`, `lower.mach` | Lowering of checked modules into mirl's IR, with what a build declares about linkage and placement. |
 | `compile/`, `compile.mach` | Compiling one project for one target: the project's state, the front end's products, the lowering passes, the hand-off to mirl, the object cache, the demand for generic instances, the dependency closure, and entry builds. |
 | `build/` | Running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests. |
@@ -93,7 +93,7 @@ ring belongs in a lower area or is shaped wrong.
 | The grammar | `front/lexer.mach`, `front/token.mach`, `front/parser/` |
 | Type checking | `front/sema/` |
 | Comptime evaluation | `front/comptime.mach`, `front/comptime/` |
-| What a decorator accepts | `front/decorator.mach` |
+| What an attribute accepts | `front/attribute.mach` |
 | The IR a construct lowers to | `lower/` |
 | The object cache and its keys | `compile/cache.mach`, `compile/cache/` |
 | The manifest's keys | `manifest/schema.mach` |

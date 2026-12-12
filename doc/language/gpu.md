@@ -1,10 +1,10 @@
-# GPU decorators
+# GPU attributes
 
-The decorators a GPU target reads: the pipeline stage a function enters, its
+The attributes a GPU target reads: the pipeline stage a function enters, its
 compute workgroup, a fragment stage's depth mode, the module bindings of the shader
 interface, specialization constants, coherent records, the handle types a target mints,
-and functions that are target instructions. Every decorator, and where each one applies, is listed in
-[decorators.md](decorators.md#applicability). The `spirv` target and its
+and functions that are target instructions. Every attribute, and where each one applies, is listed in
+[attributes.md](attributes.md#applicability). The `spirv` target and its
 environments are described in [manifest.md](manifest.md#finished-module-targets).
 
 The GPU set is dotted, `#[gpu.stage]`, `#[gpu.input]` and the rest, since its
@@ -22,7 +22,7 @@ argument names the stage and the set is closed:
 | `"fragment"` | fragment (pixel) shader   |
 | `"compute"`  | compute shader            |
 
-An unrecognized value is a compile error (`decorator.argument`), not a module that
+An unrecognized value is a compile error (`attribute.argument`), not a module that
 quietly forms no stage.
 
 ```mach
@@ -39,7 +39,7 @@ its results leave through output ones, so there is no argument list or return
 value to carry them. A `spirv` build rejects a staged function with either, with
 `spirv.stage_signature`.
 
-The decorator is accepted on every target, because which target a module is built
+The attribute is accepted on every target, because which target a module is built
 for is not a property of its source. Only a target that has pipeline stages acts
 on it: on `spirv` a staged function becomes an `OpEntryPoint` with the matching
 execution model, and on a machine target the stage is ignored and the function is
@@ -81,7 +81,7 @@ fun compute_main() {}
 
 It requires a stage on the same function, since without one it would silently mean
 nothing, and it applies only to the compute stage. Each is refused with
-`decorator.requires`. When it is omitted, a compute stage takes the
+`attribute.requires`. When it is omitted, a compute stage takes the
 single-invocation default `(1, 1, 1)`. The dimensions are always declared in the
 emitted module, since a compute stage that does not state its
 workgroup size is not one a consumer can dispatch.
@@ -140,11 +140,11 @@ fun box() {
 }
 ```
 
-The entry point states the mode beside `DepthReplacing`. One decorator holds one
+The entry point states the mode beside `DepthReplacing`. One attribute holds one
 mode, as SPIR-V allows a fragment entry point at most one of the three. It requires
 a fragment stage on the same function, since the fragment stage alone writes
 `frag_depth`, and a function with no stage or with another stage is refused with
-`decorator.requires`. Whether the stage writes `frag_depth` at all is a fact of
+`attribute.requires`. Whether the stage writes `frag_depth` at all is a fact of
 what it reaches, and a stage that never does still states the mode, which then
 bounds nothing. The promise is the shader's to keep: a depth that breaks it leaves
 the depth test's result undefined.
@@ -153,9 +153,9 @@ the depth test's result undefined.
 
 A pipeline stage does not receive its inputs or return its results through a call.
 It reads and writes **module-scope variables** that the pipeline binds, and these
-decorators say which kind each variable is. They apply only to module-level
+attributes say which kind each variable is. They apply only to module-level
 `val` / `var` bindings, and a variable carries **exactly one** of them, since they
-are mutually exclusive. A second one is refused with `decorator.conflict`.
+are mutually exclusive. A second one is refused with `attribute.conflict`.
 `gpu.spec`, described in its own section below, is one of
 them too.
 
@@ -398,17 +398,17 @@ fun publish(i: u32, x: u32) {
 }
 ```
 
-It follows [`#[volatile]`](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access)
+It follows [`#[volatile]`](attributes.md#volatile--every-access-to-the-type-is-a-volatile-access)
 in every respect. It is a property of the declared type, so every coherent access in a
 program traces back to a declaration, and there is no pointer qualifier and no
 module-wide switch. The access decides by the storage it reaches: a member, an index,
 a dereference, a lane of a vector written alone and a whole-record copy are coherent
-alike when their path goes through the decorated record, and so is a field of an
-undecorated record held inside it. An indirection ends the walk, as it does for
+alike when their path goes through the coherent record, and so is a field of a
+record not declared coherent held inside it. An indirection ends the walk, as it does for
 `#[volatile]`. A pointer field of a coherent record is read coherently, but what it
 points at is ordinary memory unless its own type says otherwise. In the same way, a
 pointer taken to a member no longer goes through `Table`: through `?t.inner`, a `*Inner`
-to a member record, an access is coherent only if `Inner` is decorated too, and through
+to a member record, an access is coherent only if `Inner` is declared coherent too, and through
 `?t.slots`, a `*[1024]u32`, it never is, since an array traces to no declaration. The compiler marks each such
 access in its IR, and the SPIR-V target makes it as it makes an access of a
 `"coherent"` buffer:
@@ -427,17 +427,17 @@ access in its IR, and the SPIR-V target makes it as it makes an access of a
   of them. `spirv-val` accepts the GLSL450 form, but no driver has been checked to
   honour a `Coherent` member reached through a physical pointer.
 
-The decorator says nothing about **ordering**. Two invocations that write one member
+The attribute says nothing about **ordering**. Two invocations that write one member
 still race, and a claim between them still needs an atomic. It takes no arguments.
-A `uni` or a `tag` is made coherent as a member of a decorated record, and the
-decorator on anything but a `rec` is refused with `decorator.misplaced`. Like every
-`gpu.` decorator, it is accepted on any target, and a target whose memory is coherent
+A `uni` or a `tag` is made coherent as a member of a coherent record, and the
+attribute on anything but a `rec` is refused with `attribute.misplaced`. Like every
+`gpu.` attribute, it is accepted on any target, and a target whose memory is coherent
 for every access, as a CPU's is, does nothing with it.
 
 `gpu.sampler` binds a **handle** by descriptor set and binding, at the same descriptor
 addressing `gpu.uniform` and `gpu.storage` use, so a host binds one the way it binds the
 others. Its type must be a **handle type**, a bodyless `def` carrying `#[handle]`
-(see [types.md](types.md)), and a handle type must carry this decorator: a handle
+(see [types.md](types.md)), and a handle type must carry this attribute: a handle
 names a descriptor rather than an object with storage, so one with no descriptor
 address is reachable from no stage. A handle's one indirection is a pointer to its
 binding, passed to a function. A handle cannot sit behind a pointer to a pointer,
@@ -738,14 +738,14 @@ fun main() {
 
 The index is an integer constant, an unsigned 32-bit one like a descriptor set, a
 binding, a location or a specialization id, and a negative or wider value is refused
-with `decorator.argument`. On `spirv` it becomes the variable's `InputAttachmentIndex`
-decoration. The decorator is **required** on a subpass input: Vulkan matches a subpass
+with `attribute.argument`. On `spirv` it becomes the variable's `InputAttachmentIndex`
+decoration. The attribute is **required** on a subpass input: Vulkan matches a subpass
 input to its attachment by that decoration alone, and requires it of every subpass
 input outside dynamic rendering with `dynamicRenderingLocalRead`
 (`VUID-RuntimeSpirv-None-09558`). The index is written even there, where it names the
 attachment the host maps to it. A subpass input without one is refused at its
-declaration with `handle.unbound`, which `spirv-val` does not check. The decorator is
-refused with `decorator.misplaced` anywhere else: on a declaration that is no
+declaration with `handle.unbound`, which `spirv-val` does not check. The attribute is
+refused with `attribute.misplaced` anywhere else: on a declaration that is no
 module-level `val` or `var`, on a binding of an ordinary type, and on a handle the
 target does not declare a subpass input, as the target's handle catalog states.
 Vulkan places `InputAttachmentIndex` only on a variable in `UniformConstant`
@@ -810,14 +810,14 @@ module states. On `spirv` each one becomes an
 read uses that constant directly with no load. Two `#[gpu.spec]` vars with one id that
 one SPIR-V module reads are refused, whichever source modules declare them, since the
 host names the constant by its id. On a
-machine target the decorator has no effect and the var is an ordinary global.
+machine target the attribute has no effect and the var is an ordinary global.
 
 A `#[gpu.spec]` var may also size a compute workgroup (see
 [`gpu.workgroup`](#gpuworkgroupx-y-z--compute-workgroup-dimensions)).
 
 ## `handle(target, constructor, operands...)` — a type the target mints
 
-A bodyless `def` carrying this decorator declares a type whose representation is
+A bodyless `def` carrying this attribute declares a type whose representation is
 **not the program's**: the owning target mints it and the pipeline binds it.
 
 ```mach fragment
@@ -837,7 +837,7 @@ constructor**, never rule knobs: the rules a handle carries are fixed and closed
 An operand is an ordinary comptime constant, an integer where the target's row
 takes a number and a string naming one of its grammar's enumerants where the row
 takes an enumerant (`"2D"`, `"Rgba8"`), except where the kind's part
-takes a **type**: there the operand is a type name, the only place a decorator
+takes a **type**: there the operand is a type name, the only place an attribute
 argument is read as a type rather than as a value. An image's texel and a
 cooperative matrix's component are a scalar written as itself (`f32`) or through an
 alias of one, and a
@@ -855,7 +855,7 @@ combination the target cannot emit is a compile error at the declaration.
 ## `intrinsic(target, set, name)` — a function that *is* a target instruction
 
 A shader needs `sqrt`, `normalize`, `dot` and `mix`. None of them is an operator,
-and none of them is a call SPIR-V can make: each is one instruction. This decorator
+and none of them is a call SPIR-V can make: each is one instruction. This attribute
 says which one a function is, so that on a `spirv` target a call to it becomes that
 instruction, inline, rather than a call.
 
@@ -872,9 +872,9 @@ pub fun dot(a: f32x4, b: f32x4) f32;
 
 The first argument names the **target**, the second the instruction set, and the
 third the instruction within it. The target is the ISA name the manifest selects
-with, so nothing about this decorator is specific to one back end. The reserved
+with, so nothing about this attribute is specific to one back end. The reserved
 first argument `"mirl"` instead names one of mirl's own operations on every
-target, which [decorators.md](decorators.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)
+target, which [attributes.md](attributes.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)
 describes. The rest of this section is the target form. The arguments
 must be strings on every target, but the instruction set and name are checked only
 when the named target is the one selected: a declaration for any other target is
@@ -955,7 +955,7 @@ pub fun memory_barrier(memory: u32, semantics: u32);
 pub fun atomic_add(p: *u32, scope: u32, semantics: u32, v: u32) u32;
 ```
 
-On the target that owns the instruction, a decorated function **is the
+On the target that owns the instruction, an `intrinsic` function **is the
 instruction and never its body**, so a call to it is never inlined away. What
 the optimizer may do with a call is read from the instruction's row, as its
 instruction set states it, and is one of three:
@@ -1316,11 +1316,11 @@ Note that `dot` is **core `OpDot`**, not a GLSL.std.450 instruction, while `norm
 and `length` are the extended set's `Normalize` and `Length`. Check each function's
 set against the specification.
 
-On every target other than `spirv` the decorator is inert, and a decorated function
+On every target other than `spirv` the attribute is inert, and the function
 is an ordinary function. A **bodiless** one, which is what the shader-side maths
 library uses, is then an undefined symbol, so a CPU build that calls it fails at
 link time naming the symbol. That is a deliberate design choice on the library's
-part, not a property of the decorator: a decorated function may have a body, and if
+part, not a property of the attribute: such a function may have a body, and if
 it does, that body is what every non-`spirv` target runs while `spirv` substitutes
 the instruction. A `spirv` build never emits the body at all.
 
@@ -1352,7 +1352,7 @@ instruction is not available:
 - **What is no instruction a program writes**: a type, a constant or a
   specialization constant, a decoration, debug information, a capability, an
   extension and the memory model (the target's `env` and `ext`), an entry point and
-  its execution modes (`#[gpu.stage]` and its decorators), the parts of a function
+  its execution modes (`#[gpu.stage]` and its attributes), the parts of a function
   (`fun`), and control flow, which the compiler derives from `if`, `for`, `brk`,
   `cnt` and `ret` (`OpBranch`, `OpBranchConditional`, `OpReturn`, `OpReturnValue`,
   `OpLabel`, `OpPhi`, `OpLoopMerge`, `OpSelectionMerge`, `OpSwitch`,
@@ -1480,6 +1480,6 @@ are masc's extension catalog (`src/isa/spirv/extension.mach`).
 
 ## See also
 
-- [decorators.md](decorators.md): the decorator set and where each decorator applies
+- [attributes.md](attributes.md): the attribute set and where each attribute applies
 - [manifest.md](manifest.md#finished-module-targets): the `spirv` target, its environments and its device features
 - [types.md](types.md): the vector types a shader stage computes over and the handle types `handle` declares

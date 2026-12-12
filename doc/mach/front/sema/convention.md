@@ -28,7 +28,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.dec
 ### validate
 
 ```mach
-pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator)
+pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute)
 ```
 
 `#[convention]` on a function, or on an alias of a function type, which a C-variadic one holds only as the

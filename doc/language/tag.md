@@ -411,7 +411,7 @@ Let `D` be the discriminator size. Let `M` be the maximum payload size, and
 `PAlign` the maximum payload alignment (or 1 when no cases have payloads). The
 common payload offset is `align_up(D, PAlign)`. Total object alignment is the
 maximum of discriminator alignment, payload alignment, and any explicit
-`#[align(N)]` decorator. Total size is the aligned extent of the common payload
+`#[align(N)]` attribute. Total size is the aligned extent of the common payload
 area. Tags with no payloads contain only the discriminator and trailing padding.
 
 A byte of a tag is never public under one case and secret under another. Two
@@ -521,17 +521,17 @@ after specialization.
 ## Deprecation
 
 `#[deprecated]` and `#[deprecated("msg")]` apply to a `tag` declaration and,
-inside the body, to a single case, where it is the only decorator a case
+inside the body, to a single case, where it is the only attribute a case
 accepts. A deprecated case warns at every external construction, `sel` test
-and payload place that names it (see [decorators.md](decorators.md)).
+and payload place that names it (see [attributes.md](attributes.md)).
 
 `#[volatile]` on a tag makes every access to its storage, discriminator and
 payload alike, a volatile access (see
-[decorators.md](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access)).
+[attributes.md](attributes.md#volatile--every-access-to-the-type-is-a-volatile-access)).
 
 ## See also
 
-- [decorators.md](decorators.md) - `#[deprecated]`, `#[packed]`, `#[align(N)]`, `#[volatile]`
+- [attributes.md](attributes.md) - `#[deprecated]`, `#[packed]`, `#[align(N)]`, `#[volatile]`
 - [rec.md](rec.md) - records and struct layout
 - [uni.md](uni.md) - raw unions
 - [types.md](types.md) - primitive and compound type reference

@@ -67,7 +67,7 @@ reads source (a build, `mach check`, `mach fmt`, `mach doc`, `mach migrate` and 
 editor) reads it the same way.
 
 - **`asm` beginning a statement is always a block.** A statement begins at the start of
-  the file or a body, after a `;`, `{` or `}`, and after the `]` of a decorator, as
+  the file or a body, after a `;`, `{` or `}`, and after the `]` of an attribute, as
   `#[noreturn]` before a block. There, `asm` followed on its line by a
   word opens a block: the head is the text after `asm` up to the `{` on that line, and a
   head the line ends before any `{` is refused with `syntax.expected_token`. A statement
@@ -191,7 +191,7 @@ A body that binds no `{name}` may do whatever it likes with the stack pointer, w
 what a `#[naked]` function's hand-written prologue does. Moving the stack pointer still
 makes the function keep its frame pointer, which no block of it may then write. In a function
 holding a local whose type is aligned past the stack's alignment (see `align` in
-[decorators](decorators.md)) that also moves the stack pointer, the locals are addressed
+[attributes](attributes.md)) that also moves the stack pointer, the locals are addressed
 off a base register instead (rbx on x86-64, x19 on aarch64, s1 on riscv), so a block there
 may move the stack pointer and still bind a `{name}`. A block in such a function that
 writes the base register is followed by the compiler deriving it again, and may not bind
@@ -240,7 +240,7 @@ leaves is unreachable. A thread's first jump off a fresh stack is the case it
 exists for: after `clone` the child runs on a stack the function's frame is not
 on, and must leave inside the block. A `ret` is refused, since it would skip the
 epilogue that restores the caller's frame. A body that returns by hand is a
-[`#[naked]`](decorators.md#naked--no-prologue-no-epilogue-body-as-written)
+[`#[naked]`](attributes.md#naked--no-prologue-no-epilogue-body-as-written)
 function's.
 
 ## Operand sizes (x86-64)
@@ -533,7 +533,7 @@ Some instructions exist only on processors that implement an extension beyond
 the instruction set's baseline. Each such row names its extension, and the
 encoder refuses it unless the target selects that extension (the manifest's
 [`ext`](manifest.md#instruction-set-extensions) key), the enclosing
-function admits it with [`#[extension(...)]`](decorators.md#extensionnames--an-outlier-function),
+function admits it with [`#[extension(...)]`](attributes.md#extensionnames--an-outlier-function),
 or the block's head adds it.
 The refusal is `asm.extension`, and names the instruction, the extension, and the
 target's `isa` or `ext`, the function's `#[extension]` and the block's head (as
@@ -914,7 +914,7 @@ divides in variable time, which is what that check exists to catch.
 `writes(...)` is the only attribute today. The clause is a space-separated list so more
 can be added, but an attribute is only added once it changes what the compiler does. That
 control never comes back from a block is a fact of the block, not of a directive, so it is
-the block's `#[noreturn]` (see [decorators](decorators.md#noreturn--control-never-comes-back)),
+the block's `#[noreturn]` (see [attributes](attributes.md#noreturn--control-never-comes-back)),
 and a `barrier` attribute would be inert, since every `asm` block is already assumed to
 modify arbitrary memory.
 
@@ -1157,6 +1157,6 @@ arch-dispatched `asm`.
 
 ## See also
 
-- [decorators.md](decorators.md#naked--no-prologue-no-epilogue-body-as-written) — `#[naked]`, whose body may hold only `asm`
+- [attributes.md](attributes.md#naked--no-prologue-no-epilogue-body-as-written) — `#[naked]`, whose body may hold only `asm`
 - [policy.md](policy.md) — compiler vs stdlib boundary
 - [comptime-control.md](comptime-control.md) — `$if` over `$mach.build.arch`

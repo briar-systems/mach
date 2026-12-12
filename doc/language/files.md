@@ -18,7 +18,7 @@ runs only in a module an entry reaches (see [test.md](test.md#which-tests-run)).
 
 The compiler does not special-case a `main` function. An executable's entry is
 whichever function **exports the linker symbol** `main`, tagged with
-[`#[symbol("main")]`](decorators.md) and matching the runtime's expected
+[`#[symbol("main")]`](attributes.md) and matching the runtime's expected
 signature:
 
 ```mach
@@ -50,7 +50,7 @@ A library's tests link into an executable too (see
 [test.md](test.md#the-runner)), so a library entry states
 `#[testing] use std.runtime;`. A module reached only through a `#[testing] use`
 is emitted only by `mach test` (see
-[decorators.md](decorators.md#testing--test-only-declaration)), so the tests
+[attributes.md](attributes.md#testing--test-only-declaration)), so the tests
 link and the library itself carries no runtime. A plain `use std.runtime;` in a
 library entry links too, but ships the runtime's entry inside the library,
 where it can collide with the entry of the program that links it.
@@ -171,4 +171,4 @@ files, and addressed as `std.*` in source.
 
 - [modules.md](modules.md): how files map to module paths
 - [use.md](use.md): referencing modules from other modules
-- [decorators.md](decorators.md): `#[symbol("main")]` and the linker-name override
+- [attributes.md](attributes.md): `#[symbol("main")]` and the linker-name override

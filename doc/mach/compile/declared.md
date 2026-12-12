@@ -3,7 +3,7 @@
 # mach.compile.declared
 
 what the loaded modules declare for the phases after the load: each
-declaration's export and import link names, the strings its decorators
+declaration's export and import link names, the strings its attributes
 evaluate to, and the files it embeds, recorded once the load walk has bound
 every constant a live declaration can name
 
@@ -19,7 +19,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | :--- | :--- |
 | [`register_export_names`](#register_export_names) | record the link name of every live ext declaration and every `#[symbol]`, `#[weak]` and `#[library]` string of each module |
 | [`register_import_libraries`](#register_import_libraries) | bind each `#[library]` attributed ext import of the emitted modules to its library |
-| [`decorator_strings_register`](#decorator_strings_register) | the string every decorator argument that takes one evaluates to, recorded for each later phase to read |
+| [`attribute_strings_register`](#attribute_strings_register) | the string every attribute argument that takes one evaluates to, recorded for each later phase to read |
 | [`register_embed_inputs`](#register_embed_inputs) | refresh the embed input of every file a live `#[embed]` of any loaded module reads |
 | [`module_embeds`](#module_embeds) | the files module mid embeds, each path owned by the caller in p.s.alloc |
 
@@ -71,13 +71,13 @@ bind each `#[library]` attributed ext import of the emitted modules to its libra
 | `p` | project whose emitted modules are walked in emit order |
 | **returns** | ok, or a failure naming both declarations when two attribute one import to different libraries, a nesting refusal already reported, an attributed import with no link name, or the failure of interning or registering a name |
 
-### decorator_strings_register
+### attribute_strings_register
 
 ```mach
-pub fun decorator_strings_register(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
+pub fun attribute_strings_register(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
-the string every decorator argument that takes one evaluates to, recorded for
+the string every attribute argument that takes one evaluates to, recorded for
 each later phase to read. it runs once the load walk has bound every constant
 a live declaration can name; an argument that is not a constant string is
 left out, and type checking reports it where it stands

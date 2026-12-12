@@ -86,7 +86,7 @@ asm <head> {
 - The body is found by the dialect's lexer, so a `{` or `}` inside a comment, string or character constant (`'}'`) is text. Every other brace balances, as `{name}` and aarch64's `{v0.16b}` do.
 - **A head only widens.** The block reads under the function's admitted set plus what the head adds. `asm rv64i { mulhu ... }` builds on linux-riscv64 because the target already selects `m`, and `asm armv8-a { ld1 ... }` builds because the target selects SIMD. The head never narrows and never sets execution state: `asm rv32i` on riscv64 is refused with `asm.head` ("the head sets execution state").
 - A head no instruction set reads (`x86-65`) is refused with `asm.head` on every target, even inside an arm not taken, because the body's end cannot be found.
-- `#[noreturn]` written before an `asm` statement marks a block that never falls through. It is the only decorator a statement takes.
+- `#[noreturn]` written before an `asm` statement marks a block that never falls through. It is the only attribute a statement takes.
 - Where std already wraps the operation, call std: `std.sync.atomic` (`load`, `store`, `cas`, `fetch_add`, `exchange`, `fence`, `spin_hint`), `std.system.cpu.features()` for run-time extension detection. See `mach skill std`.
 
 ## Operands: `{name}`
@@ -716,4 +716,4 @@ fun main(argc: i64, argv: **u8) i64 {
 | `asm.unsupported` | `ret` or `iretq` in a framed function, writing the kept frame pointer, `.code32` outside a naked function | return from Mach, leave the frame register alone, use `#[naked]` |
 | `asm.unavailable` | any `asm` on SPIR-V | guard with `$if` |
 | `naked.body` | a non-`asm` statement in a `#[naked]` body | keep only `asm` and `$if` |
-| `decorator.misplaced` | a decorator other than `#[noreturn]` on a statement, or `#[noreturn]` on a non-`asm` statement | |
+| `attribute.misplaced` | an attribute other than `#[noreturn]` on a statement, or `#[noreturn]` on a non-`asm` statement | |

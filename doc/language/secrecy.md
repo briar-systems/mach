@@ -5,8 +5,8 @@ Sema tracks secrecy as an information-flow discipline: secret data may move and
 be stored, but it may never reach a position a classical leakage model observes
 (a branch, a memory address, a variable-latency instruction). This page covers
 the flow-typing rules and the `#[constant_time]` codegen contract. The grammar lives
-in [grammar.md](grammar.md); the decorator reference is in
-[decorators.md](decorators.md).
+in [grammar.md](grammar.md); the attribute reference is in
+[attributes.md](attributes.md).
 
 ## Secrecy lattice
 
@@ -302,7 +302,7 @@ compiler asks for a compile-time value a read of a secret is refused as
 `secret.comptime`. That covers every comptime argument (`take(K)` for
 `fun take($c: u64)`), an array, window or field length (`[K]u8`, `a[0, K]`),
 `$size_of`, `$align_of` and `$length_of` of a type that spells one, a `$if`
-gate in a function or at module scope, a decorator argument (`#[align(K)]`),
+gate in a function or at module scope, an attribute argument (`#[align(K)]`),
 and a public field or element read of a secret constant (`K[0]`). A literal is
 public, and a public field of a constant that holds a secret elsewhere keeps
 its compile-time value (`C.count` of `R{count: 4, key: 9}`).
@@ -832,7 +832,7 @@ The zeroizing-write guarantee is separate and broader; it is described below.
 
 A function type carries a constant-time mode, none, soft or hard, as part of
 its identity, beside the C-variadic `...`. The only spelling of a mode is an
-alias marked with the decorator, which names the marked type instead of the
+alias marked with the attribute, which names the marked type instead of the
 type written after it ([def.md](def.md#a-marked-alias-of-a-function-type)):
 
 ```mach
@@ -952,7 +952,7 @@ no taint and compiles byte-identically.
 No function is required to carry `#[constant_time]`. A function that computes on
 a secret without it compiles, held to the gates above and to nothing more: the
 compiler makes no promise about the timing of the code it emits for it. The
-decorator is how a function asks for that promise.
+attribute is how a function asks for that promise.
 
 ```mach
 #[constant_time("hard")]
@@ -972,7 +972,7 @@ so a secret `count` is refused.
 
 Wiping a secret is only useful if the wipe survives to run. That guarantee exists,
 but it is **not** provided by `#[constant_time]`, and it is scoped more broadly than the
-decorator is.
+attribute is.
 
 A store states the secrecy of the storage it writes from the place's type, never
 from its value: secret where the type holds a secret, public where it holds none.
@@ -985,12 +985,12 @@ padding writes zeros and is not marked. A constant-time function's copy or fill 
 secret needs a length known at compile time, and one whose length is known only at run
 time is refused at the copy or fill on every target, a `$zeroize` excepted. What keeps a wipe in place is that no pass
 removes a store, and that a `$zeroize` is a kept fill, which no pass may remove even
-once one does, keyed on the write, not on any decorator, so:
+once one does, keyed on the write, not on any attribute, so:
 
 ```mach
 use std.types.size.usize;
 
-# no decorator: the wipe is protected anyway
+# no attribute: the wipe is protected anyway
 fun clear(p: *^u8, n: usize) {
     var i: usize = 0;
     for (i < n) {
@@ -1505,5 +1505,5 @@ aarch64 hardware.
 - [tag.md](tag.md) - tagged values and outer-secret ^Tag rules
 - [comptime-intrinsics.md](comptime-intrinsics.md) - $is_secret, $holds_secret and the rest of the type-predicate family
 - [operators.md](operators.md) - the :: / :~ casts that preserve secrecy and :>T
-- [decorators.md](decorators.md) - the #[constant_time] decorator reference
+- [attributes.md](attributes.md) - the #[constant_time] attribute reference
 - [grammar.md](grammar.md) - the formal grammar of ^ and :>T

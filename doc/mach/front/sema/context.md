@@ -100,9 +100,9 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`record_at`](#record_at) | the outcome of a query asked at `span` that answers nothing, reported as recover_at reports it |
 | [`query_settle`](#query_settle) | a query built by query_of whose walk refused the input, reported at `span` |
 | [`record_eval_result`](#record_eval_result) | fail the phase as internal when a comptime evaluation failed internally, nothing otherwise |
-| [`decorator_string_arg`](#decorator_string_arg) | the string argument `ord` of a decorator evaluates to |
+| [`attribute_string_arg`](#attribute_string_arg) | the string argument `ord` of an attribute evaluates to |
 | [`require_constant_arg`](#require_constant_arg) | an integer argument that is not a constant expression is refused as one; a question only a later phase answers, a layout or an instance, is left to it |
-| [`decorator_arg_span`](#decorator_arg_span) | the span of decorator argument `eid`, or `fallback` when it cannot be read |
+| [`attribute_arg_span`](#attribute_arg_span) | the span of attribute argument `eid`, or `fallback` when it cannot be read |
 | [`source_text_of`](#source_text_of) | the source text of the module `a` was parsed from |
 | [`is_global_binding`](#is_global_binding) | whether `kind` is a module `val` or `var` |
 | [`is_fun_or_global`](#is_fun_or_global) | whether `kind` is a function or a module `val` or `var` |
@@ -1205,32 +1205,32 @@ pub fun record_eval_result(sc: *SemaContext, r: res[mach.front.comptime.value.CT
 
 fail the phase as internal when a comptime evaluation failed internally, nothing otherwise
 
-### decorator_string_arg
+### attribute_string_arg
 
 ```mach
-pub fun decorator_string_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Decorator, ord: u32, kind: mach.base.diagnostic.kind.Kind, kind_msg: str) opt[str]
+pub fun attribute_string_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Attribute, ord: u32, kind: mach.base.diagnostic.kind.Kind, kind_msg: str) opt[str]
 ```
 
-the string argument `ord` of a decorator evaluates to. one that is
-not a constant expression is refused with `decorator.not_constant`, naming
-the decorator, and a constant that is no string with `kind` and `kind_msg`
+the string argument `ord` of an attribute evaluates to. one that is
+not a constant expression is refused with `attribute.not_constant`, naming
+the attribute, and a constant that is no string with `kind` and `kind_msg`
 
 ### require_constant_arg
 
 ```mach
-pub fun require_constant_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Decorator, ord: u32)
+pub fun require_constant_arg(sc: *SemaContext, dec: *mach.front.ast.decl.Attribute, ord: u32)
 ```
 
 an integer argument that is not a constant expression is refused as one;
 a question only a later phase answers, a layout or an instance, is left to it
 
-### decorator_arg_span
+### attribute_arg_span
 
 ```mach
-pub fun decorator_arg_span(sc: *SemaContext, eid: mach.front.ast.id.ExprId, fallback: mach.base.source.Span) mach.base.source.Span
+pub fun attribute_arg_span(sc: *SemaContext, eid: mach.front.ast.id.ExprId, fallback: mach.base.source.Span) mach.base.source.Span
 ```
 
-the span of decorator argument `eid`, or `fallback` when it cannot be read
+the span of attribute argument `eid`, or `fallback` when it cannot be read
 
 ### source_text_of
 

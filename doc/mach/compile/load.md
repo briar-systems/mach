@@ -23,7 +23,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`module_unread`](#module_unread) | whether the load reached the module `fqn` names and never read its file |
 | [`module_reload`](#module_reload) | reparse and re-walk one loaded module after its text changed, and say whether its load surface survived, so the project's other modules stand as they are; every product the project holds of the module is dropped, since each is keyed by the old syntax tree |
 | [`reach`](#reach) | mark in `reached`, by module index, every module the build target's own frame reaches from the modules marked there already, the loader bound for the walk |
-| [`decorators_record`](#decorators_record) | record the strings a module's decorator arguments evaluate to, from the syntax the project's operations last published |
+| [`attributes_record`](#attributes_record) | record the strings a module's attribute arguments evaluate to, from the syntax the project's operations last published |
 | [`rebuild_topo`](#rebuild_topo) | reorder the modules of the current topo order for emission: those the emit roots reach first, each after what it imports, then every other module of the order the same way |
 | [`untested`](#untested) | every module `mid` reaches marked emitted: through every import in a build of the tests, and otherwise through the imports not marked `#[testing]` the modules a build that runs no tests emits narrowed to those its entries `entries[0 .. count]` reach through imports not marked `#[testing]`, each after what it imports: a module reached only through `#[testing] use` is checked but not emitted |
 | [`register_module_asts`](#register_module_asts) | number every module with a file, parse each in one operation and register its identity with the session |
@@ -126,13 +126,13 @@ pub fun reach(p: *mach.compile.project.Project, reached: *bool) err[mach.base.fa
 mark in `reached`, by module index, every module the build target's own frame reaches from the
 modules marked there already, the loader bound for the walk
 
-### decorators_record
+### attributes_record
 
 ```mach
-pub fun decorators_record(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId) err[mach.base.fail.Fail]
+pub fun attributes_record(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId) err[mach.base.fail.Fail]
 ```
 
-record the strings a module's decorator arguments evaluate to, from the syntax the project's
+record the strings a module's attribute arguments evaluate to, from the syntax the project's
 operations last published
 
 ### rebuild_topo

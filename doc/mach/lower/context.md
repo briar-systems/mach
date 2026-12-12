@@ -179,7 +179,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
 | [`mode_of`](#mode_of) | the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it |
 | [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
-| [`declared_naming`](#declared_naming) | which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext` and one whose decorators let code mach does not compile name it, program for every other (mach.lower.naming) |
+| [`declared_naming`](#declared_naming) | which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming) |
 | [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image, named as its interface publishes |
 | [`convention_of`](#convention_of) | the convention the function `decl` of module `origin` is called by, as its module's interface publishes it |
 | [`class_copy`](#class_copy) | the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters take the classes `sig` states, declared here and lowered once the module's own declarations are, of the instance `instance` of the set being read where it is one |
@@ -2264,7 +2264,7 @@ pub fun declared_naming(flags: mach.front.sema.interface.DeclarationFlags) Namin
 ```
 
 which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext`
-and one whose decorators let code mach does not compile name it, program for every other (mach.lower.naming)
+and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming)
 
 ### function_reference_linkage
 

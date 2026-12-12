@@ -26,7 +26,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`typed_alone`](#typed_alone) | whether a refusal is one typing reports itself wherever the expression is typed, naming more than the evaluator can: an expression typing refused, or a suffixed literal its suffix's type does not hold |
 | [`not_constant`](#not_constant) | whether a failure of a global initializer's own evaluation means it is no constant: it needs a value, a member, the types or a layout no constant gives it |
 | [`no_value`](#no_value) | whether a failure of kind `kind` reported as `diag` says the expression has no compile-time value at all, as a run-time binding, a call or a name no constant binds gives none, rather than a fault in a value it has |
-| [`init_not_constant_report`](#init_not_constant_report) | reports the initializer at `span` of the global `name` as no constant, as lowering meets it; a decorator argument has no name |
+| [`init_not_constant_report`](#init_not_constant_report) | reports the initializer at `span` of the global `name` as no constant, as lowering meets it; an attribute argument has no name |
 | [`init_no_value_report`](#init_no_value_report) | reports the initializer at `span` of the global `name` as no constant, as init_not_constant_report does, with the evaluator's reason it has no value as a note |
 
 ---
@@ -179,7 +179,7 @@ pub fun init_not_constant_report(alloc: *std.allocator.Allocator, diags: *mach.b
 ```
 
 reports the initializer at `span` of the global `name` as no constant, as lowering meets
-it; a decorator argument has no name
+it; an attribute argument has no name
 
 ### init_no_value_report
 

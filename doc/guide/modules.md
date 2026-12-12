@@ -97,6 +97,6 @@ This prints `12 60`. The layout is a convention, and a split is still an ordinar
 
 ## Shared library exports
 
-`pub` is visibility between Mach modules and exports nothing from a shared library. A `shared` artifact exports only the declarations marked `#[export]`, which must also be `pub`. See [decorators](decorators.md).
+`pub` is visibility between Mach modules and exports nothing from a shared library. A `shared` artifact exports only the declarations marked `#[export]`, which must also be `pub`. See [attributes](attributes.md).
 
 The full rules are in the reference for [modules](../language/modules.md), [`use`](../language/use.md), [`fwd`](../language/fwd.md) and [visibility](../language/visibility.md).

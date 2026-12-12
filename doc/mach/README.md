@@ -13,7 +13,7 @@ Version 8.2.1.
 | [`build/`](build/README.md) | running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests |
 | [`cli/`](cli/README.md) | the command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress |
 | [`compile/`](compile/README.md) | compiling one project for one build cell: the build, its phases, and analysis for tools |
-| [`front/`](front/README.md) | the front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, decorators, type checking, and doc comments |
+| [`front/`](front/README.md) | the front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, attributes, type checking, and doc comments |
 | [`host/`](host/README.md) | the host the compiler runs on: every primitive whose spelling differs by the operating system the compiler itself was built for |
 | [`lower/`](lower/README.md) | lowering of checked modules into one mirl module |
 | [`lsp/`](lsp/README.md) | the language server `mach lsp` runs: a supervisor that owns the client's stdio and an analysis worker it restarts, the transport, and one module per protocol feature |

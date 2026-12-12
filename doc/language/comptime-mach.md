@@ -174,7 +174,7 @@ In an editor union build each target tuple answers for its own target, as
 
 The member answers for the whole build. A function that uses an extension the target
 does not select, behind a run-time check, is marked
-[`#[extension(...)]`](decorators.md#extnames--an-outlier-function) instead,
+[`#[extension(...)]`](attributes.md#extnames--an-outlier-function) instead,
 and the member stays 0 for it.
 
 ### `$mach.version` — the compiler version

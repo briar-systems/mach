@@ -15,8 +15,8 @@ this channel.
 | `$if`, `$or` | Comptime control flow | structural |
 
 > Per-declaration codegen properties (symbol rename, library pin, inline,
-> align, section) are written as **`#[...]` decorators**, not `$`-comptime
-> shapes. See [decorators.md](decorators.md). A comptime directive takes no
+> align, section) are written as **`#[...]` attributes**, not `$`-comptime
+> shapes. See [attributes.md](attributes.md). A comptime directive takes no
 > `=`, and a stray one is a parse error at the directive's terminator.
 
 The parser distinguishes these by structure:
@@ -171,7 +171,7 @@ fun main(argc: i64, argv: **u8) i64 {
 - No reflection-via-`$<Type>.*` subtree. Types are not first-class
   comptime values.
 - No decl-attached prefix sugar (`$inline pub fun ...` does not exist). Use
-  `#[...]` decorators (see [decorators.md](decorators.md)).
+  `#[...]` attributes (see [attributes.md](attributes.md)).
 - No comptime function definitions, and no comptime *execution*. The channel
   selects and expands, it never runs a loop or mutates state. `$each` is not a
   counterexample: it splices its body once per element of a fixed comptime
@@ -191,7 +191,7 @@ fun main(argc: i64, argv: **u8) i64 {
 ## See also
 
 - [comptime-mach.md](comptime-mach.md): the `$mach.*` namespace
-- [decorators.md](decorators.md): `#[...]` codegen decorators
+- [attributes.md](attributes.md): `#[...]` codegen attributes
 - [comptime-intrinsics.md](comptime-intrinsics.md): `$size_of`,
   `$is_record`, `$type_name`, ...
 - [comptime-control.md](comptime-control.md): `$if` / `$or`

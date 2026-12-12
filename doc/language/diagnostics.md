@@ -88,7 +88,7 @@ every site that raises a diagnostic names its row. A diagnostic that names no
 row, or a retired one, is refused before it is recorded, so every diagnostic the compiler can
 print has a key. The same rows are what a profile's
 [`allow`](manifest.md#silencing-warnings) and a declaration's
-[`#[expect]`](decorators.md#expectkey--acknowledge-a-warning) select by, so a
+[`#[expect]`](attributes.md#expectkey--acknowledge-a-warning) select by, so a
 key there is exactly the kind the diagnostic carries.
 
 A build prints the warnings of the project being built, and a dependency's only
@@ -129,7 +129,7 @@ modules or generic instances raise it.
 | `field`, `index`, `range`, `shift`, `array`, `uni`, `tag`, `sel`, `guard` | records, arrays, unions, tags, `sel` and guarded places |
 | `generic` | type arguments and instantiation |
 | `comptime`, `gate`, `each` | compile-time evaluation, intrinsics and descriptors, `$if` gates, `$each`, and the user's own `$error` (`comptime.user_error`) |
-| `decorator`, `expect`, `extension`, `embed`, `handle`, `abi_type`, `op`, `naked`, `noreturn`, `fin`, `ext` | decorators and the declarations they shape |
+| `attribute`, `expect`, `extension`, `embed`, `handle`, `abi_type`, `op`, `naked`, `noreturn`, `fin`, `ext` | attributes and the declarations they shape |
 | `test`, `testing` | `test` blocks and `#[testing]` declarations |
 | `secret` | the secrecy rules in the source (`secret.branch`), and the constant-time validation of emitted code (`secret.unverifiable`) |
 | `vector` | vector types and operations, including the scalar fallback (`vector.scalarize`) |
@@ -157,4 +157,4 @@ itself.
 
 - [report-records.md](report-records.md): `--report json` and `--report lines`, the same diagnostics as versioned records
 - [manifest.md](manifest.md#silencing-warnings): silencing warnings with `allow`
-- [decorators.md](decorators.md#expectkey--acknowledge-a-warning): acknowledging a warning with `#[expect]`
+- [attributes.md](attributes.md#expectkey--acknowledge-a-warning): acknowledging a warning with `#[expect]`

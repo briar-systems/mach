@@ -402,7 +402,7 @@ A function type carries the calling convention it is called by, `mach` or
 `platform`, as part of the type. A function or function type that states none
 is mach's, a symbol boundary is the platform's, and `#[convention]` on a
 function or on a `def` of a function type states it (see
-[decorators.md](decorators.md#conventionname--calling-convention)). A function
+[attributes.md](attributes.md#conventionname--calling-convention)). A function
 named where a function type of the other convention is expected converts to
 it, through an entry of that convention the compiler makes once per function
 and convention, or through the function itself where the target places both

@@ -68,7 +68,7 @@ def sentences(path):
 
 
 def src_comments(path):
-    """(line, column, text) for each `#` comment outside a string or char literal; `#[` opens a decorator"""
+    """(line, column, text) for each `#` comment outside a string or char literal; `#[` opens an attribute"""
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")
     for n, raw in enumerate(lines, 1):

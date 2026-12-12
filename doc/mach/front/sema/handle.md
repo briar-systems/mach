@@ -8,7 +8,7 @@ a bodyless `def` marked `#[handle(target, constructor, operands...)]` is typed f
 constructor and operands when the build selects its target, and is inert otherwise. a handle's
 representation is the target's, not the program's, so it may not be a field or payload, sit in
 an array or behind a pointer to a pointer, and a module binding of one must carry its
-descriptor decorator. only a handle binding takes `gpu.attachment`, which the target
+descriptor attribute. only a handle binding takes `gpu.attachment`, which the target
 holds to the handles it declares subpass inputs.
 
 Source: [`src/front/sema/handle.mach`](../../../../src/front/sema/handle.mach)
@@ -22,9 +22,9 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | Functions | |
 | :--- | :--- |
 | [`arg_is_type`](#arg_is_type) | whether a handle operand names a type, which is read as one and never as a value |
-| [`read`](#read) | reads the `handle` decorator `dec` on `d`: the kind its target mints and its operands, each a type or a constant word |
+| [`read`](#read) | reads the `handle` attribute `dec` on `d`: the kind its target mints and its operands, each a type or a constant word |
 | [`read_dnit`](#read_dnit) | releases the operands of a read |
-| [`validate`](#validate) | reports every problem `read` finds in the `handle` decorator `dec` on `d` |
+| [`validate`](#validate) | reports every problem `read` finds in the `handle` attribute `dec` on `d` |
 | [`type_of`](#type_of) | the handle type the declaration `d` mints, inert when its target is not the one selected |
 | [`check_annotation_handles_all`](#check_annotation_handles_all) | every annotation's check shares one walk, so a type that several annotations spell, as a chain of defs each over the one before does, is walked once rather than once per annotation |
 | [`scan_begin`](#scan_begin) | begins a scan over the session's type table, reporting a failure as internal |
@@ -57,7 +57,7 @@ pub def ReadStatus: u8
 ### arg_is_type
 
 ```mach
-pub fun arg_is_type(sc: *mach.front.sema.context.SemaContext, dec: *mach.front.ast.decl.Decorator, index: u32) bool
+pub fun arg_is_type(sc: *mach.front.sema.context.SemaContext, dec: *mach.front.ast.decl.Attribute, index: u32) bool
 ```
 
 whether a handle operand names a type, which is read as one and never as a value
@@ -65,20 +65,20 @@ whether a handle operand names a type, which is read as one and never as a value
 ### read
 
 ```mach
-pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator, report: bool, depth: u32) Read
+pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute, report: bool, depth: u32) Read
 ```
 
-reads the `handle` decorator `dec` on `d`: the kind its target mints and its operands, each a
+reads the `handle` attribute `dec` on `d`: the kind its target mints and its operands, each a
 type or a constant word. one naming a target the build does not select is inert
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
-| `d` | the declaration carrying the decorator |
-| `dec` | the `handle` decorator |
+| `d` | the declaration carrying the attribute |
+| `dec` | the `handle` attribute |
 | `report` | whether a refusal is reported, or only returned |
 | `depth` | how many handles deep the read is, bounded by MAX_COMPOSE_DEPTH |
-| **returns** | the read, refused after a misplaced or malformed decorator or an internal failure, whose operands the caller releases with `read_dnit` |
+| **returns** | the read, refused after a misplaced or malformed attribute or an internal failure, whose operands the caller releases with `read_dnit` |
 
 ### read_dnit
 
@@ -96,16 +96,16 @@ releases the operands of a read
 ### validate
 
 ```mach
-pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator)
+pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Attribute)
 ```
 
-reports every problem `read` finds in the `handle` decorator `dec` on `d`
+reports every problem `read` finds in the `handle` attribute `dec` on `d`
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
-| `d` | the declaration carrying the decorator |
-| `dec` | the `handle` decorator |
+| `d` | the declaration carrying the attribute |
+| `dec` | the `handle` attribute |
 
 ### type_of
 
@@ -119,8 +119,8 @@ the handle type the declaration `d` mints, inert when its target is not the one 
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
 | `did` | the declaration's id |
-| `d` | the bodyless `def` carrying the decorator |
-| **returns** | the handle type, or the error type when `d` has no readable `handle` decorator or interning the type failed |
+| `d` | the bodyless `def` carrying the attribute |
+| **returns** | the handle type, or the error type when `d` has no readable `handle` attribute or interning the type failed |
 
 ### check_annotation_handles_all
 

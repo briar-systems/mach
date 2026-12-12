@@ -71,10 +71,10 @@ the constant-time mode `#[constant_time]` gives a declaration
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `c` | the decorator scope the mode's argument is read under |
+| `c` | the attribute scope the mode's argument is read under |
 | `a` | the declaration's syntax |
 | `d` | the declaration |
-| **returns** | TIMED_SOFT or TIMED_HARD as the decorator states, TIMED_NONE when it is absent |
+| **returns** | TIMED_SOFT or TIMED_HARD as the attribute states, TIMED_NONE when it is absent |
 
 ### fun_value_type
 
@@ -101,7 +101,7 @@ pub fun alias_type(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.
 
 the type an alias names for its written type: the function type marked with the mode its
 `#[constant_time]` states, the one alias that is not the type it is written as, else the
-written type itself. a misplaced mark is refused by the decorator's validation and names
+written type itself. a misplaced mark is refused by the attribute's validation and names
 the written type
 
 | Parameter | |
@@ -122,7 +122,7 @@ the convention `#[convention]` states on a declaration, none where it states non
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `c` | the decorator scope the convention's argument is read under |
+| `c` | the attribute scope the convention's argument is read under |
 | `a` | the declaration's syntax |
 | `d` | the declaration |
 

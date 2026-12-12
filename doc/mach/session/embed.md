@@ -186,7 +186,7 @@ directory, a template against the root in the declaring module's project scope
 | `itn` | resolves the module and scope names |
 | `module_fqn` | the declaring module, whose head segment names its project |
 | `decl_file` | the declaring file's path |
-| `arg` | the decorator's path argument |
+| `arg` | the attribute's path argument |
 | **returns** | the resolution; err as `template.expand` refuses the template in an `embed` path, or when the build has no project root to resolve it in |
 
 ### escapes_root

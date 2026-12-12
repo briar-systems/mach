@@ -426,7 +426,7 @@ name the grammar does not state is refused with the names it does. `Depth`,
 `Arrayed`, `MS` and `Sampled` are numbers. The format is required, and `"Unknown"` is
 the usual choice for a sampled image. `Sampled` `1` is an image read through a sampler and `2` a storage
 image, read and written directly and bound through `#[gpu.storage]` (see
-[decorators.md](decorators.md)). A storage image of a known format needs no device
+[attributes.md](attributes.md)). A storage image of a known format needs no device
 feature to read or write, and a format other than `Rgba32f`, `Rgba16f`, `R32f`,
 `Rgba8`, `Rgba8Snorm` and the `Rgba32`, `Rgba16`, `Rgba8` and `R32` integer forms
 declares `StorageImageExtendedFormats`. An `Unknown` storage image is read and
@@ -452,7 +452,7 @@ the texel scalar `u64` or `i64`, and declare `Int64ImageEXT`, which needs the
 
 `Depth` `1` is a **depth image**, the shadow map a depth comparison samples, and
 `0` any other. Only a depth image is sampled by the `OpImage*Dref*` comparisons
-(see [decorators.md](decorators.md)), and it is read without one like any other
+(see [attributes.md](attributes.md)), and it is read without one like any other
 image. Vulkan places no `Depth` constraint on a storage image, so a storage image
 may declare `1` too, though no comparison reads it: a comparison samples through a
 sampler. `2` states no indication either way, which SPIR-V's `OpTypeImage` admits and
@@ -472,7 +472,7 @@ pub def ShadowSampler;
 image, so each is refused at the call with `op.operand_value`: a sample, a gather and a
 level-of-detail query take only an image whose `MS` is `0`, `OpImageQuerySamples` only a
 `2D` one whose `MS` is `1`, and a fetch or read of one takes the `Sample` image operand
-(see [decorators.md](decorators.md)). A `sampled_image` may compose over one, which
+(see [attributes.md](attributes.md)). A `sampled_image` may compose over one, which
 `OpImageFetch` then reads through `OpImage`, though no sampling instruction takes it. A
 multisampled sampled image needs no capability. A multisampled storage image
 declares `StorageImageMultisample`, and an arrayed one `ImageMSArray` too, each
@@ -483,10 +483,10 @@ The operands are ordinary comptime constants, except where the constructor's par
 takes a **type name**. An image's texel scalar is the scalar itself (`f32`) or an
 alias of it, and a constructor that composes over another handle names that handle,
 so `Sampler2D` names the image it wraps rather than restating that image's operands
-and cannot disagree with it. These are the only places a decorator argument is read
+and cannot disagree with it. These are the only places an attribute argument is read
 as a type, and a name there that is neither a scalar nor a handle is refused.
 
-Every rule a handle carries follows from the one fact the decorator states, and the
+Every rule a handle carries follows from the one fact the attribute states, and the
 set is fixed and closed rather than varied per declaration:
 
 - no fields, no indexing, no construction
@@ -549,7 +549,7 @@ target's version is SPIR-V 1.6 or later, as `vulkan1.3` and no `env` are, over a
 `Dim` `Buffer` (SPIR-V 1.6, `OpTypeSampledImage`), the refusal naming the version. A texel
 buffer is read with `OpImageFetch` of the image itself.
 
-See [decorators.md](decorators.md) for `#[handle]` and `#[gpu.sampler(set, binding)]`,
+See [attributes.md](attributes.md) for `#[handle]` and `#[gpu.sampler(set, binding)]`,
 and the shader library for the handles a SPIR-V target declares.
 
 ## ABI types
@@ -596,7 +596,7 @@ naming the exclusion. There is no inert outcome, because every default available
 would be a pointer and a pointer is wrong under AAPCS64.
 
 See [ext-fun.md](ext-fun.md) for the binding recipe and
-[decorators.md](decorators.md) for `#[abi_type]`.
+[attributes.md](attributes.md) for `#[abi_type]`.
 
 ## Pointer
 
@@ -611,7 +611,7 @@ val v: i64  = @p;       # dereference reads through it
 A pointer carries no qualifiers: there is no `const` or `volatile` pointer.
 Immutability is a property of the binding (`val`), and volatility is a property
 of a declared record, union or tag (`#[volatile]`, see
-[decorators.md](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access)),
+[attributes.md](attributes.md#volatile--every-access-to-the-type-is-a-volatile-access)),
 so an access through `*T` is volatile exactly when `T`'s storage is.
 
 Indexing or stepping a pointer (`p[i]`, `?p[i]`) computes an address by adding
@@ -670,7 +670,7 @@ compared, ordered as an unsigned 64-bit address and cast to and from `u64`, and 
 can be held in memory, passed and returned. Comparing, ordering, casting and adding
 a byte offset read the address as the `u64` it is, so they need `Int64` as any `u64`
 does. The rest need nothing past `PhysicalStorageBufferAddresses`. Its pointee is
-laid out by the std430 rules a `#[gpu.storage]` block follows (see [decorators.md](decorators.md)), relaxed
+laid out by the std430 rules a `#[gpu.storage]` block follows (see [attributes.md](attributes.md)), relaxed
 for vectors where the environment states relaxed block layout, and refused with
 `spirv.interface` at the first access that reaches it where mach's layout disagrees with them. The stride
 it is indexed and stepped by is the pointee's size rounded up to its alignment, held to the same rules
@@ -700,10 +700,10 @@ private under the Vulkan memory model, and no `"coherent"` qualifier of a bindin
 reaches the memory it points at. A record declared `#[gpu.coherent]` makes every access
 of its storage coherent, through a physical pointer as through a binding, under either
 memory model (see [gpu.md](gpu.md)). The access decides by its path: one through a
-`*Table` to a decorated `Table` is coherent, a member record inside it included
-(`p.inner.flag`), but a pointer taken to that member, a `*Inner` to an undecorated
-`Inner`, no longer goes through `Table`, so an access through it is private unless
-`Inner` is decorated as well.
+`*Table` to a coherent `Table` is coherent, a member record inside it included
+(`p.inner.flag`), but a pointer taken to that member, a `*Inner` to an `Inner` not
+declared coherent, no longer goes through `Table`, so an access through it is private unless
+`Inner` is declared coherent as well.
 
 A pointer `var` is logical or physical as its initializer is. One declared with no
 initializer starts at `nil`, as every `var` starts at zero, and `nil` is physical,
@@ -797,7 +797,7 @@ string literal, and a `[_]` nested in another type, whether as the element of an
 annotation may wrap the `[_]` in a secret (`^[_]T`), since an array length is public.
 Only the outermost length is inferred, since one literal counts only its own
 elements. An `#[embed]` declaration takes its length from the file instead (see
-[decorators.md](decorators.md#embedstr--compile-time-file-embedding)). The
+[attributes.md](attributes.md#embedstr--compile-time-file-embedding)). The
 inferred type is an ordinary `[N]T`, so a generic body, a comptime `val` and a
 secret element type (`[_]^T`) behave as the written length would.
 

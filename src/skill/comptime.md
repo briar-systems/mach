@@ -186,7 +186,7 @@ fun main(argc: i64, argv: **u8) i64 {
 - `maxof[Point]` with `a > b` in the body is refused as `operator.operand_type` at the call.
 - **A generic nothing instantiates is not type checked**, only name-resolved. A library instantiates its own generics in its own tests.
 
-**Instances are compiled where used and hidden.** An instance's code goes into every object that reaches it and the link keeps one copy. No instance is exported from a shared library: `#[export]` on a generic, comptime-parameter or pack function is refused (`decorator.misplaced`). Export a non-generic `#[export]` wrapper that calls the instance.
+**Instances are compiled where used and hidden.** An instance's code goes into every object that reaches it and the link keeps one copy. No instance is exported from a shared library: `#[export]` on a generic, comptime-parameter or pack function is refused (`attribute.misplaced`). Export a non-generic `#[export]` wrapper that calls the instance.
 
 **Recursion through growing type arguments.** A call that instantiates at an argument derived from its own (`f[*T]` inside `f[T]`) on a cycle no comptime gate stops is refused as `generic.growing_cycle`. Behind a `$if` gate it runs as far as the gate allows, with no depth limit:
 

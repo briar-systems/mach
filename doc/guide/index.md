@@ -23,7 +23,7 @@ Mach is a small, explicit systems language. It compiles ahead of time, has no ga
 | [Modules](modules.md) | `use`, `fwd`, `pub` and how files become modules |
 | [Comptime](comptime.md) | The `$` channel: build facts, `$if`, `$each` and `$error` |
 | [Intrinsics](intrinsics.md) | `$size_of`, reflection and the other compile-time functions |
-| [Decorators](decorators.md) | Every `#[...]` and what it applies to |
+| [Attributes](attributes.md) | Every `#[...]` and what it applies to |
 
 ## Systems work
 

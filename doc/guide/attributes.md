@@ -1,6 +1,6 @@
-# Decorators
+# Attributes
 
-A decorator is `#[name]` or `#[name(args)]` written before a declaration. It states how that one declaration is linked, compiled, laid out or diagnosed.
+An attribute is `#[name]` or `#[name(args)]` written before a declaration. It states how that one declaration is linked, compiled, laid out or diagnosed.
 
 ## Syntax
 
@@ -16,14 +16,14 @@ fun checksum(a: u32, b: u32) u32 {
 var hits: u64 = 0;
 ```
 
-- A decorator applies to the next declaration only, and appears at most once on it. Several may share a line.
+- An attribute applies to the next declaration only, and appears at most once on it. Several may share a line.
 - An argument is a constant: an integer, or a string for a name, a mode or a path. A `val` works, so a `$if` can choose a symbol per target.
-- An unknown name is refused, and so is a decorator its declaration or its target cannot take, as `naked` on wasm.
-- A comment that begins `#[` is read as a decorator. Write `# [`.
+- An unknown name is refused, and so is an attribute its declaration or its target cannot take, as `naked` on wasm.
+- A comment that begins `#[` is read as an attribute. Write `# [`.
 
 ## The set
 
-| Decorator | On | Effect |
+| Attribute | On | Effect |
 |---|---|---|
 | **Linking and symbols** | | |
 | `symbol("name")` | `fun`, `val`, `var`, `ext` | The linker name, in place of the mangled module path |
@@ -120,4 +120,4 @@ The file's bytes are the `val`, placed in read-only data at build time. The decl
 - `[_]u8` takes its length from the file. `$length_of(BANNER)` reads it back.
 - `[N]u8` pins the size, and a file of any other size fails the build.
 
-The full rules are in the reference for [decorators](../language/decorators.md).
+The full rules are in the reference for [attributes](../language/attributes.md).

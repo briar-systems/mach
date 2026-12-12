@@ -195,7 +195,7 @@ ext val foo_flags: u32;  # library-pinned import
   link may leave with no definition, would be the exception, but `#[weak]` applies
   only to functions, so every `ext val` and `ext var` is held to it.
 - The symbol name (the target's C spelling of the identifier), the `symbol` and
-  `library` decorators, and the static/dynamic linking inputs all work exactly as
+  `library` attributes, and the static/dynamic linking inputs all work exactly as
   for [`ext fun`](ext-fun.md).
 - On a dynamic target the reference is emitted GOT-indirect so the loader binds
   it to the runtime definition. ELF uses a dynamic pointer relocation,
@@ -213,7 +213,7 @@ A `val` carrying `#[embed("path")]` also carries no initializer: the named
 file's content **is** the initializer, read at compile time. It is the second
 (and only other) exemption to `val`'s initializer requirement, alongside `ext`
 above. Unlike an `ext` binding, it still owns real storage, placed in read-only
-data. See [decorators.md](decorators.md#embedstr--compile-time-file-embedding)
+data. See [attributes.md](attributes.md#embedstr--compile-time-file-embedding)
 for the full rule set.
 
 ## No inference
@@ -244,4 +244,4 @@ string literal, as in `val tag: [_]u8 = "abc";` (a `[3]u8`). See
 
 - [literals.md](literals.md): numeric, string and char literal forms
 - [types.md](types.md): the type grammar for the annotation
-- [decorators.md](decorators.md#embedstr--compile-time-file-embedding): `#[embed]`, the other initializer exemption
+- [attributes.md](attributes.md#embedstr--compile-time-file-embedding): `#[embed]`, the other initializer exemption

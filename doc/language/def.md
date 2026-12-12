@@ -11,7 +11,7 @@ exception is an alias of a function type marked `#[constant_time]` or
 
 ```mach fragment
 def NAME: TYPE;
-#[DECORATOR(...)] def NAME;
+#[ATTRIBUTE(...)] def NAME;
 ```
 
 ## Examples
@@ -83,12 +83,12 @@ rules, conversions included, are in
 The alias must state a function type, which must not be C-variadic and must not
 carry a mode already: `#[constant_time]` on `def Word: u64;`, on an alias of a
 C-variadic function type or on an alias of `Seal` is refused as
-`decorator.misplaced`.
+`attribute.misplaced`.
 
 `#[convention("platform")]` or `#[convention("mach")]` on an alias of a
 function type marks the type with that calling convention the same way, and an
 alias of a C-variadic function type is only ever `"platform"`. See
-[decorators.md](decorators.md#conventionname--calling-convention).
+[attributes.md](attributes.md#conventionname--calling-convention).
 
 ```mach
 #[convention("platform")]
@@ -98,7 +98,7 @@ def Callback: fun(*u8) i32;
 ## A `def` with no type
 
 A `def` that states no type is a declaration whose type something else
-supplies: a decorator that defines it. `#[handle(...)]` declares a type the
+supplies: an attribute that defines it. `#[handle(...)]` declares a type the
 owning target mints ([types.md](types.md#handles)), and `#[abi_type(...)]` a C
 type whose layout the target declares ([types.md](types.md#abi-types)):
 
@@ -107,7 +107,7 @@ type whose layout the target declares ([types.md](types.md#abi-types)):
 pub def VaList;
 ```
 
-Without such a decorator, `def NAME;` names nothing and is refused at the
+Without such an attribute, `def NAME;` names nothing and is refused at the
 declaration (`def.no_type`). The refusal is the only diagnostic it produces:
 a use of the name is not reported again.
 

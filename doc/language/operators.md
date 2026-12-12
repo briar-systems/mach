@@ -656,7 +656,7 @@ site comes from the debug information, so a build without it (`debug = false`
 in the profile, or `--no-debug`) reports none. Code that is portable on purpose
 silences the key with `allow = ["vector.scalarize"]` in its profile, and a
 declaration that scalarizes on purpose acknowledges it with
-[`#[expect("vector.scalarize")]`](decorators.md#expectkey--acknowledge-a-warning).
+[`#[expect("vector.scalarize")]`](attributes.md#expectkey--acknowledge-a-warning).
 
 [`simd = "require"`](manifest.md#profilename) makes every scalar expansion an
 error, `vector.scalarize_refused`, in every build, with debug information or

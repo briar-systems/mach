@@ -13,7 +13,7 @@
 | [`context`](context.md) | the state of one sema walk: the module typing it shares, the module it reads, the instance it types and its own walk state, with the reads and reports every check makes |
 | [`convention`](convention.md) | calling conventions: what `#[convention]` may state, the function types a platform signature may name, and the functions named across the convention line |
 | [`declared`](declared.md) | the types declarations and type nodes declare: resolving type nodes, typing nominals and laying them out, and the occurs and secrecy checks over them |
-| [`decorator`](decorator.md) | checking each decorator against its declaration: its places, arguments and rule |
+| [`attribute`](attribute.md) | checking each attribute against its declaration: its places, arguments and rule |
 | [`embed`](embed.md) | the checks on `#[embed]` declarations and the file each one names |
 | [`exttype`](exttype.md) | the types an `ext fun` takes and returns |
 | [`fields`](fields.md) | field graphs: the field tables a set of types reaches, captured for another reader |

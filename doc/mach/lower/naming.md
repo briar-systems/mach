@@ -5,9 +5,9 @@
 which code may name a function mach lowers (mirl.ir.linkage.Naming), as its definition and every declaration of it
 state it alike
 
-a function code mach does not compile may name is foreign: an `ext`, and one whose decorators fix its name, let a
+a function code mach does not compile may name is foreign: an `ext`, and one whose attributes fix its name, let a
 definition elsewhere replace it, place it by section or offset or make it a shader's entry
-(decorator.named_outside). every other `pub` function is program: other modules name it by its mangled name. a
+(attribute.named_outside). every other `pub` function is program: other modules name it by its mangled name. a
 private function is unit, named only by its own module's object and the pieces of that object's offer, unless code
 lowered in another object may name it, which is program:
 - a body lowered wherever its instances are reached, a generic's, one with comptime parameters or a pack's, names it

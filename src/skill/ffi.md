@@ -81,9 +81,9 @@ fun by_typed(a: *i64, b: *i64) i32 {
 pub fun add(a: i64, b: i64) i64 {
     ret a + b;
 }
-# wrong: #[export] fun add(a: i64, b: i64) i64 { ret a + b; }   -> decorator.requires
-# wrong: #[export] pub ext fun add(a: i64, b: i64) i64;   -> decorator.misplaced
-# wrong: #[export] pub fun id[T](x: T) T { ret x; }   -> decorator.misplaced
+# wrong: #[export] fun add(a: i64, b: i64) i64 { ret a + b; }   -> attribute.requires
+# wrong: #[export] pub ext fun add(a: i64, b: i64) i64;   -> attribute.misplaced
+# wrong: #[export] pub fun id[T](x: T) T { ret x; }   -> attribute.misplaced
 ```
 
 **`#[library]` names a `[link.X]` table key, never a file or loader name.** `#[library("kernel32")]`, not `"kernel32.dll"` or `"libc.so.6"`. A name absent from the link is a hard error, never a fallback. On linux it changes no bytes but is still checked.
@@ -93,7 +93,7 @@ pub fun add(a: i64, b: i64) i64 {
 ext fun GetTickCount() u32;
 # wrong: #[library("kernel32.dll")]   -> link.import_library
 # wrong: #[library("nope")]   -> link.import_library
-# wrong: #[library("c")] fun f() i32 { ret 0; }   -> decorator.misplaced
+# wrong: #[library("c")] fun f() i32 { ret 0; }   -> attribute.misplaced
 ```
 
 **A linux target finds system libraries only with `env = "gnu"`.** A bare `sys = "linux"` target is the raw-syscall host. Linking `c` from it is refused with `link.input_invalid` (`the target states no environment that provides system libraries`). An entry build writes `--env gnu`.
@@ -330,7 +330,7 @@ uint64_t mlib_len(const char *s);
 
 `cc use.c -Lout/linux-x86_64/debug/lib -lmlib` or `cc use.c out/linux-x86_64/debug/lib/libmlib_static.a` both link it. A shared library suffix is `.so`, `.dylib` or `.dll` by target, a static one `.a` or `.lib`, and no `lib` prefix is added: write it in `out`.
 
-`#[weak("name")]` on a function with a body emits a link-time default that any strong definition of `name` (a `#[symbol("name")]` function, or one in a C or asm object) replaces. It refuses `ext` (`decorator.misplaced`), generics, and pairing with `symbol` or `inline("always")` (`decorator.conflict`). No signature is compared.
+`#[weak("name")]` on a function with a body emits a link-time default that any strong definition of `name` (a `#[symbol("name")]` function, or one in a C or asm object) replaces. It refuses `ext` (`attribute.misplaced`), generics, and pairing with `symbol` or `inline("always")` (`attribute.conflict`). No signature is compared.
 
 ## Linking: `[link.X]` entries
 
@@ -589,8 +589,8 @@ Without the `flush`, the line is lost whenever `stdout` is not a terminal.
 | `secret.variadic` | a `^T` in a variadic tail |
 | `type.mismatch` | a callback or function value whose type differs, `...` included |
 | `abi_type.opaque`, `abi_type.unknown`, `abi_type.has_body`, `abi_type.unavailable` | a `va_list` used as more than a forwarded parameter, a name but `"va_list"`, a def with a type, a target with no `va_list` |
-| `decorator.requires` | `#[export]` on a declaration that is not `pub` |
-| `decorator.misplaced` | `#[export]` on `ext` or a generic, `#[library]` on a non-`ext`, `#[weak]` on `ext` |
+| `attribute.requires` | `#[export]` on a declaration that is not `pub` |
+| `attribute.misplaced` | `#[export]` on `ext` or a generic, `#[library]` on a non-`ext`, `#[weak]` on `ext` |
 | `name.clash` | a module refers to another module's declaration by a symbol it defines (build) |
 | `link.import_library` | `#[library]` names a loader name, or an entry not in the link (build) |
 | `link.input_invalid` | an undefined symbol the kept code needs, an unattributed import on PE or Mach-O, a linux target with no `env` linking a system library, an input for another architecture (build) |
