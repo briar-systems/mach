@@ -502,6 +502,17 @@ error[asm.extension] an asm block of 'demo.bin.main.f' uses `vaddps`, which the 
 The check runs where the block is assembled, so `mach build` reports it and
 `mach check`, which generates no code, does not.
 
+An atomic operation the selected extensions cannot make is refused where it is written,
+naming the operation and what to select. On riscv a read, modify and write needs `a`,
+`zalrsc`, or `zaamo` with `zacas`. An atomic of two words needs the target's swap of two
+words, `cx16` on x86-64 and `zacas` on riscv32:
+
+```
+error[target.unsupported_op] 'demo.bin.main.main' of 'demo.bin.main' uses `atomic.add`, which the target's extensions do not admit. select zalrsc, or zacas in the target's `isa` or `ext`
+```
+
+Like the asm check, it runs where code is generated, so `mach check` does not report it.
+
 The selected set is part of the target's identity: two targets that differ only in
 `ext` never share cached products.
 
