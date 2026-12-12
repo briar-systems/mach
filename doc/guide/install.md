@@ -18,10 +18,10 @@ irm https://machlang.org/install.ps1 | iex
 
 Both forward to the installer in the [mach repository](../../dist). It downloads the latest release for your host, checks the archive against the release's `SHA256SUMS`, and installs nothing on a mismatch. At a terminal it asks for the install directory.
 
-| Host | Default directory |
-|---|---|
-| Linux, macOS | `~/.local/bin` |
-| Windows | `%LOCALAPPDATA%\mach\bin` |
+| Host         | Default directory         |
+| ------------ | ------------------------- |
+| Linux, macOS | `~/.local/bin`            |
+| Windows      | `%LOCALAPPDATA%\mach\bin` |
 
 - `MACH_INSTALL_DIR` names the directory and skips the question.
 - `MACH_VERSION` picks a release other than the latest. An exact version (`8.0.0` or `v8.0.0`) installs that release. A range in the grammar of a `mach.toml` range (`^8`, `~8.0`, `>=7.17, <9`) installs the newest published release that satisfies it, by the same rules as a dependency range, so a pre-release only when a clause names a pre-release of that version. CI can pass the project's own `[project].mach` range.
@@ -41,11 +41,12 @@ Mach is written in Mach, so building it needs an installed `mach`.
 git clone https://github.com/briar-systems/mach.git
 cd mach
 mach dep pull .
-mach build . -o a
-./a build .
+mach build .
 ```
 
-The installed compiler builds `a`, and `a` builds the compiler to `out/<target>/<profile>/bin/mach`, such as `out/linux-x86_64/debug/bin/mach`.
+_That's it_.
+
+The compiler is written to `out/<target>/<profile>/bin/mach`, such as `out/linux-x86_64/debug/bin/mach`.
 
 ## Checking the install
 
