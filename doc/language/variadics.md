@@ -26,7 +26,26 @@ is refused at the `$` with `pack.comptime`.
 The pack parameter must be last. A parameter written after it is refused with
 `pack.not_last`, and `...` anywhere else a type is expected is refused with
 `syntax.expected_type`. Any number of fixed (typed) parameters may
-precede it.
+precede it, comptime `$` parameters among them. A call fills the fixed
+parameters in order and the pack takes every argument after them, so each
+instance is keyed by its comptime values and its pack's element types together:
+
+```mach
+use std.print;
+use std.runtime;
+
+fun scaled($K: i64, va: ...) i64 {
+    var t: i64 = 0;
+    $each a in va { t = t + a::i64 * K; }
+    ret t;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    print.printlnf("{} {}", scaled(10, 1, 2), scaled(3));  # 30 0
+    ret 0;
+}
+```
 
 ## Iterating with `$each`
 
