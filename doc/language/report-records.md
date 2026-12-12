@@ -291,11 +291,11 @@ written. Both are read from the catalog the text is written from, so a record
 says what its row of the table says, with no cell to cut and no mark to read.
 
 ```json
-{"schema":4,"record":"host","mach":"8.2.0","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
+{"schema":4,"record":"host","mach":"8.2.1","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
 ```
 
 ```
-host	schema=4	mach=8.2.0	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
+host	schema=4	mach=8.2.1	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
 ```
 
 A **host** record is the compiler's version and the target the host resolves to,
@@ -376,7 +376,7 @@ each thing it did beyond what it was asked, as a reference it rewrote, a
 holds the diff.
 
 ```json
-{"schema":4,"record":"project","id":"app","version":"0.1.0","mach":"^8","compiler":"8.2.0","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug"}
+{"schema":4,"record":"project","id":"app","version":"0.1.0","mach":"^8","compiler":"8.2.1","admitted":true,"root":".","src":"src","work":"out/linux-x86_64/debug"}
 {"schema":4,"record":"project_target","name":"linux-x86_64","arch":"x86_64","sys":"linux","abi":"sysv64","host":true}
 {"schema":4,"record":"profile","name":"debug","default":true,"optimize":false,"debug":true}
 {"schema":4,"record":"profile","name":"release","default":false,"optimize":true,"debug":false}
@@ -385,7 +385,7 @@ holds the diff.
 ```
 
 ```
-project	schema=4	id=app	version=0.1.0	mach=^8	compiler=8.2.0	admitted=true	root=.	src=src	work=out/linux-x86_64/debug
+project	schema=4	id=app	version=0.1.0	mach=^8	compiler=8.2.1	admitted=true	root=.	src=src	work=out/linux-x86_64/debug
 project_target	schema=4	name=linux-x86_64	arch=x86_64	sys=linux	abi=sysv64	host=true
 profile	schema=4	name=debug	default=true	optimize=false	debug=true
 ```
@@ -475,9 +475,9 @@ declares, a `requirer` record for each project of the closure that requires the
 dependency, and a `release` record for each release the table lists.
 
 ```json
-{"schema":4,"record":"dep_info","id":"tls","source":"https://github.com/briar-systems/mach-tls","path":false,"version":"^0.19.0","pin":"d8f9c1c0e8fc140564a1f2226a3986b9dc6a94c0","pinned":"0.19.2","state":"realized","release":null,"commit":null,"time":null,"mach":"^8","compiler":"8.2.0","admitted":true}
+{"schema":4,"record":"dep_info","id":"tls","source":"https://github.com/briar-systems/mach-tls","path":false,"version":"^0.19.0","pin":"d8f9c1c0e8fc140564a1f2226a3986b9dc6a94c0","pinned":"0.19.2","state":"realized","release":null,"commit":null,"time":null,"mach":"^8","compiler":"8.2.1","admitted":true}
 {"schema":4,"record":"requirer","name":"fetch","version":"0.1.4","range":"^0.19.0","root":false}
-{"schema":4,"record":"release","version":"0.19.0","commit":"ed4a6a0422368bfe286aec1ca2e0be1b1d9d1455","time":1796944417,"mach":"^7","compiler":false,"range":true,"closure":null,"reason":"0.19.0 states mach ^7, which does not admit this mach 8.2.0","stated_by":[],"candidate":true,"latest":false,"pinned":false}
+{"schema":4,"record":"release","version":"0.19.0","commit":"ed4a6a0422368bfe286aec1ca2e0be1b1d9d1455","time":1796944417,"mach":"^7","compiler":false,"range":true,"closure":null,"reason":"0.19.0 states mach ^7, which does not admit this mach 8.2.1","stated_by":[],"candidate":true,"latest":false,"pinned":false}
 ```
 
 A **dep_info** record is the dependency and the manifest read, at the release

@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.2.1] - 2026-12-12
+
+### Fixed
+
+- A target that must name its instruction set lists one it can build with. `mach info targets` and the `target` record's `isas` now lead with the target's floor, marked as the default: the first instruction set its first convention accepts, or that set with what the convention requires added. For freestanding-aarch64 that is `armv8-a+fp+simd`, where 8.2.0 led with `armv8-a`, which every aarch64 convention refuses. The floor is read from the same requirement the build checks and is assembled again to confirm it. Such a target must still name its isa (#5343).
+- A private function called inside a local `val` or `var` initializer stays private to its unit. mach counted the call as one in a module-level initializer, which may be lowered elsewhere, and so named the function `program`, which kept it from being inlined or dropped. mach-bench's `ray_trace` runs 2.9% fewer instructions and `json_parse` 2.0% fewer (#5338).
+
 ## [8.2.0] - 2026-12-12
 
 ### Added
