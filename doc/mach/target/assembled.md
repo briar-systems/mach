@@ -20,6 +20,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.target.resolved`](re
 | :--- | :--- |
 | [`tuple_of`](#tuple_of) | the tuple a resolved target names its owners' parts by |
 | [`carried`](#carried) | whether a target spelled `s` can be built for: mirl carries its architecture under a calling convention one of its hosts accepts |
+| [`lists`](#lists) | whether the mirl family that serves targets of mink's architecture `arch` writes masc's listing of the objects it makes, which `--emit asm` reads |
 | [`assemble`](#assemble) | the target mirl assembles for `t`, with the build its added extensions select opened |
 | [`added`](#added) | the names the target adds over its baseline |
 | [`basis_of`](#basis_of) | the build basis the added extensions opened, none for a target that states no baseline |
@@ -83,6 +84,17 @@ model the target states) leaves the row buildable
 | :--- | :--- |
 | `a` | scratch for each assembly, given back before it answers |
 | `s` | the system and architecture |
+
+### lists
+
+```mach
+pub fun lists(arch: *mink.catalog.arch.Arch) bool
+```
+
+whether the mirl family that serves targets of mink's architecture `arch` writes masc's listing
+of the objects it makes, which `--emit asm` reads. the architecture's machine decides the family,
+so no target of it need assemble. false where mirl has no machine for it or no one family serves
+it, as no target of it is built
 
 ### assemble
 

@@ -22,6 +22,7 @@ Source: [`src/compile/view.mach`](../../../src/compile/view.mach)
 | [`named`](#named) | the view `name` names, none for none |
 | [`only`](#only) | the set holding the view at VIEWS[i] alone |
 | [`has`](#has) | whether `s` holds the view at VIEWS[i] |
+| [`written`](#written) | whether a build writes the view at VIEWS[i] for a target whose back end family `lists` masc's listing of its objects or does not: a listing comes only from a family that has one |
 | [`streamed`](#streamed) | whether mirl writes the view at VIEWS[i] as it compiles, rather than mach before it |
 | [`streams`](#streams-1) | the texts `writers` name, one a view in the order of VIEWS, as mirl's options take them |
 
@@ -129,6 +130,15 @@ pub fun has(s: Set, i: usize) bool
 ```
 
 whether `s` holds the view at VIEWS[i]
+
+### written
+
+```mach
+pub fun written(i: usize, lists: bool) bool
+```
+
+whether a build writes the view at VIEWS[i] for a target whose back end family `lists` masc's
+listing of its objects or does not: a listing comes only from a family that has one
 
 ### streamed
 
