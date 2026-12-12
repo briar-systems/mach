@@ -21,6 +21,7 @@ A read is a constant. The roots are `$mach` for the compiler and the build, `$pr
 | `$mach.build.arch` | The architecture: `$mach.arch.x86_64`, `aarch64`, `riscv64`, `riscv32`, `wasm32`, `spirv` |
 | `$mach.build.abi` | The calling convention: `$mach.abi.sysv64`, `win64`, `aapcs64`, `darwinpcs`, `lp64d` and others |
 | `$mach.build.mode` | `$mach.mode.release` when the build optimizes, `$mach.mode.debug` when it does not |
+| `$mach.build.simd` | `$mach.simd.require` when the build refuses a scalar expansion of a vector operation, `$mach.simd.scalarize` when it takes one |
 | `$mach.build.pointer_width` | The size of a pointer in bytes |
 | `$mach.build.pie` | 1 when the build is position independent |
 | `$mach.build.ext.<name>` | 1 when the target selects that instruction-set extension |
@@ -31,7 +32,7 @@ A read is a constant. The roots are `$mach` for the compiler and the build, `$pr
 | `$project.target.sys`, `.arch`, `.abi` | The target as the manifest spells it, as strings |
 | `$bin.name`, `$bin.kind` | The artifact and its kind, such as `"bin"` or `"shared"` |
 
-- `sys`, `arch`, `abi` and `mode` compare against their tags with `==`. An unknown path or tag is an error, never a silent 0.
+- `sys`, `arch`, `abi`, `mode` and `simd` compare against their tags with `==`. An unknown path or tag is an error, never a silent 0.
 - Inside a dependency, `$project.version` is the consumer's version and `$mach.project.version` is the dependency's own. A library reports its version with the second.
 
 ## Conditional compilation

@@ -21,8 +21,8 @@ wants one generates a source file from a
 
 ### `$mach.build.*` — what we're building for
 
-The resolved active build's facts. `sys`/`arch`/`abi`/`mode` share the numeric
-tag space of `$mach.{sys,arch,abi,mode}.*`, so a comparison is a plain integer
+The resolved active build's facts. `sys`/`arch`/`abi`/`mode`/`simd` share the numeric
+tag space of `$mach.{sys,arch,abi,mode,simd}.*`, so a comparison is a plain integer
 compare (see [Comparison](#comparison)).
 
 ```mach fragment
@@ -31,6 +31,7 @@ $mach.build.arch                # live; compared against $mach.arch.* tags
 $mach.build.abi                 # live; compared against $mach.abi.* tags
 $mach.build.pointer_width       # live; bytes of a pointer's address, 0 where no pointer has one
 $mach.build.mode                # live; compared against $mach.mode.* tags
+$mach.build.simd                # live; compared against $mach.simd.* tags
 $mach.build.pie                 # live; 1 when building position-independent, else 0
 $mach.build.platform            # live; the target's open platform tag as a string, "" when unset
 $mach.build.ct_mul(op, width)   # live; 1 when mirl runs that multiply in constant time on the target, else 0
@@ -59,6 +60,14 @@ selected profile's `optimize = true`), and `$mach.mode.debug` when it does not. 
 and the mode with it. The mode says nothing of the run-time checks, which the
 profile's `checks` decides apart from it ([manifest.md](manifest.md#profilename)):
 a release build may check and a debug build may not.
+
+`$mach.build.simd` answers the build's `simd` lever: `$mach.simd.scalarize` when
+the build takes a vector operation no unit computes lane by lane, and
+`$mach.simd.require` when it refuses that expansion (the selected profile's
+`simd`, see [manifest.md](manifest.md#profilename)). A `--set simd=...` on the
+command line overrides the profile's `simd` and the fact with it. Code that
+scalarizes on some targets reads it to stay out of a `require` build where it
+would be refused, and to stay in a `scalarize` build everywhere.
 
 The members above are the whole subtree, and no manifest key adds one. The
 `ext` members are the selected architecture's own vocabulary, not the manifest's. A
@@ -242,7 +251,7 @@ val LINE: u64 = $mach.source.line;
 
 A member the subtree does not carry is `` unknown `$mach.source.*` path ``.
 
-### `$mach.sys.*`, `$mach.arch.*`, `$mach.abi.*`, `$mach.mode.*` — tag values
+### `$mach.sys.*`, `$mach.arch.*`, `$mach.abi.*`, `$mach.mode.*`, `$mach.simd.*` — tag values
 
 ```mach fragment
 $mach.sys.linux
@@ -284,6 +293,8 @@ $mach.abi.shader                 # a spir-v module's convention
 $mach.abi.kernel                 # a spir-v kernel's convention
 $mach.mode.debug
 $mach.mode.release
+$mach.simd.scalarize
+$mach.simd.require
 ```
 
 The tag names are the target registries' own spellings, read from them

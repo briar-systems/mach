@@ -322,6 +322,7 @@ Every comptime read is rooted. All are constants, folded wherever they appear, a
 | `$mach.build.arch` | compare with `$mach.arch.` `x86_64` `x86` `aarch64` `arm64e` `arm64ec` `riscv64` `riscv32` `riscv64e` `riscv32e` `wasm32` `wasm64` `spirv` |
 | `$mach.build.abi` | compare with `$mach.abi.` `sysv64` `win64` `sysv32` `aapcs64` `darwinpcs` `aapcs64win` `arm64ec` `ilp32` `ilp32f` `ilp32d` `ilp32e` `lp64` `lp64f` `lp64d` `basic` `shader` `kernel` |
 | `$mach.build.mode` | `$mach.mode.release` when the build optimizes, `$mach.mode.debug` when not. Says nothing about run-time checks |
+| `$mach.build.simd` | `$mach.simd.require` when the profile's `simd` refuses scalar expansion, `$mach.simd.scalarize` when not |
 | `$mach.build.pointer_width` | bytes in a pointer (8 on 64-bit, 4 on `wasm32` and `riscv32`) |
 | `$mach.build.pie` | 1 when position independent |
 | `$mach.build.platform` | the target's platform tag as a string, `""` when unset |
