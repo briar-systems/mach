@@ -29,7 +29,9 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`crosses`](#crosses) | whether a value of function type `from` becomes one of `to` only by the convention it is called by |
 | [`named_across`](#named_across) | whether expression `eid`, of function type `from` expected as `to` of the other convention, names a function or an instance of a generic one, typing it as `to` |
 | [`check_call`](#check_call) | check a call's arguments against the callee's signature: the count, each fixed argument's type, pack spreads, and what a C-variadic or pack argument may be |
-| [`check_comptime_call`](#check_comptime_call) | check a call to a function with comptime parameters: each comptime argument is evaluated and held to its parameter's type, each runtime one checked as an assignment, and a call whose comptime values are all decided asks for the value instance they make |
+| [`check_comptime_call`](#check_comptime_call) | check a call to a function with comptime parameters: each comptime argument is evaluated and held to its parameter's type, each runtime one checked as an assignment, a pack after them takes the rest, and a call whose comptime values are all decided asks for the value instance they make, at the pack's element types where it has a pack |
+| [`callee_has_pack`](#callee_has_pack) | a call to a declared function whose last parameter is a pack |
+| [`record_pack_instance`](#record_pack_instance) | a call to a function with a pack names the instance at its arguments' types: those of the arguments past its fixed parameters, or the enclosing instance's own pack where the call spreads it, with the type arguments and comptime values the call decided |
 | [`imported_module_const_sym`](#imported_module_const_sym) | whether `sym` is an import of another module's `val` |
 | [`check_index`](#check_index) | the type of an index into a value of type `object`, reporting a secret index, a secret address, an object that is not a pointer or array, and an index that is not an integer |
 | [`check_const_index`](#check_const_index) | whether a constant index `idx` lies inside the array or vector type `object`, reporting it at `span` when not |
@@ -250,8 +252,9 @@ pub fun check_comptime_call(sc: *mach.front.sema.context.SemaContext, eid: mach.
 ```
 
 check a call to a function with comptime parameters: each comptime argument is evaluated and
-held to its parameter's type, each runtime one checked as an assignment, and a call whose
-comptime values are all decided asks for the value instance they make
+held to its parameter's type, each runtime one checked as an assignment, a pack after them
+takes the rest, and a call whose comptime values are all decided asks for the value instance
+they make, at the pack's element types where it has a pack
 
 | Parameter | |
 | :--- | :--- |
@@ -264,6 +267,40 @@ comptime values are all decided asks for the value instance they make
 | `args_len` | how many arguments |
 | `span` | where an arity refusal is reported |
 | **returns** | true when the call holds, or the callee's declaring syntax cannot be had |
+
+### callee_has_pack
+
+```mach
+pub fun callee_has_pack(sc: *mach.front.sema.context.SemaContext, callee: mach.front.ast.id.ExprId) bool
+```
+
+a call to a declared function whose last parameter is a pack
+
+### record_pack_instance
+
+```mach
+pub fun record_pack_instance(sc: *mach.front.sema.context.SemaContext, eid: mach.front.ast.id.ExprId, callee: mach.front.ast.id.ExprId, args_start: u32, args_len: u32,
+    targs: *mach.type.kind.TypeId, targ_len: u32, values: *mach.front.comptime.value.CTValue, names: *mach.base.intern.StrId, value_len: u32,
+    sig: mach.type.kind.TypeId, span: mach.base.source.Span) bool
+```
+
+a call to a function with a pack names the instance at its arguments' types: those of the
+arguments past its fixed parameters, or the enclosing instance's own pack where the call
+spreads it, with the type arguments and comptime values the call decided. a template's spread
+forwards a pack nothing has bound yet, so it names none
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `eid` | the call, which the instance is recorded at |
+| `callee` | the callee expression |
+| `args_start` | the first argument in the module's expression id list |
+| `args_len` | how many arguments |
+| `targs` | the type arguments, `targ_len` of them |
+| `values` | the comptime values, `value_len` of them, and the parameters `names` they bind |
+| `sig` | the signature the instance is asked for at |
+| `span` | where a failure recording it is reported |
+| **returns** | false when the instance could not be recorded |
 
 ### imported_module_const_sym
 
