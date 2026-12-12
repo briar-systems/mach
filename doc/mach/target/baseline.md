@@ -19,7 +19,7 @@ Source: [`src/target/baseline.mach`](../../../src/target/baseline.mach)
 | :--- | :--- |
 | [`spells`](#spells) | whether masc's catalog for mink's architecture `arch` spells a selection, as riscv's isa strings do, so a target of it takes a `baseline` |
 | [`entered_by`](#entered_by) | mink's architecture of the first instruction set whose masc catalog reads `spelling` as a selection its architecture enters, nil when none does, as an isa written as the selection it meant names its architecture |
-| [`isa_at`](#isa_at) | the instruction set at `i` that a target spelled `s` accepts, none past the last: mink's choices first, its host's floor marked as the default and then its family's grammar base and levels for the architecture, then each level of masc's catalog for the architecture that the architecture enters and mink did not name |
+| [`named_at`](#named_at) | the instruction set at `i` that a target spelled `s` names, none past the last: mink's choices first, its host's floor marked as the default and then its family's grammar base and levels for the architecture, then each level of masc's catalog for the architecture that the architecture enters and mink did not name |
 | [`extension_at`](#extension_at) | the name at `i` of an extension of masc's catalog for mink's architecture `arch`, as `--ext` and a manifest's `ext` take it, nil past the last and for an architecture masc has no catalog for |
 | [`head_read`](#head_read) | whether a head of `spelling` names a selection masc's set for the architecture called `arch` reads, states no execution state past the one that architecture enters at, and is one the architecture enters |
 
@@ -64,17 +64,18 @@ mink's architecture of the first instruction set whose masc catalog reads
 `spelling` as a selection its architecture enters, nil when none does, as an
 isa written as the selection it meant names its architecture
 
-### isa_at
+### named_at
 
 ```mach
-pub fun isa_at(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, i: usize) opt[mink.catalog.target.Choice]
+pub fun named_at(a: *std.allocator.Allocator, s: mink.catalog.target.Spec, i: usize) opt[mink.catalog.target.Choice]
 ```
 
-the instruction set at `i` that a target spelled `s` accepts, none past the last: mink's choices
+the instruction set at `i` that a target spelled `s` names, none past the last: mink's choices
 first, its host's floor marked as the default and then its family's grammar base and levels for
 the architecture, then each level of masc's catalog for the architecture that the architecture
 enters and mink did not name. the list is what `--isa` and a manifest's `isa` take by name, and
-a family whose grammar reads an ISA string takes any it spells besides
+a family whose grammar reads an ISA string takes any it spells besides. the list a target offers,
+with the floor of one that names no default, is `assembled.isa_at`
 
 ### extension_at
 

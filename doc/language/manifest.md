@@ -795,7 +795,9 @@ that way names its instruction set.
 Two sections follow the table. The first lists each target's instruction sets by name, a
 space apart since a spelling may hold commas: its system's floor first and marked `*`,
 which a target names none to stand on, then the base its family's ISA grammar spells and
-each level of its catalogs the architecture enters. A RISC-V `isa` may be any selection the
+each level of its catalogs the architecture enters. A target that needs `--isa` has no
+system floor, so its first is the lowest instruction set its first convention accepts,
+marked `*` too, which it must still name. A RISC-V `isa` may be any selection the
 grammar spells besides the names listed. The second lists, once for each architecture, the
 extensions `ext` and `--ext` take. Every list is read from mink's catalog, masc's catalogs
 and mirl's families, the tables a build checks a target against, so mach holds no table of
@@ -810,7 +812,7 @@ vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader   
 
 target                 isa
 linux-x86_64           *cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2 x86-64 x86-64-v2 x86-64-v3 x86-64-v4
-linux-riscv32          rv32i
+linux-riscv32          *rv32i
 wasi-wasm32            *wasm1 wasm2 wasm3
 
 arch      ext
