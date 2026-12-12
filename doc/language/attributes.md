@@ -53,6 +53,7 @@ uses generic words such as `input` and `shared`.
 #[vectorize("never")] # opt out of auto-vectorization
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
+#[result("fresh")]   # a promise of the pointer the result holds; the fact is "fresh"
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
 #[intrinsic(tgt,set,name,...)] # the instruction or mirl operation this function is ("mirl" names every target, then its orderings)
@@ -1176,6 +1177,37 @@ pub fun exit(code: i32) {
 - **Only direct calls.** A function pointer states no `noreturn`, so a call through
   one is an ordinary call.
 
+### `result(fact)` — a promise of the result's pointer
+
+`#[result(fact)]` promises a fact of the pointer a function's result holds. The
+compiler never checks it and trusts it at every call, so a wrong promise is
+undefined behaviour, as a wrong `ext` declaration is. The one fact is `"fresh"`.
+
+```mach fragment
+#[result("fresh")]
+pub fun make_node(a: *Allocator) res[*Node, Error] { ... }
+
+#[result("fresh")]
+ext fun malloc(size: u64) ptr;
+```
+
+- **Fresh.** The pointer is `nil` or addresses an object that no pointer
+  existing when the call returns can reach. An allocator's result is fresh, a
+  result handed back from a cache or a global is not, and a reallocation that may
+  give back its argument is not.
+- **Which pointer.** The result itself where it is `ptr` or a typed pointer.
+  Where it is a tag, the payload of its one case whose payload is a pointer, so
+  `res[*T, E]` and `opt[*T]` promise their success payload and say nothing of the
+  other cases. The rule is the result's shape alone, so no library type is
+  special. A result with no such pointer, and a tag with more than one pointer
+  case, are refused with `attribute.misplaced`.
+- **What it buys.** The optimiser takes the object as one no other pointer of
+  the caller reaches until the pointer is let out, so a store through it moves
+  no load of other memory, as a length a loop reads on every trip.
+- **Weak defaults** promise nothing to their callers, since another definition
+  may replace the body that made the promise.
+- It stands at most once on a function. A new fact is a new string argument.
+
 ### `extension(names)` — an outlier function
 
 Lets one function use instruction-set extensions the target does not select.
@@ -1532,6 +1564,7 @@ a further rule the attribute's own section states.
 | `vectorize` | `fun` |  |
 | `naked` | `fun` |  |
 | `noreturn` | `fun`, `ext`, an `asm` statement | a function that states no result |
+| `result` | `fun`, `ext` | a function whose result is a pointer, or a tag with one case whose payload is a pointer |
 | `extension` | `fun` | a function with a body |
 | `embed` | `val` | a `val` that is not `ext`, checked by `embed` itself |
 | `intrinsic` | `fun` | a function, whose body, if it has one, is what other targets run, and which has none for `"mirl"` |

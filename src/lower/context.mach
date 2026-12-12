@@ -37,6 +37,7 @@ use ast_decl: mach.front.ast.decl;
 use ast_expr: mach.front.ast.expr;
 use ast_id:   mach.front.ast.id;
 use ast_type: mach.front.ast.type;
+use mach.front.attribute;
 use mach.front.comptime;
 use comptime_deep: mach.front.comptime.deep;
 use mach.front.comptime.intrinsic;
@@ -91,6 +92,8 @@ use mirl_function:    mirl.ir.function;
 use mirl.ir.function.ConstantTime;
 use mirl.ir.function.FunctionData;
 use mirl.ir.function.NO_EXTENSIONS;
+use mirl.ir.function.NO_PROMISES;
+use mirl.ir.function.Promise;
 use mirl_global: mirl.ir.global;
 use mirl.ir.global.GlobalData;
 use mirl.ir.global.Section;
@@ -3205,6 +3208,14 @@ pub fun bare_sig(sig: Type) FnSig {
     ret FnSig{sig: sig, sem: type_kind.TYPE_NIL, fixed: 0, extra: nil, extra_len: 0, ret: type_kind.TYPE_NIL};
 }
 
+# the ir signature `sig` whose source result is `result`, which is all a declaration reads of the source types beyond
+# its secrets
+pub fun returning(sig: Type, result: type_kind.TypeId) FnSig {
+    var out: FnSig = bare_sig(sig);
+    out.ret = result;
+    ret out;
+}
+
 # the signature of the function `did` declares
 pub fun lower_fn_sig(lc: *LowerContext, did: ast_id.DeclId) res[FnSig, fail.Fail] {
     ret fn_sig_of_type(lc, decl_type_of(lc, did));
@@ -3625,6 +3636,10 @@ pub fun define_function(lc: *LowerContext, data: FunctionData, info: FnInfo, spa
     if (sel res_pointers.err) { ret res[u32, fail.Fail].err{fail.refused(res_pointers.err)}; }
     val err_unpointed: err[A.Error] = mirl_slice.free[u32](lc.m.a, node.data.pointers);
     if (sel err_unpointed.err) { ret res[u32, fail.Fail].err{fail.refused(err_unpointed.err)}; }
+    val res_promises: res[Slice[Promise], A.Error] = mirl_module.copy_promises(lc.m.a, data.promises);
+    if (sel res_promises.err) { ret res[u32, fail.Fail].err{fail.refused(res_promises.err)}; }
+    val err_unpromised: err[A.Error] = mirl_module.promises_dnit(lc.m.a, node.data.promises);
+    if (sel err_unpromised.err) { ret res[u32, fail.Fail].err{fail.refused(err_unpromised.err)}; }
     if (sel data.section.some) {
         val res_placed: res[View, A.Error] = mirl_slice.copy_view(lc.m.a, data.section.some.name);
         if (sel res_placed.err) { ret res[u32, fail.Fail].err{fail.refused(res_placed.err)}; }
@@ -3638,6 +3653,7 @@ pub fun define_function(lc: *LowerContext, data: FunctionData, info: FnInfo, spa
     node.data.secrets       = res_secrets.ok;
     node.data.result        = res_copy_secrecy.ok;
     node.data.pointers      = res_pointers.ok;
+    node.data.promises      = res_promises.ok;
     node.data.follows       = data.follows;
     node.data.inlining      = data.inlining;
     node.data.scalar        = data.scalar;
@@ -3980,9 +3996,63 @@ pub fun emit_entry(lc: *LowerContext, e: Entry) err[fail.Fail] {
     ret builder.done(?lc.builder);
 }
 
-# the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed`
-# its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it
-pub fun ensure_extern_function(lc: *LowerContext, name: intern.StrId, sig: FnSig, linkage: Linkage, timed: ConstantTime) res[u32, fail.Fail] {
+# what a caller may trust of a function from its declaration alone
+# ---
+# timed:    the constant-time mode it states
+# promised: the facts its `#[result]` promises of its result
+pub rec Trusted {
+    timed:    ConstantTime;
+    promised: attribute.Facts;
+}
+
+# a declaration that states nothing a caller may trust
+pub val UNTRUSTED: Trusted = Trusted{timed: ConstantTime.none{}, promised: 0};
+
+# the promises a function's facts make of its result, held while its declaration is added, which copies them
+# ---
+# list: the promises, `len` of them
+# at:   the members from the result down to the pointer they are of, `depth` of them
+pub rec Promising {
+    list:  [8]Promise;
+    at:    [2]u32;
+    depth: usize;
+    len:   usize;
+}
+
+# the promises `p` holds, borrowed from it
+pub fun promises(p: *Promising) Slice[Promise] {
+    if (p.len == 0) { ret NO_PROMISES; }
+    ret Slice[Promise]{data: ?p.list[0], size: p.len};
+}
+
+# the promises the facts `promised` make of the result of source type `result`, into `out`: of the result itself where it
+# is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's
+# placement holds it in. a result sema refused as holding no such pointer promises nothing
+pub fun promising(lc: *LowerContext, result: type_kind.TypeId, promised: attribute.Facts, out: *Promising) err[fail.Fail] {
+    out.len   = 0;
+    out.depth = 0;
+    if (promised == 0 || type_kind.is_nil(result)) { ret err[fail.Fail].ok{}; }
+    val held: type.Promised = type.promised(lc.s.types, result);
+    if (sel held.case) {
+        val res_carried: res[shape.Carried, fail.Fail] = tag_carried(lc, result, held.case);
+        if (sel res_carried.err) { ret err[fail.Fail].err{res_carried.err}; }
+        out.at[0] = res_carried.ok.area;
+        out.at[1] = res_carried.ok.member;
+        out.depth = 2;
+    }
+    or (!(sel held.whole)) { ret err[fail.Fail].ok{}; }
+    var at: Slice[u32] = Slice[u32]{data: nil, size: 0};
+    if (out.depth > 0) { at = Slice[u32]{data: ?out.at[0], size: out.depth}; }
+    if ((promised & attribute.FACT_FRESH) != 0) {
+        out.list[out.len] = Promise{fact: mirl_function.Fact.fresh{}, at: at};
+        out.len           = out.len + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration
+# `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it
+pub fun ensure_extern_function(lc: *LowerContext, name: intern.StrId, sig: FnSig, linkage: Linkage, trusted: Trusted) res[u32, fail.Fail] {
     val opt_existing: opt[u32] = function_named(lc, name);
     if (sel opt_existing.some) { ret res[u32, fail.Fail].ok{opt_existing.some}; }
     val opt_shared: opt[u32] = global_named(lc, name);
@@ -3998,7 +4068,10 @@ pub fun ensure_extern_function(lc: *LowerContext, name: intern.StrId, sig: FnSig
     var result:     mirl_global.Secrecy = mirl_global.Secrecy.public{};
     val err_stated: err[fail.Fail]      = declared_secrets(lc, sig, ?secrets, ?result, ?ranges, ?pointers);
     if (sel err_stated.err) { ret res[u32, fail.Fail].err{err_stated.err}; }
-    ret add_function(lc, FunctionData{name: symbol_name(lc, name), signature: sig.sig, linkage: linkage, constant_time: timed, extensions: NO_EXTENSIONS, alignment: opt[u64].none{}, section: opt[Section].none{}, secrets: Slice[mirl_global.Secrecy]{data: secrets.data, size: secrets.len}, result: result, pointers: Slice[u32]{data: pointers.data, size: pointers.len}},
+    var promised:     Promising      = Promising{};
+    val err_promised: err[fail.Fail] = promising(lc, sig.ret, trusted.promised, ?promised);
+    if (sel err_promised.err) { ret res[u32, fail.Fail].err{err_promised.err}; }
+    ret add_function(lc, FunctionData{name: symbol_name(lc, name), signature: sig.sig, linkage: linkage, constant_time: trusted.timed, extensions: NO_EXTENSIONS, alignment: opt[u64].none{}, section: opt[Section].none{}, secrets: Slice[mirl_global.Secrecy]{data: secrets.data, size: secrets.len}, result: result, pointers: Slice[u32]{data: pointers.data, size: pointers.len}, promises: promises(?promised)},
         FnInfo{name: name, line: 0, test: false, noreturn: false, defined: false});
 }
 
@@ -4051,17 +4124,24 @@ pub fun declaration_mode(d: *sema_interface.Declaration) ConstantTime {
     ret ConstantTime.none{};
 }
 
-# the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it
-pub fun mode_of(lc: *LowerContext, origin: module.ModuleId, decl: ast_id.DeclId) res[ConstantTime, fail.Fail] {
+# what a caller may trust of the function its interface entry `d` declares: nothing of a `#[weak]` default, since what
+# runs need not be the body it promised of
+pub fun declaration_trusted(d: *sema_interface.Declaration) Trusted {
+    if ((d.flags & sema_interface.DECLARATION_WEAK) != 0) { ret UNTRUSTED; }
+    ret Trusted{timed: declaration_mode(d), promised: d.promised};
+}
+
+# what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it
+pub fun trusted_of(lc: *LowerContext, origin: module.ModuleId, decl: ast_id.DeclId) res[Trusted, fail.Fail] {
     var iface: *sema_interface.Interface = lc.scope.iface;
     if (!module.same(origin, lc.scope.own_module)) {
         val res_acquired: res[*sema_interface.Interface, fail.Fail] = interface_of(lc, origin);
-        if (sel res_acquired.err) { ret res[ConstantTime, fail.Fail].err{res_acquired.err}; }
+        if (sel res_acquired.err) { ret res[Trusted, fail.Fail].err{res_acquired.err}; }
         iface = res_acquired.ok;
     }
     val opt_found: opt[*sema_interface.Declaration] = sema_interface.declaration_at(iface, decl);
-    if (sel opt_found.none) { ret res[ConstantTime, fail.Fail].err{fail.message("lower: a function has no declaration in its module's interface")}; }
-    ret res[ConstantTime, fail.Fail].ok{declaration_mode(opt_found.some)};
+    if (sel opt_found.none) { ret res[Trusted, fail.Fail].err{fail.message("lower: a function has no declaration in its module's interface")}; }
+    ret res[Trusted, fail.Fail].ok{declaration_trusted(opt_found.some)};
 }
 
 # whether the module in scope is one this lowering defines, so its private functions are this unit's own
@@ -4119,7 +4199,7 @@ pub fun class_copy(lc: *LowerContext, origin: module.ModuleId, decl: ast_id.Decl
     if (sel res_named.err) { ret res[u32, fail.Fail].err{res_named.err}; }
     val opt_existing: opt[u32] = function_named(lc, res_named.ok);
     if (sel opt_existing.some) { ret res[u32, fail.Fail].ok{opt_existing.some}; }
-    val res_declared: res[u32, fail.Fail] = ensure_extern_function(lc, res_named.ok, bare_sig(sig), external_linkage(), ConstantTime.none{});
+    val res_declared: res[u32, fail.Fail] = ensure_extern_function(lc, res_named.ok, bare_sig(sig), external_linkage(), UNTRUSTED);
     if (sel res_declared.err) { ret res_declared; }
     val res_queued: res[usize, A.Error] = collections_vector.push[ClassCopy](?lc.copies, ClassCopy{origin: origin, decl: decl, name: res_named.ok, sig: sig, instance: instance, set: lc.instances});
     if (sel res_queued.err) { ret res[u32, fail.Fail].err{fail.refused(res_queued.err)}; }
