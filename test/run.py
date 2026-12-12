@@ -536,7 +536,8 @@ def main():
 
     # every system the compiler lists is under test or declined with a reason
     declined = {l.split()[0] for l in open(os.path.join(tdir, 'declined'), encoding='utf-8') if l.strip() and not l.startswith('#')}
-    listed = [l.split()[0] for l in subprocess.run([cfg.mach, 'info', 'targets'], capture_output=True, text=True, errors='replace').stdout.splitlines()[1:] if l.strip()]
+    records = subprocess.run([cfg.mach, 'info', 'targets', '--report', 'json'], capture_output=True, text=True, errors='replace').stderr.splitlines()
+    listed = [r['name'] for r in map(json.loads, records) if r.get('record') == 'target']
     for name in listed:
         if name not in declined and not any(t.system == name for t in targets):
             fails.append(f'{name}: the compiler lists it, and no file of test/target builds for it or declines it')
