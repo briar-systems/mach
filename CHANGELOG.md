@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.6.1] - 2026-12-12
+
+### Changed
+
+- mach takes mirl 0.21.2 and requires ^0.21.2:
+  - The inliner sizes a callee as the target will emit it, counting address steps a load or store folds as nothing, and measures a callee called in a loop after a scratch cleanup. LangArena's Graph::DFS runs 15% fewer instructions (mirl#1143).
+  - `jam` fuses a loop nest behind a runtime test that its accesses don't overlap. mach-bench's `matrix_lu` runs 18% fewer instructions at baseline x86-64 (mirl#1131).
+  - A returned tag or small record no longer goes through the stack where narrow stores meet wide reloads. Calls returning a result tag run 20% fewer instructions, and `parse_f64` 7% fewer (mirl#1144, mirl#1167, mirl#1148).
+  - x86-64-v3 contracts 8-lane f32 and 4-lane f64 loop bodies to `vfmadd` under `relax = ["float-contract"]` (mirl#1165).
+  - vectorise and unroll emit no remainder loop a constant trip count shows never runs (mirl#1170).
+  - riscv32 with V packs 64-bit lanes (mirl#1154).
+
+### Fixed
+
+- An untyped literal shifted takes its context's type, never the shift count's. `0xFFFFFFFFFFFFFFFF >> (64 - bits)` with `bits: usize` was refused as out of range for `u32` on 32-bit targets. A constant count at or past the width of the shifted value is refused with the shift count error (#5372).
+
 ## [8.6.0] - 2026-12-12
 
 ### Added
