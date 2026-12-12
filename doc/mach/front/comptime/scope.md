@@ -15,7 +15,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`NamedConst`](#namedconst) | `rec` | one comptime value a stage binds |
 | [`FrameMark`](#framemark) | `rec` | where a frame of a scope's own bindings began, which frame_end rolls back to |
 | [`ComptimeEnv`](#comptimeenv) | `rec` | laying: what the build lays its types out by, borrowed from its back end, nil where it         opened no target |
-| [`BuildFacts`](#buildfacts) | `rec` | the build a program is compiled by and for: its mode, the compiler, the project, the names its target entry gives the os, isa, abi and platform, and the binary: its name and its kind as the manifest spells it |
+| [`BuildFacts`](#buildfacts) | `rec` | the build a program is compiled by and for: its mode, its simd lever, the compiler, the project, the names its target entry gives the os, isa, abi and platform, and the binary: its name and its kind as the manifest spells it |
 | [`EmbedPathKind`](#embedpathkind) | `def` | what the load made of an `embed` argument |
 | [`EmbedPath`](#embedpath) | `rec` | artifact: the artifact whose output a resolved template names, nil when it names none align:    the alignment the file's bytes need, the named output's format word, 1 otherwise |
 | [`Bindings`](#bindings) | `rec` | what one stage binds over one module, which that stage alone writes and every later stage reads |
@@ -149,6 +149,7 @@ laying: what the build lays its types out by, borrowed from its back end, nil wh
 ```mach
 pub rec BuildFacts {
     mode_id:       u32;
+    simd_id:       u32;
     pie:           u32;
     compiler_name: mach.base.intern.StrId;
     compiler_ver:  mach.base.intern.StrId;
@@ -163,7 +164,7 @@ pub rec BuildFacts {
 }
 ```
 
-the build a program is compiled by and for: its mode, the compiler, the project, the
+the build a program is compiled by and for: its mode, its simd lever, the compiler, the project, the
 names its target entry gives the os, isa, abi and platform, and the binary: its name and its
 kind as the manifest spells it
 
@@ -257,7 +258,7 @@ the bindings of the stages before it, which it only reads, and its own, which it
 ### build_facts
 
 ```mach
-pub fun build_facts(mode_id: u32, pie: u32, compiler_name: mach.base.intern.StrId, compiler_ver: mach.base.intern.StrId) BuildFacts
+pub fun build_facts(mode_id: u32, simd_id: u32, pie: u32, compiler_name: mach.base.intern.StrId, compiler_ver: mach.base.intern.StrId) BuildFacts
 ```
 
 the build facts of a build that names no project, artifact or target entry

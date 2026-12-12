@@ -47,6 +47,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `MODE_DEBUG` | `u32` | `0` |  |
 | `MODE_RELEASE` | `u32` | `1` |  |
 | `MODE_COUNT` | `usize` | `2` | the `$mach.mode.*` tags, each at its mode's value |
+| `SIMD_COUNT` | `usize` | `2` | the `$mach.simd.*` tags, each at its lever's value in the manifest model |
 
 ## Types
 
