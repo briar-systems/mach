@@ -9,6 +9,26 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.2.0] - 2026-12-12
+
+### Added
+
+- `mach info targets` lists what each target accepts beyond its parts. The table gains an `emit` column with the `--emit` views the target takes (`ir`, `ir-opt`, and `asm` where its code generator writes masc listings). Below the table, a `target isa` section lists each target's instruction set levels with its default marked `*`, and an `arch ext` section lists each architecture's extension names once. Under `--report json` and `lines`, the `target` record gains `isas` (choice records, the default first and marked), `exts` and `views`. Every list is read from the tables the compiler checks `--isa`, `--ext` and `--emit` against, so a name listed there is one the compiler accepts. The records stay schema 4. mach requires mink ^0.10.5 and mirl ^0.19.4 (#5330).
+
+### Changed
+
+- mach takes mirl 0.19.4, whose code generation is smaller and faster:
+  - std's release `.text` on linux-x86_64 is back to 7.17's size, 577,695 bytes against 8.1.0's 627,689. mach-bench's `fib` matches 7.17.1 instruction for instruction (mirl#1083).
+  - A ladder of selects is if-converted at any depth. A three-way compare is branch-free on x86, aarch64 and riscv64, and the cb rows of mach-bench run about 2.5 times faster (mirl#1094).
+  - The vectoriser draws a search out of a loop whose trips mostly only test and step. mach-bench's `str_search` goes from 9.2x to 0.93x of its baseline (mirl#1093).
+  - The same search draw also fires on a loop whose first test is pure index arithmetic, such as nbody's triangular pair loop. That makes mach-bench's `nbody` about 20% slower than 8.1.0, 16.80M instructions against 13.94M. The next mirl release fixes it (mirl#1127).
+  - The register allocator keeps each loop's blocks together in its linear order, so its scan no longer grows as loops times function size, and the value map settles each loop before the code past it (mirl#1054).
+  - mirl 0.19.3 put a public store's flag on the shifts and address arithmetic of a value stored whole in pieces, which its verifier refuses, so every optimized build of such a value failed. No mach release took 0.19.3, and 0.19.4 carries the fix (mirl#1118).
+
+### Fixed
+
+- The asm skill no longer describes an `asm.syntax` quirk. An extension instruction the target does not admit is refused as `asm.extension` whether its operands are literal registers or `{name}` operands, as masc 0.8.1 reports it. A refusal test covers the named-operand case on x86_64 and riscv64 (#5239).
+
 ## [8.1.0] - 2026-12-11
 
 ### Added
