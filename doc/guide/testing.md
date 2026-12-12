@@ -43,7 +43,7 @@ The value a test returns is its exit status. The last test above is wrong on pur
 
 - There are no assertions. A failed check returns early, and a distinct status per check says which one failed.
 - A test sees everything in its module, private names included. Nothing can call a test, and its name never clashes with a function's. `subject__case` is the naming convention.
-- A [`#[testing]`](decorators.md) declaration exists only in a test build. Only a test or another `#[testing]` declaration may name it.
+- A [`#[testing]`](attributes.md) declaration exists only in a test build. Only a test or another `#[testing]` declaration may name it.
 - A test that fits some targets only goes inside an [`$if`](comptime.md).
 
 ## Where tests live

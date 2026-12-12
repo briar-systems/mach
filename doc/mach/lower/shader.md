@@ -2,7 +2,7 @@
 
 # mach.lower.shader
 
-a shader declaration's decorators as the attributes of the target family that reads them
+a shader declaration's `gpu.` attributes as the mirl attributes of the target family that reads them
 
 a stage, its entry name, its workgroup size and its depth mode attach to the function,
 and an interface variable's storage class, descriptor set and binding, input attachment

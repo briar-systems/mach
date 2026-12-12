@@ -1,19 +1,19 @@
-[mach](../../README.md) / [front](../README.md) / [sema](README.md) / **decorator**
+[mach](../../README.md) / [front](../README.md) / [sema](README.md) / **attribute**
 
-# mach.front.sema.decorator
+# mach.front.sema.attribute
 
-checking each decorator against its declaration: its places, arguments and rule
+checking each attribute against its declaration: its places, arguments and rule
 
-Source: [`src/front/sema/decorator.mach`](../../../../src/front/sema/decorator.mach)
+Source: [`src/front/sema/attribute.mach`](../../../../src/front/sema/attribute.mach)
 
 Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.sema.context`](context.md), [`mach.session`](../../session.md).
 
 | Functions | |
 | :--- | :--- |
-| [`infer_decorator_args`](#infer_decorator_args) | types every expression argument of `d`'s decorators, leaving out the arguments a `handle` decorator takes as types and every argument of an unknown decorator |
-| [`validate_decorators`](#validate_decorators) | checks each decorator of `d` against its registry row and then against the rule its id adds, with the decorators of a tag's cases, a `def` that states no type, and the symbols `d` defines |
+| [`infer_attribute_args`](#infer_attribute_args) | types every expression argument of `d`'s attributes, leaving out the arguments a `handle` attribute takes as types and every argument of an unknown attribute |
+| [`validate_attributes`](#validate_attributes) | checks each attribute of `d` against its registry row and then against the rule its id adds, with the attributes of a tag's cases, a `def` that states no type, and the symbols `d` defines |
 | [`states_function`](#states_function) | whether `d` is a function that states a signature for a symbol: an `ext fun`, or a definition no template makes instances of |
-| [`stated_symbol`](#stated_symbol) | the symbol the function `d` of the syntax `a`, whose source is `source`, states: the name its `symbol` or `weak` decorator gives, else an `ext fun`'s own name |
+| [`stated_symbol`](#stated_symbol) | the symbol the function `d` of the syntax `a`, whose source is `source`, states: the name its `symbol` or `weak` attribute gives, else an `ext fun`'s own name |
 | [`stated_label`](#stated_label) | the label of the place the function `d` states its symbol |
 | [`signature_refusal`](#signature_refusal) | the refusal of the function `second` of the syntax `sa` stating the symbol `symbol` with another signature than the function `first` of `fa` states it with, each spelled as its source writes it, released with `str_free` |
 
@@ -21,35 +21,35 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 ## Functions
 
-### infer_decorator_args
+### infer_attribute_args
 
 ```mach
-pub fun infer_decorator_args(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl)
+pub fun infer_attribute_args(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl)
 ```
 
-types every expression argument of `d`'s decorators, leaving out the arguments a
-`handle` decorator takes as types and every argument of an unknown decorator
+types every expression argument of `d`'s attributes, leaving out the arguments a
+`handle` attribute takes as types and every argument of an unknown attribute
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
-| `d` | the declaration whose decorators are typed |
+| `d` | the declaration whose attributes are typed |
 
-### validate_decorators
+### validate_attributes
 
 ```mach
-pub fun validate_decorators(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, d: *mach.front.ast.decl.Decl)
+pub fun validate_attributes(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, d: *mach.front.ast.decl.Decl)
 ```
 
-checks each decorator of `d` against its registry row and then against the rule its
-id adds, with the decorators of a tag's cases, a `def` that states no type, and the
+checks each attribute of `d` against its registry row and then against the rule its
+id adds, with the attributes of a tag's cases, a `def` that states no type, and the
 symbols `d` defines. problems are reported to `sc`
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
 | `did` | the declaration's id |
-| `d` | the declaration whose decorators are checked |
+| `d` | the declaration whose attributes are checked |
 
 ### states_function
 
@@ -67,7 +67,7 @@ pub fun stated_symbol(s: *mach.session.Session, c: *mach.front.comptime.scope.Co
 ```
 
 the symbol the function `d` of the syntax `a`, whose source is `source`, states: the name its
-`symbol` or `weak` decorator gives, else an `ext fun`'s own name. nil for a definition the
+`symbol` or `weak` attribute gives, else an `ext fun`'s own name. nil for a definition the
 compiler names, which no other declaration can name
 
 ### stated_label

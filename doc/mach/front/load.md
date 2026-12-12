@@ -43,7 +43,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`walked`](#walked) | whether the walk reached a declaration in the module's build target's frame |
 | [`build_reach`](#build_reach) | mark in `reached`, by module index, every module the build target's own frame reaches from the modules marked there already: through each import declaration at module scope and in each arm its frame selected |
 | [`binding_for`](#binding_for) | the record of what the import declaration `decl` binds, none when the load recorded none |
-| [`decorators_record`](#decorators_record) | records the load's reading of the module's decorator arguments, in the build target's frame the walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names |
+| [`attributes_record`](#attributes_record) | records the load's reading of the module's attribute arguments, in the build target's frame the walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names |
 | [`embeds_record`](#embeds_record) | records into the load scope `c` what each `embed` argument of a module names, reading the string `c` holds for it: a declaration `reached` does not mark is left out, where it marks any, and so is an argument with no string, which type checking reports |
 
 ---
@@ -193,7 +193,7 @@ pub rec Host {
 
 what the load asks of the program that runs it, which owns the module table and the parses.
 the host runs each of the load's entries (module_load, module_load_one, module_reload and
-decorators_record) whole, and replaces no module's syntax while one runs but through `parse`
+attributes_record) whole, and replaces no module's syntax while one runs but through `parse`
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -414,13 +414,13 @@ pub fun binding_for(m: *Module, decl: mach.front.ast.id.DeclId) opt[*Binding]
 
 the record of what the import declaration `decl` binds, none when the load recorded none
 
-### decorators_record
+### attributes_record
 
 ```mach
-pub fun decorators_record(l: *Loader, mid: mach.session.module.ModuleId) err[mach.base.fail.Fail]
+pub fun attributes_record(l: *Loader, mid: mach.session.module.ModuleId) err[mach.base.fail.Fail]
 ```
 
-records the load's reading of the module's decorator arguments, in the build target's frame the
+records the load's reading of the module's attribute arguments, in the build target's frame the
 walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names
 
 ### embeds_record

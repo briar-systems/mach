@@ -81,6 +81,6 @@ An entry is the file a build starts from. Each artifact in the manifest names on
 - The names are conventions. The compiler gives no meaning to `bin`, `lib` or `main`.
 - A build compiles the entry and every module it reaches through imports. A file no entry reaches is not compiled, so an error in it goes unreported.
 - A project can declare several artifacts, each with its own entry.
-- The function a program starts at is marked by a decorator, shown in [Hello world](hello-world.md).
+- The function a program starts at is marked by an attribute, shown in [Hello world](hello-world.md).
 
 The full rules are in the reference for [files](../language/files.md) and [modules](../language/modules.md).

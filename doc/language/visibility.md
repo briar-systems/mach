@@ -62,7 +62,7 @@ ext var errno: i32;
 
 - The C ABI is the contract, so argument and return types must be
   representable in C.
-- Use the `#[symbol("real_name")]` decorator to override the linker name.
+- Use the `#[symbol("real_name")]` attribute to override the linker name.
 
 There are no body-less functions outside of `ext fun` and `#[intrinsic]`.
 Regular forward declarations do not exist, and a body-less `fun` of any other
@@ -71,9 +71,9 @@ kind is refused with `fun.bodyless`.
 ## What a shared library exports
 
 A `kind = "shared"` artifact exports exactly the declarations marked
-[`#[export]`](decorators.md#export--a-shared-librarys-export), in any project of
+[`#[export]`](attributes.md#export--a-shared-librarys-export), in any project of
 the build, and nothing else. `#[export]` needs `pub`, and one without it is
-refused with `decorator.requires`. `pub` states a module's interface to other Mach
+refused with `attribute.requires`. `pub` states a module's interface to other Mach
 modules and never exports, so a `pub fun` is reachable from your code and absent
 from the library's export table. Every other definition, with or without `pub`,
 and every definition the compiler synthesizes, such as a generic or pack
@@ -101,4 +101,4 @@ An executable exports nothing at all, so `pub` makes no difference to one.
 - [fun.md](fun.md) - regular function declarations
 - [ext-fun.md](ext-fun.md) - full reference for `ext fun`
 - [val-var.md](val-var.md#ext-foreign-data-imports) - `ext val` / `ext var`
-- [decorators.md](decorators.md) - `#[symbol]` and the other decorators
+- [attributes.md](attributes.md) - `#[symbol]` and the other attributes

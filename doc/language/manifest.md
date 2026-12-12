@@ -475,7 +475,7 @@ Some rows are the target's alone. On riscv `i` is the baseline, `c` is a code-si
 selection mach never emits, and `f` and `d` select the float register file and the
 calling convention's float registers, and `zkt` is a promise about the machine's
 execution timing that the constant-time rows read, so none of them may be named in
-[`#[extension(...)]`](decorators.md#extnames--an-outlier-function); the
+[`#[extension(...)]`](attributes.md#extnames--an-outlier-function); the
 refusal says why. Neither may any spirv name, capability, extension or version
 alike: a SPIR-V module declares each capability and extension it holds once, for
 every function in it (SPIR-V 2.4, logical layout of a module), so whatever one
@@ -489,7 +489,7 @@ Selecting an extension is a promise about **every** machine the binary runs on. 
 inline assembler admits the extension's mnemonics anywhere in the build, and a host
 without the extension faults on the first one it executes. A portable binary keeps the
 target at its baseline instead. It confines the extension instructions to
-[`#[extension(...)]`](decorators.md#extnames--an-outlier-function) functions
+[`#[extension(...)]`](attributes.md#extnames--an-outlier-function) functions
 and picks one of those at run time, after detecting the host's features.
 
 A mnemonic or a register that needs an extension the target does not select,
@@ -1528,7 +1528,7 @@ one key of the table for one invocation (see
 [Overriding a key for one build](#overriding-a-key-for-one-build)), and `-O`
 and `--no-optimize` set `optimize` alone, so a pass the table names keeps its
 value under either. For a single function, the `#[vectorize("never")]`
-decorator is the finer-grained opt-out (see [decorators.md](decorators.md)).
+attribute is the finer-grained opt-out (see [attributes.md](attributes.md)).
 
 ### Profile requirement and selection
 
@@ -1611,7 +1611,7 @@ A key's leading components name a family: `"target"` covers
 `target.skipped`, and `"vector"` covers
 `vector.scalarize`. A family covers whole components only, so `"vec"` is not a
 key. To acknowledge one warning where it is raised instead of across the whole
-build, put [`#[expect]`](decorators.md#expectkey--acknowledge-a-warning) on the
+build, put [`#[expect]`](attributes.md#expectkey--acknowledge-a-warning) on the
 declaration that raises it.
 
 Every diagnostic kind has one row in one table in the compiler
@@ -1679,7 +1679,7 @@ the build, naming the dependency.
 `--dep-warnings`, on `mach build`, `mach check` and `mach test`, shows each
 dependency's warnings as well, each governed by the dependency's own
 statements, exactly as when it is the project being built: its `#[expect]`
-decorators, and the `allow` of the profile its manifest selects with no
+attributes, and the `allow` of the profile its manifest selects with no
 profile named, its `default = true` one or its only one. A dependency whose
 manifest selects no profile that way is refused under the option, since there
 is no `allow` to read. The root's `allow` governs the root's warnings only, and
@@ -1903,7 +1903,7 @@ any of them (see [test.md](test.md#which-tests-run)).
   another image, such as `freestanding` or `wasi`, builds none, and the artifact
   is refused with mink's reason when its name is formed.
   - **Exports.** The library exports exactly the declarations marked
-    [`#[export]`](decorators.md#export--a-shared-librarys-export), in any project
+    [`#[export]`](attributes.md#export--a-shared-librarys-export), in any project
     of the build, each under its symbol name. `pub` alone exports nothing, and
     `#[symbol("name")]` sets the name an export carries without exporting it.
   - **Internals.** Every other definition still links inside the library but is
@@ -1983,7 +1983,7 @@ exactly while something it keeps refers to it, from the entry the system's
 runtime defines, and a named section as one unit, so a table nothing refers to,
 as an interrupt vector table the hardware reads by its address, is not in the
 image unless it is stated with
-[`#[at]`](decorators.md#atoffset--placement-in-the-image), which keeps what it
+[`#[at]`](attributes.md#atoffset--placement-in-the-image), which keeps what it
 places, or referred to from code the link keeps. Naming its section in a region
 keeps nothing.
 
@@ -2000,7 +2000,7 @@ those without, the order `sections` and `run` state is kept, the sections they
 name first. A section with no bytes named ahead of one with bytes is laid after
 it. A thread-local section keeps its place beside its template.
 
-A global placed with [`#[at]`](decorators.md#atoffset--placement-in-the-image)
+A global placed with [`#[at]`](attributes.md#atoffset--placement-in-the-image)
 runs in the region its access chooses, as any section no region names does,
 unless a region names its section, and its offset counts from that region's
 start, or from the image base where the image states no regions. The other
@@ -2234,7 +2234,7 @@ the same entries, so nothing behaves differently as a dependency.
 | `name`    | shape | Library/framework name — required for `source = "system"`/`"framework"`, forbidden for `"local"`. On an entry of `kind = "module"` it is the import module's name and optional: absent, it is the key. |
 | `path`    | shape | File path — required for `source = "local"`, forbidden otherwise. A template (see below). |
 | `dir`     | absent: a framework of the system's | The directory a `source = "framework"` entry's bundle `<name>.framework` lies in, for a framework outside the system's. A template anchored as `path` is. Refused on any other source. See [Frameworks](#frameworks). |
-| `symbols` | absent: none claimed | Array of symbol names this dependency provides, attributing imports that have no `ext` declaration to decorate (see below). Written as **source-level** names; the target's C symbol prefix is applied by Mach. |
+| `symbols` | absent: none claimed | Array of symbol names this dependency provides, attributing imports that have no `ext` declaration to carry `#[library]` (see below). Written as **source-level** names; the target's C symbol prefix is applied by Mach. |
 | `sys`      | yes | Filter axis: an array of canonical `sys` values or `"*"` (any); `[]` matches none. |
 | `arch`     | yes | Filter axis over `arch`, same forms. |
 | `abi`     | yes | Filter axis over `abi`, same forms. |
@@ -2314,7 +2314,7 @@ is missing from the link.
 format (PE, Mach-O) every import must identify its provider, and `#[library]` can
 only attribute a symbol your Mach source declares. A **vendored static archive**
 leaves its own undefined references — the Win32 calls inside a `glfw3.a`, say —
-with no declaration to decorate, so the entry that provides them claims them:
+with no declaration to carry `#[library]`, so the entry that provides them claims them:
 
 ```toml
 [link.kernel32]
@@ -2341,7 +2341,7 @@ Claims travel with the entry, so `export = true` cascades them to consumers and 
 C-binding project declares them once.
 
 A symbol may be claimed only once per link: two selected entries claiming it, or a
-claim contradicting a `#[library]` decorator, is an error naming both claimants
+claim contradicting a `#[library]` attribute, is an error naming both claimants
 rather than an order-dependent win — repeating the *same* claim is fine. Listing a
 symbol twice within one entry is rejected.
 On ELF the key is accepted and validated but changes no emitted bytes, since that
@@ -2696,8 +2696,8 @@ any other unit are rejected at manifest load.
 The bound is not part of the step's cache key: changing it does not invalidate
 a cached step, because it cannot change what the step produces.
 
-A source file's `#[embed(...)]` decorator (see
-[decorators.md](decorators.md#embedstr--compile-time-file-embedding))
+A source file's `#[embed(...)]` attribute (see
+[attributes.md](attributes.md#embedstr--compile-time-file-embedding))
 is a build input under the same content-based principle, by a different
 mechanism: it has no `[step]` stanza of its own. The embedded file's content
 digest is published into a `Q_EMBED_FILE` query input that the embedding
@@ -2734,7 +2734,7 @@ are neither generic nor take a comptime parameter, since no importer compiles
 those. Editing such a body rebuilds that module alone, and editing a declaration
 rebuilds the module and the modules that import it. A build that runs the
 `inline` pass expands small function bodies of a module's direct imports into
-it (see [decorators.md](decorators.md#inlinemode--force-or-forbid-inlining)),
+it (see [attributes.md](attributes.md#inlinemode--force-or-forbid-inlining)),
 so there a module's key takes the whole key of each module it imports directly
 in place of that module's surface: editing a body rebuilds the module and the
 modules that import it directly, and a module imported only through others
@@ -2974,7 +2974,7 @@ the template's own value does; a literal `#[embed]` path keeps resolving against
 declaring file's directory. Only `{artifact.<id>.out}` may appear in an `#[embed]`
 path. The embedded bytes are aligned to the required artifact's format word, 4 for
 a SPIR-V module, so a host reads its words in place with no `#[align]` (see
-[decorators.md](decorators.md#embedstr--compile-time-file-embedding)).
+[attributes.md](attributes.md#embedstr--compile-time-file-embedding)).
 
 Requirements are written within one manifest: a `need` entry never names another
 project's artifact or step, and a consumer cannot add to a dependency's `need`.

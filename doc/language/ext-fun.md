@@ -4,7 +4,7 @@
 The linker resolves the symbol at link time. Apart from an `#[intrinsic]`
 function, an instruction of a target (see [gpu.md](gpu.md)) or one of mirl's
 operations, atomics and fences included (see
-[decorators.md](decorators.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)),
+[attributes.md](attributes.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)),
 this is the only body-less function form Mach allows.
 
 ## Grammar
@@ -418,7 +418,7 @@ name as written; on Darwin the C ABI prefixes an underscore, so `ext fun
 mad_open` binds the `_mad_open` a C object there defines. You write the C name
 either way — the prefix is never spelled in source.
 
-Override the symbol outright with the `symbol` decorator:
+Override the symbol outright with the `symbol` attribute:
 
 ```mach
 #[symbol("write")]
@@ -523,7 +523,7 @@ definition or as the declaration referred to: a weak definition is replaced at l
 by the definition another module gives, so it is not this module's meaning of the
 symbol. A module may define a default and call another module's replacement of it,
 or the reverse, and the link binds the two (see
-[decorators.md](decorators.md#weakstr--a-definition-as-a-link-time-default)).
+[attributes.md](attributes.md#weakstr--a-definition-as-a-link-time-default)).
 
 An `ext fun` naming another module's definition is not checked against it. Where
 its signature differs, the source is wrong about the definition, and every call
@@ -535,7 +535,7 @@ module's object compiles are known only once the object is made.
 ## Library attribution
 
 On a two-level dynamic format — PE (Windows) or Mach-O (Darwin) — the `library`
-decorator pins an `ext` import to the dependency that exports it:
+attribute pins an `ext` import to the dependency that exports it:
 
 ```mach
 #[library("ws2_32")]
@@ -559,7 +559,7 @@ ext fun WSAStartup(ver: u16, data: *u8) i32;
   dynamic import to identify its provider, so an unattributed import is a hard
   link error on those targets.
 - A symbol with **no `ext` declaration at all** — one a linked static archive
-  leaves undefined — has nothing to decorate. Its provider is named from the
+  leaves undefined — has nothing to carry `#[library]`. Its provider is named from the
   manifest instead, by the `symbols` key on the `[link.X]` entry that supplies
   it; see [manifest.md](manifest.md#linkname--link-requirements). The two
   declarations write the same attribution, so a symbol may be claimed only once.
@@ -567,7 +567,7 @@ ext fun WSAStartup(ver: u16, data: *u8) i32;
   key on the link name, and Mach applies the target's C symbol prefix to the
   manifest name just as it does to a declaration's.
 - "Only once" is checked across every declaration, and two `#[library]`
-  decorators are no exception. Two `ext` declarations that resolve to the same
+  attributes are no exception. Two `ext` declarations that resolve to the same
   link name but name different libraries are a hard error identifying both
   (`import '<sym>' is attributed to library '<a>' by declaration '<d>' in module
   '<m>' and to library '<b>' by declaration ...`), so which library the import
@@ -821,7 +821,7 @@ platform's convention, so its alias is marked `#[convention("platform")]`. A
 mach function named where it is expected converts to it. An `ext fun` is the
 platform's, and one taking or returning a function type of mach's convention is
 refused (`convention.boundary`). See
-[decorators.md](decorators.md#conventionname--calling-convention).
+[attributes.md](attributes.md#conventionname--calling-convention).
 
 ```mach
 #[convention("platform")]
@@ -835,7 +835,7 @@ ext fun qsort(base: ptr, count: u64, size: u64, compare: Compare);
 - [fun.md](fun.md) — regular function declarations
 - [val-var.md](val-var.md) — `ext val` / `ext var`, the data analogue (foreign data imports)
 - [visibility.md](visibility.md) — `pub` and `ext` modifiers
-- [decorators.md](decorators.md) — `symbol`, `library`, and other codegen decorators
+- [attributes.md](attributes.md) — `symbol`, `library`, and other codegen attributes
 - [variadics.md](variadics.md) — the comptime pack `...`, which is a Mach calling convention and not this one
 
 ## Windows vector carriers

@@ -16,8 +16,8 @@ doc with grammar, examples, and neighboring links. Start from the index below.
 ## Declarations
 
 - [visibility.md](visibility.md) - `pub` and `ext` modifiers
-- [decorators.md](decorators.md) - decorators, `#[<name>]`, and where each one applies
-- [gpu.md](gpu.md) - the GPU decorators: pipeline stages, the shader interface, target handles and instructions
+- [attributes.md](attributes.md) - attributes, `#[<name>]`, and where each one applies
+- [gpu.md](gpu.md) - the GPU attributes: pipeline stages, the shader interface, target handles and instructions
 - [def.md](def.md) - type alias
 - [rec.md](rec.md) - record
 - [uni.md](uni.md) - raw union
@@ -86,7 +86,7 @@ The supported, stable surface of the compiler is the command line, the
 manifest schema, and the protocol `mach lsp` serves. Everything under
 `src/` is internal, the editor API (`mach.editor`) included, which the
 language server in this repository is the one caller of. Source API authors can mark deprecated declarations with
-[`#[deprecated]`](decorators.md#deprecated--deprecatedstr--source-use-notice), which warns on external use.
+[`#[deprecated]`](attributes.md#deprecated--deprecatedstr--source-use-notice), which warns on external use.
 
 ## Migration
 

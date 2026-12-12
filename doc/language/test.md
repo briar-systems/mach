@@ -88,7 +88,7 @@ point so the runner can iterate it. Its qualified name is the lowered function's
 name. Ordinary builds omit test bodies from IR and object files.
 
 A helper or fixture that exists only for tests is marked
-[`#[testing]`](decorators.md#testing--test-only-declaration). It gets the same
+[`#[testing]`](attributes.md#testing--test-only-declaration). It gets the same
 treatment: checked in every build and omitted from ordinary ones. Only a test
 body or another `#[testing]` declaration may reference it.
 
@@ -431,7 +431,7 @@ fails and otherwise returns `77` when any arm skipped.
 ## See also
 
 - [fun.md](fun.md) - functions, and a test body is checked like a function body
-- [decorators.md](decorators.md#testing--test-only-declaration) - `#[testing]`
+- [attributes.md](attributes.md#testing--test-only-declaration) - `#[testing]`
   for declarations that exist only for tests
 - [statements.md](statements.md) - `if`/`or`, `ret`, and the other
   statements a test body uses

@@ -28,7 +28,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`at`](#at) | whether the current token is of `kind` |
 | [`at_kw`](#at_kw) | whether the current token is the identifier spelled `kw` |
 | [`at_eof`](#at_eof) | whether the cursor is at the end of file token |
-| [`at_decl_start`](#at_decl_start) | whether the current token can open a declaration: a decorator, a `$` or a declaration keyword |
+| [`at_decl_start`](#at_decl_start) | whether the current token can open a declaration: an attribute, a `$` or a declaration keyword |
 | [`eat`](#eat) | step past the current token when it is of `kind` |
 | [`eat_kw`](#eat_kw) | step past the current token when it is the identifier spelled `kw` |
 | [`expect`](#expect) | take a token of `kind`, or report `message` at the current token as an expected token error |
@@ -247,7 +247,7 @@ whether the cursor is at the end of file token
 pub fun at_decl_start(p: *Parser) bool
 ```
 
-whether the current token can open a declaration: a decorator, a `$` or a declaration keyword
+whether the current token can open a declaration: an attribute, a `$` or a declaration keyword
 
 | Parameter | |
 | :--- | :--- |

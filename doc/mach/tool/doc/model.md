@@ -146,7 +146,7 @@ layout (line breaks, alignment) is the source's
 ```mach
 pub rec Arm {
     clauses:    Vector[Clause];
-    decorators: Vector[str];
+    attributes: Vector[str];
     signature:  Text;
     value:      str;
 }
@@ -157,8 +157,8 @@ one declaration of an entry
 | Field | Type | |
 | :--- | :--- | :--- |
 | `clauses` | `Vector[Clause]` | the arms it sits in, outermost first; none at the top level |
-| `decorators` | `Vector[str]` | each `#[...]` as written but `#[deprecated]`, which is the entry's deprecation |
-| `signature` | `Text` | the declaration without its decorators: a function without its body, a record, union or tag with its fields or cases, a `def` with its base, a binding without its value, a `fwd` with its path |
+| `attributes` | `Vector[str]` | each `#[...]` as written but `#[deprecated]`, which is the entry's deprecation |
+| `signature` | `Text` | the declaration without its attributes: a function without its body, a record, union or tag with its fields or cases, a `def` with its base, a binding without its value, a `fwd` with its path |
 | `value` | `str` | a binding's initializer as written, "" for every other kind |
 
 ### Element

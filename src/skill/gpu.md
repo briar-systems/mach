@@ -1,6 +1,6 @@
 # Mach GPU and shaders
 
-A shader is ordinary Mach built for a `spirv` target into a SPIR-V module. Stages are functions marked `#[gpu.stage]`, and everything a stage reads or writes is a module-level variable carrying one `gpu.` role decorator. There are no shader keywords, no built-in maths functions and no `layout(...)` qualifiers.
+A shader is ordinary Mach built for a `spirv` target into a SPIR-V module. Stages are functions marked `#[gpu.stage]`, and everything a stage reads or writes is a module-level variable carrying one `gpu.` role attribute. There are no shader keywords, no built-in maths functions and no `layout(...)` qualifiers.
 
 ## Rules first
 
@@ -8,23 +8,23 @@ A shader is ordinary Mach built for a `spirv` target into a SPIR-V module. Stage
 ```mach fragment
 #[gpu.stage("compute")] fun main() {}
 # wrong: #[gpu.stage("compute")] fun main(x: u32) {} -> spirv.stage_signature
-# wrong: #[gpu.stage("geometry")] -> decorator.argument
+# wrong: #[gpu.stage("geometry")] -> attribute.argument
 ```
 The stages are `"vertex"`, `"fragment"` and `"compute"`. No other stage exists.
 
-**Every GPU decorator is dotted.** The v6 spellings are refused, and the message names the replacement (`mach migrate` rewrites them).
+**Every GPU attribute is dotted.** The v6 spellings are refused, and the message names the replacement (`mach migrate` rewrites them).
 ```mach fragment
 #[gpu.input(0)] var colour: f32x4;
-# wrong: #[input(0)] var colour: f32x4; -> decorator.unknown
-# wrong: #[op("spirv", "GLSL.std.450", "Sqrt")] -> decorator.unknown
+# wrong: #[input(0)] var colour: f32x4; -> attribute.unknown
+# wrong: #[op("spirv", "GLSL.std.450", "Sqrt")] -> attribute.unknown
 ```
 
 **Uniform, storage and push blocks are a `rec`, even for one value.** Wrap a scalar in a one-field record.
 ```mach fragment
 rec Gain { v: f32; }
 #[gpu.uniform(0, 0)] var gain: Gain;
-# wrong: #[gpu.uniform(0, 0)] var gain: f32; -> decorator.misplaced
-# wrong: #[gpu.push(0, 0)] var params: Params; -> decorator.arity
+# wrong: #[gpu.uniform(0, 0)] var gain: f32; -> attribute.misplaced
+# wrong: #[gpu.push(0, 0)] var params: Params; -> attribute.arity
 ```
 `gpu.push` takes no arguments, because a push block has no set or binding.
 
@@ -61,15 +61,15 @@ colour = sample(albedo, uv);
 **A specialization constant is a `var` with an initializer, and it is never comptime.** It cannot be an array length or a comptime operand. Storing to it or taking its address is refused.
 ```mach fragment
 #[gpu.spec(0)] var tile: u32 = 64;
-# wrong: #[gpu.spec(0)] val tile: u32 = 64; -> decorator.misplaced
-# wrong: #[gpu.spec(0)] var tile: u32; -> decorator.requires
+# wrong: #[gpu.spec(0)] val tile: u32 = 64; -> attribute.misplaced
+# wrong: #[gpu.spec(0)] var tile: u32; -> attribute.requires
 # wrong: tile = 32; -> assign.readonly_storage
 # wrong: var a: [tile]u32; -> array.length_not_const
 ```
 
 **The compiler never repacks a block.** A block keeps mach's own layout. Where that breaks the layout rules of the block's class (std140 or std430), the build is refused, not silently padded. Pad the record yourself.
 
-**`mach check` does not run the SPIR-V rules.** `spirv.*` and `op.*` refusals (stage signature, recursion, capability, built-in stage and type, intrinsic typing) come only from `mach build`. The decorator, role and assignment refusals do appear in `mach check`. Build a shader before trusting it, then run `spirv-val --target-env <env>` on the `.spv`.
+**`mach check` does not run the SPIR-V rules.** `spirv.*` and `op.*` refusals (stage signature, recursion, capability, built-in stage and type, intrinsic typing) come only from `mach build`. The attribute, role and assignment refusals do appear in `mach check`. Build a shader before trusting it, then run `spirv-val --target-env <env>` on the `.spv`.
 
 **Run-time checks cannot be on for a shader target.** SPIR-V has no trap that ends execution, so `checks = true`, `--checks` or `--set checks=true` is refused with `target.unsupported_op`. A profile that leaves `checks` out builds.
 ```toml
@@ -243,8 +243,8 @@ fun main() {
 }
 ```
 
-- The arguments are comptime integers or names of `u32`/`i32` `#[gpu.spec]` vars. A plain var is refused with `decorator.not_constant`.
-- It needs `#[gpu.stage("compute")]` on the same function. Without it, or on another stage, the build fails with `decorator.requires`. When omitted, the size is `(1, 1, 1)`.
+- The arguments are comptime integers or names of `u32`/`i32` `#[gpu.spec]` vars. A plain var is refused with `attribute.not_constant`.
+- It needs `#[gpu.stage("compute")]` on the same function. Without it, or on another stage, the build fails with `attribute.requires`. When omitted, the size is `(1, 1, 1)`.
 - In every `env` but `vulkan1.3` and none, a spec-sized workgroup becomes a module-wide `WorkgroupSize` built-in. Compute stages in one module that size differently, with at least one sized through a spec var, are then refused. Give them one size or separate modules.
 
 ### `gpu.depth(mode)`
@@ -268,23 +268,23 @@ fun march() {
 }
 ```
 
-It requires a fragment stage on the same function (`decorator.requires`), and an unknown mode is `decorator.argument`. The compiler does not check the promise. Breaking it makes the depth test undefined.
+It requires a fragment stage on the same function (`attribute.requires`), and an unknown mode is `attribute.argument`. The compiler does not check the promise. Breaking it makes the depth test undefined.
 
 ## Interface variables
 
-A role applies only to a module-level `val`/`var`. A variable carries exactly one role, and a second one is `decorator.conflict`.
+A role applies only to a module-level `val`/`var`. A variable carries exactly one role, and a second one is `attribute.conflict`.
 
-| Decorator | The variable is | Initializer |
+| Attribute | The variable is | Initializer |
 |---|---|---|
-| `gpu.input(n)` | varying from the previous stage at location `n` | refused (`decorator.conflict`) |
+| `gpu.input(n)` | varying from the previous stage at location `n` | refused (`attribute.conflict`) |
 | `gpu.output(n)` | varying to the next stage | allowed: its start value, zero if absent |
 | `gpu.builtin("name")` | pipeline value (table below) | refused if read, allowed if written |
 | `gpu.uniform(set, binding)` | read-only `rec` block | refused |
 | `gpu.storage(set, binding, quals...)` | read-write `rec` buffer, or a storage image | refused |
 | `gpu.sampler(set, binding)` | sampled image, sampler or uniform texel buffer handle | refused |
 | `gpu.push` | read-only push-constant `rec` block | refused |
-| `gpu.spec(id)` | specialization constant, scalar int or float `var` | required (`decorator.requires`) |
-| `gpu.shared` | compute workgroup memory, `var` only, zero at stage start | refused (`decorator.conflict`) |
+| `gpu.spec(id)` | specialization constant, scalar int or float `var` | required (`attribute.requires`) |
+| `gpu.shared` | compute workgroup memory, `var` only, zero at stage start | refused (`attribute.conflict`) |
 
 An input is a `var`, and `val` with no initializer is `binding.val_uninitialized`. Two bindings may share a set and binding without complaint.
 
@@ -300,7 +300,7 @@ An input is a `var`, and `val` with no initializer is `binding.val_uninitialized
 | `subgroup_size`, `subgroup_invocation` | `u32` | read | every (SPIR-V 1.3+) |
 | `subgroup_id`, `num_subgroups` | `u32` | read | compute (SPIR-V 1.3+) |
 
-Integer built-ins also accept `i32`/`i32x3`. An unknown name is `decorator.argument`. A wrong type, or use from a stage outside the row (directly or through a call), is `spirv.interface`.
+Integer built-ins also accept `i32`/`i32x3`. An unknown name is `attribute.argument`. A wrong type, or use from a stage outside the row (directly or through a call), is `spirv.interface`.
 
 ### Blocks and layout
 
@@ -309,7 +309,7 @@ Integer built-ins also accept `i32`/`i32x3`. An unknown name is `decorator.argum
 - `gpu.uniform` follows std140-shaped rules under `vulkan1.0`/`1.1`, so any array of elements narrower than 16 bytes is refused with `spirv.interface`. Under `vulkan1.2`, `1.3` and no `env`, uniforms follow the storage rules.
 - From `vulkan1.1` (relaxed layout), a vector may sit at any multiple of its lane size that stays within one 16-byte line.
 - `rec { a: f32; b: f32; c: f32; d: f32x2; }` puts `d` at 12, which std430 refuses. Pad it, or declare the `scalarBlockLayout` fact.
-- `#[packed]` on a block is refused with `decorator.conflict`.
+- `#[packed]` on a block is refused with `attribute.conflict`.
 
 ### Storage qualifiers
 
@@ -339,14 +339,14 @@ fun main() {
 | `"writeonly"` | nothing reads it (`NonReadable`) | read: `read.writeonly_storage`. Load followed through its address: `spirv.writeonly_load` |
 | `"coherent"` | writes visible across workgroups | none. It combines with either of the others |
 
-- `"readonly"` together with `"writeonly"`, or an unknown qualifier, is `decorator.argument`.
+- `"readonly"` together with `"writeonly"`, or an unknown qualifier, is `attribute.argument`.
 - Storing a whole element or taking an address counts as no read. Writing one lane of a vector in a writeonly binding reads the vector, so it is refused. Store the whole vector.
 - Without the qualifier, an unwritten buffer is still emitted `NonWritable`. The qualifier turns an accidental write, which would quietly cost `vertexPipelineStoresAndAtomics`, into an error.
 - A push block is always read-only, and a store to it is `assign.readonly_storage`. Only one push block may be used per entry point (`spirv.interface`), but different stages may each use their own.
 
 ### `gpu.coherent` on a record
 
-The `"coherent"` qualifier reaches only its own binding. To make memory reached through a physical pointer coherent, decorate the record type:
+The `"coherent"` qualifier reaches only its own binding. To make memory reached through a physical pointer coherent, give the record type the attribute:
 
 ```mach
 rec Inner { flag: u32; }
@@ -368,9 +368,9 @@ fun main() {
 }
 ```
 
-- Every load and store whose access path goes through a `Table` is coherent. That includes members, indexes, single lanes, whole-record copies, and undecorated records nested inside it.
-- A pointer taken to a member leaves coherence behind: through `?t.inner`, an access is coherent only if `Inner` is also decorated, and through `?t.slots` it never is.
-- It orders nothing, so racing writers still need atomics. It takes no arguments. On anything but a `rec` it is `decorator.misplaced`. It does nothing on CPU targets.
+- Every load and store whose access path goes through a `Table` is coherent. That includes members, indexes, single lanes, whole-record copies, and records without the attribute nested inside it.
+- A pointer taken to a member leaves coherence behind: through `?t.inner`, an access is coherent only if `Inner` also carries it, and through `?t.slots` it never is.
+- It orders nothing, so racing writers still need atomics. It takes no arguments. On anything but a `rec` it is `attribute.misplaced`. It does nothing on CPU targets.
 
 ### `gpu.shared` workgroup memory
 
@@ -394,11 +394,11 @@ fun main() {
 ```
 
 - It is always zero at stage start. Under `vulkan1.3` the consumer zeroes it, and otherwise the compiler emits a zeroing prologue and barrier. Hence no initializer is allowed.
-- On a `val` it is `decorator.misplaced`. Reached from a vertex or fragment stage, it is `spirv.interface`.
+- On a `val` it is `attribute.misplaced`. Reached from a vertex or fragment stage, it is `spirv.interface`.
 
 ### Specialization constants
 
-- A spec constant is a scalar integer or float, and anything else is `decorator.misplaced`. There is no boolean spec constant, so write a flag as `u32` (4 bytes, like `VkBool32`).
+- A spec constant is a scalar integer or float, and anything else is `attribute.misplaced`. There is no boolean spec constant, so write a flag as `u32` (4 bytes, like `VkBool32`).
 - The optimizer never folds it. Two spec vars with one id in one module are `spirv.interface`.
 - On a CPU target it is an ordinary global.
 
@@ -517,7 +517,7 @@ fun main() {
 }
 ```
 
-`gpu.attachment(index)` is required on a subpass input (`handle.unbound` without it) and is `decorator.misplaced` elsewhere. The coordinate must be the constant `(0, 0)`. Only fragment stages may reach it (`spirv.interface`).
+`gpu.attachment(index)` is required on a subpass input (`handle.unbound` without it) and is `attribute.misplaced` elsewhere. The coordinate must be the constant `(0, 0)`. Only fragment stages may reach it (`spirv.interface`).
 
 ## Intrinsics
 
@@ -654,13 +654,13 @@ One function cannot take a whole binding from one call and a member of the same 
 
 | Key | Usual cause |
 |---|---|
-| `decorator.unknown` | v6 spelling (`#[stage]`, `#[input]`, `#[op]`) |
-| `decorator.argument` | unknown stage, built-in, depth mode or qualifier. `readonly` with `writeonly`. Bad attachment index |
-| `decorator.arity` | `#[gpu.push(...)]` with arguments |
-| `decorator.conflict` | two roles. An initializer on an input, block or `gpu.shared`. `#[packed]` on a block |
-| `decorator.misplaced` | block not a `rec`. `gpu.spec` on a `val` or a non-scalar. `gpu.shared` on a `val`. `gpu.coherent` off a `rec` |
-| `decorator.requires` | `gpu.workgroup` or `gpu.depth` without the matching stage. `gpu.spec` without an initializer |
-| `decorator.not_constant` | workgroup dimension that is a plain var |
+| `attribute.unknown` | v6 spelling (`#[stage]`, `#[input]`, `#[op]`) |
+| `attribute.argument` | unknown stage, built-in, depth mode or qualifier. `readonly` with `writeonly`. Bad attachment index |
+| `attribute.arity` | `#[gpu.push(...)]` with arguments |
+| `attribute.conflict` | two roles. An initializer on an input, block or `gpu.shared`. `#[packed]` on a block |
+| `attribute.misplaced` | block not a `rec`. `gpu.spec` on a `val` or a non-scalar. `gpu.shared` on a `val`. `gpu.coherent` off a `rec` |
+| `attribute.requires` | `gpu.workgroup` or `gpu.depth` without the matching stage. `gpu.spec` without an initializer |
+| `attribute.not_constant` | workgroup dimension that is a plain var |
 | `assign.readonly_storage` | store to a `"readonly"` binding, push block or spec var. `?spec` |
 | `read.writeonly_storage` | read of a `"writeonly"` binding, or a lane write into one |
 | `spirv.stage_signature` | stage with parameters or a result |

@@ -20,7 +20,7 @@ The directory's root module is [`mach.compile`](../compile.md).
 | [`codec`](codec.md) | the driver's query encodings: handle products, fingerprint outputs and comptime values |
 | [`config`](config.md) | a project configured for one build cell |
 | [`context`](context.md) | the frozen build context: everything the computations of one build read of its cell, its request and its target, captured into the TARGET input so a product that reads it depends on it, and fingerprinted so a change after the freeze is refused rather than read |
-| [`declared`](declared.md) | what the loaded modules declare for the phases after the load: each declaration's export and import link names, the strings its decorators evaluate to, and the files it embeds, recorded once the load walk has bound every constant a live declaration can name |
+| [`declared`](declared.md) | what the loaded modules declare for the phases after the load: each declaration's export and import link names, the strings its attributes evaluate to, and the files it embeds, recorded once the load walk has bound every constant a live declaration can name |
 | [`demand`](demand.md) | the instances one module's code reaches, typed and reported |
 | [`entry`](entry.md) | an entry build: one artifact of one entry file built with no mach.toml, the command line stating the whole project |
 | [`frontend`](frontend.md) | the front end's products: a module's parse, its resolution and the surface it exports, its types and the typed surface importers read, each a kind declared here beside its computation |

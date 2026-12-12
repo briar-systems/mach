@@ -61,7 +61,7 @@ token ::= IDENT
 
 punctuation ::= "(" | ")" | "{" | "}" | "[" | "]"
               | ";" | ":" | "," | "." | "?" | "@" | "$"
-              | "#["    (* decorator-open: "#" immediately followed by "[" *)
+              | "#["    (* attribute-open: "#" immediately followed by "[" *)
               | "::" | ":~" | ":>" | "..."
 
 operator ::= "+" | "-" | "*" | "/" | "%"
@@ -211,7 +211,7 @@ whitespace ::= " " | "\t" | "\n" | "\r"
 
 `#` begins a line comment that runs to (but not including) the next
 newline, **unless** it is immediately followed by `[`, which opens a
-decorator (`#[`, `KIND_DECORATOR_OPEN`; see [Decorators](#decorators)).
+attribute (`#[`, `KIND_ATTRIBUTE_OPEN`; see [Attributes](#attributes)).
 A literal comment that begins `#[` therefore needs a separating space
 (`# [...]`). There is no block-comment form. Whitespace and comments separate
 tokens and are otherwise discarded.
@@ -229,8 +229,8 @@ printable ASCII byte that begins no token, such as the backtick or a lone
 backslash, reads `this character begins no token`.
 
 The backtick `` ` `` is not a token: it is an unexpected character wherever it
-appears, refused as `source.unexpected_char`. `#[` is the two-byte decorator-open token (`KIND_DECORATOR_OPEN`) that
-opens a decorator (see [Decorators](#decorators) below).
+appears, refused as `source.unexpected_char`. `#[` is the two-byte attribute-open token (`KIND_ATTRIBUTE_OPEN`) that
+opens an attribute (see [Attributes](#attributes) below).
 
 
 ## Module
@@ -242,39 +242,39 @@ module ::= { decl }
 ```
 
 
-## Decorators
+## Attributes
 
-Zero or more leading `#[...]` decorator clauses may appear before any
+Zero or more leading `#[...]` attribute clauses may appear before any
 declaration, before a tag case, and before an `asm` statement. Each clause is a
-decorator name, optionally followed by a parenthesized argument list of comptime
+attribute name, optionally followed by a parenthesized argument list of comptime
 expressions.
 
 ```ebnf
-decorator      ::= "#[" decorator-name [ "(" [ expr { "," expr } [ "," ] ] ")" ] "]"
-decorator-name ::= IDENT { "." IDENT }   (* no space around a "." *)
-decorated-decl ::= { decorator } decl
+attribute      ::= "#[" attribute-name [ "(" [ expr { "," expr } [ "," ] ] ")" ] "]"
+attribute-name ::= IDENT { "." IDENT }   (* no space around a "." *)
+attributed-decl ::= { attribute } decl
 ```
 
-- Decorators attach to the **immediately following** declaration and do not
+- Attributes attach to the **immediately following** declaration and do not
   bleed across declarations.
 - Clauses may appear on the same line (space-separated) or one per line.
 - The argument list is optional; a bare `#[naked]` carries no arguments.
 - A dotted name is one name only where nothing stands between its words, as in
   `#[gpu.stage("compute")]`. Only the GPU set is dotted.
 - Every argument is a constant expression: a number is an integer, and every
-  name, mode or path is a string. No decorator takes a bare word.
+  name, mode or path is a string. No attribute takes a bare word.
 - Arguments are comptime expressions (not types): `$size_of(T)` is a valid
   argument; `T` as a raw type name is not. A layout intrinsic is accepted on both
-  a global's `align` and a record/union type's, see [decorators.md](decorators.md).
-- The decorator set is closed: the parser decodes each name to the decorator it
-  names, and sema refuses a name that names none (`decorator.unknown`). The set,
-  and where each decorator applies, is in [decorators.md](decorators.md#applicability).
-- Decorators stand on module-level declarations, on tag cases, and as
+  a global's `align` and a record/union type's, see [attributes.md](attributes.md).
+- The attribute set is closed: the parser decodes each name to the attribute it
+  names, and sema refuses a name that names none (`attribute.unknown`). The set,
+  and where each attribute applies, is in [attributes.md](attributes.md#applicability).
+- Attributes stand on module-level declarations, on tag cases, and as
   `#[noreturn]` on an `asm` statement (see [Inline assembly](#inline-assembly)).
-  Every other decorator before a local statement is refused by name
-  (`decorator.misplaced`), and the statement after it is read as if it stood
+  Every other attribute before a local statement is refused by name
+  (`attribute.misplaced`), and the statement after it is read as if it stood
   bare.
-- `#[...]` is the only decorator surface; a backtick is an unexpected
+- `#[...]` is the only attribute surface; a backtick is an unexpected
   character.
 
 
@@ -330,8 +330,8 @@ def-decl ::= "def" IDENT [ ":" type ] ";"
 ```
 
 The parser accepts a `def` with no type. Sema refuses it as `def.no_type`
-unless a decorator defines the type, `handle` or `abi_type` (see
-[decorators.md](decorators.md)).
+unless an attribute defines the type, `handle` or `abi_type` (see
+[attributes.md](attributes.md)).
 
 ### `rec` and `uni`
 
@@ -352,12 +352,12 @@ tag-decl ::= "tag" IDENT [ generic-params ] ":" discriminator "{" { tag-case ";"
 
 discriminator ::= type      (* sema admits u8, u16, u32 and u64 *)
 
-tag-case ::= { decorator } IDENT [ ":" type ]
+tag-case ::= { attribute } IDENT [ ":" type ]
 ```
 
 `tag` defines a discriminated aggregate value with one active case at any time.
 Each case specifies a name and either one payload type or no payload, and may
-carry decorators of its own (see [decorators.md](decorators.md#applicability)).
+carry attributes of its own (see [attributes.md](attributes.md#applicability)).
 The discriminator type is mandatory and must be able to number every case. A
 tag with no `:` and discriminator is refused by the parser as
 `tag.no_discriminator`.
@@ -457,7 +457,7 @@ comptime-directive ::= expr-no-assign ";"   (* begins "$" "error", as $error("ms
 ```
 
 - `comptime-directive` is a `$error("msg");` call, as the statement form is.
-  Per-declaration codegen properties are written as `#[...]` decorators (see [decorators.md](decorators.md)); a directive takes
+  Per-declaration codegen properties are written as `#[...]` attributes (see [attributes.md](attributes.md)); a directive takes
   no `=`, so a stray one after the target is a parse error at the directive's
   `;`. The target is parsed at a binding power above assignment so that `=`
   is never swallowed into the expression.
@@ -535,7 +535,7 @@ Notes:
   `val` or `var` annotation may wrap it in a secret (`^[_]u8`). Anywhere
   else, including nested in another type (`*[_]u8`), it is rejected with
   `array.inferred_length`. See [types.md](types.md#inferred-length-_t) and
-  [decorators.md](decorators.md#embedstr--compile-time-file-embedding).
+  [attributes.md](attributes.md#embedstr--compile-time-file-embedding).
 - `[]T` is a run-time array, a GPU storage buffer's trailing array whose length
   only the bound buffer knows. It is legal only as the last field of a record,
   and a record ending in one only as a `gpu.storage` binding. Anywhere else it
@@ -814,17 +814,17 @@ Notes:
 ### Inline assembly
 
 ```ebnf
-asm-stmt ::= { decorator } "asm" asm-head "{" asm-body "}"
+asm-stmt ::= { attribute } "asm" asm-head "{" asm-body "}"
 ```
 
-- The one decorator an `asm` statement takes is `#[noreturn]`: the block never
+- The one attribute an `asm` statement takes is `#[noreturn]`: the block never
   falls through to the statement after it (see
-  [decorators.md](decorators.md#noreturn--control-never-comes-back)). It takes no
-  arguments, and one written with them is refused as `decorator.arity`. Any other
-  decorator before the statement is refused as `decorator.misplaced`.
+  [attributes.md](attributes.md#noreturn--control-never-comes-back)). It takes no
+  arguments, and one written with them is refused as `attribute.arity`. Any other
+  attribute before the statement is refused as `attribute.misplaced`.
 - `asm` beginning a statement is always an `asm-stmt`. A statement begins at the
   start of a file or a body, after `;`, `{` or `}`, and after the `]` that closes a
-  decorator, and there the lexer reads
+  attribute, and there the lexer reads
   `asm` followed on its line by a word as a block: `asm-head` and `asm-body` are each
   one token of raw text. `asm` elsewhere is an ordinary identifier.
 - `asm-head` is the mandatory **selection of masc's**: raw text from after `asm` to

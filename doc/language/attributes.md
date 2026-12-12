@@ -1,6 +1,6 @@
-# Decorators
+# Attributes
 
-A decorator attaches metadata to a declaration. It can provide source-use
+An attribute attaches metadata to a declaration. It can provide source-use
 notices or influence how the compiler emits the symbol: its linker name,
 alignment, section placement, inlining, dynamic import attribution, constant-time
 obligations, or exclusion from auto-vectorization.
@@ -10,23 +10,23 @@ replaces it.
 
 ## Surface
 
-A decorator is written as `#[...]`:
+An attribute is written as `#[...]`:
 
 ```
 #[<name>]          # bare flag (e.g. naked)
-#[<name>(args)]    # decorator with constant arguments
-#[gpu.<name>(..)]  # a decorator of the GPU set
+#[<name>(args)]    # attribute with constant arguments
+#[gpu.<name>(..)]  # an attribute of the GPU set
 ```
 
 Every name is lowercase, with `snake_case` where it is several words. Only the
 GPU set is dotted: it is a large domain that applies only to shader stages and
 uses generic words such as `input` and `shared`.
 
-> `#[...]` is the only decorator surface. A backtick is not a token: one
+> `#[...]` is the only attribute surface. A backtick is not a token: one
 > outside a comment, a string literal or a character literal is a lexer error.
 
-> One caveat the decorator form introduces: a line comment that begins `#[`
-> (with no space) opens a decorator. Write such a comment with a separating
+> One caveat the attribute form introduces: a line comment that begins `#[`
+> (with no space) opens an attribute. Write such a comment with a separating
 > space — `# [...]`.
 
 ## Grammar
@@ -52,6 +52,7 @@ uses generic words such as `input` and `shared`.
 #[convention("platform")] # the calling convention a function or function type is called by: "mach" or "platform"
 #[vectorize("never")] # opt out of auto-vectorization
 #[naked]             # no prologue or epilogue; body as written (no arguments)
+#[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
 #[intrinsic(tgt,set,name,...)] # the instruction or mirl operation this function is ("mirl" names every target, then its orderings)
@@ -76,11 +77,11 @@ uses generic words such as `input` and `shared`.
 #[gpu.coherent]          # every access to a rec's storage is coherent across invocations (no arguments)
 ```
 
-Decorators appear **before** the declaration they target, one per line or
+Attributes appear **before** the declaration they target, one per line or
 space-separated on the same line. They attach to the immediately following
-declaration only and do not bleed across declarations. Each decorator stands
+declaration only and do not bleed across declarations. Each attribute stands
 at most once on a declaration: a second of the same name, with the same
-arguments or others, is refused with `decorator.duplicate`.
+arguments or others, is refused with `attribute.duplicate`.
 
 ```mach fragment
 #[inline("always")]
@@ -91,18 +92,18 @@ fun big(a: i64, b: i64) i64 { ... }
 pub var g_lit64: u8 = 7;
 ```
 
-Each decorator is wrapped in its own clause: `#[<name>]` for a bare flag or
-`#[<name>(args)]` for a decorator that takes arguments. Every argument is a
+Each attribute is wrapped in its own clause: `#[<name>]` for a bare flag or
+`#[<name>(args)]` for an attribute that takes arguments. Every argument is a
 constant expression: a number is an integer, and every name, mode or path is a
-string. No decorator takes a bare word. A mode is an argument of one
-decorator, never a sibling decorator: `inline("never")`, not `noinline`.
+string. No attribute takes a bare word. A mode is an argument of one
+attribute, never a sibling attribute: `inline("never")`, not `noinline`.
 
 ### Constant arguments
 
-Where a decorator takes a string or an integer, the argument is a constant
+Where an attribute takes a string or an integer, the argument is a constant
 expression of that type, evaluated at compile time in the declaring module. A
 literal is one. So is a `val`, one an `$if` arm selects, or one imported from
-another module. A decorator's argument never depends on the build that
+another module. An attribute's argument never depends on the build that
 evaluates it, only on the constants in scope. `#[symbol]` gives the C name,
 and the linker sees it with the target's C symbol prefix, as it sees an `ext`
 declaration's name (see [`symbol`](#symbolstr--linker-name)), so the source
@@ -124,14 +125,14 @@ pub fun spin() i64 {
 ```
 
 An argument that is not a constant expression, such as a `var` or a call, is
-refused with `decorator.not_constant`, naming the decorator. A constant of the
-wrong type is refused with `decorator.argument`.
+refused with `attribute.not_constant`, naming the attribute. A constant of the
+wrong type is refused with `attribute.argument`.
 
 A string argument is evaluated when the module loads where it can be, and
 otherwise during type checking. A literal, a string `val` and a `val` an `$if`
 arm selects are known when the module loads. A string only type checking can
 compute, such as `$type_name(T)`, is known only once types are checked, and it
-is accepted wherever nothing reads the decorator's strings before then:
+is accepted wherever nothing reads the attribute's strings before then:
 `section`, `inline`, `vectorize`, `extension`, `intrinsic`, `handle`,
 `abi_type`, `gpu.stage`, `gpu.depth` and `gpu.builtin`.
 
@@ -142,7 +143,7 @@ rec Packet { len: u32; }
 pub var packets: u32 = 0;
 ```
 
-The other string-taking decorators are read before type checking, or by the type
+The other string-taking attributes are read before type checking, or by the type
 checking of another module, so each of their strings must be known when the
 module loads: `symbol` and `weak` name what the link sees and `library` the
 import's library, all registered as the module loads, `embed` names a file the
@@ -150,19 +151,19 @@ load reads, `deprecated` carries the notice every importer warns with,
 `expect` names the warnings it acknowledges, `constant_time` gives the mode a
 caller in another module relies on, `convention` the convention it calls by, and `gpu.storage` gives the access
 qualifiers a shader in another module is checked against. Such a string computed
-during type checking is refused with `decorator.not_constant`:
+during type checking is refused with `attribute.not_constant`:
 
 ```
-error[decorator.not_constant] the `symbol` decorator's arguments must be known when the module loads, and this one is known only once types are checked
+error[attribute.not_constant] the `symbol` attribute's arguments must be known when the module loads, and this one is known only once types are checked
 ```
 
-## The decorator set
+## The attribute set
 
 ### `deprecated` / `deprecated(str)` — source-use notice
 
 Marks a declaration deprecated. The optional argument is one constant string
-carrying a message. Repeating the decorator, giving it more than one argument,
-or giving it an argument that is not a constant string is an error. The decorator changes nothing about visibility, type identity, ABI or
+carrying a message. Repeating the attribute, giving it more than one argument,
+or giving it an argument that is not a constant string is an error. The attribute changes nothing about visibility, type identity, ABI or
 codegen.
 
 A use of the deprecated declaration from another source module warns at the
@@ -192,7 +193,7 @@ fun caller() i32 {
 ```
 
 It applies to `fun`, `rec`, `uni`, `tag`, `def`, `val`, `var`, `use` and `fwd`
-declarations, and to a tag case, where it is the only decorator a case accepts:
+declarations, and to a tag case, where it is the only attribute a case accepts:
 
 ```mach
 # file: src/reply.mach
@@ -232,7 +233,7 @@ Notices follow imported symbols and re-exports. A `#[deprecated]` on a `use`
 alias or a `fwd` re-export belongs to the forwarding module and replaces any
 inherited notice for that exported name; a clean alias of the same canonical
 definition keeps no notice. `test` blocks and comptime directives reject the
-decorator because they declare no externally usable name.
+attribute because they declare no externally usable name.
 
 ### `testing` — test-only declaration
 
@@ -246,11 +247,11 @@ It is omitted from IR and object files in ordinary builds and emitted under
 `mach test`.
 
 A reference to a `#[testing]` declaration is legal only from a `test` body or
-from another `#[testing]` declaration, including its decorators. Any other
+from another `#[testing]` declaration, including its attributes. Any other
 reference is an error at the use site. Every reference that names the
 declaration is checked: value references, calls, address-of, type references
 (a field, parameter or return type of a production declaration), generic
-instantiation, comptime evaluation and decorator arguments. The check has no
+instantiation, comptime evaluation and attribute arguments. The check has no
 same-module exemption.
 
 ```mach fragment
@@ -431,8 +432,8 @@ holds at each one.
   replacement stand in two modules, and the build has to reach the module holding
   the replacement. Only the arms of a `$if` that are taken count.
 - The argument is required and is not empty. A second `weak` on a function is
-  refused with `decorator.duplicate`, and `weak` with `symbol` or with
-  `inline("always")` is refused with `decorator.conflict`.
+  refused with `attribute.duplicate`, and `weak` with `symbol` or with
+  `inline("always")` is refused with `attribute.conflict`.
 - A generic, comptime-parameter or pack function is refused: its instances have
   no one symbol.
 - It applies to functions only, and it cannot stand with `testing`, as `symbol`
@@ -481,7 +482,7 @@ stand once on a function, so the two modes never meet.
 expand, whatever its size. A build that optimizes runs the inliner over each
 module (see [manifest.md](manifest.md), the `inline` pass), and it expands calls
 of functions of the same module and of the modules it imports directly. Without
-a decorator, a direct call is
+an attribute, a direct call is
 expanded where the callee is small: at most 5 instructions after promotion of
 its locals to values, or fewer than 25 where the call stands inside a loop of
 the caller. Debug annotations are not instructions, so `debug = true` never
@@ -492,7 +493,7 @@ The inliner never expands a call of an `inline("never")` function, a call
 within a recursive call cycle, an indirect call, a call of a
 [`weak`](#weakstr--a-definition-as-a-link-time-default), `naked` or
 `vectorize("never")` function, or any call inside a `vectorize("never")`
-function, whatever the decorator says. A `constant_time`
+function, whatever the attribute says. A `constant_time`
 function is expanded only into another `constant_time` function whose call
 trusts it by the two declarations alone (a `soft` caller, or a `hard` callee),
 so its instructions never leave a constant-time validated body, and a function
@@ -508,7 +509,7 @@ A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
 its `pub` functions the rules above may expand: one that is not `inline("never")`,
 `weak`, `naked`, `vectorize("never")`, exported from a shared image, run by the
-loader or decorated with `#[extension]`, that holds no inline `asm`, that is
+loader or marked `#[extension]`, that holds no inline `asm`, that is
 `inline("always")` or smaller than 25 instructions after promotion, and whose
 body names only functions and globals another module may refer to (a `pub` one,
 not a private helper, a string literal or a generic instance). A function
@@ -550,7 +551,7 @@ Use it to keep a function's frame and symbol real — for a profiler or stack
 sampler to attribute its cost correctly, to keep a cold path from bloating a hot
 caller's instruction cache, or to hold code size down on a constrained target.
 
-- A second `inline` on the same function is refused with `decorator.duplicate`,
+- A second `inline` on the same function is refused with `attribute.duplicate`,
   so `"always"` and `"never"` never contradict each other.
 - `vectorize("never")` already declines inlining as a side effect, so pairing it
   with `inline("never")` is legal but redundant.
@@ -777,11 +778,11 @@ never hoisted out of a loop, never merged with its neighbour into a wider or
 unaligned access, and never promoted to a register (`mem2reg` leaves a function
 with one alone; `licm` refuses to hoist one; the bulk-memory combiner skips
 one). It takes no arguments and applies to nothing else: `#[volatile]` on a
-function or a variable is refused with `` `volatile` decorator applies only to
+function or a variable is refused with `` `volatile` attribute applies only to
 records, unions, and tags``.
 
 Volatility is a property of a **declared type**, so every volatile access in a
-program traces back to a declaration. There is no variable-level decorator and
+program traces back to a declaration. There is no variable-level attribute and
 no pointer qualifier (see [types.md](types.md#pointer)); a memory-mapped device is
 expressed by declaring its register block as a volatile record and casting its
 address to a pointer to it:
@@ -886,9 +887,9 @@ val SIGNATURE: [2]u8 = [2]u8{0x55, 0xaa};
 ### `export` — a shared library's export
 
 Exports a function or global from a shared library under its symbol name. It
-requires `pub` and is refused with `decorator.requires` on a declaration that is
-not `pub`, and with `decorator.misplaced` on an `ext` declaration, which another
-image defines. It is also refused with `decorator.misplaced` on a generic,
+requires `pub` and is refused with `attribute.requires` on a declaration that is
+not `pub`, and with `attribute.misplaced` on an `ext` declaration, which another
+image defines. It is also refused with `attribute.misplaced` on a generic,
 comptime-parameter or pack function, whose instances have no one symbol, so one
 instantiation is exported through a non-generic `#[export]` wrapper. `pub` alone states a module's interface to other Mach modules and
 never exports. Takes no arguments, and `#[testing]` cannot combine with it. An
@@ -945,7 +946,7 @@ var depth: u32 = 0;
 Marks a function as a constant-time boundary. Applies only to a function with a
 body, since the build proves the mark by walking the code it compiles: an `ext`
 declaration's code is compiled elsewhere and checked by nothing here, so the mark
-is refused there (`decorator.misplaced`). It takes one mode, `"soft"` or `"hard"`, which is required: a bare
+is refused there (`attribute.misplaced`). It takes one mode, `"soft"` or `"hard"`, which is required: a bare
 `#[constant_time]` is refused. Inside it, in either mode, the emitted code may
 not branch, index, address or divide on a secret, and a callee that receives a
 secret must be constant time itself. masc's walk proves this on the encoded
@@ -968,9 +969,9 @@ found or where the construct cannot be modelled. See
 [secrecy.md](secrecy.md#constant_time-the-codegen-contract) for what is checked and
 what is refused.
 
-The **zeroizing-write** guarantee is *not* one of the decorator's obligations,
+The **zeroizing-write** guarantee is *not* one of the attribute's obligations,
 and describing it as one understates it. It rests on the write, not on any
-decorator: no pass removes a store, and `$zeroize` is a kept fill no pass may
+attribute: no pass removes a store, and `$zeroize` is a kept fill no pass may
 remove, so a zeroizing wipe is protected in a function carrying no
 `#[constant_time]` at all. See [secrecy.md](secrecy.md#the-zeroizing-write-guarantee)
 for what that covers and what it does not.
@@ -994,7 +995,7 @@ alias that is not the type it is written as: a value of the alias holds only a
 function declared constant time in that mode or a stronger one, and a
 constant-time function may pass secrets through it. The alias must name a
 function type that is not C-variadic and carries no mode yet, or the mark is
-refused (`decorator.misplaced`). See [def.md](def.md#a-marked-alias-of-a-function-type)
+refused (`attribute.misplaced`). See [def.md](def.md#a-marked-alias-of-a-function-type)
 and [secrecy.md](secrecy.md#function-types-marked-constant-time).
 
 ```mach fragment
@@ -1016,8 +1017,8 @@ convention is part of the function type, as a constant-time mode is, so
 two aliases of one signature and one convention name the same type. A function
 or function type that states none is mach's, except one taking C variadic
 arguments, which is only ever the platform's: `"mach"` on one is refused
-(`decorator.argument`). On a `def` the alias must name a function type, or the
-mark is refused (`decorator.misplaced`).
+(`attribute.argument`). On a `def` the alias must name a function type, or the
+mark is refused (`attribute.misplaced`).
 
 ```mach fragment
 #[convention("platform")]
@@ -1169,9 +1170,9 @@ pub fun exit(code: i32) {
   what follows the call, so a function that ends in one has no epilogue and no return.
   The same holds after a `noreturn` asm block, and a local the block names is not
   written back after it.
-- **A `noreturn` block is the one decorated statement.** `#[noreturn]` written before
-  an `asm` statement marks the block. Every other decorator on a statement, and
-  `noreturn` before any other statement, is refused with `decorator.misplaced`.
+- **A `noreturn` block is the one statement an attribute stands on.** `#[noreturn]` written before
+  an `asm` statement marks the block. Every other attribute on a statement, and
+  `noreturn` before any other statement, is refused with `attribute.misplaced`.
 - **Only direct calls.** A function pointer states no `noreturn`, so a call through
   one is an ordinary call.
 
@@ -1220,7 +1221,7 @@ processor's features and when that answer holds.
   nothing on this target and is not an error, so one
   declaration serves a multi-arch source: `#[extension("sse41", "sha2")]` admits
   `sse41` on x86_64 and `sha2` on aarch64, and an `asm armv8-a {}` block in an
-  x86_64 build still refuses `sha256h` because the tag, not the decorator, picks
+  x86_64 build still refuses `sha256h` because the tag, not the attribute, picks
   the isa. Each name may appear once. The names are those the manifest's
   [`ext`](manifest.md#instruction-set-extensions) key takes, closed over
   what they imply (`sse41` admits `pshufb`), except the rows only a target
@@ -1229,24 +1230,24 @@ processor's features and when that answer holds.
   [says](manifest.md#instruction-set-extensions)), which are refused with the
   reason. Which rows those are, and why, is masc's catalog's.
 - **One predicate, everywhere.** A function's admitted set is the target's
-  selection plus what the decorator names. An instruction requiring an extension
+  selection plus what the attribute names. An instruction requiring an extension
   is emitted only into a function whose admitted set holds it (see
   [asm.md](asm.md#extension-instructions)); the encoder checks every row against
   it, and the inliner declines to move a body whose function names an extension
   its caller's does not name, whether or not the target already selects it.
-- **Only the instructions change.** The decorator admits instructions in the
+- **Only the instructions change.** The attribute admits instructions in the
   function's inline `asm`. It does not change how the compiler generates the
   rest of the body, which stays within the target's selection. The function is
   called through the ordinary ABI, and its address is an ordinary `fun(...)`
   value that dispatch through a pointer calls like any other.
 - **It is never inlined into a caller that admits less.** The inliner declines
-  to move an outlier's body into a function whose decorator does not name every
+  to move an outlier's body into a function whose attribute does not name every
   extension the outlier's names, so the extension instructions stay behind the
   call the run-time check guards. `#[inline("always")]` does not override this. A
   caller naming a superset of the outlier's extensions may still inline it, and
   any function may be inlined *into* an outlier. A generic function's
-  instances carry the decorator's set.
-- **Nothing else changes.** The decorator composes with `inline`, `symbol`,
+  instances carry the attribute's set.
+- **Nothing else changes.** The attribute composes with `inline`, `symbol`,
   `section` and `align`. `#[constant_time]` already refuses the instructions a
   constant-time check cannot model, and an extension row it can model is
   checked like any other.
@@ -1275,7 +1276,7 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
 - The path resolves relative to the **declaring source file's** directory. An
   absolute path is taken as written. The resolved file must lie inside the
   project root: an embed that escapes it (`../../outside.txt` from `src/`) is
-  refused at the decorator with `embed.escapes_root` (`` the `embed` path is
+  refused at the attribute with `embed.escapes_root` (`` the `embed` path is
   outside the project root. an embedded file must be inside the project ``) and
   the file outside is never read. Keep assets under the project.
 - A path holding `{artifact.<id>.out}` names the output of a required artifact
@@ -1322,11 +1323,11 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
 
 ### `intrinsic(owner, set, name)` — a function that is an instruction or an operation
 
-A call of a function carrying this decorator is not a call: it becomes the
-instruction or operation the decorator names, inline. The arguments are
+A call of a function carrying this attribute is not a call: it becomes the
+instruction or operation the attribute names, inline. The arguments are
 strings, and the first, the owner, says which of two forms the declaration is.
 An architecture's instruction takes exactly three, and any more is refused with
-`decorator.arity`. One of mirl's operations takes its options after the three.
+`attribute.arity`. One of mirl's operations takes its options after the three.
 
 **An architecture's instruction.** An owner that is an architecture name, the one
 the manifest's `arch` selects with, names an instruction of that target's
@@ -1400,7 +1401,7 @@ not.
   - `fence` its `order`, one of `acquire`, `release`, `acq_rel` or `seq_cst`
 
   A missing, extra or unknown ordering, or one
-  the operation does not allow there, is refused with `decorator.argument`, naming
+  the operation does not allow there, is refused with `attribute.argument`, naming
   the operation and the orderings each of its slots takes, and an option given to
   an operation with no ordering is refused the same way.
 - `atomic.load` takes the address and returns the integer it reads, `atomic.store`
@@ -1446,19 +1447,19 @@ secret float parameter is refused with `secret.variable_latency`, as a secret
 operand of any floating-point operation is. These checks are part of building the
 module, so `mach check` does not make them.
 
-### GPU decorators
+### GPU attributes
 
-The `gpu.` decorators shape a pipeline stage and its workgroup, the shader
+The `gpu.` attributes shape a pipeline stage and its workgroup, the shader
 interface and specialization constants. They, with the handle types a target
 mints (`handle`), are described in [gpu.md](gpu.md). v6 spelled the GPU set
 without its prefix (`#[stage]`, `#[input]` and the rest) and the instruction
-decorator `#[op]`. Each is refused naming its replacement, which takes the same
+attribute `#[op]`. Each is refused naming its replacement, which takes the same
 arguments.
 
 ### `gpu.attachment(index)`: a subpass input's input attachment
 
 A subpass input, a handle the target declares one (on SPIR-V an `image` of `Dim`
-`SubpassData`), states the input attachment it reads by this decorator, beside the
+`SubpassData`), states the input attachment it reads by this attribute, beside the
 `#[gpu.storage(set, binding)]` that binds it:
 
 ```mach fragment
@@ -1466,8 +1467,8 @@ A subpass input, a handle the target declares one (on SPIR-V an `image` of `Dim`
 ```
 
 It takes one integer constant, an unsigned 32-bit one, and a negative or wider value is
-refused with `decorator.argument`. It is required on a subpass input, which is refused
-without it with `handle.unbound`, and refused with `decorator.misplaced` on anything
+refused with `attribute.argument`. It is required on a subpass input, which is refused
+without it with `handle.unbound`, and refused with `attribute.misplaced` on anything
 else. The SPIR-V target emits it as `InputAttachmentIndex`. See
 [gpu.md](gpu.md#gpuattachmentindex-and-subpass-inputs).
 
@@ -1478,14 +1479,14 @@ coherent: a write is made available to the other invocations that share the memo
 and a read sees what they made available. It is how memory a physical pointer
 reaches is made coherent, since a `gpu.storage` qualifier reaches only its own
 binding. It takes no arguments and stands on a `rec` alone. A `uni` or a `tag` is
-made coherent as a member of a decorated record. It follows `volatile` in deciding
+made coherent as a member of a `gpu.coherent` record. It follows `volatile` in deciding
 which accesses it marks: the path of the access, which an indirection ends, so a
-pointer to an undecorated member record leaves coherence behind. It orders nothing.
+pointer to a member record not declared `gpu.coherent` leaves coherence behind. It orders nothing.
 See [gpu.md](gpu.md#gpuinputn--gpuoutputn--gpubuiltinstr--gpuuniformset-binding--gpustorageset-binding--gpusamplerset-binding--gpupush--gpuspecid--gpushared--shader-interface).
 
 ### `abi_type(name)` — a C type whose layout the target declares
 
-A bodyless `def` carrying this decorator declares a C type whose size and alignment
+A bodyless `def` carrying this attribute declares a C type whose size and alignment
 come from the **selected target** and whose contents the program never reaches.
 
 ```mach
@@ -1507,12 +1508,12 @@ in either direction are each refused where they are written. See
 
 ## Applicability
 
-Where each decorator stands. The declarations are named by their keyword,
-`ext` is an `ext` import of any kind, and `case` is a tag case. A decorator
-written anywhere else is refused with `decorator.misplaced`. The last column is
-a further rule the decorator's own section states.
+Where each attribute stands. The declarations are named by their keyword,
+`ext` is an `ext` import of any kind, and `case` is a tag case. An attribute
+written anywhere else is refused with `attribute.misplaced`. The last column is
+a further rule the attribute's own section states.
 
-| Decorator | Stands on | Only on |
+| Attribute | Stands on | Only on |
 |---|---|---|
 | `deprecated` | `fun`, `rec`, `uni`, `tag`, `def`, `val`, `var`, `use`, `fwd`, `case` |  |
 | `testing` | `fun`, `rec`, `uni`, `tag`, `def`, `val`, `var`, `use`, `fwd` | not an `ext` declaration |
@@ -1539,7 +1540,7 @@ a further rule the decorator's own section states.
 | `gpu.stage` | `fun` |  |
 | `gpu.workgroup` | `fun` | a function that also carries `#[gpu.stage("compute")]` |
 | `gpu.depth` | `fun` | a function that also carries `#[gpu.stage("fragment")]` |
-| `gpu.input` | `val`, `var` | a `var`: an input takes no initializer and a `val` needs one, so a `val` is refused for its initializer (`decorator.conflict`) |
+| `gpu.input` | `val`, `var` | a `var`: an input takes no initializer and a `val` needs one, so a `val` is refused for its initializer (`attribute.conflict`) |
 | `gpu.output` | `val`, `var` |  |
 | `gpu.builtin` | `val`, `var` | a `var` where the built-in is an input, for the same reason |
 | `gpu.uniform` | `val`, `var` |  |
@@ -1551,13 +1552,13 @@ a further rule the decorator's own section states.
 | `gpu.shared` | `val`, `var` | a `var` |
 | `gpu.coherent` | `rec` |  |
 
-The set is closed. New decorators require a compiler change. A name outside it
-is refused with `decorator.unknown`, and the refusal lists every decorator.
+The set is closed. New attributes require a compiler change. A name outside it
+is refused with `attribute.unknown`, and the refusal lists every attribute.
 
 ### v6 spellings
 
-A v6 spelling is refused with `decorator.unknown`, naming the v7 spelling. A bare `#[inline]` is refused with
-`decorator.arity`, for the same reason.
+A v6 spelling is refused with `attribute.unknown`, naming the v7 spelling. A bare `#[inline]` is refused with
+`attribute.arity`, for the same reason.
 
 | v6 | v7 |
 |---|---|
@@ -1573,7 +1574,7 @@ A v6 spelling is refused with `decorator.unknown`, naming the v7 spelling. A bar
 
 - [test.md](test.md) — `test` blocks, whose semantics `testing` gives a declaration
 - [ext-fun.md](ext-fun.md) — `ext` imports, `library` and `symbol` use cases
-- [visibility.md](visibility.md) — `pub` / `ext` visibility (not decorator-controlled)
+- [visibility.md](visibility.md) — `pub` / `ext` visibility (not attribute-controlled)
 - [comptime-intrinsics.md](comptime-intrinsics.md) — `$size_of` / `$align_of` as `align` arguments
 - [secrecy.md](secrecy.md) — `^` secret types and the `constant_time` contract
 - [asm.md](asm.md) — inline `asm`, the only body a `naked` function may have, and the extension instructions `extension` admits

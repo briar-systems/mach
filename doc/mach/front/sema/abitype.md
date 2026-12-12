@@ -20,8 +20,8 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | Functions | |
 | :--- | :--- |
 | [`declares_abi_type`](#declares_abi_type) | whether `d` is a bodyless `def` marked `#[abi_type]` |
-| [`read`](#read) | read the layout an `#[abi_type]` decorator on `d` names from the selected target |
-| [`validate`](#validate) | report everything wrong with an `#[abi_type]` decorator on `d` |
+| [`read`](#read) | read the layout an `#[abi_type]` attribute on `d` names from the selected target |
+| [`validate`](#validate) | report everything wrong with an `#[abi_type]` attribute on `d` |
 | [`type_of`](#type_of) | the interned ABI type an `#[abi_type]` declaration stands for |
 | [`exclusion_message`](#exclusion_message) | the message every misplaced ABI type value is reported with |
 | [`type_carries_abi_type`](#type_carries_abi_type) | whether `t` is an ABI type, or one under any chain of secret, pointer and array |
@@ -57,37 +57,37 @@ whether `d` is a bodyless `def` marked `#[abi_type]`
 | :--- | :--- |
 | `sc` | the walk |
 | `d` | the declaration asked about |
-| **returns** | true for a bodyless `def` that carries the decorator |
+| **returns** | true for a bodyless `def` that carries the attribute |
 
 ### read
 
 ```mach
-pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator, report: bool) Read
+pub fun read(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, attr: *mach.front.ast.decl.Attribute, report: bool) Read
 ```
 
-read the layout an `#[abi_type]` decorator on `d` names from the selected target
+read the layout an `#[abi_type]` attribute on `d` names from the selected target
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `d` | the declaration the decorator is on |
-| `dec` | the `abi_type` decorator |
-| `report` | whether a misplaced or malformed decorator, or an unavailable layout, is reported |
+| `d` | the declaration the attribute is on |
+| `attr` | the `abi_type` attribute |
+| `report` | whether a misplaced or malformed attribute, or an unavailable layout, is reported |
 | **returns** | the read, with status READ_REFUSED and zero layout when anything is wrong |
 
 ### validate
 
 ```mach
-pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, dec: *mach.front.ast.decl.Decorator)
+pub fun validate(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl, attr: *mach.front.ast.decl.Attribute)
 ```
 
-report everything wrong with an `#[abi_type]` decorator on `d`
+report everything wrong with an `#[abi_type]` attribute on `d`
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `d` | the declaration the decorator is on |
-| `dec` | the `abi_type` decorator |
+| `d` | the declaration the attribute is on |
+| `attr` | the `abi_type` attribute |
 
 ### type_of
 
@@ -101,7 +101,7 @@ the interned ABI type an `#[abi_type]` declaration stands for
 | :--- | :--- |
 | `sc` | the walk |
 | `d` | the declaration |
-| **returns** | the type, or TYPE_ERROR when `d` has no such decorator or its layout is refused, which reports nothing here, or interning it fails, which fails the phase as internal |
+| **returns** | the type, or TYPE_ERROR when `d` has no such attribute or its layout is refused, which reports nothing here, or interning it fails, which fails the phase as internal |
 
 ### exclusion_message
 

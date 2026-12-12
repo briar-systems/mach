@@ -1,6 +1,6 @@
 # GPU shaders
 
-A shader is ordinary Mach built for the `vulkan-spirv` target into a SPIR-V module. Decorators in the `gpu.` family mark the pipeline stages and the module-level variables the pipeline binds.
+A shader is ordinary Mach built for the `vulkan-spirv` target into a SPIR-V module. Attributes in the `gpu.` family mark the pipeline stages and the module-level variables the pipeline binds.
 
 ## The target
 
@@ -85,9 +85,9 @@ The [playground](https://machlang.org/playground/) runs fragment shaders like th
 
 ## The interface
 
-Each decorator goes on a module-level variable, and a variable carries exactly one.
+Each attribute goes on a module-level variable, and a variable carries exactly one.
 
-| Decorator | The variable is |
+| Attribute | The variable is |
 |---|---|
 | `gpu.input(n)` | A value read from the previous stage at location `n` |
 | `gpu.output(n)` | A value written for the next stage at location `n` |
@@ -154,4 +154,4 @@ targets = ["vulkan-spirv"]
 
 `mach build . -t vulkan-spirv` then writes both modules. Without `gpu.workgroup` the workgroup is `(1, 1, 1)`.
 
-Layout rules, textures, workgroup memory and the instructions an `#[intrinsic]` may name are in the reference for [GPU decorators](../language/gpu.md) and the [shader target](../language/manifest.md).
+Layout rules, textures, workgroup memory and the instructions an `#[intrinsic]` may name are in the reference for [GPU attributes](../language/gpu.md) and the [shader target](../language/manifest.md).

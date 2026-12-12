@@ -90,18 +90,18 @@ val EMPTY: Key = Key{id: 0};  # the same holds for a constant literal
 By default the compiler may insert padding between fields for alignment. A
 record that holds a secret has its padding zeroed wherever a value of it is
 built (see [secrecy.md](secrecy.md#padding-of-secret-aggregates)). The
-`#[align(N)]` decorator on a record raises its minimum type alignment to `N`
+`#[align(N)]` attribute on a record raises its minimum type alignment to `N`
 bytes (a non-zero power of two, with any other value refused as
-`decorator.align`), and `#[packed]` lays the record out with no padding
+`attribute.align`), and `#[packed]` lays the record out with no padding
 at all, for a shape whose layout is fixed elsewhere (a C struct, a file
-header, a wire frame). [decorators.md](decorators.md#packed--no-padding)
+header, a wire frame). [attributes.md](attributes.md#packed--no-padding)
 lists what a packed record refuses. `#[volatile]` makes every access to the
 record's storage a volatile access, the way a memory-mapped register block is
-declared. See [decorators.md](decorators.md#volatile--every-access-to-the-type-is-a-volatile-access).
+declared. See [attributes.md](attributes.md#volatile--every-access-to-the-type-is-a-volatile-access).
 
 ## See also
 
 - [tag.md](tag.md) - tagged value
 - [uni.md](uni.md) - overlapping-memory counterpart
-- [decorators.md](decorators.md) - #[align], #[packed] and #[volatile]
+- [attributes.md](attributes.md) - #[align], #[packed] and #[volatile]
 - [comptime-intrinsics.md](comptime-intrinsics.md) - $size_of, $offset_of

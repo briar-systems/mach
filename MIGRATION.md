@@ -535,17 +535,17 @@ sources after the migration, is recognized. Each old spelling is refused with a
 message that names its replacement.
 
 ```mach fragment
-#[inline]                      # decorator.arity, now #[inline("always")]
-#[noinline]                    # decorator.unknown, now #[inline("never")]
-#[scalar]                      # decorator.unknown, now #[vectorize("never")]
-#[oblivious]                   # decorator.unknown, now #[constant_time("soft")]
+#[inline]                      # attribute.arity, now #[inline("always")]
+#[noinline]                    # attribute.unknown, now #[inline("never")]
+#[scalar]                      # attribute.unknown, now #[vectorize("never")]
+#[oblivious]                   # attribute.unknown, now #[constant_time("soft")]
 asm x86_64 { pause }           # asm.head, now asm x86-64 { pause }
 $if ($mach.build.os == $mach.os.linux) { }   # comptime.path_unknown, now $mach.build.sys and $mach.sys
 ```
 
 The complete list, manifest keys included, is the first table of
-[migrate.md](doc/language/migrate.md#the-changes-from-6-to-7). The decorators
-are described in [decorators.md](doc/language/decorators.md) and the `asm`
+[migrate.md](doc/language/migrate.md#the-changes-from-6-to-7). The attributes
+are described in [attributes.md](doc/language/attributes.md) and the `asm`
 heads in [asm.md](doc/language/asm.md).
 
 ## 8. std

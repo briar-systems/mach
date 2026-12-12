@@ -1,4 +1,4 @@
-# Mach 7
+# Mach 8
 
 Mach is explicitly typed and compiled ahead of time, with no garbage collector and no hidden control flow. This skill is the language as a whole and where habits from other languages fail. Generics and comptime, the standard library, inline assembly, foreign functions and linking, secrecy and constant-time code, GPU shaders and the compiler's commands each have a topic of their own, listed at the end. The authority is the compiler: its diagnostics name a key such as `error[tag.payload_unguarded]`, and the language server answers hover, definition and references for std and every dependency. A line `# wrong: ... -> key` shows the spelling a habit produces in place of the line above it, and the diagnostic key the compiler refuses it with.
 
@@ -358,6 +358,7 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 | `naked` | fun | body of `asm` only, no prologue or return |
 | `noreturn` | fun, ext, asm statement | control never comes back |
 | `constant_time("soft")`, `("hard")` | fun, def of a fun type | constant-time boundary, see the secrecy topic |
+| `convention("platform")`, `("mach")` | fun, def of a fun type | calling convention, C's for a callback or a type C calls through (symbol boundaries are the platform's already) |
 | `extension("sha", ...)` | fun | allow extensions the target lacks (caller checks the CPU) |
 | `align(N)` | fun, rec, uni, tag, val, var | raise alignment |
 | `packed` | rec, uni, tag | no padding (a packed field's address is refused) |

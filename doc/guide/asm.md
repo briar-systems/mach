@@ -227,6 +227,6 @@ out     = "{project.work}/boot{artifact.suffix}"
 targets = ["boot"]
 ```
 
-`mach build . -t boot` then places `boot` at 0x7c00. The address matters beyond where the code is loaded. A far jump or call under `.code16` stores its target as a 16-bit offset, so the labels it names must lie below 64 KiB. Linked at the default base, `1f` above would not fit in its field. To put the boot code at a low address inside a larger image instead, give the function a `#[section(".boot")]` and run that section in a [memory region](../language/manifest.md#memory-regions) that starts there. `#[at(510)]` places a global, such as a boot sector's signature, at a fixed offset (see [decorators](../language/decorators.md)).
+`mach build . -t boot` then places `boot` at 0x7c00. The address matters beyond where the code is loaded. A far jump or call under `.code16` stores its target as a 16-bit offset, so the labels it names must lie below 64 KiB. Linked at the default base, `1f` above would not fit in its field. To put the boot code at a low address inside a larger image instead, give the function a `#[section(".boot")]` and run that section in a [memory region](../language/manifest.md#memory-regions) that starts there. `#[at(510)]` places a global, such as a boot sector's signature, at a fixed offset (see [attributes](../language/attributes.md)).
 
-Operand sizes, privileged and system instructions, vector registers, extensions and raw encodings are in the reference for [inline assembly](../language/asm.md) and [decorators](../language/decorators.md).
+Operand sizes, privileged and system instructions, vector registers, extensions and raw encodings are in the reference for [inline assembly](../language/asm.md) and [attributes](../language/attributes.md).

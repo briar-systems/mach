@@ -26,7 +26,7 @@ The directory's root module is [`mach.lower`](../lower.md).
 | [`naming`](naming.md) | which code may name a function mach lowers (mirl.ir.linkage.Naming), as its definition and every declaration of it state it alike |
 | [`operation`](operation.md) | an `#[intrinsic("mirl", "ir", name, options...)]` declaration held to its operation's row |
 | [`placement`](placement.md) | placement: a module global `#[at(offset)]` places, as its object carries it to the link |
-| [`shader`](shader.md) | a shader declaration's decorators as the attributes of the target family that reads them |
+| [`shader`](shader.md) | a shader declaration's `gpu.` attributes as the mirl attributes of the target family that reads them |
 | [`stmt`](stmt.md) | the lowering of statements, with `asm` blocks and the comptime `$if` and `$each` among them |
 | [`testrunner`](testrunner.md) | the tests a build collects and the dispatcher that runs one of them by index |
 | [`value`](value.md) | a value lowering holds: a mirl value of the function being built, or a constant, a function or a global the builder makes a value of where an instruction uses it |

@@ -2,7 +2,7 @@
 
 # mach.front.ast.decl
 
-the declaration nodes of the syntax tree, with typed names, tag cases and decorators
+the declaration nodes of the syntax tree, with typed names, tag cases and attributes
 
 Source: [`src/front/ast/decl.mach`](../../../../src/front/ast/decl.mach)
 
@@ -25,7 +25,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 | [`ComptimeBranch`](#comptimebranch) | `rec` | one arm of a `$if` chain, shared by declaration and statement chains |
 | [`DeclComptimeIf`](#declcomptimeif) | `rec` | a top-level `$if` chain |
 | [`DeclComptimeDirective`](#declcomptimedirective) | `rec` | a top-level comptime directive statement such as `$error(...)` |
-| [`Decorator`](#decorator) | `rec` | `#[name(args)]`, all of which `span` covers; `id` is the decorator registry's id the name spells, decoded once by the parser, and 0 when it spells none |
+| [`Attribute`](#attribute) | `rec` | `#[name(args)]`, all of which `span` covers; `id` is the attribute registry's id the name spells, decoded once by the parser, and 0 when it spells none |
 | [`Decl`](#decl) | `rec` | one declaration node |
 
 ---
@@ -186,8 +186,8 @@ a `uni` declaration
 pub rec TagCase {
     name:             mach.base.source.Span;
     payload:          mach.front.ast.id.TypeId;
-    decorators_start: u32;
-    decorators_len:   u32;
+    attributes_start: u32;
+    attributes_len:   u32;
 }
 ```
 
@@ -197,8 +197,8 @@ one case of a `tag`
 | :--- | :--- | :--- |
 | `name` | `mach.base.source.Span` | the span of the case name |
 | `payload` | `mach.front.ast.id.TypeId` | the payload type syntax, TYPE_NIL for a case with none |
-| `decorators_start` | `u32` | first decorator on the case in the decorator table |
-| `decorators_len` | `u32` | how many decorators |
+| `attributes_start` | `u32` | first attribute on the case in the attribute table |
+| `attributes_len` | `u32` | how many attributes |
 
 ### DeclTag
 
@@ -322,10 +322,10 @@ a top-level comptime directive statement such as `$error(...)`
 | :--- | :--- | :--- |
 | `target` | `mach.front.ast.id.ExprId` | the directive expression |
 
-### Decorator
+### Attribute
 
 ```mach
-pub rec Decorator {
+pub rec Attribute {
     span:       mach.base.source.Span;
     name:       mach.base.source.Span;
     id:         u8;
@@ -334,7 +334,7 @@ pub rec Decorator {
 }
 ```
 
-`#[name(args)]`, all of which `span` covers; `id` is the decorator registry's id the
+`#[name(args)]`, all of which `span` covers; `id` is the attribute registry's id the
 name spells, decoded once by the parser, and 0 when it spells none
 
 ### Decl
@@ -345,8 +345,8 @@ pub rec Decl {
     kind:             DeclKind;
     flags:            u8;
     doc:              mach.base.source.Span;
-    decorators_start: u32;
-    decorators_len:   u32;
+    attributes_start: u32;
+    attributes_len:   u32;
     data:             uni {
         use_: DeclUse;
         fwd_: DeclFwd;
@@ -371,7 +371,7 @@ one declaration node
 | `kind` | `DeclKind` | which DECL_KIND_ the declaration is, which names the active `data` field |
 | `flags` | `u8` | DECL_FLAG_PUB and DECL_FLAG_EXT bits |
 | `doc` | `mach.base.source.Span` | the docstring above the declaration, or else the comment trailing it when it sits on one line; empty when there is none. only one directly above starts before `span` |
-| `decorators_start` | `u32` | first decorator in the decorator table |
-| `decorators_len` | `u32` | how many decorators |
+| `attributes_start` | `u32` | first attribute in the attribute table |
+| `attributes_len` | `u32` | how many attributes |
 | `data` | `uni { use_: DeclUse; fwd_: DeclFwd; fun_: DeclFun; rec_: DeclRec; uni_: DeclUni; tag_: DeclTag; bind: DeclBind; def_: DeclDef; test_: DeclTest; comptime_if: DeclComptimeIf; comptime_directive: DeclComptimeDirective; }` | the payload of the declaration's kind |
 

@@ -52,12 +52,12 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`lookup`](#lookup) | whatever `name` is bound to: the scope's own latest binding, else the latest stage's below it |
 | [`lookup_constant`](#lookup_constant) | the constant `name` is bound to, past any local of the same spelling |
 | [`lookup_local`](#lookup_local) | the value an open frame binds the comptime parameter or `$each` loop variable `name` to, past any constant of the same spelling |
-| [`decorator_string_set`](#decorator_string_set) | record the string the decorator argument `arg` evaluates to |
-| [`decorator_string_at`](#decorator_string_at) | the string the decorator argument `arg` evaluates to, as the scope or the latest stage below it recorded it: the load records each it can evaluate, and type checking each other only it can; STR_NIL when it is not a constant string |
-| [`decorator_embed_set`](#decorator_embed_set) | record what the `embed` argument `arg` names |
-| [`decorator_embed_at`](#decorator_embed_at) | what the `embed` argument `arg` names, as the load recorded it; none when it recorded nothing |
-| [`decorator_embed_file`](#decorator_embed_file) | the file the `embed` argument `arg` names, as the load resolved it; STR_NIL when it names none the build reads |
-| [`decorators_clear`](#decorators_clear) | drop every decorator record of the scope's own, before they are recorded again |
+| [`attribute_string_set`](#attribute_string_set) | record the string the attribute argument `arg` evaluates to |
+| [`attribute_string_at`](#attribute_string_at) | the string the attribute argument `arg` evaluates to, as the scope or the latest stage below it recorded it: the load records each it can evaluate, and type checking each other only it can; STR_NIL when it is not a constant string |
+| [`attribute_embed_set`](#attribute_embed_set) | record what the `embed` argument `arg` names |
+| [`attribute_embed_at`](#attribute_embed_at) | what the `embed` argument `arg` names, as the load recorded it; none when it recorded nothing |
+| [`attribute_embed_file`](#attribute_embed_file) | the file the `embed` argument `arg` names, as the load resolved it; STR_NIL when it names none the build reads |
+| [`attributes_clear`](#attributes_clear) | drop every attribute record of the scope's own, before they are recorded again |
 | [`field_type_of_binding`](#field_type_of_binding) | the type of the field a bound field descriptor names |
 
 ---
@@ -227,7 +227,7 @@ what one stage binds over one module, which that stage alone writes and every la
 | `latest` | `std.collections.map.Map[mach.base.intern.StrId, u32]` | by name, one past the index of its innermost entry |
 | `deferred` | `*mach.base.intern.StrId` | the names whose float width only type checking can read |
 | `gate_states` | `*GateState` | the gates it decided, by condition |
-| `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each decorator argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
+| `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each attribute argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
 | `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument; only the load records them |
 | `bin_reads` | `u8` | the `$bin` facts the stage's evaluation read, BIN_READ_NAME and BIN_READ_KIND or'd |
 
@@ -552,56 +552,56 @@ pub fun lookup_local(c: *ComptimeCtx, name: mach.base.intern.StrId) opt[NamedCon
 the value an open frame binds the comptime parameter or `$each` loop variable `name` to, past
 any constant of the same spelling
 
-### decorator_string_set
+### attribute_string_set
 
 ```mach
-pub fun decorator_string_set(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId, value: mach.base.intern.StrId) err[mach.base.fail.Fail]
+pub fun attribute_string_set(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId, value: mach.base.intern.StrId) err[mach.base.fail.Fail]
 ```
 
-record the string the decorator argument `arg` evaluates to
+record the string the attribute argument `arg` evaluates to
 
-### decorator_string_at
+### attribute_string_at
 
 ```mach
-pub fun decorator_string_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach.base.intern.StrId
+pub fun attribute_string_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach.base.intern.StrId
 ```
 
-the string the decorator argument `arg` evaluates to, as the scope or the latest stage below it
+the string the attribute argument `arg` evaluates to, as the scope or the latest stage below it
 recorded it: the load records each it can evaluate, and type checking each other only it can;
 STR_NIL when it is not a constant string
 
-### decorator_embed_set
+### attribute_embed_set
 
 ```mach
-pub fun decorator_embed_set(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId, path: EmbedPath) err[mach.base.fail.Fail]
+pub fun attribute_embed_set(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId, path: EmbedPath) err[mach.base.fail.Fail]
 ```
 
 record what the `embed` argument `arg` names
 
-### decorator_embed_at
+### attribute_embed_at
 
 ```mach
-pub fun decorator_embed_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) opt[EmbedPath]
+pub fun attribute_embed_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) opt[EmbedPath]
 ```
 
 what the `embed` argument `arg` names, as the load recorded it; none when it recorded nothing
 
-### decorator_embed_file
+### attribute_embed_file
 
 ```mach
-pub fun decorator_embed_file(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach.base.intern.StrId
+pub fun attribute_embed_file(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach.base.intern.StrId
 ```
 
 the file the `embed` argument `arg` names, as the load resolved it; STR_NIL when it names none
 the build reads
 
-### decorators_clear
+### attributes_clear
 
 ```mach
-pub fun decorators_clear(c: *ComptimeCtx)
+pub fun attributes_clear(c: *ComptimeCtx)
 ```
 
-drop every decorator record of the scope's own, before they are recorded again
+drop every attribute record of the scope's own, before they are recorded again
 
 ### field_type_of_binding
 

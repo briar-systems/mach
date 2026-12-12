@@ -36,7 +36,7 @@ val NAME:   *u8 = $type_name(*Point);
 | `$cases(T)` | A tag | Its cases, for `$each` |
 | `$zeroize(p, n)` | A pointer and a count | No value. Zeroes `n` values at `p` at run time, and no optimization removes the write |
 
-- A type operand is any type: `*Point`, `[4]u8`, `Box[i64]`, a generic's `T`. A binding there means its own type, so `$length_of(LOGO)` counts the bytes of an [embedded](decorators.md) file.
+- A type operand is any type: `*Point`, `[4]u8`, `Box[i64]`, a generic's `T`. A binding there means its own type, so `$length_of(LOGO)` counts the bytes of an [embedded](attributes.md) file.
 - `$size_of`, `$align_of`, `$length_of` and `$offset_of` give an untyped integer, as a literal does. It takes the binding's type, and a value that does not fit is refused.
 - `$pointee_of` and `$discriminant_of` give a type, so they are written where a type is: `var d: $discriminant_of(Reply);`.
 - The `$is_*` predicates and `$holds_secret` are `$if` conditions only, never run-time values.

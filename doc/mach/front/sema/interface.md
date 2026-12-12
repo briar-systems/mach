@@ -52,7 +52,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `DECLARATION_WEAK` | `DeclarationFlags` | `64` | a `#[weak]` function, a link-time default another definition may replace |
 | `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
 | `DECLARATION_PLACED` | `DeclarationFlags` | `256` | a var `#[at]` places, at the address its author states, so no convention's floor holds of it |
-| `DECLARATION_FOREIGN` | `DeclarationFlags` | `512` | a function code mach does not compile may name (decorator.named_outside), so every reference to it keeps to what foreign code expects of it |
+| `DECLARATION_FOREIGN` | `DeclarationFlags` | `512` | a function code mach does not compile may name (attribute.named_outside), so every reference to it keeps to what foreign code expects of it |
 
 ## Types
 

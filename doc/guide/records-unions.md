@@ -36,7 +36,7 @@ rec Pair[T, U] { left: T; right: U; }
 val pair: Pair[i64, u8] = Pair[i64, u8]{left: 5, right: 6};
 ```
 
-Padding and alignment are set with `#[packed]` and `#[align(N)]`, listed under [decorators](decorators.md).
+Padding and alignment are set with `#[packed]` and `#[align(N)]`, listed under [attributes](attributes.md).
 
 ## Unions
 

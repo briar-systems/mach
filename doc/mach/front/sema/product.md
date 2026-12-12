@@ -177,7 +177,7 @@ pub rec Definition {
     rr:         *mach.front.resolve.ResolveResult;
     sr:         *SemaResult;
     ctx:        *mach.front.comptime.scope.ComptimeCtx;
-    decorators: *mach.front.comptime.scope.ComptimeCtx;
+    attributes: *mach.front.comptime.scope.ComptimeCtx;
 }
 ```
 
@@ -186,7 +186,7 @@ a module's definition as far as a phase acquired it
 | Field | Type | |
 | :--- | :--- | :--- |
 | `ctx` | `*mach.front.comptime.scope.ComptimeCtx` | the scope its constants are read in, once typed |
-| `decorators` | `*mach.front.comptime.scope.ComptimeCtx` | a scope that reads the load's records of its decorators, at every phase |
+| `attributes` | `*mach.front.comptime.scope.ComptimeCtx` | a scope that reads the load's records of its attributes, at every phase |
 
 ### DefinitionReader
 

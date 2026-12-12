@@ -4,7 +4,7 @@
 
 ## Rules where other habits go wrong
 
-**1. Compare secrets without branching.** C's `if (memcmp(mac, tag, n) == 0)` and Rust's `==` are refused when an operand is `^`, in any function, decorator or not. A comparison is fine. Branching on its result is not. Compute a secret flag, then declassify only the final verdict.
+**1. Compare secrets without branching.** C's `if (memcmp(mac, tag, n) == 0)` and Rust's `==` are refused when an operand is `^`, in any function, attribute or not. A comparison is fine. Branching on its result is not. Compute a secret flag, then declassify only the final verdict.
 
 ```mach fragment
 ret ct.eq_bytes(a, b, n):>u8 == 1;     # verdict declassified once, then public
@@ -66,13 +66,13 @@ var e: [4]^u8 = w;                      # fine: secret moves inward
 # wrong: var x: [4]^u8 = [4]u8{1, 2, 3, 4}; -> type.mismatch
 ```
 
-**8. The decorator needs a mode.** There is no bare form, and v6's `#[oblivious]` is gone.
+**8. The attribute needs a mode.** There is no bare form, and v6's `#[oblivious]` is gone.
 
 ```mach fragment
 #[constant_time("soft")]
-# wrong: #[constant_time] -> decorator.arity
-# wrong: #[constant_time("strict")] -> decorator.argument
-# wrong: #[oblivious] -> decorator.unknown
+# wrong: #[constant_time] -> attribute.arity
+# wrong: #[constant_time("strict")] -> attribute.argument
+# wrong: #[oblivious] -> attribute.unknown
 ```
 
 **9. A constant-time function passes secrets only to constant-time callees.** The callee must be marked `soft` or `hard`, must not be `#[weak]`, and must not be `ext`. A function pointer must have a marked function type (see [Marked function types](#marked-function-types)). Calls that pass only public values, with no secret where the callee can reach it, may go anywhere.
@@ -259,7 +259,7 @@ Applies to a `fun` with a body, or a `def` of a function type. On a function it 
 - no secret reaches public memory, a public result or a public argument except through `:>T`
 - a secret is passed only to callees the caller may trust (below)
 
-The function needs no decorator to compute on secrets. Without it, the source gates hold and nothing is promised about the emitted code.
+The function needs no attribute to compute on secrets. Without it, the source gates hold and nothing is promised about the emitted code.
 
 | Mode | Behaviour |
 |---|---|
@@ -330,8 +330,8 @@ fun main(argc: i64, argv: **u8) i64 {
 ```mach fragment
 # wrong: val seal: Seal = sum_bytes; -> type.mismatch      (sum_bytes unmarked, or #[weak])
 # wrong: val seal: Seal = raw:~Seal; -> cast.invalid
-# wrong: #[constant_time("soft")] def Word: u64; -> decorator.misplaced
-# wrong: #[constant_time("soft")] #[symbol("foo")] ext fun foo(k: ^u64) ^u64; -> decorator.misplaced
+# wrong: #[constant_time("soft")] def Word: u64; -> attribute.misplaced
+# wrong: #[constant_time("soft")] #[symbol("foo")] ext fun foo(k: ^u64) ^u64; -> attribute.misplaced
 ```
 
 ### What `secret.unverifiable` means
@@ -411,7 +411,7 @@ A secret 128-bit `/` or `%` is refused like any secret division. The compiler ne
 ## Memory: wiping, padding, hygiene
 
 - `$zeroize(p, count)` zeroes `count` values at `p` (`*T` of any secrecy, no cast). No pass removes, narrows or merges it, and it never becomes a `memset` call. `count` must be public.
-- Any store through a pointer that escapes the function survives too, decorated or not. A store to a register-promoted local is not a wipe.
+- Any store through a pointer that escapes the function survives too, whatever attributes the function carries. A store to a register-promoted local is not a wipe.
 - Stack slots, spills and registers are not wiped on return. Wipe long-lived buffers yourself.
 - A value of a type holding a secret has its padding zeroed when built, and copies move it whole. A public aggregate's padding and a union's unwritten bytes are unspecified and may hold an old secret. Write and send records member by member.
 - Inside a constant-time function, a copy or fill of a secret needs a length known at compile time. `$zeroize` is the exception.
