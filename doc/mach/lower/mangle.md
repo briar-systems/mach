@@ -21,7 +21,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`instance_link_name`](#instance_link_name) | the symbol the instance `item` is defined and referenced under, a function of its identity alone |
 | [`instance_name`](#instance_name) | the symbol of a generic instance: its declaration's name with each type argument after a `$` |
 | [`value_instance_name`](#value_instance_name) | the symbol of a value instance: its declaration's name with each comptime value after a `$` |
-| [`pack_instance_name`](#pack_instance_name) | the symbol of a pack instance: its type arguments, then `$pack`, then the types of its pack |
+| [`pack_instance_name`](#pack_instance_name) | the symbol of a pack instance: its type arguments, then each comptime value after a `$` as a value instance's, then `$pack`, then the types of its pack |
 
 ---
 
@@ -130,11 +130,14 @@ pub fun pack_instance_name(
     bare: mach.base.intern.StrId,
     args: *mach.type.kind.TypeId,
     arg_len: u32,
+    vals: *mach.front.comptime.value.CTValue,
+    val_len: u32,
     types: *mach.type.kind.TypeId,
     type_len: u32) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
-the symbol of a pack instance: its type arguments, then `$pack`, then the types of its pack
+the symbol of a pack instance: its type arguments, then each comptime value after a `$` as a
+value instance's, then `$pack`, then the types of its pack
 
 | Parameter | |
 | :--- | :--- |
@@ -143,6 +146,8 @@ the symbol of a pack instance: its type arguments, then `$pack`, then the types 
 | `bare` | the function's name |
 | `args` | the type arguments |
 | `arg_len` | how many there are |
+| `vals` | the comptime values |
+| `val_len` | how many there are |
 | `types` | the types the pack holds |
 | `type_len` | how many there are |
 | **returns** | the interned symbol, or a failure when a type has no encoding |

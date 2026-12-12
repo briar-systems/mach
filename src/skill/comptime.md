@@ -255,7 +255,7 @@ fun demo() i64 {
 
 | Form | Meaning |
 |---|---|
-| `fun f(fixed: T, va: ...) R` | any number of fixed parameters, then the pack |
+| `fun f(fixed: T, va: ...) R` | any number of fixed parameters, comptime `$` ones included, then the pack, which takes every argument after them |
 | `$each a in va { }` | one copy of the block per element, `a` at that element's type |
 | `va.len` | the element count, a `u64` comptime value in each instance: `[va.len]T` and `$if (va.len == 0)` work in the body |
 | `g(va...)` | forward the whole pack, as the sole trailing argument, to a pack-tailed callee. Leading arguments fill the callee's fixed parameters: `h(1, va...)` into `fun h(x: i64, va: ...)` |
