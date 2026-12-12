@@ -1200,7 +1200,9 @@ ext fun malloc(size: u64) ptr;
   `res[*T, E]` and `opt[*T]` promise their success payload and say nothing of the
   other cases. The rule is the result's shape alone, so no library type is
   special. A result with no such pointer, and a tag with more than one pointer
-  case, are refused with `attribute.misplaced`.
+  case, are refused with `attribute.misplaced`. The rule reads the result as
+  the declaration writes it, so a generic may promise `*T` or `opt[*T]` but not
+  a bare `T`, whatever an instance makes of it.
 - **What it buys.** The optimiser takes the object as one no other pointer of
   the caller reaches until the pointer is let out, so a store through it moves
   no load of other memory, as a length a loop reads on every trip.
