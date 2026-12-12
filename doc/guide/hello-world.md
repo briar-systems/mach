@@ -51,7 +51,7 @@ fun main(argc: i64, argv: **u8) i64 {
 
 ### `#[symbol("main")]`
 
-> TL;DR: To build an executable with an entrypoint using the stdlib's provided runtime, import `std.runtime` and tag an appropriately shaped function with `#[symbol("main")]`.
+> **TL;DR:** To build an executable with an entrypoint using the stdlib's provided runtime, import `std.runtime` and tag an appropriately shaped function with `#[symbol("main")]`.
 
 The mach compiler is not aware of your entrypoint, unlike most other languages. It does not care, and will not look for one.
 
