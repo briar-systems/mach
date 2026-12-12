@@ -521,7 +521,6 @@ An instruction that needs an extension beyond the baseline is admitted by any of
 - Names are closed over what they imply (`sse41` brings `ssse3`, `avx2` brings `avx`). x86 levels `x86-64-v2`/`-v3`/`-v4` are bundles of members.
 - **The program owns the run-time check.** The head and `#[extension]` say the instruction may be emitted, never that the processor has it. Call an outlier only after checking (`cpuid`, or `std.system.cpu.features()` for the extensions std reports, such as `.aes` and `.sha` on x86_64). An `#[extension]` function is never inlined into a caller that admits less.
 - `$mach.build.ext.<name>` is 1 when the target selects the extension. Ask it only under an architecture guard, since an unknown name for the build's architecture is an error (`&&` short-circuits at comptime).
-- **Diagnostic quirk.** An unadmitted extension instruction written with literal registers (`popcnt rax, rcx`) gives `asm.extension` naming the extension. The same instruction with a `{name}` operand (`popcnt {n}, {x}`, `rdtime {t}`, `sh3add {r}, {i}, {b}`) gives `asm.syntax` with "the name stands for an address where the operand is no address". The cure is the same: admit the extension.
 
 ```mach
 use std.print;
