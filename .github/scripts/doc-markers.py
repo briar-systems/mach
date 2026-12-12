@@ -5,7 +5,7 @@ and that no comment in the compiler source or its test tree cites a closed issue
 a marker is one of: `phase N`, `not yet`, `later/future/upcoming release`, `planned` (not after
 "not"), matched whole-word in prose outside fenced code and inline code spans, so a quoted
 diagnostic is not a claim. its sentence must cite `(#N)`
-or `#N`, and #N must be open on GitHub; any other citation in a page must be open too. a closed issue, a missing citation and an unreachable
+or `#N`, and #N must be open on GitHub; any other citation in a page must be open too, an in-page link's `(#anchor)` being none. a closed issue, a missing citation and an unreachable
 API each fail with their own message; nothing passes when staleness cannot be determined.
 
 a source comment (`#` to the end of a line, outside a string or char literal) fails when it cites a
@@ -190,7 +190,8 @@ def check_docs(root, repo, cache):
                 continue
             path = os.path.join(dirpath, name)
             for line, sentence in sentences(path):
-                prose = re.sub(r"`[^`]*`", "", sentence)
+                # an in-page link's anchor, as `(#128-bit-integers)`, names a heading, not an issue
+                prose = re.sub(r"\]\(#[^)]*\)", "]", re.sub(r"`[^`]*`", "", sentence))
                 for c in DOC_CITE.finditer(prose):
                     number = c.group(1) or c.group(2)
                     if issue_state(repo, number, cache) != "open":
