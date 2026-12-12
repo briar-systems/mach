@@ -7,7 +7,7 @@ asks, over the scope it runs in
 
 Source: [`src/front/comptime.mach`](../../../src/front/comptime.mach)
 
-Uses types from [`mach.base.float`](../base/float.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](ast.md), [`mach.front.ast.expr`](ast/expr.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.ast.type`](ast/type.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.failure`](comptime/failure.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.front.comptime.value`](comptime/value.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.ast.expr`](ast/expr.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.ast.type`](ast/type.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.failure`](comptime/failure.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.front.comptime.value`](comptime/value.md).
 
 | Functions | |
 | :--- | :--- |
@@ -16,6 +16,7 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.base.intern`](../b
 | [`evaluate_secret_at_float_width`](#evaluate_secret_at_float_width) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
 | [`declared_float_width`](#declared_float_width) | the float width a declared type spells: a primitive float name, read through `^` |
 | [`error_message`](#error_message) | the message of a `$error(...)` directive |
+| [`bind_pack_len`](#bind_pack_len) | bind the count of the pack function `d`'s pack under the pack's name in the open frame of `c`, which its instance reads as `.len` |
 | [`names_case`](#names_case) | a literal head names a tag case, `T.c{...}` or `T.[c]{...}`, read as its phase reads it: the parser records the case only for a head with generic arguments, and name resolution splits the others, so the answer is complete once the literal's head has been bound |
 | [`literal_head_type`](#literal_head_type) | the head type of a literal in either parsed spelling: the parser emits a positional `T.c{x}` as a lane list, which name resolution reads as a case construction once it learns the head names a case |
 | [`literal_case`](#literal_case) | the case the head of the literal `e` selects, STR_NIL for a record literal or any other expression |
@@ -147,6 +148,25 @@ the message of a `$error(...)` directive
 | `eid` | the directive's call |
 | `interner` | the interner its strings live in |
 | **returns** | the message, borrowed from the interner, or a refusal for a malformed directive or a message that is no string, or the failure of evaluating it |
+
+### bind_pack_len
+
+```mach
+pub fun bind_pack_len(c: *mach.front.comptime.scope.ComptimeCtx, interner: *mach.base.intern.Interner, source: str, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl, count: u32) err[mach.base.fail.Fail]
+```
+
+bind the count of the pack function `d`'s pack under the pack's name in the open frame of `c`,
+which its instance reads as `.len`. the pack itself has no comptime value, so nothing else reads it
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the comptime scope, with a frame open for the instance |
+| `interner` | the string store |
+| `source` | the text of the file declaring `d` |
+| `a` | the tree holding `d` |
+| `d` | the function, whose last parameter is the pack |
+| `count` | how many elements the instance's pack holds |
+| **returns** | ok, or the failure binding it |
 
 ### names_case
 
