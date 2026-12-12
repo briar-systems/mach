@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.4.0] - 2026-12-12
+
+### Changed
+
+- A variadic pack's `.len` is a compile-time value. It sizes an array type in a function body (`[va.len]u64`, `[va.len + 1]u8`), decides a `$if` gate, and passes as a comptime argument. Each instance is checked with its own count. `.len` in a parameter or result type is still refused as `array.length_not_const`, whose message now names a pack's `.len`. A gate on a pack member other than `.len` reports `pack.member` alone, where it also reported `gate.not_constant` (#5353).
+- mach takes mirl 0.20.1 and requires ^0.20.1:
+  - The inliner measures a callee as splitting and promotion will leave it, and expands a callee no larger than its call outside loops too. mach-bench's `ray_trace` falls from 37.1M to 27.0M instructions, and the compiler builds itself about 9% faster (mirl#1133).
+  - A float divided by a constant power of two whose reciprocal is a normal number becomes a multiply by that exact reciprocal, so `x / 2.0` is `x * 0.5`, with the same result for every input (mirl#1139).
+  - A piece is offered to importers only where every unit function it names is offered too, so a large private helper behind a small `pub` function stays in its unit (mirl#1135).
+- The README and the hello-world, install and project-layout guide pages are reworked. Building from source is a single `mach build .` (#5354).
+
 ## [8.3.0] - 2026-12-12
 
 ### Added
