@@ -786,16 +786,35 @@ environment, as `*static gnu:*pie,dynamic,static` on `linux-x86_64` says that a 
 with no `env` links static only and one with `env = "gnu"` defaults to `pie`. A target
 that runs no executable, such as `vulkan-spirv`, lists `-` for its linkage. `none` is the
 environment of a host that states none, such as bare `linux`, and `-` stands for a part
-the target has no choices of. The `note` column says `needs --isa` beside each whose
+the target has no choices of. The `emit` column lists the views `--emit` writes for the
+target: `asm` only where the family of mirl that compiles for it writes masc's listing,
+which `wasm32` and `spirv` do not. The `note` column says `needs --isa` beside each whose
 system bounds the machine not at all, such as `freestanding-riscv32`, so a target spelled
-that way names its instruction set. The list is read from the catalog and mirl's carried
-conventions, so mach holds no table of its own.
+that way names its instruction set.
+
+Two sections follow the table. The first lists each target's instruction sets by name, a
+space apart since a spelling may hold commas: its system's floor first and marked `*`,
+which a target names none to stand on, then the base its family's ISA grammar spells and
+each level of its catalogs the architecture enters. A RISC-V `isa` may be any selection the
+grammar spells besides the names listed. The second lists, once for each architecture, the
+extensions `ext` and `--ext` take. Every list is read from mink's catalog, masc's catalogs
+and mirl's families, the tables a build checks a target against, so mach holds no table of
+its own.
 
 ```
-target                 env                                            abi                            code_model      linkage                                            note
-linux-x86_64           *none,gnu                                      *sysv64                        *small          *static gnu:*pie,dynamic,static
-linux-riscv32          *none,gnu                                      ilp32,ilp32f,ilp32d            *medany         *static gnu:*pie,dynamic,static                    needs --isa
-vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader                        -               - vulkan1.0:- vulkan1.1:- vulkan1.2:- vulkan1.3:-
+target                 env                                            abi                            code_model      linkage                                            emit           note
+linux-x86_64           *none,gnu                                      *sysv64                        *small          *static gnu:*pie,dynamic,static                    ir,ir-opt,asm
+linux-riscv32          *none,gnu                                      ilp32,ilp32f,ilp32d            *medany         *static gnu:*pie,dynamic,static                    ir,ir-opt,asm  needs --isa
+wasi-wasm32            *preview1                                      *basic                         -               preview1:*static                                   ir,ir-opt
+vulkan-spirv           *none,vulkan1.0,vulkan1.1,vulkan1.2,vulkan1.3  *shader                        -               - vulkan1.0:- vulkan1.1:- vulkan1.2:- vulkan1.3:-  ir,ir-opt
+
+target                 isa
+linux-x86_64           *cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2 x86-64 x86-64-v2 x86-64-v3 x86-64-v4
+linux-riscv32          rv32i
+wasi-wasm32            *wasm1 wasm2 wasm3
+
+arch      ext
+wasm32    mutable-globals sign-ext nontrapping-fptoint multivalue bulk-memory-opt bulk-memory call-indirect-overlong reference-types simd128 tail-call extended-const multimemory memory64 exception-handling relaxed-simd function-references gc atomics
 ```
 
 `mach info` alone prints the version and the tuple the host resolves to, a key and its

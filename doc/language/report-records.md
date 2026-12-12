@@ -318,7 +318,7 @@ A **target** record is one target a build can be made for and what a target
 spelled so accepts:
 
 ```json
-{"schema":4,"record":"target","name":"linux-riscv32","sys":"linux","arch":"riscv32","envs":[{"default":true,"name":null,"linkages":[{"default":true,"name":"static","abi":null}]},{"default":false,"name":"gnu","linkages":[{"default":true,"name":"pie","abi":null},{"default":false,"name":"dynamic","abi":null},{"default":false,"name":"static","abi":null}]}],"abis":[{"default":false,"name":"ilp32"},{"default":false,"name":"ilp32f"},{"default":false,"name":"ilp32d"}],"code_models":[{"default":true,"name":"medany"}],"needs_isa":true}
+{"schema":4,"record":"target","name":"wasi-wasm32","sys":"wasi","arch":"wasm32","envs":[{"default":true,"name":"preview1","linkages":[{"default":true,"name":"static","abi":null}]}],"abis":[{"default":true,"name":"basic"}],"code_models":[],"needs_isa":false,"isas":[{"default":true,"name":"wasm1"},{"default":false,"name":"wasm2"},{"default":false,"name":"wasm3"}],"exts":["mutable-globals","sign-ext","nontrapping-fptoint","multivalue","bulk-memory-opt","bulk-memory","call-indirect-overlong","reference-types","simd128","tail-call","extended-const","multimemory","memory64","exception-handling","relaxed-simd","function-references","gc","atomics"],"views":["ir","ir-opt"]}
 ```
 
 | Member | Type | Meaning |
@@ -330,31 +330,35 @@ spelled so accepts:
 | `abis` | array of choice | the calling conventions it accepts |
 | `code_models` | array of choice | the code models it accepts, empty where it has none |
 | `needs_isa` | boolean | whether the target must name its instruction set, with `--isa` or a manifest's `isa`: `true` where its system bounds the machine not at all |
+| `isas` | array of choice | the instruction sets it takes by name: the floor of its system first and the default, then the base its family's ISA grammar spells for the architecture, then each level of its catalogs the architecture enters, as `x86-64-v3`, `armv9-a`, `rv64gc` or `rva23u64`. No element is the default where `needs_isa` is `true`. A family with an ISA grammar, as RISC-V's, takes any selection the grammar spells besides, as `rv32imac`, so its list is not every value `--isa` takes |
+| `exts` | array of string | the extensions `--ext` and a manifest's `ext` take for the architecture, each by the name masc's catalog gives it. The catalog also takes a level's name and an alias of an extension, which the list does not repeat |
+| `views` | array of string | the views `--emit` writes for it, in the order `--emit` lists them: `ir` and `ir-opt` everywhere, and `asm` only where the family of mirl that compiles for it writes masc's listing, which `wasm32` and `spirv` do not |
 
 A **choice** is an object, one value of a part of the target:
 
 | Member | Type | Meaning |
 |---|---|---|
-| `default` | boolean | whether the target takes this choice when it names none. No choice of a list is the default where the target must name one, as `linux-riscv32` must name its calling convention |
-| `name` | string or `null` | the choice as its flag and its manifest key take it: `--env` and `env`, `--abi` and `abi`, `--code-model` and `code_model`, `--linkage` and `linkage`. `null` only in `envs`, for the hosts that state no environment, which a target takes by naming none, so that element is always the default |
+| `default` | boolean | whether the target takes this choice when it names none. No choice of a list is the default where the target must name one, as `linux-riscv32` must name its calling convention and its instruction set |
+| `name` | string or `null` | the choice as its flag and its manifest key take it: `--env` and `env`, `--abi` and `abi`, `--isa` and `isa`, `--code-model` and `code_model`, `--linkage` and `linkage`. `null` only in `envs`, for the hosts that state no environment, which a target takes by naming none, so that element is always the default |
 | `linkages` | array of choice | in `envs` only: how an executable may be linked under the environment, empty where the target runs no executable there, as `vulkan-spirv` runs none |
 | `abi` | string or `null` | in `linkages` only: the calling convention the linkage holds under. `null` where the environment's linkages are the same whatever the convention. Where they follow the convention, each convention lists its own linkages and marks its own default, so a tool keeps the linkages whose `abi` is `null` or the convention it chose |
 
-`abis` and `code_models` are the row's, read with nothing narrowed, and
-`linkages` those of each environment, as the table lists them. A boolean is
-`true` or `false` in both encodings. Under `lines` every choice opens with its
-`default`, which is never left out, so each `envs.default` opens an environment
-and each `envs.linkages.default` after it a linkage of that environment:
+`abis`, `isas` and `code_models` are the row's, read with nothing narrowed, and
+`linkages` those of each environment, as the table lists them. A floor is the
+instruction set a system's hosts stand on, spelled whole as `--isa` takes it,
+so a default element of `isas` may be a list of extensions rather than a
+level's name. A boolean is `true` or `false` in both encodings. Under `lines`
+every choice opens with its `default`, which is never left out, so each
+`envs.default` opens an environment and each `envs.linkages.default` after it a
+linkage of that environment, and each element of a list of strings is a member
+of its own:
 
 ```
-target	schema=4	name=linux-riscv32	sys=linux	arch=riscv32	envs.default=true	envs.linkages.default=true	envs.linkages.name=static	envs.default=false	envs.name=gnu	envs.linkages.default=true	envs.linkages.name=pie	envs.linkages.default=false	envs.linkages.name=dynamic	envs.linkages.default=false	envs.linkages.name=static	abis.default=false	abis.name=ilp32	abis.default=false	abis.name=ilp32f	abis.default=false	abis.name=ilp32d	code_models.default=true	code_models.name=medany	needs_isa=true
+target	schema=4	name=wasi-wasm32	sys=wasi	arch=wasm32	envs.default=true	envs.name=preview1	envs.linkages.default=true	envs.linkages.name=static	abis.default=true	abis.name=basic	needs_isa=false	isas.default=true	isas.name=wasm1	isas.default=false	isas.name=wasm2	isas.default=false	isas.name=wasm3	exts=mutable-globals	exts=sign-ext	exts=nontrapping-fptoint	exts=multivalue	exts=bulk-memory-opt	exts=bulk-memory	exts=call-indirect-overlong	exts=reference-types	exts=simd128	exts=tail-call	exts=extended-const	exts=multimemory	exts=memory64	exts=exception-handling	exts=relaxed-simd	exts=function-references	exts=gc	exts=atomics	views=ir	views=ir-opt
 ```
 
-A target that runs no executable and has no code model lists neither:
-
-```json
-{"schema":4,"record":"target","name":"vulkan-spirv","sys":"vulkan","arch":"spirv","envs":[{"default":true,"name":null,"linkages":[]},{"default":false,"name":"vulkan1.0","linkages":[]},{"default":false,"name":"vulkan1.1","linkages":[]},{"default":false,"name":"vulkan1.2","linkages":[]},{"default":false,"name":"vulkan1.3","linkages":[]}],"abis":[{"default":true,"name":"shader"}],"code_models":[],"needs_isa":false}
-```
+A target that runs no executable and has no code model, as `vulkan-spirv`,
+gives each environment an empty `linkages` and an empty `code_models`.
 
 ## Project records
 
