@@ -31,7 +31,7 @@
 
 - **No hidden control flow:** No exceptions, no destructors, no overloaded operators. Execution goes where the code says and nowhere else.
 - **No hidden allocation:** No garbage collector and no runtime quietly reaching for the heap. Memory moves when you move it.
-- **No hidden inferrence:** Nothing is inferred. Every binding states its type, so a reader never has to reconstruct context and the compiler never has to guess.
+- **No hidden inference:** Nothing is inferred. Every binding states its type, so a reader never has to reconstruct context and the compiler never has to guess.
 - **Simplicity and verbosity:** Mach's syntax is built from a small set of keywords, rules, and patterns that focus on composition, consistency, legibility, and predictability over saving space. Mach's syntax takes minutes to learn and will never be expanded.
 - **Capability:** Mach's capabilities are limited only by the developer that uses it, and the targets the compiler supports (and mach compiles to a LOT of targets).
 - **Transparency:** Any dependency used in a mach project is vendored into the project directly, making it a browseable, editable, auditable part of your project's source. This includes the stdlib, which is fully opt-in.
@@ -155,7 +155,7 @@ pub fun halt() {
 }
 ```
 
-**Constant-time cryptography** Mark a value [secret](doc/language/secrecy.md) and the compiler refuses to let it steer a branch, an index or a timing. Constant-time execution is ensured down to the binary.
+**Constant-time cryptography.** Mark a value [secret](doc/language/secrecy.md) and the compiler refuses to let it steer a branch, an index or a timing. The compiler refuses secret-dependent branches, indexes and variable-time instructions.
 
 ```mach
 use std.types.bool.bool;
@@ -234,7 +234,7 @@ $or {
 }
 ```
 
-A target names an `arch`, a `sys`, an `abi` and optionally an object format `of` and an environment `env`. The values each axis accepts are listed in [the manifest reference](doc/language/manifest.md#accepted-tuple-values).
+A target names an `arch`, a `sys` and an `abi`, and optionally an instruction set `isa`, extensions `ext`, an object format `of` and an environment `env`. The values each axis accepts are listed in [the manifest reference](doc/language/manifest.md#accepted-tuple-values).
 
 ## Contributing
 
