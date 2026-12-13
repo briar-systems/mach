@@ -271,10 +271,8 @@ fun lower_ident_rvalue(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) res
         ret load_pack_elem(ctx, eid, opt_ord.some);
     }
 
-    val opt_elem: opt[comptime_value.CTValue] = each_element(ctx, sid);
-    if (sel opt_elem.some) {
-        ret element_value(ctx, eid, opt_elem.some);
-    }
+    val opt_published: opt[res[value.Value, fail.Fail]] = try_lower_published(ctx, eid);
+    if (sel opt_published.some) { ret opt_published.some; }
 
     val opt_held: opt[value.Value] = lower_context.lookup_direct(ctx, sid);
     if (sel opt_held.some) { ret res[value.Value, fail.Fail].ok{opt_held.some}; }
@@ -738,28 +736,55 @@ fun element_address(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) res[va
     ret builder.emit_element(?ctx.builder, res_base.ok, res_arr.ok, value.const_int(element.index::u64, builder.index_type(?ctx.builder)));
 }
 
-# a read of a `$each` element or a member path into one, none for an expression that is no such read
-fun try_lower_element_member(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) opt[res[value.Value, fail.Fail]] {
+# where the constant a published read reaches comes from: a `$each` element, or the value a module `val` publishes,
+# `own` when the module in scope defines it, whose global already holds the value where its code reads it
+rec Published {
+    stated: bool;
+    own:    bool;
+}
+
+# a read of a published constant, or of a path into one, none for an expression that is no such read or a part a load
+# must read: a module `val`'s aggregate part where its module reads its own global, or one holding anything but
+# integers and floats
+fun try_lower_published(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) opt[res[value.Value, fail.Fail]] {
     var zero:     bool                                        = false;
-    val res_leaf: res[opt[comptime_value.CTValue], fail.Fail] = element_leaf(ctx, eid, ?zero);
+    var from:     Published                                   = Published{stated: false, own: false};
+    val res_leaf: res[opt[comptime_value.CTValue], fail.Fail] = published_leaf(ctx, eid, ?zero, ?from);
     if (sel res_leaf.err)     { ret opt[res[value.Value, fail.Fail]].some{res[value.Value, fail.Fail].err{res_leaf.err}}; }
     if (zero)                 { ret opt[res[value.Value, fail.Fail]].some{dead_zero_value(ctx, eid)}; }
     if (sel res_leaf.ok.none) { ret opt[res[value.Value, fail.Fail]].none{}; }
+    if (from.stated) {
+        val leaf:      comptime_value.CTValue               = res_leaf.ok.some;
+        val res_store: res[*comptime_deep.Store, fail.Fail] = lower_context.constant_store(ctx, leaf.data.node.module);
+        if (sel res_store.err) { ret opt[res[value.Value, fail.Fail]].some{res[value.Value, fail.Fail].err{res_store.err}}; }
+        val node: comptime_deep.Node = comptime_deep.node_of(leaf);
+        if (!comptime_deep.numbers_only(res_store.ok, node))                                          { ret opt[res[value.Value, fail.Fail]].none{}; }
+        if (from.own && comptime_deep.shape_at(res_store.ok, node).kind != comptime_deep.NODE_SCALAR) { ret opt[res[value.Value, fail.Fail]].none{}; }
+    }
     ret opt[res[value.Value, fail.Fail]].some{element_value(ctx, eid, res_leaf.ok.some)};
 }
 
-# the part of a `$each` element a member path reaches: the element itself for the binding, or the
-# field or selected payload a member names; `zero` is raised for a path that reads a zero: a
-# field the literal leaves out, or a payload of a case the element does not hold, which only a
-# `sel` that folded false reaches; none is a path the element does not answer
-fun element_leaf(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, zero: *bool) res[opt[comptime_value.CTValue], fail.Fail] {
+# the part of a published constant a path reaches: a `$each` element or a module `val`'s published value for the
+# binding, and the field or selected payload a member names in it or the element a constant index names. `zero` is
+# raised for a path that reads a zero: a field the literal leaves out or an element past its literal's last, or, in
+# a `$each` element, a payload of a case it does not hold, which only a `sel` that folded false reaches. a module
+# `val`'s unselected payload is left to the load, which checks its case. none is a path no constant answers
+fun published_leaf(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, zero: *bool, from: *Published) res[opt[comptime_value.CTValue], fail.Fail] {
     val res_none: res[opt[comptime_value.CTValue], fail.Fail] = res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].none{}};
     val res_expr: res[ast_expr.Expr, fail.Fail]               = lower_context.expression(ctx, eid);
     if (sel res_expr.err) { ret res_none; }
     val e: ast_expr.Expr = res_expr.ok;
-    if (e.kind == ast_expr.EXPR_KIND_IDENT)  { ret res[opt[comptime_value.CTValue], fail.Fail].ok{each_element(ctx, lower_context.expr_symbol_of(ctx, eid))}; }
+    if (e.kind == ast_expr.EXPR_KIND_IDENT) {
+        val sid:      resolve.SymbolId            = lower_context.expr_symbol_of(ctx, eid);
+        val opt_elem: opt[comptime_value.CTValue] = each_element(ctx, sid);
+        if (sel opt_elem.some) { ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt_elem}; }
+        ret stated_value(ctx, eid, sid, from);
+    }
+    if (e.kind == ast_expr.EXPR_KIND_INDEX)  { ret published_element(ctx, eid, ?e, zero, from); }
     if (e.kind != ast_expr.EXPR_KIND_MEMBER) { ret res_none; }
-    val res_inner: res[opt[comptime_value.CTValue], fail.Fail] = element_leaf(ctx, e.data.member.object, zero);
+    val qualified: resolve.SymbolId = lower_context.expr_symbol_of(ctx, eid);
+    if (!resolve.symbol_is_nil(qualified)) { ret stated_value(ctx, eid, qualified, from); }
+    val res_inner: res[opt[comptime_value.CTValue], fail.Fail] = published_leaf(ctx, e.data.member.object, zero, from);
     if (sel res_inner.err)     { ret res_inner; }
     if (sel res_inner.ok.none) { ret res_none; }
     val object:    comptime_value.CTValue               = res_inner.ok.some;
@@ -768,12 +793,66 @@ fun element_leaf(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, zero: *bo
     val res_name: res[intern.StrId, A.Error] = intern.range_add(ctx.s.interner, lower_context.module_source(ctx), e.data.member.name.offset, e.data.member.name.len);
     if (sel res_name.err) { ret res[opt[comptime_value.CTValue], fail.Fail].err{fail.refused(res_name.err)}; }
     val p: comptime_deep.Projection = comptime_deep.project(res_store.ok, comptime_deep.node_of(object), res_name.ok);
-    if (p.kind == comptime_deep.PROJECT_UNSELECTED || p.kind == comptime_deep.PROJECT_OMITTED) {
+    if (p.kind == comptime_deep.PROJECT_OMITTED || (p.kind == comptime_deep.PROJECT_UNSELECTED && !from.stated)) {
         @zero = true;
         ret res_none;
     }
     if (p.kind != comptime_deep.PROJECT_MEMBER) { ret res_none; }
     ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].some{comptime_deep.node_ref(object.data.node.module, p.node,
+        type_kind.index(lower_context.expr_type_of(ctx, eid)))}};
+}
+
+# the element of a module `val`'s published array a single index the compiler can evaluate names, as `published_leaf`
+# reads it
+fun published_element(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: *ast_expr.Expr, zero: *bool, from: *Published) res[opt[comptime_value.CTValue], fail.Fail] {
+    val res_none: res[opt[comptime_value.CTValue], fail.Fail] = res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].none{}};
+    if (ast_expr.is_range(?e.data.index)) { ret res_none; }
+    val res_inner: res[opt[comptime_value.CTValue], fail.Fail] = published_leaf(ctx, e.data.index.object, zero, from);
+    if (sel res_inner.err)     { ret res_inner; }
+    if (sel res_inner.ok.none) { ret res_none; }
+    if (!from.stated)          { ret res_none; }
+    val res_index: res[comptime_value.CTValue, comptime_failure.EvalFail] = comptime.evaluate[lower_context.LowerContext](ctx.scope.ctx, ctx, ctx.caps, ctx.scope.a,
+        lower_context.module_source(ctx), e.data.index.index, ctx.s.interner);
+    lower_context.record_eval_result(ctx, res_index);
+    if (sel res_index.err) { ret res_none; }
+    val opt_index: opt[u64] = comptime_value.ct_int_u64(res_index.ok);
+    if (sel opt_index.none) { ret res_none; }
+    val object:    comptime_value.CTValue               = res_inner.ok.some;
+    val res_store: res[*comptime_deep.Store, fail.Fail] = lower_context.constant_store(ctx, object.data.node.module);
+    if (sel res_store.err) { ret res[opt[comptime_value.CTValue], fail.Fail].err{res_store.err}; }
+    val found: comptime_deep.Element = comptime_deep.element(res_store.ok, comptime_deep.node_of(object), opt_index.some);
+    if (found.kind == comptime_deep.ELEMENT_OMITTED) {
+        @zero = true;
+        ret res_none;
+    }
+    if (found.kind != comptime_deep.ELEMENT_MEMBER) { ret res_none; }
+    ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].some{comptime_deep.node_ref(object.data.node.module, found.node,
+        type_kind.index(lower_context.expr_type_of(ctx, eid)))}};
+}
+
+# the value the module `val` `sid` names publishes, as a constant of its module's store, none for any other binding
+# and for a `val` a read loads: an `#[ext]` or thread-local one, one of a secret type and one with no value. a
+# binding another module declares is one of its module's, though only this module's own carry the module flag
+fun stated_value(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, sid: resolve.SymbolId, from: *Published) res[opt[comptime_value.CTValue], fail.Fail] {
+    val res_none: res[opt[comptime_value.CTValue], fail.Fail] = res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].none{}};
+    val opt_sym:  opt[*resolve.Symbol]                        = lower_context.symbol_of(ctx, sid);
+    if (sel opt_sym.none) { ret res_none; }
+    val opt_local: opt[value.Value] = lower_context.lookup_local(ctx, sid);
+    val opt_held:  opt[value.Value] = lower_context.lookup_direct(ctx, sid);
+    if (sel opt_local.some || sel opt_held.some) { ret res_none; }
+    val sym: *resolve.Symbol = opt_sym.some;
+    if (sym.kind != resolve.SYM_VAL && (sym.kind != resolve.SYM_IMPORTED || sym.definition_kind != resolve.SYM_VAL)) { ret res_none; }
+    if ((sym.flags & resolve.SYM_FLAG_COMPTIME) != 0)                                                                { ret res_none; }
+    if ((sym.flags & resolve.SYM_FLAG_MODULE) == 0 && !lower_context.foreign(ctx, sym))                              { ret res_none; }
+    val res_found: res[lower_context.Declared, fail.Fail] = lower_context.declared(ctx, sym);
+    if (sel res_found.err) { ret res[opt[comptime_value.CTValue], fail.Fail].err{res_found.err}; }
+    val d: *sema_interface.Declaration = res_found.ok.declaration;
+    if (d.kind != resolve.SYM_VAL || comptime_deep.is_none(d.value))                           { ret res_none; }
+    if ((d.flags & (sema_interface.DECLARATION_EXT | sema_interface.DECLARATION_THREAD)) != 0) { ret res_none; }
+    if (lower_context.type_contains_secret(ctx, lower_context.expr_type_of(ctx, eid)))         { ret res_none; }
+    @from = Published{stated: true, own: !lower_context.foreign(ctx, sym)};
+    val origin: u32 = module.stable_index(sym.origin);
+    ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].some{comptime_deep.node_ref(origin, d.value,
         type_kind.index(lower_context.expr_type_of(ctx, eid)))}};
 }
 
@@ -858,8 +937,8 @@ fun try_lower_pack_len(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: 
 }
 
 fun lower_member_rvalue(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: *ast_expr.Expr) res[value.Value, fail.Fail] {
-    val opt_elem: opt[res[value.Value, fail.Fail]] = try_lower_element_member(ctx, eid);
-    if (sel opt_elem.some) { ret opt_elem.some; }
+    val opt_published: opt[res[value.Value, fail.Fail]] = try_lower_published(ctx, eid);
+    if (sel opt_published.some) { ret opt_published.some; }
 
     val opt_pack_len: opt[res[value.Value, fail.Fail]] = try_lower_pack_len(ctx, eid, e);
     if (sel opt_pack_len.some) { ret opt_pack_len.some; }
@@ -1171,6 +1250,8 @@ fun vector_lane_of(ctx: *lower_context.LowerContext, e: *ast_expr.Expr) opt[res[
 }
 
 fun lower_index_rvalue(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: *ast_expr.Expr) res[value.Value, fail.Fail] {
+    val opt_published: opt[res[value.Value, fail.Fail]] = try_lower_published(ctx, eid);
+    if (sel opt_published.some)  { ret opt_published.some; }
     if (is_vector_range(ctx, e)) { ret lower_vector_range_read(ctx, eid, e); }
     val opt_lane: opt[res[u64, fail.Fail]] = vector_lane_of(ctx, e);
     if (sel opt_lane.some) {
