@@ -131,6 +131,7 @@ pub rec Declaration {
     value:        mach.front.comptime.deep.Node;
     align:        u32;
     convention:   u8;
+    promised:     u8;
 }
 ```
 
@@ -146,6 +147,7 @@ one module-level function, `val` or `var`
 | `value` | `mach.front.comptime.deep.Node` | the node in `values` of a `val`'s constant value, or of the value a `var`'s initializer gives it, comptime_deep.NONE when it has none |
 | `align` | `u32` | the alignment a `var`'s `#[align]` states, 0 for none |
 | `convention` | `u8` | the calling convention a function is called by, one of `mach.type.CONVENTION_*` |
+| `promised` | `u8` | the facts a function's `#[result]` promises of its result, `mach.front.attribute.Facts` |
 
 ### Param
 

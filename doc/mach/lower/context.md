@@ -12,7 +12,7 @@ globals, local instances and class copies the object declares and defines.
 
 Source: [`src/lower/context.mach`](../../../src/lower/context.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.decl`](../front/ast/decl.md), [`mach.front.ast.expr`](../front/ast/expr.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.ast.type`](../front/ast/type.md), [`mach.front.comptime.capability`](../front/comptime/capability.md), [`mach.front.comptime.deep`](../front/comptime/deep.md), [`mach.front.comptime.failure`](../front/comptime/failure.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.comptime.value`](../front/comptime/value.md), [`mach.front.resolve`](../front/resolve.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.interface`](../front/sema/interface.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.front.sema.template`](../front/sema/template.md), [`mach.lower.builder`](builder.md), [`mach.lower.linkage`](linkage.md), [`mach.lower.value`](value.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.assembled`](../target/assembled.md), [`mach.target.facts`](../target/facts.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md), [`mach.type.query.extent`](../type/query/extent.md), [`mach.type.shape`](../type/shape.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.decl`](../front/ast/decl.md), [`mach.front.ast.expr`](../front/ast/expr.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.ast.type`](../front/ast/type.md), [`mach.front.attribute`](../front/attribute.md), [`mach.front.comptime.capability`](../front/comptime/capability.md), [`mach.front.comptime.deep`](../front/comptime/deep.md), [`mach.front.comptime.failure`](../front/comptime/failure.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.comptime.value`](../front/comptime/value.md), [`mach.front.resolve`](../front/resolve.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.interface`](../front/sema/interface.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.front.sema.template`](../front/sema/template.md), [`mach.lower.builder`](builder.md), [`mach.lower.linkage`](linkage.md), [`mach.lower.value`](value.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.assembled`](../target/assembled.md), [`mach.target.facts`](../target/facts.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md), [`mach.type.query.extent`](../type/query/extent.md), [`mach.type.shape`](../type/shape.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -39,6 +39,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Declared`](#declared) | `rec` | a module-level declaration as the interface of its module describes it |
 | [`Waiting`](#waiting) | `rec` | a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init` that is the first statement of its block to name it |
 | [`FnSig`](#fnsig) | `rec` | a function's signature: its parameters and result, each narrow integer stating the extension its source type's signedness gives it a function's ir signature and the source types it was lowered from |
+| [`Trusted`](#trusted) | `rec` | what a caller may trust of a function from its declaration alone |
+| [`Promising`](#promising) | `rec` | the promises a function's facts make of its result, held while its declaration is added, which copies them |
 
 | Functions | |
 | :--- | :--- |
@@ -144,6 +146,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`iteration_frame`](#iteration_frame) | the frame of iteration `index` of the `$each` at `stmt` under the current frame |
 | [`decl_ret_sem`](#decl_ret_sem) | the source result type of the function `did` declares |
 | [`bare_sig`](#bare_sig) | the ir signature `sig` with no source types |
+| [`returning`](#returning) | the ir signature `sig` whose source result is `result`, which is all a declaration reads of the source types beyond its secrets |
 | [`lower_fn_sig`](#lower_fn_sig) | the signature of the function `did` declares |
 | [`fn_sig_of_type`](#fn_sig_of_type) | the signature a value of the source function type `tid` is called through |
 | [`c_variadic_fixed`](#c_variadic_fixed) | how many parameters the C-variadic function type `tid` names, none for any other type |
@@ -174,10 +177,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`entry_function`](#entry_function) | the entry under the convention of `entered` of the function `link`, which `callee` names under its own signature `own`: a function of this module whose body calls it, defined in every object that names it across the line as one merged definition, so its address is one across the link, and weak where the target's objects hold no merged definitions |
 | [`entry_of`](#entry_of) | the entry `entry_function` makes, as a function value of the convention of `entered` |
 | [`emit_entry`](#emit_entry) | the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns |
-| [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed` its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it |
+| [`promises`](#promises) | the promises `p` holds, borrowed from it |
+| [`promising`](#promising-1) | the promises the facts `promised` make of the result of source type `result`, into `out`: of the result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's placement holds it in |
+| [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it |
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
-| [`mode_of`](#mode_of) | the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it |
+| [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its interface entry `d` declares: nothing of a `#[weak]` default, since what runs need not be the body it promised of |
+| [`trusted_of`](#trusted_of) | what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it |
+| [`named_by_others`](#named_by_others) | whether code outside the module in scope may name its `pub` function `did`: so unless the request lowering that module carries the build's reading of every module (compile/named) and it finds no other module naming it |
 | [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
 | [`declared_naming`](#declared_naming) | which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming) |
 | [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image, named as its interface publishes |
@@ -196,6 +203,12 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`constant_global`](#constant_global) | a read-only literal global of the module's own holding the constant `v`, whose address is the value, placed at its own alignment as literal data is |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0}` | a declaration that states nothing a caller may trust |
 
 ## Types
 
@@ -559,6 +572,10 @@ pub rec LowerRequest {
     # nil when lowering the module's normal object; when lowering its test object, what
     # the normal object defines
     normal_object: *NormalObject;
+    # per declaration of the module, whether it is a `pub` function code outside the module may name
+    # (compile/named), nil where the build's objects are not linked into an image whole, an archive's members or
+    # objects for a later link, whose `pub` functions all stay program (mach.lower.naming)
+    outside: *std.collections.vector.Vector[bool];
     # the artifact this lowering feeds is a shared library, so a `fwd` that
     # exports nothing is worth a warning
     shared_artifact: bool;
@@ -793,6 +810,40 @@ a function's ir signature and the source types it was lowered from
 | `extra_len` | `u32` | how many there are |
 | `ret` | `mach.type.kind.TypeId` | the source type of its result, type_kind.TYPE_NIL where no source type states it |
 
+### Trusted
+
+```mach
+pub rec Trusted {
+    timed:    ConstantTime;
+    promised: mach.front.attribute.Facts;
+}
+```
+
+what a caller may trust of a function from its declaration alone
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `timed` | `ConstantTime` | the constant-time mode it states |
+| `promised` | `mach.front.attribute.Facts` | the facts its `#[result]` promises of its result |
+
+### Promising
+
+```mach
+pub rec Promising {
+    list:  [8]Promise;
+    at:    [2]u32;
+    depth: usize;
+    len:   usize;
+}
+```
+
+the promises a function's facts make of its result, held while its declaration is added, which copies them
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `list` | `[8]Promise` | the promises, `len` of them |
+| `at` | `[2]u32` | the members from the result down to the pointer they are of, `depth` of them |
+
 ## Functions
 
 ### machine_of
@@ -896,6 +947,7 @@ pub fun request(
     rr: *mach.front.resolve.ResolveResult,
     ctx: *mach.front.comptime.scope.ComptimeCtx,
     normal_object: *NormalObject,
+    outside: *std.collections.vector.Vector[bool],
     shared_artifact: bool,
     debug: bool,
     directory: mach.base.intern.StrId,
@@ -1927,6 +1979,15 @@ pub fun bare_sig(sig: Type) FnSig
 
 the ir signature `sig` with no source types
 
+### returning
+
+```mach
+pub fun returning(sig: Type, result: mach.type.kind.TypeId) FnSig
+```
+
+the ir signature `sig` whose source result is `result`, which is all a declaration reads of the source types beyond
+its secrets
+
 ### lower_fn_sig
 
 ```mach
@@ -2212,14 +2273,32 @@ pub fun emit_entry(lc: *LowerContext, e: Entry) err[mach.base.fail.Fail]
 
 the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns
 
+### promises
+
+```mach
+pub fun promises(p: *Promising) Slice[Promise]
+```
+
+the promises `p` holds, borrowed from it
+
+### promising
+
+```mach
+pub fun promising(lc: *LowerContext, result: mach.type.kind.TypeId, promised: mach.front.attribute.Facts, out: *Promising) err[mach.base.fail.Fail]
+```
+
+the promises the facts `promised` make of the result of source type `result`, into `out`: of the result itself where it
+is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's
+placement holds it in. a result sema refused as holding no such pointer promises nothing
+
 ### ensure_extern_function
 
 ```mach
-pub fun ensure_extern_function(lc: *LowerContext, name: mach.base.intern.StrId, sig: FnSig, linkage: Linkage, timed: ConstantTime) res[u32, mach.base.fail.Fail]
+pub fun ensure_extern_function(lc: *LowerContext, name: mach.base.intern.StrId, sig: FnSig, linkage: Linkage, trusted: Trusted) res[u32, mach.base.fail.Fail]
 ```
 
-the module's function `name`, declared here with `linkage` when another object defines it, with the mode `timed`
-its declaration states and the secret parameters and result its signature does, which are what a caller may trust of it
+the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration
+`trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it
 
 ### stated_callee
 
@@ -2241,13 +2320,31 @@ pub fun declaration_mode(d: *mach.front.sema.interface.Declaration) ConstantTime
 the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may
 replace, as a `#[weak]` default, since what runs need not be the body that was checked
 
-### mode_of
+### declaration_trusted
 
 ```mach
-pub fun mode_of(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId) res[ConstantTime, mach.base.fail.Fail]
+pub fun declaration_trusted(d: *mach.front.sema.interface.Declaration) Trusted
 ```
 
-the mode the function `decl` of module `origin` is declared with, as its module's interface publishes it
+what a caller may trust of the function its interface entry `d` declares: nothing of a `#[weak]` default, since what
+runs need not be the body it promised of
+
+### trusted_of
+
+```mach
+pub fun trusted_of(lc: *LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId) res[Trusted, mach.base.fail.Fail]
+```
+
+what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it
+
+### named_by_others
+
+```mach
+pub fun named_by_others(lc: *LowerContext, did: mach.front.ast.id.DeclId) bool
+```
+
+whether code outside the module in scope may name its `pub` function `did`: so unless the request lowering that
+module carries the build's reading of every module (compile/named) and it finds no other module naming it
 
 ### lowers_own_scope
 

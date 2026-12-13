@@ -293,6 +293,8 @@ pub rec ModuleEntry {
     # collected then, are what a later refresh reads of it
     released:     bool;
     held_expects: std.collections.vector.Vector[mach.base.diagnostic.Expectation];
+    # per declaration of its syntax, whether it is a `pub` function code outside the module may name (compile/named)
+    outside: std.collections.vector.Vector[bool];
     # the bodies its normal object offers its importers' inliners (compile/offer): made by its unit's run, handed to
     # its importers as soon as it is made and moved here at its unit's completion, or read from the record of its
     # restored object, empty when it offers none. only the owner replaces it, at its own unit's completion, and the
