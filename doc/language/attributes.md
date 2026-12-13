@@ -1050,8 +1050,12 @@ callback, is marked `"platform"`.
   an entry, `<symbol>$platform` or `<symbol>$mach`, which the compiler makes
   once per function and convention and the linker merges. Where the target
   places every argument and result of the signature alike under both
-  conventions, and the function keeps every register the caller trusts it to,
-  the function is named directly and no entry is made.
+  conventions, the function keeps every register the caller trusts it to, and
+  it keeps no wider stack alignment at a call than its callers hand it, the
+  function is named directly and no entry is made. On x86-64 under AVX mach's
+  convention keeps the stack 32-byte aligned at a call where the platform's
+  keeps 16, so there a mach function handed to the platform always goes through
+  its `$platform` entry, which realigns.
 - Nothing checks a function value cast to or from an address or integer, or
   reinterpreted with `:~`. Setting `MACH_CONVENTION_REPORT` in the environment
   notes each such cast that involves a function type of mach's convention
