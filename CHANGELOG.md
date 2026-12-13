@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.7.1] - 2026-12-13
+
+### Changed
+
+- mirl 0.21.8, from 0.21.5. A system call written as inline assembly now tells the optimiser the registers the kernel's handler writes, not only the ones its instruction names. Code built with optimisation keeps live values in caller-saved registers across those calls, where the handler can overwrite them (mirl#1198). The split takes a tag with a union payload apart before inlining, so a callee such as `vector.push` is sized as it is emitted and is inlined into a loop pushing to a vector, leaving only the call to `reserve` on its slow path (mirl#1174, #5351). The aggregates legalisation keeps each aggregate it pulls out of a parameter, which the union-payload split needs for a release self-build (mirl#1208).
+- `test/run.py` runs every target under its emulator or validator whenever that tool is on the path. It counts each run or project step it skipped, names the missing tool, and exits 77 when nothing failed but something was skipped. `--host-only` runs only what the host runs natively, and its skips are counted too. `--local` is gone (#5382).
+
+### Fixed
+
+- Optimised linux-riscv64 and linux-riscv32 builds compiled a condition negated or combined with a constant into a full bit-not, so a branch on it always went one way. mach-std failed 69 tests on riscv64 and 75 on riscv32 under 8.7.0, and passes all of them with 8.7.1 (mirl#1188).
+- Optimised linux-aarch64 and linux-riscv64 builds kept values in registers across `std.sync.thread` system calls that the kernel overwrote, which failed four thread tests in mach-std's release (mirl#1198).
+- `inline("always")` holds across modules when the callee's body calls a private `inline("never")` helper. Naming follows the offer, so the helper is named for the program and the expansion links (#5380).
+- `mach check` finishes on a record that holds two slices of its own type. The loader reads a declared type once per name, not once per path that reaches it, so the walk is no longer exponential (#5367).
+
 ## [8.7.0] - 2026-12-12
 
 ### Added
