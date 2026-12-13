@@ -19,9 +19,10 @@ mach.toml does not load (in gl 0.18.0, unknown key 'name' in [project])`), so th
 error never reads as one in the project's own `mach.toml`.
 
 Resolution runs in `mach dep add`, `mach dep update` and `mach dep outdated`,
-and in `mach init` when the std selection it declares is a range (below). **Builds never resolve and never verify.** They read
-what `dep/` holds (see [What a build reads](#what-a-build-reads)), and `mach
-dep verify` checks it (see [What `mach dep verify`
+and in `mach init` when the std selection it declares is a range (below). **Builds never resolve.** They read
+what `dep/` holds (see [What a build reads](#what-a-build-reads)) and hold it to
+the closure's ranges and nothing more (see [Every range holds](#every-range-holds)),
+and `mach dep verify` checks the rest (see [What `mach dep verify`
 checks](#what-mach-dep-verify-checks)). For every identity in the
 closure that some manifest selects by `version`, resolution picks one release
 such that:
@@ -37,14 +38,24 @@ the same problem, and the error names each by its chain, starting at the root
 project's id (`app -> c requires b <1.2` for a root whose id is `app`). Every
 chain and requirer in the messages below names the root by its id the same way.
 
-Among the choices that satisfy all three, it takes the highest release of each
-identity. The result is written into the root manifest as pins, like any other
-pin (see [Pins live in the manifest](#pins-live-in-the-manifest)). There is no
-lock file. `mach dep update <path> <name>` keeps every other identity at its
-pinned release (the release its pin is) while that release still fits, so an
-update moves as little as it can. `--all` resolves from scratch. A pin the
-range no longer admits, as after the range is raised past it, is re-pinned to
-the release resolution picks, and `update` never keeps it.
+Among the choices that satisfy all three, each identity takes the newest release
+that every range the chosen closure states for it admits. A requirer is chosen
+before what it requires, so a dependency's own newest release, or its pin, never
+holds a requirer to an older release: the requirer takes its newest release and
+its range then bounds the dependency. When two identities still compete, as when
+each one's newest release rules out the other's, the requirer chosen first keeps
+its newest, and the order the manifest declares them in decides nothing. The
+result is written into the root manifest as pins, like any other pin (see [Pins
+live in the manifest](#pins-live-in-the-manifest)). There is no lock file. `mach
+dep update <path> <name>` takes `<name>`'s newest release and keeps every other
+identity at its pinned release (the release its pin is) while that release still
+fits, so an update moves as little as it can: what the new release requires
+moves with it, and `<name>` is never held back to fit another identity's pin.
+`--all` resolves from scratch. A pin the range no longer admits, as after the
+range is raised past it, is re-pinned to the release resolution picks, and
+`update` never keeps it. A pin moves back to an older release only when the new
+closure's ranges, the compiler or a release's own requirements leave nothing
+newer, or under `--lowest`.
 
 When nothing fits, the error lists every requirement that took part. When the
 identity at fault is one the root does not declare itself, it also names that
@@ -425,8 +436,9 @@ its pin alone.
 A build locates each dependency as the directory its key names under `dep/`
 and reads its manifest. That is the whole of its dealing with dependencies: it
 never fetches, never writes under `dep/`, runs no Git process, and checks no
-pin or selector. It builds what exists, so a stale dependency surfaces as a
-build error, and `mach dep pull` brings it back to its pin. A dependency with
+pin and no selector but a version range (see [Every range
+holds](#every-range-holds)). It builds what exists, so a stale dependency
+surfaces as a build error, and `mach dep pull` brings it back to its pin. A dependency with
 nothing realized, whether `dep/<id>` is absent or an empty directory, as on a
 fresh clone of a project that leaves `dep/` out of its repository, is refused
 naming that command (`error[dep.unrealized]
@@ -440,6 +452,33 @@ A build shows the warnings of the project being built, never a dependency's
 unless `--dep-warnings` asks, and then each dependency's under its own `allow`
 and `#[expect]`. A dependency's errors always fail the build. See
 [Whose warnings a build shows](manifest.md#whose-warnings-a-build-shows).
+
+## Every range holds
+
+A closure whose realized release of an identity is outside a version range that
+a manifest of the closure states for it is refused, by `mach build` and every
+command that builds (`run`, `test`, `check`), by `mach dep pull`, `mach dep
+update` and `mach dep add` once they have realized it, and by `mach dep verify`,
+all through the one check verify's item 6 describes:
+
+```
+error[dep.version_unmet] dependency 'vlib' is required by app -> vuse -> vlib at
+version '^0.2.0', but the pinned release is 0.1.0. run `mach dep update <path>
+vlib` for project 'app' to re-pin it, or declare the identity at the root to
+override
+```
+
+The release is the `[project].version` the manifest under `dep/<id>` states, so
+the check reads no source, and a path dependency is judged by its copy. The
+root's ranges are held first, then each dependency's in closure order, and the
+first one outside is named with the chain that states it. A root `ref` or `path`
+overrides the requirers' ranges on its identity, so only the root's own are held
+there, and a root `version` is held beside theirs. A dependency whose compiler
+range refuses the running compiler is refused for that first, and nothing it
+states is read. `pull` and `update` realize the closure all the same, so the
+remedy runs against what `dep/` holds, and `update` refuses with
+`dep.unsatisfiable` when no set of releases satisfies every range (see [Releases
+and resolution](#releases-and-resolution)).
 
 ## What `mach dep verify` checks
 

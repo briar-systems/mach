@@ -95,7 +95,7 @@ mach dep add . helper --path ../helper
 mach dep pull .
 ```
 
-A build never fetches, never resolves a range and never writes under `dep/`. A dependency that is not realized, as in a fresh clone, is refused with the command that fixes it:
+A build never fetches, never resolves a range and never writes under `dep/`. It refuses a closure in which a realized release is outside a version range one of its manifests states (`dep.version_unmet`), as `mach dep pull` and `mach dep verify` do. A dependency that is not realized, as in a fresh clone, is refused with the command that fixes it:
 
 ```text
 error[dep.unrealized] dependency 'std' is not checked out at './dep/std'. run `mach dep pull .`
