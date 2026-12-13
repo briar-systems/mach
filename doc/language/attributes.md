@@ -51,6 +51,7 @@ uses generic words such as `input` and `shared`.
 #[constant_time("soft")] # constant-time boundary; the mode is "soft" or "hard"
 #[convention("platform")] # the calling convention a function or function type is called by: "mach" or "platform"
 #[vectorize("never")] # opt out of auto-vectorization
+#[ifconvert("never")] # keep branches as branches, never turned into selects
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
 #[result("fresh")]   # a promise of the pointer the result holds; the fact is "fresh"
@@ -134,7 +135,7 @@ otherwise during type checking. A literal, a string `val` and a `val` an `$if`
 arm selects are known when the module loads. A string only type checking can
 compute, such as `$type_name(T)`, is known only once types are checked, and it
 is accepted wherever nothing reads the attribute's strings before then:
-`section`, `inline`, `vectorize`, `extension`, `intrinsic`, `handle`,
+`section`, `inline`, `vectorize`, `ifconvert`, `extension`, `intrinsic`, `handle`,
 `abi_type`, `gpu.stage`, `gpu.depth` and `gpu.builtin`.
 
 ```mach
@@ -493,8 +494,9 @@ the calls the inliner already expanded into it.
 The inliner never expands a call of an `inline("never")` function, a call
 within a recursive call cycle, an indirect call, a call of a
 [`weak`](#weakstr--a-definition-as-a-link-time-default), `naked` or
-`vectorize("never")` function, or any call inside a `vectorize("never")`
-function, whatever the attribute says. A `constant_time`
+`vectorize("never")` or `ifconvert("never")` function, or any call inside a
+`vectorize("never")` or `ifconvert("never")` function, whatever the attribute
+says. A `constant_time`
 function is expanded only into another `constant_time` function whose call
 trusts it by the two declarations alone (a `soft` caller, or a `hard` callee),
 so its instructions never leave a constant-time validated body, and a function
@@ -509,7 +511,8 @@ locations, and record the call as the site they were inlined at.
 A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
 its functions another module may call that the rules above may expand: one that
-is not `inline("never")`, `weak`, `naked`, `vectorize("never")`, exported from a
+is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
+`ifconvert("never")`, exported from a
 shared image, run by the loader or marked `#[extension]`, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
 promotion, and whose body names neither a string literal nor a generic instance.
@@ -560,8 +563,8 @@ caller's instruction cache, or to hold code size down on a constrained target.
 
 - A second `inline` on the same function is refused with `attribute.duplicate`,
   so `"always"` and `"never"` never contradict each other.
-- `vectorize("never")` already declines inlining as a side effect, so pairing it
-  with `inline("never")` is legal but redundant.
+- `vectorize("never")` and `ifconvert("never")` already decline inlining as a
+  side effect, so pairing either with `inline("never")` is legal but redundant.
 - It changes nothing but which calls are expanded. It binds in every build, and
   a build that does not optimize runs no inliner at all, so `inline("never")`
   is inert there.
@@ -1081,6 +1084,28 @@ is undesirable for a specific function. For a whole build no `vectorize` key exi
 `optimize` schedules vectorization and `passes.vectorise = false` leaves it out
 (see [manifest.md](manifest.md#passes)).
 
+### `ifconvert("never")` — keep branches as branches
+
+Excludes a function from if-conversion, so a branch whose arms only compute
+values stays a branch instead of becoming a select (a conditional move on
+x86-64). Applies to functions only, and takes one mode, `"never"`.
+
+```mach fragment
+#[ifconvert("never")]
+fun decode(model: *Model, value: u32) u32 { ... }
+```
+
+A select costs both arms on every path and makes what follows wait on the
+condition, where a branch the processor predicts well lets what follows start
+early. The default stays a select, since nothing static tells which one a
+branch's data favours: a search over a table indexed by random keys is faster as
+a select, and one whose lookups are skewed is faster as a branch. Mark the
+function whose branches measure faster as branches. Like `vectorize("never")`,
+an `ifconvert("never")` function is declined by the inliner both ways, so the
+statement never moves into an unflagged caller and no callee's branch is kept
+by moving into it. For a whole build `passes.ifconvert = false` leaves the pass
+out (see [manifest.md](manifest.md#passes)).
+
 ### `naked` — no prologue, no epilogue, body as written
 
 Emits the function's body exactly as written and nothing else: no frame-pointer
@@ -1574,6 +1599,7 @@ a further rule the attribute's own section states.
 | `thread` | `var` | no shader interface role |
 | `constant_time` | `fun`, `def` | a function with a body, or an alias of a function type that is not C-variadic and carries no mode |
 | `vectorize` | `fun` |  |
+| `ifconvert` | `fun` |  |
 | `naked` | `fun` |  |
 | `noreturn` | `fun`, `ext`, an `asm` statement | a function that states no result |
 | `result` | `fun`, `ext` | a function whose result is a pointer, or a tag with one case whose payload is a pointer |
