@@ -6,7 +6,7 @@
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
 # package's under dep/ and any under test/) loads.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--jobs <n>] [--kinds] [--local] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--jobs <n>] [--kinds] [--host-only] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -27,8 +27,8 @@
 # a directory under project/ is a project and its `steps` file, one command a line, run in order
 # in one fresh work directory under test/out: `<exit> <subcommand> [args...]`, with `| <text>`
 # after it when a line of the command's output must hold that text, `|! <text>` when no line may,
-# and `#` for a comment. a step led by `@<tool>`, or `@<tool>,<tool>` for several, runs only with
-# --local where every tool is installed, a command in the environment of a tool that has one, as
+# and `#` for a comment. a step led by `@<tool>`, or `@<tool>,<tool>` for several, runs only where
+# every tool is installed and --host-only is not given, a command in the environment of a tool that has one, as
 # `@wine 0 run . --target win --runner wine`, so a project can run a program the host cannot or
 # build with a tool CI lacks. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
@@ -44,10 +44,15 @@
 # (`TOOL_TRAP`). where they are off it exits 0 as every run does. the checks are
 # on where the target's and the file's flags say `--checks`, and otherwise where they say neither
 # `--no-checks` nor `-O`, as a profile that states no `checks` key has them.
-# --local also runs each artifact of a target the host cannot run under the tool its target
-# file names on a `local` line (an emulator, or a validator for a module), when it is installed.
-# it is for a developer's machine, never CI. wine runs in a prefix of its own under test/out, never
-# the caller's, with no display driver and no debugger. exit 0: nothing failed.
+# each artifact of a target the host cannot run runs under the tool its target file names on a
+# `local` line (an emulator, or a validator for a module) wherever that tool is installed.
+# --host-only runs only what the host runs natively, for a host with no such tools. a run or a
+# project step that does not happen, its tool absent or --host-only given, is skipped and counted
+# on its target's line or under the projects and in the summary, never reported as passing. a target
+# whose file names no tool has no runner, and its line says so. wine runs in a prefix of its own
+# under test/out, never the caller's, with no display driver and no debugger.
+# exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
+# failed and some run or step was skipped.
 import argparse, concurrent.futures, json, os, re, resource, shutil, signal, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -380,12 +385,19 @@ def reports(cfg, path, target, host):
 
 
 def one_target(cfg, target, files, refusals, host):
-    # every file this target takes: built, run where the host or --local runs it, inspected
+    # every file this target takes: built, run where the host or its target's tool runs it, inspected.
+    # `idle` is what kept the runs from happening, None where they run
     fails, built, ran = [], 0, 0
-    runner = None
+    runner, idle = None, None
     if target.system == host and target.takes == 'run':
         runner = []
-    elif cfg.local and target.local and shutil.which(target.local[0]):
+    elif not target.local:
+        idle = 'no runner'
+    elif cfg.host_only:
+        idle = '--host-only'
+    elif not shutil.which(target.local[0]):
+        idle = f'{target.local[0]} is not on the path'
+    else:
         runner = target.local
     env = tool_env(runner)
     for path in files:
@@ -426,7 +438,7 @@ def one_target(cfg, target, files, refusals, host):
             fails.append(fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}'))
         else:
             refused += 1
-    return target.name, built, ran, refused, fails
+    return target.name, built, ran, idle, refused, fails
 
 
 def projects():
@@ -495,8 +507,12 @@ def project_steps(cfg, path, skipped):
                     with open(manifest, 'w', encoding='utf-8') as f:
                         f.write(held.replace('{work}', work))
     for n, code, argv, text, absent, tools in steps(path):
-        if tools and (not cfg.local or not all(shutil.which(t) for t in tools)):
-            skipped.append(f'{rel} step {n} (@{",".join(tools)})')
+        if tools and cfg.host_only:
+            skipped.append(f'{rel} step {n} (@{",".join(tools)}): --host-only')
+            continue
+        missing = [t for t in tools if not shutil.which(t)]
+        if missing:
+            skipped.append(f'{rel} step {n} (@{",".join(tools)}): {", ".join(missing)} not on the path')
             continue
         if not isinstance(code, str):
             argv = [word.replace('{work}', work) for word in argv]
@@ -535,7 +551,7 @@ def main():
     ap.add_argument('--mink', default='mink')
     ap.add_argument('--std', default=os.path.join(ROOT, 'dep', 'std'))
     ap.add_argument('--root', default=ROOT, help="the compiler's source tree, for its diagnostic kinds")
-    ap.add_argument('--local', action='store_true', help='run and validate through the tools each target names')
+    ap.add_argument('--host-only', action='store_true', help="run only what the host runs natively, skipping each target's tool")
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--kinds', action='store_true', help='list the error kinds no refuse/ file names')
     ap.add_argument('filter', nargs='*')
@@ -566,7 +582,7 @@ def main():
         else:
             refusals.append((path, h['refuse']))
 
-    if cfg.local:
+    if not cfg.host_only:
         for t in targets:
             hooks = TOOL_ENV.get(os.path.basename(t.local[0])) if t.local else None
             if hooks and shutil.which(t.local[0]):
@@ -583,16 +599,26 @@ def main():
         loads = [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
         loads += [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
         sequences = [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
+        # runs a target's tool could make, skipped on this host, apart from targets with no runner at all
+        runs_skipped = 0
         for j in jobs:
-            name, built, ran, refused, f = j.result()
+            name, built, ran, idle, refused, f = j.result()
             fails += f
-            print(f'{name}: {built} built, {ran} ran, {refused} refused, {len(f)} failed')
+            if idle is None:
+                runs = f'{ran} ran'
+            elif idle == 'no runner':
+                runs = 'no runner'
+            else:
+                runs = f'{built} runs skipped ({idle})'
+                runs_skipped += built
+            print(f'{name}: {built} built, {runs}, {refused} refused, {len(f)} failed')
         failed = [why for why, _ in (j.result() for j in sequences) if why]
         skipped = [step for _, s in (j.result() for j in sequences) for step in s]
         fails += failed
         print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed, {len(skipped)} steps skipped')
         for step in skipped:
-            print(f'  skipped {step}: its tool is absent or --local is not given')
+            print(f'  skipped {step}')
+        print(f'runs: {runs_skipped} runs skipped')
         broken = [why for why in (j.result() for j in loads) if why]
         fails += broken
         print(f'manifests: {len(loads) - len(broken)} loaded or refused, {len(broken)} failed')
@@ -607,8 +633,14 @@ def main():
         print('\n'.join(unnamed))
     for f in fails:
         print('FAIL ' + f)
-    print(f'{len(fails)} failed' if fails else 'ok')
-    sys.exit(1 if fails else 0)
+    if fails:
+        print(f'{len(fails)} failed')
+        sys.exit(1)
+    if runs_skipped or skipped:
+        print(f'0 failed, {runs_skipped} runs and {len(skipped)} steps skipped')
+        sys.exit(77)
+    print('ok')
+    sys.exit(0)
 
 
 main()
