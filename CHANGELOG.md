@@ -9,6 +9,26 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.8.0] - 2026-12-13
+
+### Changed
+
+- mirl 0.22.0. Under AVX, mach's calling convention keeps the stack 32-byte aligned at a call, and 64-byte vectors pass and return in two ymm registers, or four xmm without AVX. A mach function handed to the platform as a callback realigns once in its `<symbol>$platform` entry, and mach functions no longer realign their own frames. An aggregate is taken apart exactly when the convention carries it in registers.
+- Code generation from mirl 0.22.0:
+  - A callee is expanded at every call while the growth stays within a budget, and calls made by a small recursive function count as standing in a loop.
+  - Adjacent equality tests fold to one range compare, and a switch lowers its case runs as ranges.
+  - A loop counter that steps down keeps its bounds, and x86 tests a single bit with `bt`.
+  - On riscv a vector held in general registers moves lane by lane, not through the stack.
+  - LangArena Binarytrees::Arena takes 21% fewer instructions, Maze::Generator 33% fewer and HuffDecode 33% fewer. mach-bench `bytecode_vm` runs about 28% faster.
+- A `pub` function that no other module names is lowered as part of its own unit, so it can be inlined and dropped like a private one. The compiler's self-build takes 0.46% fewer instructions (#5275).
+- The language reference states what an `asm` block owes a mach function it calls: its convention, and on x86-64 under AVX a 32-byte aligned stack. `attributes.md` notes that under AVX a mach function handed to the platform always goes through its `$platform` entry (#5384).
+
+### Fixed
+
+- A secret record with public members is no longer refused when it passes through a large slot (mirl#1197).
+- mach-crypto builds for wasi-wasm32 in release again. The wasm constant-time walk had taken a slot whose address escaped along an edge as private (mirl#1227).
+- `--verify` also checks that the steps after stack slot sharing keep the allocated order, and follows slot addresses through registers (mirl#845).
+
 ## [8.7.1] - 2026-12-13
 
 ### Changed
