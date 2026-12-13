@@ -98,6 +98,14 @@ names another:
 python3 test/run.py --mach out/linux-x86_64/debug/bin/mach
 ```
 
+A target the host cannot run natively runs under the emulator or validator its
+target file names on a `local` line, such as `qemu-riscv64`, wherever that tool
+is installed. A run whose tool is missing is skipped, never passed: its
+target's line counts it, the summary gives `N runs skipped`, and the driver
+exits 77 when nothing failed but something was skipped. Exit 0 means every run
+happened and passed. `--host-only` runs only what the host runs natively, for a
+host with no emulators.
+
 Unit tests are `test` blocks beside the code they cover, and `mach test` runs
 them. The language server under `src/lsp/` also has a suite that drives
 `mach lsp` over stdio as an editor does. Run both after a change to `src/lsp/`
