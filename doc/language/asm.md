@@ -232,6 +232,17 @@ An indirect call clobbers exactly as a direct one does — the callee's caller-s
 registers, which the surrounding block's barrier already covers. The register or
 memory holding the target is **read**, not written.
 
+A block that calls a function meets that function's convention, and the compiler
+checks none of it. A function is called by the convention its `#[convention]` states,
+else the platform's for a symbol boundary (`ext fun`, `#[symbol]`, `#[export]`,
+`#[weak]`, `#[naked]`, or one taking C variadic arguments), as C calls it, and mach's
+own for any other: its arguments where mach places them, and on x86-64 under AVX the
+stack 32-byte aligned at the call, which mach's convention keeps where the platform's
+keeps 16. Code mach compiles never enters a function of mach's convention at the
+platform's alignment: a platform function that calls one realigns its own frame, and a
+mach function handed to the platform is reached through its `<symbol>$platform` entry,
+which does the same. A block is the one caller that must do it by hand.
+
 A block may leave for good, by a jump out of it, taken or conditional, or by a
 fault such as `hlt` or `ud2`. Control that leaves never comes back to the
 function, so the compiler owes that path nothing: the block is compiled as
