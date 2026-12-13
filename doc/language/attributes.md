@@ -508,13 +508,19 @@ locations, and record the call as the site they were inlined at.
 
 A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
-its `pub` functions the rules above may expand: one that is not `inline("never")`,
-`weak`, `naked`, `vectorize("never")`, exported from a shared image, run by the
-loader or marked `#[extension]`, that holds no inline `asm`, that is
-`inline("always")` or smaller than 25 instructions after promotion, and whose
-body names only functions and globals another module may refer to (a `pub` one,
-not a private helper, a string literal or a generic instance). A function
-that fails one of these is called across modules as before. A generic instance
+its functions another module may call that the rules above may expand: one that
+is not `inline("never")`, `weak`, `naked`, `vectorize("never")`, exported from a
+shared image, run by the loader or marked `#[extension]`, that holds no inline
+`asm`, that is `inline("always")` or smaller than 25 instructions after
+promotion, and whose body names neither a string literal nor a generic instance.
+A function that fails one of these is called across modules as before. A private
+function never keeps a body out of the offer: naming follows the offer, so every
+private function an offered body names, and every one those name in turn, is
+compiled as one other modules may call, and is offered too where it passes the
+rules. An `inline("always")` function is therefore expanded across modules
+whatever its body calls, and a call it makes of an `inline("never")` helper stays
+a call in each copy. A private function no offered body names stays private to
+its module. A generic instance
 is never offered: each module that uses one compiles its own copy, which the
 link folds or, where constant-time code calls it, keeps local. An offered
 function is the one strong definition of its symbol, so the link binds every
