@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.7.0] - 2026-12-12
+
+### Added
+
+- `#[result("fresh")]` on a `fun` or `ext fun` promises that the pointer its result holds is `nil` or addresses an object no pointer existing at return can reach. The pointer is the result itself where it is a pointer, or the payload of the one case of a returned tag whose payload is a pointer, so `res[*T, E]` and `opt[*T]` promise their success payload. The compiler never checks the promise, and a wrong one is undefined behaviour. The optimiser holds the object apart from every other pointer the caller has until the pointer escapes, so stores through it no longer keep loads of other memory in a loop. A result with no pointer, a tag with more than one pointer case, a generic returning a bare `T`, an unknown fact and a second `result` are refused. `result` takes one fact, and later facts join it as new strings (#5370).
+- The pass key `merge`: adjacent constant stores become the fewest widest stores.
+
+### Changed
+
+- mach takes mirl 0.21.3 and requires ^0.21.3:
+  - Adjacent constant stores merge, a fill that later stores cover is dropped, and aarch64 and riscv store zero from the zero register. Zeroing an 8-byte slot is one store on every target (mirl#1078).
+  - Selection and the constant-time check read one answer to whether a rule depends on a value. A constant-time integer reduction packed by riscv V is split into scalar lanes instead of refused (mirl#858).
+
 ## [8.6.1] - 2026-12-12
 
 ### Changed
