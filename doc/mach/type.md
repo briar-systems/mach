@@ -44,6 +44,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`Type`](#type) | `rec` | one interned type |
 | [`Side`](#side) | `rec` | what a table keeps beside its types: the memos, each a pure function of a type and the projection, dense by type index, and the visited sets of the scans its walks open, scratch that holds no fact |
 | [`TypeInterner`](#typeinterner) | `rec` | the type table: every type interned once and named by its `TypeId` |
+| [`Promised`](#promised) | `tag` | where a function result holds the one pointer a `#[result]` promise is of, decided by the result's shape alone so no type of a library is special |
 | [`Elements`](#elements) | `rec` | the elements of an array type, as a `$each` walks them |
 | [`Projected`](#projected) | `def` | a fact of a type that reads the field tables, so it holds for one projection |
 | [`Remap`](#remap) | `rec` | where each type a merged layer made landed in the table it was merged into: an id below the layer's own range is its base's and stands, one in it is mapped |
@@ -74,6 +75,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`is_float`](#is_float) | whether `tid`, with any secret qualifier stripped, is a float primitive |
 | [`is_pointer_like`](#is_pointer_like) | whether `tid`, with any secret qualifier stripped, is held as an address: `ptr`, a typed pointer or a function |
 | [`is_pointer`](#is_pointer) | whether `tid`, with any secret qualifier stripped, is a typed pointer |
+| [`promised`](#promised-1) | where the result type `tid` holds the pointer a promise is of |
 | [`deref_one`](#deref_one) | the type a typed pointer points at, any secret qualifier on the pointer stripped |
 | [`is_secret`](#is_secret) | whether `tid` is itself secret-qualified, not merely holding a secret |
 | [`is_vector`](#is_vector) | whether `tid`, with any secret qualifier stripped, is a vector |
@@ -455,6 +457,27 @@ base, which it reads as its own (the header states the contract)
 | `projection_generation` | `u64` | bumped by every projection reset |
 | `side` | `Side` | the memos and the visited sets of the open scans, moved, never shared |
 
+### Promised
+
+```mach
+pub tag Promised: u8 {
+    whole;
+    case: u32;
+    none;
+    several;
+}
+```
+
+where a function result holds the one pointer a `#[result]` promise is of, decided by the result's shape alone so no
+type of a library is special
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `whole` |  | the result is the pointer |
+| `case` | `u32` | the result is a tag whose one case with a pointer payload is this one |
+| `none` |  | the result holds no pointer a promise could be of |
+| `several` |  | the result is a tag with more than one case of a pointer payload, so a promise names none of them |
+
 ### Elements
 
 ```mach
@@ -781,6 +804,20 @@ whether `tid`, with any secret qualifier stripped, is a typed pointer
 | `ti` | the type store |
 | `tid` | the type asked about |
 | **returns** | true when it is, false for every other type and an id the store does not hold |
+
+### promised
+
+```mach
+pub fun promised(ti: *TypeInterner, tid: TypeId) Promised
+```
+
+where the result type `tid` holds the pointer a promise is of
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `tid` | the result type |
+| **returns** | the pointer's place, or why there is none |
 
 ### deref_one
 

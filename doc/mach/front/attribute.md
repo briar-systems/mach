@@ -34,6 +34,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Places`](#places) | `def` | where an attribute may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no attribute names |
 | [`Flags`](#flags) | `def` | what a row asks of its attribute beyond its arguments and places |
 | [`Row`](#row) | `rec` | one attribute |
+| [`Facts`](#facts) | `def` | the facts a `#[result]` promises of the pointer its function's result holds, one bit each |
 
 | Functions | |
 | :--- | :--- |
@@ -42,6 +43,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
 | [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
+| [`result_facts`](#result_facts) | the facts `d`'s `#[result]` promises, none when it has none |
 | [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
 | [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
@@ -105,6 +107,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `GPU_DEPTH` | `Id` | `36` |  |
 | `GPU_COHERENT` | `Id` | `37` |  |
 | `CONVENTION` | `Id` | `38` |  |
+| `RESULT` | `Id` | `39` |  |
 | `PLACE_CASE` | `Places` | `0x800` |  |
 | `PLACES_ANY` | `Places` | `0x17FF` |  |
 | `FLAG_ROLE` | `Flags` | `0x2` |  |
@@ -113,6 +116,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `FLAG_PLACE_CHECKED` | `Flags` | `0x20` |  |
 | `FLAG_DEFINES` | `Flags` | `0x40` |  |
 | `FLAG_LOAD_STRINGS` | `Flags` | `0x80` |  |
+| `FACT_FRESH` | `Facts` | `1` |  |
 
 ## Types
 
@@ -181,6 +185,19 @@ one attribute
 | `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
 | `duplicate` | `str` | the refusal of a second one, since every attribute stands at most once |
 
+### Facts
+
+```mach
+pub def Facts: u8
+```
+
+the facts a `#[result]` promises of the pointer its function's result holds, one bit each. no fact is checked: the
+compiler trusts the author, as it trusts every fact an `ext` declaration states
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `FACT_FRESH` |  | the pointer is nil or addresses an object no pointer existing when the call returns reaches |
+
 ## Functions
 
 ### row
@@ -225,6 +242,14 @@ pub fun convention_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime
 
 the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none. every reader
 of the convention asks here, so none disagree
+
+### result_facts
+
+```mach
+pub fun result_facts(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) Facts
+```
+
+the facts `d`'s `#[result]` promises, none when it has none. every reader of the facts asks here, so none disagree
 
 ### inline_mode
 
