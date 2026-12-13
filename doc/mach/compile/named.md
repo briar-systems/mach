@@ -12,9 +12,9 @@ is reused:
 - a module B can name a function of module M only through a `use` or `fwd` of M, or of a module that forwards M,
   so B can name M's functions where M is among B's imports, `#[testing]` ones included, or among the imports of a
   module B can reach through modules that declare a `fwd`, transitively
-- B names M's function `f` only through a path that ends in it, `M.f` in a `use` or `fwd` of it, or `alias.f` for an
-  alias of M or of a module forwarding it. so `f` is named outside M where a module that can name M's functions
-  writes `f` after a `.`, whatever that `.` follows
+- B names M's function `f` only through a path holding it past a `.`: `M.f` in a `use` or `fwd` of it, or `alias.f`
+  for an alias of M or of a module forwarding it, as a member or as a type's path. so `f` is named outside M where a
+  module that can name M's functions writes `f` there, whatever the `.` follows
 so the fact is an over-approximation, a field or another module's function of the same name counting too: it never
 calls unit a function another module names. code another module lowers from M's own text, a template's body or a
 module-level initializer, and an address M takes of its function, are M's own reading (naming.exposed). every module the load holds is read, those only tests reach included, so a
