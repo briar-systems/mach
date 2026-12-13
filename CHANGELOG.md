@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.8.1] - 2026-12-13
+
+### Changed
+
+- mirl 0.23.0 and masc 0.9.3, moved together, since mirl 0.23.0 relies on masc 0.9.3's x86 string instruction rows. Code generation from mirl 0.23.0:
+  - A signed division or remainder by a power of two on an up-counting loop value is a shift or an `and`. LangArena Hash::SHA256 takes 29.5% fewer instructions.
+  - A counter that starts again from a reset keeps its range, so HuffEncode's shift guard is gone (7.7% fewer instructions). Loop ranges are kept until the body is edited, which makes the self-build 0.91% cheaper.
+  - A narrow loop index is widened once, and a loaded truth counts as a sum, not a select chain.
+  - Reads of a global the program never writes fold to its value. A compare of a value with itself folds. An or of every lane of a vector becomes a lane reduction, so `pmovmskb`, `vptest`, `umaxp` and `vredor` come from source code.
+  - A parameter kept across a call is no longer copied into a preserved register and back, and the dead `lea` before slot stores is gone.
+- A read of a `u1` place loads the byte as a truth, which mirl can test and sum directly. Together with mirl 0.23.0, LangArena Etc::GameOfLife takes 28% fewer instructions (#5396).
+- A read of a module `val` of aggregate type, local or imported, lowers from its published value: a field, constant-indexed element or payload becomes a constant, and an imported aggregate read whole becomes a read-only constant of the reading module. std's float parser no longer loads `ieee.F64`, and its format test folds away. The self-built compiler is 50 KB smaller (#5398).
+
+### Fixed
+
+- `build --profile release --verify` builds mach again. The storage rule refused a slot address kept in a frame slot, which only wrote the address down and changed no output (mirl#1234).
+- The `project/dep-info` corpus test passes when the work directory's path contains `pin`.
+
 ## [8.8.0] - 2026-12-13
 
 ### Changed
