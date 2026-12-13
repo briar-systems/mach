@@ -357,6 +357,7 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 | `vectorize("never")` | fun | no auto-vectorization |
 | `naked` | fun | body of `asm` only, no prologue or return |
 | `noreturn` | fun, ext, asm statement | control never comes back |
+| `result("fresh")` | fun, ext | the pointer the result holds (itself, or the payload of a tag's one pointer case) is nil or reaches an object nothing else reaches; trusted, never checked |
 | `constant_time("soft")`, `("hard")` | fun, def of a fun type | constant-time boundary, see the secrecy topic |
 | `convention("platform")`, `("mach")` | fun, def of a fun type | calling convention, C's for a callback or a type C calls through (symbol boundaries are the platform's already) |
 | `extension("sha", ...)` | fun | allow extensions the target lacks (caller checks the CPU) |
