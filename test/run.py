@@ -340,6 +340,10 @@ def execute(argv, timeout, env=None, trap=None, code=None):
     return None
 
 
+# a build that runs longer than this has hung, and fails its file rather than the whole run
+BUILD_TIMEOUT = 300
+
+
 def build(cfg, path, target):
     rel = os.path.relpath(path, HERE)
     # the work directory and the artifact are named inside the directory the build runs in
@@ -348,7 +352,10 @@ def build(cfg, path, target):
     # an entry build names its entry by a relative path inside the directory it runs in
     cmd = [cfg.mach, 'build', rel, '--source', 'std=' + cfg.std, *target.flags, *header(path).get('flags', '').split(),
            '-w', os.path.join('out', 'work', target.name), '-o', out, '--report', 'json']
-    p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s')], os.path.join(HERE, out)
     return p.returncode, errors(p.stdout + p.stderr), os.path.join(HERE, out)
 
 
@@ -362,7 +369,10 @@ def reports(cfg, path, target, host):
     out = os.path.join('out', 'bin', target.name, rel[:-len('.mach')].replace(os.sep, '-') + '-reports')
     cmd = [cfg.mach, 'build', rel, '--source', 'std=' + cfg.std, *target.flags, *header(path).get('flags', '').split(),
            '-w', os.path.join('out', 'work', target.name), '-o', out, '--passes']
-    p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [fail(rel, target, f'does not build with --passes in {BUILD_TIMEOUT}s')]
     if p.returncode != 0:
         return [fail(rel, target, f'does not build with --passes: exit {p.returncode}')]
     got = {line.strip() for line in p.stdout.splitlines()}
