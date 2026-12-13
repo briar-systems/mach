@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.8.2] - 2026-12-13
+
+### Fixed
+
+- A read of a union constant through a member its literal does not write gives the bytes the written member holds. Since 8.8.1, a read of a module `val` of union type folded such a member to zero, so `U.i` of `U = Bits{f: 1.0}` read 0 instead of `0x3f800000`. A `val` initialized from such a read, which had also read zero, is now refused as not constant (#5401).
+
 ## [8.8.1] - 2026-12-13
 
 ### Changed
