@@ -128,6 +128,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_insert`](#emit_insert) | the aggregate `v` held whole with member `k` replaced by `part`, held whole where it is an aggregate |
 | [`emit_spill`](#emit_spill) | the aggregate `v` held whole written to a stack slot of its own, whose address is the value: what a read of its bytes as another type needs |
 | [`emit_load`](#emit_load) | a value of `ty` read from `addr`: an aggregate is copied into a slot of its own, whose address is the value, as secret as the read or `addr` |
+| [`emit_load_truth`](#emit_load_truth) | a `u1` read from `addr`, taking the marks `m`: mirl holds an i1 in memory to one byte of 0 or 1, as mach holds a `u1`, so the byte is loaded as the i1 and widened to the bool byte, which remembers the i1 as a compare's does |
 | [`emit_load_as`](#emit_load_as) | a value of `ty` read from `addr` that is as secret as `secret`, whatever the reads around it are marked |
 | [`emit_load_as_marked`](#emit_load_as_marked) | a value read as `emit_load_as` reads it, taking the marks `m` |
 | [`emit_load_discriminator`](#emit_load_discriminator) | a tag's discriminator of `ty` read from `addr`, stated public: the layout keeps it apart from the bytes of every case, so it is public whatever the cases hold |
@@ -1604,6 +1605,15 @@ pub fun emit_load(b: *Builder, addr: mach.lower.value.Value, ty: Type) res[mach.
 
 a value of `ty` read from `addr`: an aggregate is copied into a slot of its own, whose
 address is the value, as secret as the read or `addr`
+
+### emit_load_truth
+
+```mach
+pub fun emit_load_truth(b: *Builder, addr: mach.lower.value.Value, m: Marks) res[mach.lower.value.Value, mach.base.fail.Fail]
+```
+
+a `u1` read from `addr`, taking the marks `m`: mirl holds an i1 in memory to one byte of 0 or 1, as mach holds a
+`u1`, so the byte is loaded as the i1 and widened to the bool byte, which remembers the i1 as a compare's does
 
 ### emit_load_as
 
