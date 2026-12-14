@@ -349,7 +349,8 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 - `dep/` is flat: the root's `dep/` holds every project in the transitive closure, one directory each, one pin per id. A dependency's own `dep/` is never used (`dep.nested`).
 - A root `version` narrows every requirer's range. A root `ref` or `path` overrides them, noted each time (`note dependency 'b' is declared by the root as ...`). Declaring an id at the root is the fix for `dep.conflict` and `dep.unsatisfiable`.
 - A release (reached by `version` or `tag/`) may select its own dependencies only by `version` or `tag/` (`dep.release_selector`).
-- Build-time refusals: `dep.unrealized` (run `mach dep pull .`), `dep.id_mismatch` (key is not the dep's id), `mach.version_unaccepted` (a manifest's `mach` range excludes this compiler).
+- Build-time refusals: `dep.unrealized` (run `mach dep pull .`), `dep.id_mismatch` (key is not the dep's id), `mach.version_unaccepted` (a manifest's `mach` range excludes this compiler), `dep.version_unmet` (a realized release outside a range the closure states: `update`). `pull`, `update` and `add` refuse an unmet range too, once they have realized the closure.
+- Resolution picks a requirer before what it requires, each identity at the newest release every range in the chosen closure admits. `update <path> <id>` takes `<id>`'s newest release and moves only what it requires. A pin is a floor: no update moves an identity below its pin unless a root range excludes the pin or `--lowest` asks.
 - Verify refusals name their remedy: `dep.ref_mismatch` (`dep/<id>` holds another identity than its pin: `pull`, or a pin outside a `commit/`: `update`), `dep.unpinned` (no pin: `update`), `dep.version_unmet` (pin outside a range: `update`).
 
 ## Reports
