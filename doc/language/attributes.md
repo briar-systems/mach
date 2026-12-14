@@ -495,8 +495,7 @@ The inliner never expands a call of an `inline("never")` function, a call
 within a recursive call cycle, an indirect call, a call of a
 [`weak`](#weakstr--a-definition-as-a-link-time-default), `naked` or
 `vectorize("never")` or `ifconvert("never")` function, or any call inside a
-`vectorize("never")` or `ifconvert("never")` function, whatever the attribute
-says. A `constant_time`
+`vectorize("never")` function, whatever the attribute says. A `constant_time`
 function is expanded only into another `constant_time` function whose call
 trusts it by the two declarations alone (a `soft` caller, or a `hard` callee),
 so its instructions never leave a constant-time validated body, and a function
@@ -563,8 +562,9 @@ caller's instruction cache, or to hold code size down on a constrained target.
 
 - A second `inline` on the same function is refused with `attribute.duplicate`,
   so `"always"` and `"never"` never contradict each other.
-- `vectorize("never")` and `ifconvert("never")` already decline inlining as a
-  side effect, so pairing either with `inline("never")` is legal but redundant.
+- `vectorize("never")` and `ifconvert("never")` already keep their function
+  from being inlined as a side effect, so pairing either with `inline("never")`
+  is legal but redundant.
 - It changes nothing but which calls are expanded. It binds in every build, and
   a build that does not optimize runs no inliner at all, so `inline("never")`
   is inert there.
@@ -1100,10 +1100,10 @@ condition, where a branch the processor predicts well lets what follows start
 early. The default stays a select, since nothing static tells which one a
 branch's data favours: a search over a table indexed by random keys is faster as
 a select, and one whose lookups are skewed is faster as a branch. Mark the
-function whose branches measure faster as branches. Like `vectorize("never")`,
-an `ifconvert("never")` function is declined by the inliner both ways, so the
-statement never moves into an unflagged caller and no callee's branch is kept
-by moving into it. For a whole build `passes.ifconvert = false` leaves the pass
+function whose branches measure faster as branches. An `ifconvert("never")`
+function is never expanded into a caller, so the statement never moves into an
+unflagged one. Calls inside it are expanded as anywhere else, and a callee's
+branches stay branches once they are part of it. For a whole build `passes.ifconvert = false` leaves the pass
 out (see [manifest.md](manifest.md#passes)).
 
 ### `naked` — no prologue, no epilogue, body as written
