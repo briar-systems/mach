@@ -53,9 +53,19 @@ fits, so an update moves as little as it can: what the new release requires
 moves with it, and `<name>` is never held back to fit another identity's pin.
 `--all` resolves from scratch. A pin the range no longer admits, as after the
 range is raised past it, is re-pinned to the release resolution picks, and
-`update` never keeps it. A pin moves back to an older release only when the new
-closure's ranges, the compiler or a release's own requirements leave nothing
-newer, or under `--lowest`.
+`update` never keeps it.
+
+A pin is a floor: `add`, `remove` and `update`, `--all` included, never move an
+identity to a release older than its pin. When a requirer's newest release
+would hold a dependency below its pin, the requirer takes its newest release
+that leaves every pin at or above its floor. Moving a pin back is the author's
+to ask for: a range the root (or a dependency it reaches by `ref` or `path`)
+states that excludes the pinned release drops that identity's floor, and
+`--lowest` drops every floor. When the floors leave no set of releases, the
+refusal is `dep.unsatisfiable`, with a line for each floor that took part
+(`app pins b at 1.4.0, and an update moves no pin back unless a range the root
+states excludes it or --lowest asks`). A pin no release is published at is no
+floor.
 
 When nothing fits, the error lists every requirement that took part. When the
 identity at fault is one the root does not declare itself, it also names that
