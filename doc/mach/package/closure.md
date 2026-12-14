@@ -21,7 +21,7 @@ a source realizes is pinned in the root manifest:
 
 Source: [`src/package/closure.mach`](../../../src/package/closure.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.manifest.load`](../manifest/load.md), [`mach.manifest.version`](../manifest/version.md), [`mach.package.report`](report.md), [`mach.package.source`](source.md), [`mach.session`](../session.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.manifest.load`](../manifest/load.md), [`mach.manifest.version`](../manifest/version.md), [`mach.package.report`](report.md), [`mach.package.source`](source.md), [`mach.report.layout`](../report/layout.md), [`mach.session`](../session.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -43,7 +43,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's note on a dependency it could not realize both name it |
 | [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a dependency a source realizes, which the root manifest does not pin |
 | [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, and say so unless `quiet`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
+| [`stated_release`](#stated_release) | the release a realized tree at `dir` states, its manifest's `project.version` owned by `a`: the release published at its pin, as resolution reads a release's version from its manifest |
 | [`sync_path`](#sync_path) | sync the copy of the path dependency `id` with its source `src`, saying what the sync did unless quiet |
+| [`selector_of`](#selector_of) | what a git dependency selects its pin by, as a result's field names it: its ref, or its version range under `range` |
 | [`index`](#index) | the position of an identity among the requests |
 | [`requests_dnit`](#requests_dnit) | free every request and then the vector itself |
 | [`declared`](#declared) | the root's own declarations in its manifest `doc`, appended to `reqs` |
@@ -124,6 +126,7 @@ pub rec Request {
     via_release: bool;
     pin:         str;
     seed:        str;
+    release:     str;
     effect:      str;
     range:       opt[mach.manifest.version.Range];
     also:        Vector[RangeDecl];
@@ -138,8 +141,9 @@ manifest reached through a release-selected edge, whose requirements the resolve
 itself from the chosen release; every other declaration is the closure's own. `pin` is the
 identity the root manifest pins it at, "" when it pins none, and a realizing walk sets it to
 the identity it chose for a fixed selection. `seed` is the declaring dependency's own pin
-for a range it declares, nil when it has none. `decl` is the request's selector as its
-manifest line spells it; `overrode` holds, on
+for a range it declares, nil when it has none. `release` is the release a realizing walk
+found at the pin of a range, as the manifest there states it, nil before one is found.
+`decl` is the request's selector as its manifest line spells it; `overrode` holds, on
 a root declaration by `ref` or `path`, every differing requirement of the same identity it
 replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
 package_path's copy outcomes
@@ -302,6 +306,22 @@ tree's own dep/ is dropped, since the root's dep/ owns the flat closure
 | `offline` | fetch nothing |
 | **returns** | whether dep/\<id> changed, err naming the failure |
 
+### stated_release
+
+```mach
+pub fun stated_release(op: *Operation, a: *std.allocator.Allocator, dir: str) res[str, mach.base.fail.Fail]
+```
+
+the release a realized tree at `dir` states, its manifest's `project.version` owned by `a`:
+the release published at its pin, as resolution reads a release's version from its manifest
+
+| Parameter | |
+| :--- | :--- |
+| `op` | the operation |
+| `a` | allocates the version text, which the caller owns |
+| `dir` | the realized tree |
+| **returns** | the version text, "" when the manifest states none; err when it cannot be read |
+
 ### sync_path
 
 ```mach
@@ -314,6 +334,15 @@ unless quiet. the operation records the sync, so its closure walk leaves the cop
 | Parameter | |
 | :--- | :--- |
 | **returns** | the copy outcome, one of package_path's COPY_MADE, COPY_REFRESHED and COPY_REUSED |
+
+### selector_of
+
+```mach
+pub fun selector_of(ref: str, range: str) mach.report.layout.Field
+```
+
+what a git dependency selects its pin by, as a result's field names it: its ref, or its
+version range under `range`
 
 ### index
 
