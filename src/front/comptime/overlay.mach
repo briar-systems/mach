@@ -1,0 +1,369 @@
+# a union constant's member it does not write, read through the bytes the member it does write
+# lays down: little-endian at the offsets the build's layout gives, as lowering lays the global
+# out, with padding and every byte past the written member zero
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use A: std.allocator;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use mach.base.float;
+use mach.base.intern;
+use mach.base.stack;
+use mach.base.wide;
+use comptime_deep:  mach.front.comptime.deep;
+use comptime_value: mach.front.comptime.value;
+use report_phase:   mach.report.phase;
+use mach.session;
+use mach.type;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use type_prim:  mach.type.prim;
+use type_query: mach.type.query;
+use mach.type.query.extent;
+
+val LAYOUT_MSG: str = "the layout of the union this constant reads through could not be determined";
+
+# the bytes of one union constant and the layout walk that places them
+rec Image {
+    mz:   *extent.Measure;
+    data: *u8;
+    size: u32;
+}
+
+# member type `ty` of the union literal `node` of `store`, read from the bytes the literal writes
+# ---
+# store:  the store the union literal is a node of
+# node:   the union literal
+# ty:     the type of the member read
+# to:     the store its value is built in, which may be `store`
+# s:      the session holding the type store
+# laying: what the build lays its types out by, nil where it opened no target
+# ret:    the member's node in `to`; none when a byte it reads holds an address or a leaf with no
+#         compile-time value, or reads as no value of its type, such as a tag code no case has
+pub fun read(store: *comptime_deep.Store, node: comptime_deep.Node, ty: type_kind.TypeId, to: *comptime_deep.Store, s: *session.Session,
+    laying: *extent.Laying) res[opt[comptime_deep.Node], fail.Fail] {
+    if (laying == nil) { ret res[opt[comptime_deep.Node], fail.Fail].err{fail.user(diagnostic_kind.LAYOUT_UNAVAILABLE, LAYOUT_MSG)}; }
+    var status: report_phase.PhaseStatus = report_phase.accepted();
+    var q:      type_query.Query         = type_query.Query{types: s.types, facts: s.type_facts, status: ?status};
+    var mz:     extent.Measure           = extent.Measure{q: ?q, laying: laying};
+    val owner:  type_kind.TypeId         = comptime_deep.shape_at(store, node).ty;
+    val whole:  extent.Extent            = extent.size(?mz, owner);
+    if (!whole.ok) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(?q)}; }
+    val res_data: res[*u8, A.Error] = A.allocate[u8](s.alloc, whole.size::usize + 1);
+    if (sel res_data.err) { ret res[opt[comptime_deep.Node], fail.Fail].err{fail.refused(res_data.err)}; }
+    fin { A.deallocate[u8](s.alloc, res_data.ok, whole.size::usize + 1); }
+    var i: u32 = 0;
+    for (i < whole.size) {
+        res_data.ok[i] = 0;
+        i              = i + 1;
+    }
+    var image:    Image                = Image{mz: ?mz, data: res_data.ok, size: whole.size};
+    val res_laid: res[bool, fail.Fail] = lay(?image, store, node, owner, 0);
+    if (sel res_laid.err) { ret res[opt[comptime_deep.Node], fail.Fail].err{res_laid.err}; }
+    if (!res_laid.ok)     { ret res[opt[comptime_deep.Node], fail.Fail].ok{opt[comptime_deep.Node].none{}}; }
+    ret take(?image, to, ty, 0);
+}
+
+fun layout_failure(q: *type_query.Query) fail.Fail {
+    val err_settled: err[fail.Fail] = type_query.settled(q);
+    if (sel err_settled.err) { ret err_settled.err; }
+    ret fail.user(diagnostic_kind.LAYOUT_UNAVAILABLE, LAYOUT_MSG);
+}
+
+fun none_read() res[opt[comptime_deep.Node], fail.Fail] {
+    ret res[opt[comptime_deep.Node], fail.Fail].ok{opt[comptime_deep.Node].none{}};
+}
+
+# the position a member named `name` has among the fields or cases of `ty`, `ord` for a member a
+# literal gives by position
+fun member_index(types: *type.TypeInterner, ty: type_kind.TypeId, name: intern.StrId, ord: u32) opt[u32] {
+    if (intern.str_is_nil(name)) { ret opt[u32].some{ord}; }
+    val base: type_kind.TypeId = type.strip_secret(types, ty);
+    val n:    u32              = type.field_count(types, base);
+    var i:    u32              = 0;
+    for (i < n) {
+        val opt_field_at: opt[*type_field.Entry] = type.field_at(types, base, i);
+        if (sel opt_field_at.some && intern.str_same(opt_field_at.some.name, name)) { ret opt[u32].some{i}; }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# the bytes from one element of an array of `child` to the next
+fun stride(mz: *extent.Measure, child: type_kind.TypeId) opt[u32] {
+    val e: extent.Extent = extent.size(mz, child);
+    if (!e.ok || e.align == 0) { ret opt[u32].none{}; }
+    ret opt[u32].some{(e.size + e.align - 1) / e.align * e.align};
+}
+
+fun offset_of(mz: *extent.Measure, ty: type_kind.TypeId, ix: u32) opt[u32] {
+    val e: extent.Extent = extent.offset(mz, ty, ix);
+    if (!e.ok) { ret opt[u32].none{}; }
+    ret opt[u32].some{e.size};
+}
+
+fun put(im: *Image, base: u32, bits: wide.Wide, bytes: u32) res[bool, fail.Fail] {
+    if (bytes > 16 || base > im.size || bytes > im.size - base) { ret res[bool, fail.Fail].err{fail.message("comptime: a union constant's member lies past its bytes")}; }
+    var i: u32 = 0;
+    for (i < bytes) {
+        im.data[base + i] = wide.shr_u(bits, i * 8).lo::u8;
+        i                 = i + 1;
+    }
+    ret res[bool, fail.Fail].ok{true};
+}
+
+fun get(im: *Image, base: u32, bytes: u32) opt[wide.Wide] {
+    if (bytes > 16 || base > im.size || bytes > im.size - base) { ret opt[wide.Wide].none{}; }
+    var w: wide.Wide = wide.zero();
+    var i: u32       = bytes;
+    for (i > 0) {
+        i = i - 1;
+        w = wide.or (wide.shl(w, 8), wide.from_u64(im.data[base + i]::u64));
+    }
+    ret opt[wide.Wide].some{w};
+}
+
+# lays the value `node` of type `ty` down at `base`; false when it holds a leaf with no bytes
+# known before the program is linked
+fun lay(im: *Image, store: *comptime_deep.Store, node: comptime_deep.Node, ty: type_kind.TypeId, base: u32) res[bool, fail.Fail] {
+    if (stack.exhausted()) { ret res[bool, fail.Fail].err{type_query.nesting()}; }
+    val n: comptime_deep.Shape = @comptime_deep.shape_at(store, node);
+    if (n.kind == comptime_deep.NODE_REFUSED || n.kind == comptime_deep.NODE_ADDRESS || n.kind == comptime_deep.NODE_LINKED) { ret res[bool, fail.Fail].ok{false}; }
+    val d: extent.Node = extent.describe(im.mz, ty::u32);
+    if (d.kind == extent.NODE_SCALAR) { ret lay_scalar(im, store, node, d.bytes, base); }
+    if (d.kind == extent.NODE_POINTER) {
+        val e: extent.Extent = extent.size(im.mz, ty);
+        if (!e.ok) { ret res[bool, fail.Fail].err{layout_failure(im.mz.q)}; }
+        ret lay_scalar(im, store, node, e.size, base);
+    }
+    if (d.kind == extent.NODE_ZERO) { ret res[bool, fail.Fail].ok{true}; }
+    if (d.kind == extent.NODE_VECTOR || d.kind == extent.NODE_ARRAY) {
+        var step:  u32              = d.bytes;
+        var child: type_kind.TypeId = d.child::type_kind.TypeId;
+        if (d.kind == extent.NODE_ARRAY) {
+            val opt_step: opt[u32] = stride(im.mz, child);
+            if (sel opt_step.none) { ret res[bool, fail.Fail].err{layout_failure(im.mz.q)}; }
+            step = opt_step.some;
+        }
+        var i: u32 = 0;
+        for (i < n.len && i < d.count) {
+            val m:        comptime_deep.Member = comptime_deep.member(store, node, i);
+            var res_laid: res[bool, fail.Fail];
+            if (d.kind == extent.NODE_VECTOR) { res_laid = lay_scalar(im, store, m.node, d.bytes, base + i * step); }
+            or                                { res_laid = lay(im, store, m.node, child, base + i * step); }
+            if (sel res_laid.err)             { ret res_laid; }
+            if (!res_laid.ok)                 { ret res_laid; }
+            i = i + 1;
+        }
+        ret res[bool, fail.Fail].ok{true};
+    }
+    if (d.kind == extent.NODE_AGGREGATE) {
+        var i: u32 = 0;
+        for (i < n.len) {
+            val m:      comptime_deep.Member = comptime_deep.member(store, node, i);
+            val opt_ix: opt[u32]             = member_index(im.mz.q.types, ty, m.name, i);
+            if (sel opt_ix.none)              { ret res[bool, fail.Fail].err{fail.message("comptime: a constant record names a field its type does not declare")}; }
+            if (opt_ix.some >= d.field_count) { ret res[bool, fail.Fail].err{fail.message("comptime: a constant record names a field its type does not declare")}; }
+            var off: u32 = 0;
+            if (!d.overlays) {
+                val opt_off: opt[u32] = offset_of(im.mz, ty, opt_ix.some);
+                if (sel opt_off.none) { ret res[bool, fail.Fail].err{layout_failure(im.mz.q)}; }
+                off = opt_off.some;
+            }
+            val res_laid: res[bool, fail.Fail] = lay(im, store, m.node, extent.field(im.mz, ty::u32, opt_ix.some)::type_kind.TypeId, base + off);
+            if (sel res_laid.err) { ret res_laid; }
+            if (!res_laid.ok)     { ret res_laid; }
+            i = i + 1;
+        }
+        ret res[bool, fail.Fail].ok{true};
+    }
+    if (d.kind == extent.NODE_TAG) {
+        val opt_case: opt[u32] = member_index(im.mz.q.types, ty, n.head, 0);
+        if (intern.str_is_nil(n.head)) { ret res[bool, fail.Fail].err{fail.message("comptime: a constant tag holds a case its type does not declare")}; }
+        if (sel opt_case.none)         { ret res[bool, fail.Fail].err{fail.message("comptime: a constant tag holds a case its type does not declare")}; }
+        val res_code: res[bool, fail.Fail] = put(im, base, wide.from_u64(opt_case.some::u64), d.bytes);
+        if (sel res_code.err) { ret res_code; }
+        if (n.len == 0)       { ret res[bool, fail.Fail].ok{true}; }
+        val opt_off: opt[u32] = offset_of(im.mz, ty, opt_case.some);
+        if (sel opt_off.none) { ret res[bool, fail.Fail].err{layout_failure(im.mz.q)}; }
+        ret lay(im, store, comptime_deep.member(store, node, 0).node, extent.field(im.mz, ty::u32, opt_case.some)::type_kind.TypeId, base + opt_off.some);
+    }
+    ret res[bool, fail.Fail].ok{false};
+}
+
+# a scalar leaf `bytes` wide: an integer's low bytes, a float's encoding at that width
+fun lay_scalar(im: *Image, store: *comptime_deep.Store, node: comptime_deep.Node, bytes: u32, base: u32) res[bool, fail.Fail] {
+    if (comptime_deep.shape_at(store, node).kind != comptime_deep.NODE_SCALAR) { ret res[bool, fail.Fail].ok{false}; }
+    val v: comptime_value.CTValue = comptime_deep.scalar(store, node);
+    if (v.kind == comptime_value.CT_KIND_INT)   { ret put(im, base, v.data.w, bytes); }
+    if (v.kind != comptime_value.CT_KIND_FLOAT) { ret res[bool, fail.Fail].ok{false}; }
+    if (bytes == 8)                             { ret put(im, base, wide.from_u64(float.f64_bits(v.data.f)), bytes); }
+    if (bytes == 4)                             { ret put(im, base, wide.from_u64(float.f64_to_f32_bits(float.f64_bits(v.data.f))::u64), bytes); }
+    if (bytes == 2)                             { ret put(im, base, wide.from_u64(float.bits_at(v.data.f, float.FLOAT_W_16)), bytes); }
+    ret res[bool, fail.Fail].ok{false};
+}
+
+# the value of type `ty` the bytes at `base` hold, built in `to`
+fun take(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, base: u32) res[opt[comptime_deep.Node], fail.Fail] {
+    if (stack.exhausted()) { ret res[opt[comptime_deep.Node], fail.Fail].err{type_query.nesting()}; }
+    val d: extent.Node = extent.describe(im.mz, ty::u32);
+    if (d.kind == extent.NODE_SCALAR) { ret take_scalar(im, to, ty, d.bytes, base); }
+    if (d.kind == extent.NODE_POINTER) {
+        val e: extent.Extent = extent.size(im.mz, ty);
+        if (!e.ok) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+        val opt_bits: opt[wide.Wide] = get(im, base, e.size);
+        if (sel opt_bits.none) { ret none_read(); }
+        var v: comptime_value.CTValue = comptime_value.ct_zero_int(true, (e.size * 8)::u8);
+        v.data.w = opt_bits.some;
+        ret added(comptime_deep.scalar_add(to, ty, v, comptime_deep.NO_SHAPE));
+    }
+    if (d.kind == extent.NODE_VECTOR) {
+        val opt_lane: opt[type_kind.TypeId] = type.prim(im.mz.q.types, type.vector_element(im.mz.q.types, ty));
+        if (sel opt_lane.none) { ret none_read(); }
+        ret take_elements(im, to, ty, opt_lane.some, d.count, d.bytes, base, true);
+    }
+    if (d.kind == extent.NODE_ARRAY) {
+        if (d.count == 0) { ret none_read(); }
+        val child:    type_kind.TypeId = d.child::type_kind.TypeId;
+        val opt_step: opt[u32]         = stride(im.mz, child);
+        if (sel opt_step.none) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+        ret take_elements(im, to, ty, child, d.count, opt_step.some, base, false);
+    }
+    if (d.kind == extent.NODE_AGGREGATE && d.overlays) { ret take_union(im, to, ty, d, base); }
+    if (d.kind == extent.NODE_AGGREGATE)               { ret take_record(im, to, ty, d, base); }
+    if (d.kind == extent.NODE_TAG)                     { ret take_tag(im, to, ty, d, base); }
+    ret none_read();
+}
+
+fun added(r: res[comptime_deep.Node, fail.Fail]) res[opt[comptime_deep.Node], fail.Fail] {
+    if (sel r.err) { ret res[opt[comptime_deep.Node], fail.Fail].err{r.err}; }
+    ret res[opt[comptime_deep.Node], fail.Fail].ok{opt[comptime_deep.Node].some{r.ok}};
+}
+
+# an integer reads its type's bits, sign-filled when it is signed; a float reads the encoding of its width
+fun take_scalar(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, bytes: u32, base: u32) res[opt[comptime_deep.Node], fail.Fail] {
+    val opt_type: opt[*type.Type] = type.get(im.mz.q.types, type.strip_secret(im.mz.q.types, ty));
+    if (sel opt_type.none) { ret none_read(); }
+    val desc:     type_prim.PrimDesc = type_prim.prim_desc(opt_type.some.kind);
+    val opt_bits: opt[wide.Wide]     = get(im, base, bytes);
+    if (sel opt_bits.none) { ret none_read(); }
+    if (desc.bits == 0)    { ret none_read(); }
+    if (desc.class == type_prim.PRIM_CLASS_INT) {
+        var v: comptime_value.CTValue = comptime_value.ct_zero_int(!desc.signed, comptime_value.width_held(desc.bits));
+        if (desc.signed) { v.data.w = wide.sext(opt_bits.some, desc.bits); }
+        or               { v.data.w = wide.trunc(opt_bits.some, desc.bits); }
+        # a `u1` byte holding neither 0 nor 1 is no value of it
+        if (!desc.signed && !wide.fits_unsigned(v.data.w, desc.width)) { ret none_read(); }
+        ret added(comptime_deep.scalar_add(to, ty, v, comptime_deep.NO_SHAPE));
+    }
+    if (desc.class != type_prim.PRIM_CLASS_FLOAT) { ret none_read(); }
+    val w: float.FloatWidth = type_prim.float_width_of(opt_type.some.kind);
+    if (w != float.FLOAT_W_16 && w != float.FLOAT_W_32 && w != float.FLOAT_W_64) { ret none_read(); }
+    ret added(comptime_deep.scalar_add(to, ty, comptime_value.ct_float(float.value_of_bits(opt_bits.some.lo, w), w), comptime_deep.NO_SHAPE));
+}
+
+fun members_make(count: u32, alloc: *A.Allocator) res[*comptime_deep.Member, fail.Fail] {
+    val res_allocated: res[*comptime_deep.Member, A.Error] = A.allocate[comptime_deep.Member](alloc, count::usize);
+    if (sel res_allocated.err) { ret res[*comptime_deep.Member, fail.Fail].err{fail.refused(res_allocated.err)}; }
+    ret res[*comptime_deep.Member, fail.Fail].ok{res_allocated.ok};
+}
+
+# every element of an array, or every lane of a vector, at `step` bytes apart
+fun take_elements(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, child: type_kind.TypeId, count: u32, step: u32, base: u32,
+    lanes: bool) res[opt[comptime_deep.Node], fail.Fail] {
+    val alloc:       *A.Allocator                          = im.mz.laying.alloc;
+    val res_members: res[*comptime_deep.Member, fail.Fail] = members_make(count, alloc);
+    if (sel res_members.err) { ret res[opt[comptime_deep.Node], fail.Fail].err{res_members.err}; }
+    val members: *comptime_deep.Member = res_members.ok;
+    fin { A.deallocate[comptime_deep.Member](alloc, members, count::usize); }
+    var i: u32 = 0;
+    for (i < count) {
+        var res_taken: res[opt[comptime_deep.Node], fail.Fail];
+        if (lanes)                 { res_taken = take_scalar(im, to, child, step, base + i * step); }
+        or                         { res_taken = take(im, to, child, base + i * step); }
+        if (sel res_taken.err)     { ret res_taken; }
+        if (sel res_taken.ok.none) { ret res_taken; }
+        members[i] = comptime_deep.Member{name: intern.STR_NIL, node: res_taken.ok.some};
+        i          = i + 1;
+    }
+    ret added(comptime_deep.aggregate_add(to, comptime_deep.NODE_ARRAY, ty, intern.STR_NIL, count, members, count, comptime_deep.NO_SHAPE));
+}
+
+# a record reads every field at its offset
+fun take_record(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, d: extent.Node, base: u32) res[opt[comptime_deep.Node], fail.Fail] {
+    if (d.field_count == 0) { ret added(comptime_deep.aggregate_add(to, comptime_deep.NODE_LITERAL, ty, intern.STR_NIL, 0, nil, 0, comptime_deep.NO_SHAPE)); }
+    val alloc:       *A.Allocator                          = im.mz.laying.alloc;
+    val res_members: res[*comptime_deep.Member, fail.Fail] = members_make(d.field_count, alloc);
+    if (sel res_members.err) { ret res[opt[comptime_deep.Node], fail.Fail].err{res_members.err}; }
+    val members: *comptime_deep.Member = res_members.ok;
+    fin { A.deallocate[comptime_deep.Member](alloc, members, d.field_count::usize); }
+    val base_ty: type_kind.TypeId = type.strip_secret(im.mz.q.types, ty);
+    var i:       u32              = 0;
+    for (i < d.field_count) {
+        val opt_entry: opt[*type_field.Entry] = type.field_at(im.mz.q.types, base_ty, i);
+        val opt_off:   opt[u32]               = offset_of(im.mz, ty, i);
+        if (sel opt_entry.none) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+        if (sel opt_off.none)   { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+        val res_taken: res[opt[comptime_deep.Node], fail.Fail] = take(im, to, opt_entry.some.ty, base + opt_off.some);
+        if (sel res_taken.err)     { ret res_taken; }
+        if (sel res_taken.ok.none) { ret res_taken; }
+        members[i] = comptime_deep.Member{name: opt_entry.some.name, node: res_taken.ok.some};
+        i          = i + 1;
+    }
+    ret added(comptime_deep.aggregate_add(to, comptime_deep.NODE_LITERAL, ty, intern.STR_NIL, 0, members, d.field_count, comptime_deep.NO_SHAPE));
+}
+
+# a union read from bytes writes its largest member, the first of the largest, which holds every
+# byte any member reads
+fun take_union(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, d: extent.Node, base: u32) res[opt[comptime_deep.Node], fail.Fail] {
+    if (d.field_count == 0) { ret added(comptime_deep.union_add(to, ty, nil, 0, comptime_deep.NO_SHAPE)); }
+    val base_ty: type_kind.TypeId = type.strip_secret(im.mz.q.types, ty);
+    var widest:  u32              = 0;
+    var most:    u32              = 0;
+    var i:       u32              = 0;
+    for (i < d.field_count) {
+        val e: extent.Extent = extent.size(im.mz, extent.field(im.mz, ty::u32, i)::type_kind.TypeId);
+        if (!e.ok) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+        if (e.size > most) {
+            most   = e.size;
+            widest = i;
+        }
+        i = i + 1;
+    }
+    val opt_entry: opt[*type_field.Entry] = type.field_at(im.mz.q.types, base_ty, widest);
+    if (sel opt_entry.none) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+    val name:      intern.StrId                            = opt_entry.some.name;
+    val res_taken: res[opt[comptime_deep.Node], fail.Fail] = take(im, to, opt_entry.some.ty, base);
+    if (sel res_taken.err)     { ret res_taken; }
+    if (sel res_taken.ok.none) { ret res_taken; }
+    var member: comptime_deep.Member = comptime_deep.Member{name: name, node: res_taken.ok.some};
+    ret added(comptime_deep.union_add(to, ty, ?member, 1, comptime_deep.NO_SHAPE));
+}
+
+# a tag reads the case its code names and that case's payload; a code no case has is no value
+fun take_tag(im: *Image, to: *comptime_deep.Store, ty: type_kind.TypeId, d: extent.Node, base: u32) res[opt[comptime_deep.Node], fail.Fail] {
+    val opt_code: opt[wide.Wide] = get(im, base, d.bytes);
+    if (sel opt_code.none)                                               { ret none_read(); }
+    if (opt_code.some.hi != 0 || opt_code.some.lo >= d.field_count::u64) { ret none_read(); }
+    val code_ix:   u32                    = opt_code.some.lo::u32;
+    val opt_entry: opt[*type_field.Entry] = type.field_at(im.mz.q.types, type.strip_secret(im.mz.q.types, ty), code_ix);
+    if (sel opt_entry.none) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+    val head: intern.StrId = opt_entry.some.name;
+    if (type_kind.is_nil(opt_entry.some.ty)) { ret added(comptime_deep.aggregate_add(to, comptime_deep.NODE_LITERAL, ty, head, 0, nil, 0, comptime_deep.NO_SHAPE)); }
+    val opt_off: opt[u32] = offset_of(im.mz, ty, code_ix);
+    if (sel opt_off.none) { ret res[opt[comptime_deep.Node], fail.Fail].err{layout_failure(im.mz.q)}; }
+    val payload_ty: type_kind.TypeId                        = opt_entry.some.ty;
+    val res_taken:  res[opt[comptime_deep.Node], fail.Fail] = take(im, to, payload_ty, base + opt_off.some);
+    if (sel res_taken.err)     { ret res_taken; }
+    if (sel res_taken.ok.none) { ret res_taken; }
+    var member: comptime_deep.Member = comptime_deep.Member{name: intern.STR_NIL, node: res_taken.ok.some};
+    ret added(comptime_deep.aggregate_add(to, comptime_deep.NODE_LITERAL, ty, head, 0, ?member, 1, comptime_deep.NO_SHAPE));
+}
