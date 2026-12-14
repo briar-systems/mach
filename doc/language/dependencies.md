@@ -220,7 +220,7 @@ source    https://github.com/briar-systems/mach-tls
 version   ^0.19.0
 pin       0.19.2, commit d8f9c1c0e8fc
 state     realized
-mach      ^8, which admits this mach 8.8.2
+mach      ^8, which admits this mach 8.9.0
 
 ...
 
