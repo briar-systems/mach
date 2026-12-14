@@ -54,6 +54,7 @@ uses generic words such as `input` and `shared`.
 #[ifconvert("never")] # keep branches as branches, never turned into selects
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
+#[cold]              # the function is rarely called (fun or ext; no arguments)
 #[result("fresh")]   # a promise of the pointer the result holds; the fact is "fresh"
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
@@ -1212,6 +1213,41 @@ pub fun exit(code: i32) {
 - **Only direct calls.** A function pointer states no `noreturn`, so a call through
   one is an ordinary call.
 
+### `cold` — a rarely called function
+
+A function marked `#[cold]` is one its callers rarely call, as an error reporter or a
+failure path's constructor. Takes no arguments.
+
+```mach fragment
+#[cold]
+fun report(code: i64) {
+    print.printlnf("error {}", code);
+}
+
+fun parse(n: i64) i64 {
+    if (n < 0) {
+        report(n);
+        ret 0;
+    }
+    ret n * 2;
+}
+```
+
+- **It places code, and changes nothing a program computes.** A block that leads only
+  to a call of a cold function, such as the `if` arm above, is laid out after the hot
+  code, so the hot path runs straight through. So is a block only cold code reaches,
+  and one every path from which reaches a cold call or a trap. The cold function's own
+  code follows the module's other functions in its object.
+- **The call stays a call.** A cold function is not inlined however small it is,
+  unless it states `#[inline("always")]`, which wins.
+- **An `ext fun` may be marked**, and a call from another module sees the mark as it
+  sees `noreturn`. A `#[weak]` default keeps it too: which body runs changes nothing
+  about how rarely it is called, unlike `constant_time` and `result`, which a caller
+  takes of a weak default not at all.
+- **Only direct calls.** A function pointer states no `cold`, so a call through one is
+  an ordinary call. Anything but a `fun` or an `ext` is refused with
+  `attribute.misplaced`.
+
 ### `result(fact)` — a promise of the result's pointer
 
 `#[result(fact)]` promises a fact of the pointer a function's result holds. The
@@ -1602,6 +1638,7 @@ a further rule the attribute's own section states.
 | `ifconvert` | `fun` |  |
 | `naked` | `fun` |  |
 | `noreturn` | `fun`, `ext`, an `asm` statement | a function that states no result |
+| `cold` | `fun`, `ext` |  |
 | `result` | `fun`, `ext` | a function whose result is a pointer, or a tag with one case whose payload is a pointer |
 | `extension` | `fun` | a function with a body |
 | `embed` | `val` | a `val` that is not `ext`, checked by `embed` itself |
