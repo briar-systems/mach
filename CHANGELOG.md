@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.11.0] - 2026-12-14
+
+mirl 0.24.2 or newer is required.
+
+### Added
+
+- `#[cold]` on `fun` and `ext fun` marks a function unlikely to run. A block that calls one is laid out after the hot code, the call is not inlined unless the function is `inline("always")`, and the function is placed after the hot ones in its object. The mark crosses modules through the interface and stays on a `#[weak]` default (#5391).
+
+### Changed
+
+- mirl 0.24.2.
+- A generic instance compiled in a unit that does not import a module its code calls still inlines that module's functions. LangArena's `Map` now inlines `natural.mix` (#5413).
+- Code generation from mirl 0.24.2:
+  - A loop over a stack array indexed by its counter modulo a power of two, as `h[i % 8]`, is unrolled until each index is a constant, so the array lives in registers. SHA-256 compression takes half the time (mirl#1260).
+  - A result a loop-free callee returns is tested in the caller's loop where it is computed (mirl#1262).
+  - A branch whose arms both end by storing to one address becomes one store of a selected value. LangArena GameOfLife's branch misses fall from 6.9M to 0.68M (mirl#1261).
+  - Compiling a function with many loops takes time linear in its loops, and register allocation shares one shape of each function (mirl#1269, mirl#1054).
+
 ## [8.10.0] - 2026-12-14
 
 mirl 0.24.1 and masc 0.9.4 or newer are required.
