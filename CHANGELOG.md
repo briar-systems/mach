@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.11.1] - 2026-12-14
+
+8.11.0 was tagged with the compiler still stating 8.10.0 as its version, so it was never published. 8.11.1 is that release, with everything listed under 8.11.0.
+
+### Fixed
+
+- `mach --version` and the compiler's reports state 8.11.1.
+
 ## [8.11.0] - 2026-12-14
 
 mirl 0.24.2 or newer is required.
