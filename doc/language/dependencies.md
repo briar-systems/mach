@@ -546,15 +546,24 @@ written beside it first so a failure leaves it as it was. A `dep/<id>` that is
 a symlink or a file is refused and left as it is.
 
 Each step prints a [result](readout.md#results) on stdout: the verb and the
-dependency, then what was done as fields, a Git dependency's `ref` or `version`
-and its `pin`, a path dependency's `source` and `copy`. A Git dependency pull
-found already at its pin prints `unchanged` with its selection and pin, so a
-pull with nothing to do still names every dependency it checked:
+dependency, then what was done as fields. A Git dependency names its selector,
+its `range` for a `version` selection or its `ref`, then for a range the
+`release` its pin is published at, as the manifest realized there states it,
+and its `pin`. A path dependency names its `source` and `copy`. An update names
+the release and the pin it moved from, as `release 0.19.1 -> 0.19.2`, and where
+only one side is a release, that one. A Git dependency pull found already at its
+pin prints `unchanged` with its selection and pin, so a pull with nothing to do
+still names every dependency it checked:
 
 ```
 realized std
-  version  ^10.5.0
-  pin      1c484f5f57d9
+  range    ^10.5.0
+  release  10.7.0
+  pin      195d5a43ff38
+updated tls
+  range    ^0.19.0
+  release  0.19.1 -> 0.19.2
+  pin      2cc244edd3c2 -> d8f9c1c0e8fc
 updated yaml
   ref  tag/v0.3.0
   pin  1c484f5f57d9 -> 3a113d95e02e

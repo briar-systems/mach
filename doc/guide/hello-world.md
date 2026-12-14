@@ -22,7 +22,8 @@ created hello
   files  2
   path   hello/
 realized std
-  version  ^10
+  range    ^10.7.0
+  release  10.7.0
   pin      195d5a43ff38
   time     6.6s
   path     hello/dep/std
