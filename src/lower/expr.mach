@@ -3552,8 +3552,9 @@ fun literal_head_case_index(ctx: *lower_context.LowerContext, tid: ast_id.TypeId
     ret res[opt[u32], fail.Fail].ok{opt[u32].some{field_index_in_type(ctx, tag_ty, case_span)}};
 }
 
-# the payload of the tag literal `eid` of one payload, whose construction evaluates that payload and stores it before
-# it writes anything else of the value (`lower_tag_case_lit`): a tag not zeroed whole first. none for any other
+# the payload of the tag literal `eid` of one payload, whose construction evaluates that payload before it writes any
+# byte of the value (`lower_tag_case_lit`): a tag not zeroed whole first, whose payload is not built in its place after
+# the tag's bytes are left unspecified. none for any other
 pub fun case_literal(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) opt[ast_id.ExprId] {
     val res_expression: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, eid);
     if (sel res_expression.err)                                  { ret opt[ast_id.ExprId].none{}; }
@@ -3565,7 +3566,36 @@ pub fun case_literal(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) opt[a
     if (sel res_case.err)                                                         { ret opt[ast_id.ExprId].none{}; }
     if (sel res_case.ok.none)                                                     { ret opt[ast_id.ExprId].none{}; }
     if (lit.elems_len != 1 || lit.elems_start::usize >= ctx.scope.a.expr_ids.len) { ret opt[ast_id.ExprId].none{}; }
-    ret opt[ast_id.ExprId].some{ctx.scope.a.expr_ids.data[lit.elems_start]};
+    val payload: ast_id.ExprId        = ctx.scope.a.expr_ids.data[lit.elems_start];
+    val res_ir:  res[Type, fail.Fail] = lower_context.lower_type(ctx, tag_ty);
+    if (sel res_ir.err)                                               { ret opt[ast_id.ExprId].none{}; }
+    if (leaves_unspecified(ctx, res_ir.ok) && in_place(ctx, payload)) { ret opt[ast_id.ExprId].none{}; }
+    ret opt[ast_id.ExprId].some{payload};
+}
+
+# whether the tag held in `tag_ir`, not zeroed whole, has its bytes left unspecified before a case is written: it has a
+# payload area, past whose payload no read reaches (mirl#1257)
+fun leaves_unspecified(ctx: *lower_context.LowerContext, tag_ir: Type) bool {
+    ret irt.member_count(?ctx.m.types, tag_ir) > shape.TAG_AREA;
+}
+
+# whether a member's value `eid` is built in the member's place (`store_member`): a call's result or an aggregate
+# literal of a type that holds no secret and carries no mark
+fun in_place(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) bool {
+    if (!armable(ctx, eid)) { ret false; }
+    val res_expression: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, eid);
+    if (sel res_expression.err) { ret false; }
+    val kind: ast_expr.ExprKind = res_expression.ok.kind;
+    ret kind == ast_expr.EXPR_KIND_CALL || kind == ast_expr.EXPR_KIND_STRUCT_LIT || kind == ast_expr.EXPR_KIND_ARRAY_LIT;
+}
+
+# whether the value of `eid` may be built in the place of the member it is stored to: an aggregate of a type that holds
+# no secret and carries no mark
+fun armable(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) bool {
+    val sem:    type_kind.TypeId     = lower_context.expr_type_of(ctx, eid);
+    val res_ir: res[Type, fail.Fail] = ir_type_of_expr(ctx, eid);
+    if (sel res_ir.err) { ret false; }
+    ret is_aggregate_ir(ctx, res_ir.ok) && !builder.marked(type_marks(ctx, sem)) && !lower_context.type_contains_secret(ctx, sem);
 }
 
 # a construction writes the case code to the discriminant and stores the payload in its member
@@ -3593,20 +3623,39 @@ fun lower_tag_case_lit(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: 
     # stack no store reached. any other tag is its discriminator and its active payload alone: no
     # read reaches the bytes past the payload, so a tag with a payload area leaves them unspecified
     # and they carry nothing the place held before (mirl#1257)
-    if (zeroed_whole(ctx, tag_ty)) {
+    val zeroed:      bool = zeroed_whole(ctx, tag_ty);
+    val unspecified: bool = !zeroed && leaves_unspecified(ctx, tag_ir);
+    if (zeroed) {
         val err_emit_memzero: err[fail.Fail] = builder.emit_memzero(?ctx.builder, slot, tag_ir, true);
         if (sel err_emit_memzero.err) { ret res[value.Value, fail.Fail].err{err_emit_memzero.err}; }
     }
-    or (irt.member_count(?ctx.m.types, tag_ir) > shape.TAG_AREA) {
-        val err_unspecified: err[fail.Fail] = builder.emit_unspecified(?ctx.builder, slot, tag_ir);
-        if (sel err_unspecified.err) { ret res[value.Value, fail.Fail].err{err_unspecified.err}; }
-    }
 
     if (e.data.struct_lit.elems_len == 1) {
-        val res_at: res[value.Value, fail.Fail] = field_gep(ctx, slot, tag_ty, case_ix);
+        val payload: ast_id.ExprId               = ctx.scope.a.expr_ids.data[e.data.struct_lit.elems_start];
+        val res_at:  res[value.Value, fail.Fail] = field_gep(ctx, slot, tag_ty, case_ix);
         if (sel res_at.err) { ret res_at; }
-        val err_store: err[fail.Fail] = store_member(ctx, ctx.scope.a.expr_ids.data[e.data.struct_lit.elems_start], res_at.ok);
-        if (sel err_store.err) { ret res[value.Value, fail.Fail].err{err_store.err}; }
+        # a payload built in its place is built after the bytes are left unspecified, and any other is read before
+        # any byte of the tag is written, as `case_literal` states for a return that builds it in a local's slot
+        if (!unspecified || in_place(ctx, payload)) {
+            val err_unspecified: err[fail.Fail] = unspecify(ctx, unspecified, slot, tag_ir);
+            if (sel err_unspecified.err) { ret res[value.Value, fail.Fail].err{err_unspecified.err}; }
+            val err_store: err[fail.Fail] = store_member(ctx, payload, res_at.ok);
+            if (sel err_store.err) { ret res[value.Value, fail.Fail].err{err_store.err}; }
+        }
+        or {
+            var borrowed: bool                        = false;
+            var built:    bool                        = false;
+            val res_v:    res[value.Value, fail.Fail] = lower_into(ctx, payload, false, res_at.ok, true, ?borrowed, ?built);
+            if (sel res_v.err) { ret res_v; }
+            val err_unspecified: err[fail.Fail] = unspecify(ctx, true, slot, tag_ir);
+            if (sel err_unspecified.err) { ret res[value.Value, fail.Fail].err{err_unspecified.err}; }
+            val err_store: err[fail.Fail] = store_stated(ctx, res_v.ok, res_at.ok, lower_context.expr_type_of(ctx, payload), builder.UNMARKED);
+            if (sel err_store.err) { ret res[value.Value, fail.Fail].err{err_store.err}; }
+        }
+    }
+    or {
+        val err_unspecified: err[fail.Fail] = unspecify(ctx, unspecified, slot, tag_ir);
+        if (sel err_unspecified.err) { ret res[value.Value, fail.Fail].err{err_unspecified.err}; }
     }
 
     val res_dp: res[value.Value, fail.Fail] = disc_gep(ctx, slot, tag_ir);
@@ -3615,6 +3664,12 @@ fun lower_tag_case_lit(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, e: 
     if (sel err_code.err) { ret res[value.Value, fail.Fail].err{err_code.err}; }
 
     ret res[value.Value, fail.Fail].ok{value.retype(slot, tag_ir)};
+}
+
+# leave the bytes of the tag held in `tag_ir` at `slot` unspecified, where `unspecified` holds
+fun unspecify(ctx: *lower_context.LowerContext, unspecified: bool, slot: value.Value, tag_ir: Type) err[fail.Fail] {
+    if (!unspecified) { ret err[fail.Fail].ok{}; }
+    ret builder.emit_unspecified(?ctx.builder, slot, tag_ir);
 }
 
 # a tag literal held whole: from a zero of the tag, the payload put in its member of a zero of
@@ -3674,12 +3729,9 @@ fun store_member(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, at: value
     val sem:    type_kind.TypeId     = lower_context.expr_type_of(ctx, eid);
     val res_ir: res[Type, fail.Fail] = ir_type_of_expr(ctx, eid);
     var dest:   value.Value          = at;
-    var armed:  bool                 = false;
+    val armed:  bool                 = armable(ctx, eid);
     if (sel res_ir.ok) {
-        if (is_aggregate_ir(ctx, res_ir.ok) && !builder.marked(type_marks(ctx, sem)) && !lower_context.type_contains_secret(ctx, sem)) {
-            dest.held = res_ir.ok;
-            armed     = true;
-        }
+        if (armed) { dest.held = res_ir.ok; }
     }
     var borrowed: bool                        = false;
     var built:    bool                        = false;
