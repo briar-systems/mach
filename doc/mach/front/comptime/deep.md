@@ -42,6 +42,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`scalar_add`](#scalar_add) | the scalar `v` of type `ty`; `hint` is the shape the builder expects it to have, which a column of a table shares from row to row, so it is taken without a lookup when it fits |
 | [`refused_add`](#refused_add) | a leaf of type `ty` with no compile-time value, which gives `r` when read |
 | [`aggregate_add`](#aggregate_add) | an array or a record or case literal of type `ty` with the members `members[0 .. len]`, each a node of `s`: the case `head` selects, and an array's declared element count |
+| [`union_add`](#union_add) | a union literal of type `ty` writing the members `members[0 .. len]`, each a node of `s` |
 | [`linked_add`](#linked_add) | the integer of type `ty` the link fixes: the address node `plus` with `addend` added, less the address node `minus` where there is one, each a node of `s` |
 | [`address_add`](#address_add) | the address of `symbol` of type `ty`, then of the place the steps `steps[0 .. len]` reach |
 | [`member`](#member-1) | member `ord` of the aggregate or address `n`, which holds more than `ord` members |
@@ -50,9 +51,10 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`refusal_of`](#refusal_of) | the evaluation failure a refused leaf gives |
 | [`value`](#value) | the value a scalar node holds, or the refusal a refused one gives; an aggregate has no value of its own, and an address or an integer of addresses has none until the program is linked |
 | [`read`](#read) | what reading node `node` of module `module`'s store gives: a scalar's value, a refused leaf's or an address's refusal, or the aggregate itself as a value naming it |
-| [`project`](#project) | member `name` of a record or case literal: a record's field, or a case literal's payload when `name` is the case it holds |
+| [`project`](#project) | member `name` of a record, union or case literal: a record's or union's field, or a case literal's payload when `name` is the case it holds |
 | [`element`](#element-1) | element `index` of an array node |
 | [`refused_within`](#refused_within) | the first leaf under `node` that has no compile-time value, none when every leaf has one |
+| [`numbers_only`](#numbers_only) | whether every leaf under `node` is an integer or a float: no leaf without a compile-time value, no address or integer of addresses, and no string, which points at bytes of its own |
 | [`clone`](#clone) | node `node` of `from` with everything under it, added to `to`, which is another store: its shape and those under it, and its payload |
 | [`zero_defined`](#zero_defined) | whether `ty` has a zero: every type the type store holds does, an unresolved or error type does not |
 | [`zero_node`](#zero_node) | the zero of `ty` in `s`, which a member a literal leaves out holds: a record, union or array with no members, a scalar zero, or a tag's first declared case over the zero of its payload |
@@ -75,7 +77,10 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | `PROJECT_UNSELECTED` | `ProjectionKind` | `2` | a case literal holding another case, `head` |
 | `PROJECT_NO_PAYLOAD` | `ProjectionKind` | `3` | a case literal holding the case but no payload for it |
 | `PROJECT_OMITTED` | `ProjectionKind` | `4` | a record literal that leaves the field out, which holds its zero |
+| `PROJECT_OVERLAID` | `ProjectionKind` | `5` | a union literal that writes another member, whose bytes the member read reinterprets |
+| `OVERLAID_MSG` | `str` | `"this union member reads bytes that hold an address or no value of its type, which have no compile-time value"` |  |
 | `ELEMENT_MEMBER` | `ElementKind` | `1` |  |
+| `ELEMENT_OMITTED` | `ElementKind` | `2` | an index the array declares but its literal leaves out, which holds its zero |
 | `ELEMENT_PAST_END` | `ElementKind` | `3` |  |
 | `INDEX_PAST_END_MSG` | `str` | `"this index is past the end of the constant it reads"` |  |
 | `ZERO_UNKNOWN_MSG` | `str` | `"the zero of this field's type is not known"` |  |
@@ -138,6 +143,7 @@ pub rec Shape {
     width:    u8;
     signed:   bool;
     refuses:  bool;
+    overlaid: bool;
     uniform:  bool;
     ty:       mach.type.kind.TypeId;
     head:     mach.base.intern.StrId;
@@ -158,6 +164,7 @@ the form of a value apart from its scalar data
 | :--- | :--- | :--- |
 | `width` | `u8` | a scalar's payload is the low `width` bytes of its value's data, the bytes above them filled from its top bit when `signed` and with zero when not |
 | `refuses` | `bool` | a refused leaf lies within it |
+| `overlaid` | `bool` | a union literal, whose members share its bytes, so a member it does not write reads the bytes of the one it does |
 | `uniform` | `bool` | an array whose members all have the shape `first`, member `i` at `i` times its size; any other aggregate's members are the slots `first .. first + len` |
 | `declared` | `u32` | an array's declared element count, of which `len` are held and the rest are zero |
 | `size` | `u32` | the bytes of its payload |
@@ -348,6 +355,14 @@ an array or a record or case literal of type `ty` with the members `members[0 ..
 node of `s`: the case `head` selects, and an array's declared element count. `hint` is the shape
 the builder expects it to have, taken without a lookup when it fits
 
+### union_add
+
+```mach
+pub fun union_add(s: *Store, ty: mach.type.kind.TypeId, members: *Member, len: u32, hint: u32) res[Node, mach.base.fail.Fail]
+```
+
+a union literal of type `ty` writing the members `members[0 .. len]`, each a node of `s`
+
 ### linked_add
 
 ```mach
@@ -434,8 +449,8 @@ or an address's refusal, or the aggregate itself as a value naming it
 pub fun project(s: *Store, node: Node, name: mach.base.intern.StrId) Projection
 ```
 
-member `name` of a record or case literal: a record's field, or a case literal's payload when
-`name` is the case it holds
+member `name` of a record, union or case literal: a record's or union's field, or a case literal's
+payload when `name` is the case it holds
 
 ### element
 
@@ -452,6 +467,16 @@ pub fun refused_within(s: *Store, node: Node) opt[Node]
 ```
 
 the first leaf under `node` that has no compile-time value, none when every leaf has one
+
+### numbers_only
+
+```mach
+pub fun numbers_only(s: *Store, node: Node) bool
+```
+
+whether every leaf under `node` is an integer or a float: no leaf without a compile-time value,
+no address or integer of addresses, and no string, which points at bytes of its own. it reads
+shapes alone, so a uniform array asks its first element
 
 ### clone
 

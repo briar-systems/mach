@@ -105,10 +105,13 @@ pub rec PhaseCapabilities[T] {
     offset: fun(*T, u32, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
     # the zero of a type, which a member an element literal leaves out holds: a scalar's value,
     # or an aggregate as a node `store` answers
-    zero:   fun(*T, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail];
-    query:  fun(*T, u32, u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
-    layout: fun(*T, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
-    ident:  fun(*T, mach.front.ast.id.ExprId) NameKind;
+    zero: fun(*T, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail];
+    # the member of type `u32` a union constant of the store does not write, read from the bytes
+    # the member it writes lays down, which only a phase that knows layout answers
+    overlay: fun(*T, *mach.front.comptime.deep.Store, mach.front.comptime.deep.Node, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail];
+    query:   fun(*T, u32, u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
+    layout:  fun(*T, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
+    ident:   fun(*T, mach.front.ast.id.ExprId) NameKind;
     # the value of the module constant a bare name names, which only sema binds on demand
     constant: fun(*T, mach.front.ast.id.ExprId) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
     cast:     fun(*T, mach.front.ast.id.ExprId, mach.front.comptime.value.CTValue) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail];
@@ -283,6 +286,7 @@ pub fun semantic_type_capabilities[T](
     types: fun(*T) *mach.type.TypeInterner,
     offset: fun(*T, u32, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     zero: fun(*T, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],
+    overlay: fun(*T, *mach.front.comptime.deep.Store, mach.front.comptime.deep.Node, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],
     query: fun(*T, u32, u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     layout: fun(*T, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     cast: fun(*T, mach.front.ast.id.ExprId, mach.front.comptime.value.CTValue) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],
@@ -309,6 +313,7 @@ pub fun lowering_capabilities[T](
     types: fun(*T) *mach.type.TypeInterner,
     offset: fun(*T, u32, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     zero: fun(*T, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],
+    overlay: fun(*T, *mach.front.comptime.deep.Store, mach.front.comptime.deep.Node, u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],
     query: fun(*T, u32, u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     layout: fun(*T, u32) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail],
     cast: fun(*T, mach.front.ast.id.ExprId, mach.front.comptime.value.CTValue) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail],

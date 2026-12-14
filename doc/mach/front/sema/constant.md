@@ -27,6 +27,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](..
 | [`is_aggregate`](#is_aggregate) | an array literal, a string literal typed as an array of its bytes, or a record or case literal spelled with its head type |
 | [`type_at`](#type_at) | the type the walk gave an expression |
 | [`node_build`](#node_build) | the node of the expression `eid`: an aggregate literal member by member, the value of the constant it names, an address, or anything else as the evaluator answers it at the type the walk gave it |
+| [`overlay_of`](#overlay_of) | member type `ty` of a union constant it does not write, as a value, for an evaluation |
 | [`zero_of`](#zero_of) | the zero of the type `ty` as a value, for an evaluation that holds a type and no expression |
 
 ---
@@ -149,6 +150,14 @@ the node of the expression `eid`: an aggregate literal member by member, the val
 constant it names, an address, or anything else as the evaluator answers it at the type the
 walk gave it. `hint` is the shape the node is expected to have, the shape of the same member of
 the value built before it, NO_SHAPE when there is none
+
+### overlay_of
+
+```mach
+pub fun overlay_of(sc: *mach.front.sema.context.SemaContext, store: *mach.front.comptime.deep.Store, node: mach.front.comptime.deep.Node, ty: u32) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+```
+
+member type `ty` of a union constant it does not write, as a value, for an evaluation
 
 ### zero_of
 
