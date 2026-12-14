@@ -109,6 +109,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `CONVENTION` | `Id` | `38` |  |
 | `RESULT` | `Id` | `39` |  |
 | `IFCONVERT` | `Id` | `40` |  |
+| `COLD` | `Id` | `41` |  |
 | `PLACE_CASE` | `Places` | `0x800` |  |
 | `PLACES_ANY` | `Places` | `0x17FF` |  |
 | `FLAG_ROLE` | `Flags` | `0x2` |  |
