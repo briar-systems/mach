@@ -355,6 +355,7 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 | `weak("n")` | fun | a default a strong `n` replaces at link |
 | `inline("always")`, `inline("never")` | fun | force or forbid inlining |
 | `vectorize("never")` | fun | no auto-vectorization |
+| `ifconvert("never")` | fun | branches stay branches, never selects (cmov) |
 | `naked` | fun | body of `asm` only, no prologue or return |
 | `noreturn` | fun, ext, asm statement | control never comes back |
 | `result("fresh")` | fun, ext | the pointer the result holds (itself, or the payload of a tag's one pointer case) is nil or reaches an object nothing else reaches; trusted, never checked |
