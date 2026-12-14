@@ -90,11 +90,15 @@ pub rec Problem {
     lowest:      bool;
     locks:       *Lock;
     lock_count:  u32;
+    floors:      *Need;
+    floor_count: u32;
 }
 ```
 
 fixed ids are identities the root, or a dependency it reaches by ref or path, selects by ref
-or path: that selection overrides them, so no requirement on them takes part in resolution
+or path: that selection overrides them, so no requirement on them takes part in resolution.
+a floor is the release an identity is pinned at, `range` its version and `admits` the
+releases below it, none of which resolution picks
 
 ### Choice
 

@@ -39,7 +39,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`releases`](#releases) | the releases table of the operation, opened by its first resolution as `walk` reads: offline or not, and announcing each url it reads from the network unless quiet |
 | [`selects_release`](#selects_release) | a release-selected git dependency: its requirements are the chosen release's |
 | [`realize`](#realize) | walk and realize the closure into `reqs`, the root's manifest read from `candidate` when it is not nil and otherwise from the project; every dependency a source realizes is brought to the pin that manifest holds |
-| [`repin_remedy`](#repin_remedy) | the way out of a pin outside a selection: re-pin it, and for a requirer's selection also the root override; the root's own selection has nothing above it to override it |
+| [`ranges_held`](#ranges_held) | hold the closure `doc` declares, as dep/ now holds it, to every version range it states, as a build locates and holds it, so a command that realizes a closure never leaves one a build refuses |
 | [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's note on a dependency it could not realize both name it |
 | [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a dependency a source realizes, which the root manifest does not pin |
 | [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, and say so unless `quiet`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
@@ -242,22 +242,21 @@ dep/ outside the closure, where a realizing walk notes and retains it
 | `candidate` | the root manifest, or nil to read it from the project |
 | **returns** | err naming the first failure |
 
-### repin_remedy
+### ranges_held
 
 ```mach
-pub fun repin_remedy(a: *std.allocator.Allocator, id: str, root: str, root_own: bool) res[str, mach.base.fail.Fail]
+pub fun ranges_held(op: *Operation, doc: *mach.manifest.load.Doc) err[mach.base.fail.Fail]
 ```
 
-the way out of a pin outside a selection: re-pin it, and for a requirer's selection also
-the root override; the root's own selection has nothing above it to override it
+hold the closure `doc` declares, as dep/ now holds it, to every version range it states,
+as a build locates and holds it, so a command that realizes a closure never leaves one a
+build refuses
 
 | Parameter | |
 | :--- | :--- |
-| `a` | allocates the text |
-| `id` | the dependency identity |
-| `root` | the project root, as the remedy names it |
-| `root_own` | the root declares the identity itself |
-| **returns** | the remedy, err when it cannot be formatted |
+| `op` | the operation |
+| `doc` | the root manifest the closure was realized for |
+| **returns** | err naming the first range a realized release is outside of |
 
 ### pin_command
 

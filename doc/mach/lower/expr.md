@@ -37,7 +37,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`condition_value`](#condition_value) | the truth a branch tests of `v`, the value of the condition `eid`: a comparison, a logical operator or a runtime `sel` as it is, any other value compared equal to 1 |
 | [`refuse_mixed`](#refuse_mixed) | refuse the pointer `v` written where `at` holds a pointer of the type `held` names, when one of the two is physical and the other logical: memory, a result and a parameter no call names a storage of hold physical pointers only, and a pointer local holds the class its initializer gave it, so a logical pointer stored there, or a physical one where a logical one is held, is a register one path makes logical and another physical (types.md, "pointers on spir-v") |
 | [`store_stated`](#store_stated) | write `v` to `ptr`, a place of source type `ty`, stating the memory it writes as secret or public as `ty` is |
-| [`case_literal`](#case_literal) | the payload of the tag literal `eid` of one payload, whose construction evaluates that payload and stores it before it writes anything else of the value (`lower_tag_case_lit`): a tag not zeroed whole first |
+| [`case_literal`](#case_literal) | the payload of the tag literal `eid` of one payload, whose construction evaluates that payload before it writes any byte of the value (`lower_tag_case_lit`): a tag not zeroed whole first, whose payload is not built in its place after the tag's bytes are left unspecified |
 | [`const_value_of_init`](#const_value_of_init) | the comptime scalar `v` as a value of the type of `eid`, as a global's initializer names it |
 | [`type_marks`](#type_marks) | the marks the declared type `sem_ty`, its secret qualifier stripped, gives its storage: volatile for a record, union or tag declared `#[volatile]`, coherent for a record declared `#[gpu.coherent]` |
 
@@ -274,8 +274,9 @@ write `v` to `ptr`, a place of source type `ty`, stating the memory it writes as
 pub fun case_literal(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId) opt[mach.front.ast.id.ExprId]
 ```
 
-the payload of the tag literal `eid` of one payload, whose construction evaluates that payload and stores it before
-it writes anything else of the value (`lower_tag_case_lit`): a tag not zeroed whole first. none for any other
+the payload of the tag literal `eid` of one payload, whose construction evaluates that payload before it writes any
+byte of the value (`lower_tag_case_lit`): a tag not zeroed whole first, whose payload is not built in its place after
+the tag's bytes are left unspecified. none for any other
 
 ### const_value_of_init
 

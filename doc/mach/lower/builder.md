@@ -135,6 +135,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_store`](#emit_store) | write `v` to `addr`: an aggregate, held at an address, is copied |
 | [`emit_copy`](#emit_copy) | copy the bytes of a `ty` from `src` to `dst`, marked secret where the read is or `src` is |
 | [`copy_publics`](#copy_publics) | the bytes of each of `ranges` of an aggregate of `ty` at `src`, which its type lays out as public, copied again to the same bytes at `dst` after the whole copy, each copy stated public, so the walk of a constant-time function sees those bytes of `dst` written with what public storage held where the whole copy, stated secret, moved them in words that also held a secret |
+| [`emit_unspecified`](#emit_unspecified) | leave the bytes of a `ty` at `addr` holding no defined value, a store of mirl's `unspecified`, so nothing they held before reaches a read of them |
 | [`emit_memzero`](#emit_memzero) | zero the bytes of a `ty` at `addr`, a place whose type holds a secret where `secret` holds, which the fill states of the memory it writes |
 | [`emit_wipe`](#emit_wipe) | zero the bytes of `count` of `ty` at `addr`, a place whose type holds a secret where `secret` holds, through a kept fill: no pass removes or narrows it, and its length is the size of its target alone |
 | [`emit_offset`](#emit_offset) | the address `bytes` past `addr` |
@@ -1671,6 +1672,15 @@ the bytes of each of `ranges` of an aggregate of `ty` at `src`, which its type l
 the same bytes at `dst` after the whole copy, each copy stated public, so the walk of a constant-time function sees
 those bytes of `dst` written with what public storage held where the whole copy, stated secret, moved them in words
 that also held a secret
+
+### emit_unspecified
+
+```mach
+pub fun emit_unspecified(b: *Builder, addr: mach.lower.value.Value, ty: Type) err[mach.base.fail.Fail]
+```
+
+leave the bytes of a `ty` at `addr` holding no defined value, a store of mirl's `unspecified`, so
+nothing they held before reaches a read of them
 
 ### emit_memzero
 
