@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.10.0] - 2026-12-14
+
+mirl 0.24.1 and masc 0.9.4 or newer are required.
+
+### Added
+
+- x86-64 AVX-512, first slice, from mirl 0.24.0 and masc 0.9.4. Under AVX-512BW, vectors of 4 to 64 bytes are held in `zmm` registers with EVEX encodings over all 32 vector registers, and mach's own convention passes a `zmm` run first. AVX-512F alone computes on AVX2's unit. Code for x86-64, v2 and v3 is unchanged. Nothing has run on AVX-512 hardware yet, since encodings are checked against masc's tables and by disassembly (mirl#1207).
+
+### Changed
+
+- mirl 0.24.1 and masc 0.9.4.
+- A tag case is written over bytes left unspecified, so nothing the place held before is carried past the case's payload. A tag holding a secret is still zeroed whole. The compiler's self-build takes 3.4% fewer instructions (mirl#1257).
+- Code generation from mirl 0.24.1:
+  - A loop whose test loads its bound is rotated, and a result union is taken apart past its padding, so `SizedVector` push is expanded inline. LangArena Graph's sized-vector BFS takes 1.5% fewer instructions and DFS 3.7% fewer (mirl#1248).
+  - On v4, 16- and 32-byte vectors pass in and out of calls as `xmm` and `ymm` moves, not whole `zmm` registers (mirl#1251).
+
 ## [8.9.0] - 2026-12-14
 
 ### Added
