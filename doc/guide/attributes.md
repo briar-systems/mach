@@ -38,6 +38,7 @@ var hits: u64 = 0;
 | `ifconvert("never")` | `fun` | Keeps its branches as branches, never selects |
 | `naked` | `fun` | No prologue and no return. The body is `asm` only |
 | `noreturn` | `fun`, `ext fun`, an `asm` statement | Control never comes back |
+| `cold` | `fun`, `ext fun` | Rarely called: its calls are laid out apart and never inlined |
 | `extension("avx2")` | `fun` | Admits instruction-set extensions the target does not select. The caller checks the processor |
 | `constant_time("soft")`, `constant_time("hard")` | `fun`, a `def` of a function type | A constant-time boundary. See [secrecy](secrecy.md) |
 | `intrinsic("mirl", "ir", "clz")` | bodyless `fun` | A call is that operation: `popcnt`, `clz`, `ctz`, `bswap`, `fsqrt`, `ffloor`, `fceil`, `fint`, `fnearest`, `fabs`, `fcopysign`, `fma`, `fmin`, `fmax`, `fminnum`, `fmaxnum`, and the atomics and `fence`, whose memory orderings follow the name, as `intrinsic("mirl", "ir", "atomic.add", "seq_cst")` |

@@ -22,6 +22,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.load`](../m
 | [`pick_index`](#pick_index) | the position of an identity among a resolution's picks |
 | [`pinned_release`](#pinned_release) | the release the root manifest `doc` pins identity `r` at, as its version text owned by the session's allocator, or an owned "" when no release is published at the pin: the version the manifest in dep/\<id> states when dep/\<id> holds the pin, and otherwise the release the source publishes at it |
 | [`held_locks`](#held_locks) | the release each version-selected identity of the closure `doc` reaches is pinned at, but `unlocked`'s, read before a command moves anything so that it moves no dependency it was not asked to: a pin whose release cannot be read, or at which no release is published, refuses the command |
+| [`pinned_floors`](#pinned_floors) | the release each version-selected identity of the closure `doc` reaches is pinned at, as `held_locks` reads it, the floor no update moves the identity below |
 | [`held_dnit`](#held_dnit) | release the locks `held_locks` read |
 | [`versions`](#versions) | resolve every identity the closure reaches through a version range: the root's own ranges and every range a dependency reached by a ref or a path declares, read from the same closure walk `pull` realizes |
 | [`outdated`](#outdated-1) | each version-selected identity's pinned release, the highest this compiler and every range accept, and the highest release published |
@@ -119,6 +120,24 @@ the command. an identity the manifest pins nothing for holds nothing
 | `out` | receives each lock, its id and version owned, freed by `held_dnit` |
 | **returns** | ok, or the refusal naming the dependency whose pin's release cannot be read |
 
+### pinned_floors
+
+```mach
+pub fun pinned_floors(op: *mach.package.closure.Operation, doc: *mach.manifest.load.Doc, offline: bool, out: *Vector[mach.package.resolver.Lock]) err[mach.base.fail.Fail]
+```
+
+the release each version-selected identity of the closure `doc` reaches is pinned at, as
+`held_locks` reads it, the floor no update moves the identity below. a pin at which no
+release is published is no floor
+
+| Parameter | |
+| :--- | :--- |
+| `op` | the operation |
+| `doc` | the manifest as it stands before the command |
+| `offline` | fetch nothing |
+| `out` | receives each floor, freed by `held_dnit` |
+| **returns** | ok, or the refusal naming the dependency whose pin's release cannot be read |
+
 ### held_dnit
 
 ```mach
@@ -131,7 +150,7 @@ release the locks `held_locks` read
 
 ```mach
 pub fun versions(op: *mach.package.closure.Operation, doc: *mach.manifest.load.Doc, lowest: bool, held: *Vector[mach.package.resolver.Lock],
-    unlocked: str, root_notes: bool, walk: *mach.package.closure.Walk) res[Resolution, mach.base.fail.Fail]
+    floors: *Vector[mach.package.resolver.Lock], unlocked: str, root_notes: bool, walk: *mach.package.closure.Walk) res[Resolution, mach.base.fail.Fail]
 ```
 
 resolve every identity the closure reaches through a version range: the root's
@@ -142,6 +161,10 @@ overridden. `held`, read by `held_locks` before the command moved anything, keep
 pinned version-selected identity where it is, and nil locks nothing; an identity with no pin
 yet is seeded by the pin of the dependency declaring it, when one exists and the range
 admits it, so a dependency pulls its own tested pin in
+
+`floors`, read by `pinned_floors`, keeps each pinned identity at or above its pinned release,
+and nil holds none: a floor is dropped under `lowest`, and for an identity a range the root
+or a dependency it reaches by ref or path states excludes its pinned release
 
 `root_notes` names the root's own overrides of a chosen release's requirements too; a
 command that pulls the closure afterwards leaves them to the pull, which names every

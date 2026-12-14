@@ -53,6 +53,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `DECLARATION_NORETURN` | `DeclarationFlags` | `128` | a `#[noreturn]` function, a call to which ends its block |
 | `DECLARATION_PLACED` | `DeclarationFlags` | `256` | a var `#[at]` places, at the address its author states, so no convention's floor holds of it |
 | `DECLARATION_FOREIGN` | `DeclarationFlags` | `512` | a function code mach does not compile may name (attribute.named_outside), so every reference to it keeps to what foreign code expects of it |
+| `DECLARATION_COLD` | `DeclarationFlags` | `1024` | a `#[cold]` function, rarely called: a call of it is laid out apart, a `#[weak]` default's included |
 
 ## Types
 

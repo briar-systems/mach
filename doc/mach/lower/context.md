@@ -19,7 +19,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`LoopFrame`](#loopframe) | `rec` | a loop the walk is inside, which `brk` and `cnt` branch out of |
 | [`Machine`](#machine) | `rec` | the target lowering builds for: the tuple its modules are named for, the target mirl assembled from it, and the context the build's selection opened, none for a target with no baseline slots:    the address space the target's frame slots live in directed: the format exports only what export directives name sealed:   the visibility an exported definition no load may preempt takes merges:   the target's objects hold merged definitions (mink.model.merged) added:    the extensions the build adds over the tuple's instruction set, which its modules state |
 | [`FnInfo`](#fninfo) | `rec` | what the driver reads of a lowered module beside its mirl module: its name and, for each function of the module by index, what mach declared it as |
-| [`Unit`](#unit) | `rec` | what mach keeps of a lowered module once its mirl module is compiled and gone: its name and the facts of its functions |
+| [`Unit`](#unit) | `rec` | what mach keeps of a lowered module once its mirl module is compiled and gone: its name, the facts of its functions and the modules whose declarations its code refers to, ascending and each once, whose offers its compile may bind (compile/offer) |
 | [`NormalObject`](#normalobject) | `rec` | a module's test object holds its tests and `#[testing]` declarations beside its normal object, which it never changes |
 | [`Signed`](#signed) | `rec` | the function that stated a symbol of the unit first: an `ext fun` or a definition, its syntax and its declaration |
 | [`Defines`](#defines) | `tag` | what the object defines under a symbol, from a declaration written where its name is |
@@ -182,7 +182,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it |
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
-| [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its interface entry `d` declares: nothing of a `#[weak]` default, since what runs need not be the body it promised of |
+| [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its interface entry `d` declares: of a `#[weak]` default only that it is cold, since what runs need not be the body it promised of, and a rare call stays rare whichever body runs |
 | [`trusted_of`](#trusted_of) | what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it |
 | [`named_by_others`](#named_by_others) | whether code outside the module in scope may name its `pub` function `did`: so unless the request lowering that module carries the build's reading of every module (compile/named) and it finds no other module naming it |
 | [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
@@ -208,7 +208,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0}` | a declaration that states nothing a caller may trust |
+| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0, cold: false}` | a declaration that states nothing a caller may trust |
 
 ## Types
 
@@ -285,13 +285,15 @@ each function of the module by index, what mach declared it as
 
 ```mach
 pub rec Unit {
-    name: mach.base.intern.StrId;
-    fns:  std.collections.vector.Vector[FnInfo];
+    name:     mach.base.intern.StrId;
+    fns:      std.collections.vector.Vector[FnInfo];
+    referred: std.collections.vector.Vector[mach.session.module.ModuleId];
 }
 ```
 
-what mach keeps of a lowered module once its mirl module is compiled and gone: its name
-and the facts of its functions
+what mach keeps of a lowered module once its mirl module is compiled and gone: its name, the facts of its functions
+and the modules whose declarations its code refers to, ascending and each once, whose offers its compile may bind
+(compile/offer). an instance's code may refer to a module the unit does not import
 
 ### NormalObject
 
@@ -816,6 +818,7 @@ a function's ir signature and the source types it was lowered from
 pub rec Trusted {
     timed:    ConstantTime;
     promised: mach.front.attribute.Facts;
+    cold:     bool;
 }
 ```
 
@@ -825,6 +828,7 @@ what a caller may trust of a function from its declaration alone
 | :--- | :--- | :--- |
 | `timed` | `ConstantTime` | the constant-time mode it states |
 | `promised` | `mach.front.attribute.Facts` | the facts its `#[result]` promises of its result |
+| `cold` | `bool` | it states `#[cold]`, so a call of it is rare. a hint of placement that changes nothing a program computes, so a caller takes it of a `#[weak]` default too |
 
 ### Promising
 
@@ -2326,8 +2330,8 @@ replace, as a `#[weak]` default, since what runs need not be the body that was c
 pub fun declaration_trusted(d: *mach.front.sema.interface.Declaration) Trusted
 ```
 
-what a caller may trust of the function its interface entry `d` declares: nothing of a `#[weak]` default, since what
-runs need not be the body it promised of
+what a caller may trust of the function its interface entry `d` declares: of a `#[weak]` default only that it is cold,
+since what runs need not be the body it promised of, and a rare call stays rare whichever body runs
 
 ### trusted_of
 

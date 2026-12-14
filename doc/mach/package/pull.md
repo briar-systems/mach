@@ -11,7 +11,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.report`](rep
 
 | Functions | |
 | :--- | :--- |
-| [`project_closure`](#project_closure) | realize the dependency closure of a project: bring every dependency it reaches to the pin the root manifest holds for it, check each realized manifest's project id against its declared name, and report realized directories under dep/ that are no longer in the closure, then refuse a package pinned at different identities within it, the closure realized all the same |
+| [`project_closure`](#project_closure) | realize the dependency closure of a project: bring every dependency it reaches to the pin the root manifest holds for it, check each realized manifest's project id against its declared name, and report realized directories under dep/ that are no longer in the closure, then refuse a package pinned at different identities within it, or a realized release outside a version range the closure states, the closure realized all the same |
 
 ---
 
@@ -26,7 +26,8 @@ pub fun project_closure(s: *mach.session.Session, a: *std.allocator.Allocator, r
 realize the dependency closure of a project: bring every dependency it reaches to the pin
 the root manifest holds for it, check each realized manifest's project id against its
 declared name, and report realized directories under dep/ that are no longer in the closure,
-then refuse a package pinned at different identities within it, the closure realized all the same
+then refuse a package pinned at different identities within it, or a realized release outside a
+version range the closure states, the closure realized all the same
 
 | Parameter | |
 | :--- | :--- |

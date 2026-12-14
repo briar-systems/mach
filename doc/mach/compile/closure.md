@@ -4,8 +4,9 @@
 
 closure: how a build finds its dependency closure. every dependency is the directory its
 key names under dep/, read through its manifest and refused unless its project id is that
-key; nothing here fetches, pins or checks a dependency against its source, which is the
-dependency manager's (package.mach). a stale
+key, and the closure is refused when a realized release is outside a version range one of
+its manifests states; nothing here fetches, pins or checks a dependency against its
+source, which is the dependency manager's (package.mach). a stale
 or missing dependency surfaces as a build error that `mach dep pull` fixes. the located
 closure then scopes the build: a dependency's own closure, the link requirements each
 artifact cascades, and the template variables a manifest reads
@@ -31,10 +32,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`unmet_names`](#unmet_names) | whether `unmet` already names the dependency `key` |
 | [`admitted`](#admitted) | what a dependency's manifest is held to as read, before its schema: the identity rule, then the compiler range |
 | [`unaccepted`](#unaccepted) | the refusal of a closure that does not accept the running compiler, naming every unmet range with who states it and pointing at the first |
+| [`repin_remedy`](#repin_remedy) | the way out of a pin outside a selection: re-pin it, and for a requirer's selection also the root override; the root's own selection has nothing above it to override it |
+| [`range_admits`](#range_admits) | whether `have`, a version as a realized manifest states it, is inside the range `r`; a version that does not parse is inside none |
+| [`version_unmet`](#version_unmet) | the refusal of a dependency realized at a release outside a range its closure states |
+| [`ranges_met`](#ranges_met) | hold a located closure to every version range it states: each dependency's realized release is inside the range of every manifest that selects it by `version`, the root's first and then each dependency's in closure order |
 | [`running_mach_range_floor`](#running_mach_range_floor) | mach_range_floor for this compiler |
 | [`running_floor_of`](#running_floor_of) | state the running compiler's floor as the compiler range of `m`, a manifest the compiler makes for a build that reads none from a file |
 | [`check_dep_root`](#check_dep_root) | whether the dependency root exists; err when it is anything but a physical directory |
-| [`locate`](#locate) | locate a root manifest's dependency closure as a build reads it: every dependency is the directory its key names under dep/, read through its manifest |
+| [`locate`](#locate) | locate a root manifest's dependency closure as a build reads it: every dependency is the directory its key names under dep/, read through its manifest, and each realized release held to every version range the closure states for it |
 | [`adopt`](#adopt) | the cell `p` configures compiles against `c`: its `deps` borrow every entry |
 | [`scope_closure_to_dependency`](#scope_closure_to_dependency) | make a resolved closure the closure of one of its dependencies: the dependency's entry becomes `p.config.owner` and `p.config.deps` keeps only what it reaches through its own edges, in closure order |
 | [`resolve_requirement_scopes`](#resolve_requirement_scopes) | the requirement scope of each project a configured cell compiles: the declaring project's, holding the cell artifact's requirements, then one per closure dependency, holding what its export library artifact requires |
@@ -205,6 +210,72 @@ pub fun unaccepted(s: *mach.session.Session, alloc: *std.allocator.Allocator, un
 the refusal of a closure that does not accept the running compiler, naming every unmet range
 with who states it and pointing at the first
 
+### repin_remedy
+
+```mach
+pub fun repin_remedy(a: *std.allocator.Allocator, id: str, root: str, root_own: bool) res[str, mach.base.fail.Fail]
+```
+
+the way out of a pin outside a selection: re-pin it, and for a requirer's selection also
+the root override; the root's own selection has nothing above it to override it
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the text |
+| `id` | the dependency identity |
+| `root` | the project root, as the remedy names it |
+| `root_own` | the root declares the identity itself |
+| **returns** | the remedy, err when it cannot be formatted |
+
+### range_admits
+
+```mach
+pub fun range_admits(r: *mach.manifest.version.Range, have: str) bool
+```
+
+whether `have`, a version as a realized manifest states it, is inside the range `r`; a
+version that does not parse is inside none
+
+### version_unmet
+
+```mach
+pub fun version_unmet(a: *std.allocator.Allocator, alias: str, chain: str, want: str, have: str, root: str, root_own: bool) mach.base.fail.Fail
+```
+
+the refusal of a dependency realized at a release outside a range its closure states
+
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the text |
+| `alias` | the dependency's key |
+| `chain` | the requiring chain, ending at the dependency |
+| `want` | the range as written |
+| `have` | the version the realized manifest states |
+| `root` | the project root, as the remedy names it |
+| `root_own` | the root states the range itself |
+
+### ranges_met
+
+```mach
+pub fun ranges_met(s: *mach.session.Session, alloc: *std.allocator.Allocator, root_m: *mach.manifest.model.Manifest, project_root: str,
+    deps: *mach.compile.project.DepEntry, dep_count: u32) err[mach.base.fail.Fail]
+```
+
+hold a located closure to every version range it states: each dependency's realized
+release is inside the range of every manifest that selects it by `version`, the root's
+first and then each dependency's in closure order. this reads only what dep/ holds, so a
+build, `mach dep pull` and `mach dep verify` refuse the same closures
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `alloc` | allocates a refusal's text |
+| `root_m` | the root manifest |
+| `project_root` | the root project's directory |
+| `deps` | the located closure |
+| `dep_count` | its length |
+| **returns** | err naming the first range a realized release is outside of, as `dep.version_unmet` with the requiring chain |
+
 ### running_mach_range_floor
 
 ```mach
@@ -240,9 +311,10 @@ pub fun locate(s: *mach.session.Session, alloc: *std.allocator.Allocator, m: *ma
 
 locate a root manifest's dependency closure as a build reads it: every
 dependency is the directory its key names under dep/, read through its
-manifest. nothing is checked against git, a pin or a selector; `mach dep pull`
-realizes what is missing and `mach dep verify` checks what exists. a root with no
-dependency still has its compiler range checked
+manifest, and each realized release held to every version range the closure
+states for it. nothing is checked against git, a pin or another selector; `mach dep
+pull` realizes what is missing and `mach dep verify` checks what exists. a root with
+no dependency still has its compiler range checked
 
 | Parameter | |
 | :--- | :--- |
@@ -252,7 +324,7 @@ dependency still has its compiler range checked
 | `project_root` | the root project's directory |
 | `check` | what each located edge is also held to, or nil for a build, which locates only |
 | `unrealized` | what a dependency nothing is realized for is |
-| **returns** | the closure; err naming a missing dependency, an unreadable manifest, a cycle or an unaccepted compiler range, or the first edge that does not hold to `check` |
+| **returns** | the closure; err naming a missing dependency, an unreadable manifest, a cycle, an unaccepted compiler range, an unmet version range when `unrealized` refuses, or the first edge that does not hold to `check` |
 
 ### adopt
 
