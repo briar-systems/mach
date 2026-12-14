@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.9.0] - 2026-12-14
+
+### Added
+
+- `#[ifconvert("never")]` on a function keeps its branches as branches. If-conversion turns none of them into selects, and calls expanded into it keep their branches too. Use it where the branch predicts well and a select would chain each step on the last, such as a search over skewed data. LangArena Compress::ArithDecode with it on its decode function runs in 29% fewer cycles (mirl#1216).
+
+### Changed
+
+- mirl 0.23.1.
+- `dep update` takes, for each dependency, the newest release every range in the closure admits. A requirer is decided before what it requires, so the result no longer depends on the order of the `[dep.*]` tables, and an update no longer settles on an older release than the newest admissible. A pin is a floor: no update, `add` or `remove` moves a dependency below its pinned release unless a range the root states excludes the pin, or under `--lowest` (#5404).
+- A compile-time read of a union constant through a member its literal does not write gives the bytes the written member lays down, as the global holds them, so `val Z: u32 = U.i` with `U = Bits{f: 1.0}` is `0x3f800000`. Bytes that hold an address, or that are no value of the type read, are still refused (#5401).
+
+### Fixed
+
+- `dep pull`, `build`, `run`, `test`, `check`, `dep update`, `add` and `remove` refuse a closure with an unmet range (`dep.version_unmet`), naming the requiring chain, as `dep verify` did alone. A closure pinned below a range one of its members states used to build silently (#5404).
+- A release build that inlined a `nil` test of a function pointer at a site where it is known `nil` was refused at selection on every native target. The test folds, and a call through null ends its block in `unreachable` (mirl#1247).
+
 ## [8.8.2] - 2026-12-13
 
 ### Fixed
