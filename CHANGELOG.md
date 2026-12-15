@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.12.0] - 2026-12-15
+
+### Added
+
+- `#[param("n", "apart")]` promises that the bytes a call reaches through pointer parameter `n` are written through no other pointer, and that no bytes another pointer reaches are written through `n`. The optimizer then keeps loads through it out of loops. Debug builds check the promise and trap where it is broken, and release builds trust it. A parameter is named at most once, and an `ext` function is refused, since it has no body to rely on the promise (#5390).
+- Remarks. `--passes` reports each load a store keeps inside its loop, naming the store and the `#[param]` promise that would free it, and the language server shows them (#1280).
+- The `fields` and `retype` optimization passes, from mirl 0.25.0, can be set per profile.
+
+### Changed
+
+- mirl 0.25.0: a loop rereading record fields is versioned on one check, the allocator keeps values in registers across inner loops and around cold calls, x86-64 uses fused multiply-add forms with memory operands and reads float masks from read-only data, Levenshtein-shaped loops lose a fifth of their instructions, and `inline("always")` holds through generic instances across modules.
+- An `inline("always")` callee named by an inlined offered body is bound even when the unit does not refer to its module (#5421).
+- `mach dep update` and `dep pull` report the version range, the release and the pin a dependency moved between, and `dep list` heads its column `selector` (#5417).
+
 ## [8.11.1] - 2026-12-14
 
 8.11.0 was tagged with the compiler still stating 8.10.0 as its version, so it was never published. 8.11.1 is that release, with everything listed under 8.11.0.
