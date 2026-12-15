@@ -384,10 +384,8 @@ counts is stated by its pass record (`mirl.pass.record.Record.counts`).
 
 ### Remarks
 
-A build with `--passes` also says what the optimiser could not do and why,
-where the source can change it. A remark names a load that runs on every trip
-of its loop only because a store in the same loop may write the bytes it
-reads, the store, and the fix to try:
+A build with `--passes` reports missed loop optimizations at their source
+locations. For example, a store can keep an invariant load inside the loop.
 
 ```
 remark: this load runs on every trip of its loop, because a store in the loop may write the bytes it reads
@@ -396,11 +394,16 @@ remark: this load runs on every trip of its loop, because a store in the loop ma
   help: if no store through another pointer writes the bytes read through `n`, promise it on the function with `#[param("n", "apart")]`
 ```
 
-Where the load reads through a parameter that the store does not write
-through, the fix is `#[param("<name>", "apart")]` on the function. Otherwise
-it is reading the bytes into a local before the loop. A load the optimiser
-moves out of its loop in a later pass gives no remark, and a load is named
-once, by the first store that kept it. Remarks come only from a build that
+Use `#[param("<name>", "apart")]` only if the caller can guarantee the
+reported separation for every call. A load moved out by a later pass drops
+out of the report.
+
+For vectorization, a remark can identify overlapping streams of different
+widths, the lack of a legal vector width, or a cost estimate that favors
+the scalar loop. A load can have both a hoisting and a vectorization
+remark. The language server shows each as a hint.
+
+Remarks come only from a build that
 optimises, such as `-p release`, name only the project's own source, never a
 dependency's, and follow the build's other output on stdout, in source order.
 Under `--report json` or `--report lines` each is a `remark` record

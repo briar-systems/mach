@@ -552,13 +552,13 @@ record, after the build's other records:
 
 | Member | Meaning |
 |---|---|
-| `kind` | what the remark is about. `load_kept` is a load that stays in its loop because a store of the loop may write what it reads, the only kind there is |
-| `function` | the symbol of the function the load is in |
+| `kind` | `load_kept` for a possible write to an invariant load, `vector_alias` for possible overlap across widths, `vector_width` when no width passed the checks, or `vector_cost` when vector work did not beat scalar work in the cost model |
+| `function` | the symbol of the function holding the access |
 | `message` | what the remark says |
-| `file`, `line`, `column`, `byte` | where the load is, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
+| `file`, `line`, `column`, `byte` | where the reported access is, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
 | `store` | where the store is, as `file`, `line`, `column` and `byte`, null where mirl states no place for it |
 | `parameter` | the parameter whose `#[param("<name>", "apart")]` would free the load, null where the load reads through none, or the store writes through the same one |
-| `help` | the fix to try: the promise on `parameter`, or reading the bytes into a local before the loop |
+| `help` | a suggestion specific to this decision |
 
 ## Readout records
 
