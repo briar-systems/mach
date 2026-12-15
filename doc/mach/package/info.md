@@ -136,6 +136,7 @@ pub rec Info {
     path:      bool;
     declared:  bool;
     selector:  str;
+    selects:   str;
     pin:       str;
     pinned:    str;
     state:     str;
@@ -164,6 +165,7 @@ one dependency in depth
 | `path` | `bool` | it is a path dependency, which has no releases |
 | `declared` | `bool` | the project's view is held: `selector`, `pin`, `state` and `requirers` |
 | `selector` | `str` | what the root declares it by: a version range, a `ref`, or "" where only a dependency of the root requires it |
+| `selects` | `str` | what `selector` holds, `range` or `ref`, `selector` where it is "" |
 | `pin` | `str` | the commit the project pins it at, "" for none |
 | `pinned` | `str` | the release published at the pin, "" where none is or it is not known |
 | `state` | `str` | its copy's state, as `mach dep list` reads it |
