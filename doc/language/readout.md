@@ -115,7 +115,8 @@ created initq
   files  3
   path   initq/
 realized std
-  version  ^10
+  range    ^10.1.1
+  release  10.1.1
   pin      378ad6bb40a8
   time     3.8s
   path     initq/dep/std

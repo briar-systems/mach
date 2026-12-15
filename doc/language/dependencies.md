@@ -204,7 +204,8 @@ reads a remote the project need not declare: its manifest at its latest
 release, the targets and dependencies it declares, and its releases newest
 first, each with the compiler range it states and whether that range admits
 the running compiler. `mach dep info <path> <name>` reads a dependency of the
-project's closure and adds the project's view: how the root declares it, its
+project's closure and adds the project's view: how the root declares it, as
+`range` or `ref` by the kind of its selector, its
 pin and the state of its copy, who in the closure requires it and by what
 range, and for each release whether the root's range holds it (`range`) and
 whether every other requirer's range does (`closure`), each checked against
@@ -217,15 +218,15 @@ the table saying why and who states it:
 $ mach dep info . tls
 id        tls
 source    https://github.com/briar-systems/mach-tls
-version   ^0.19.0
+range     ^0.19.0
 pin       0.19.2, commit d8f9c1c0e8fc
 state     realized
 mach      ^8, which admits this mach 8.10.0
 
 ...
 
-required by  version
-mach         ^0.19.0  root
+required by  selector
+mach         ^0.19.0   root
 git 0.5.1    ^0.19.0
 fetch 0.1.4  ^0.19.0
 
@@ -274,7 +275,8 @@ hedgeacme -> hedge -> std, which requires ref = "tag/v2.1.0". nothing checks tha
 
 A requirement that asks for exactly the root's selection is no override and is
 not noted. `mach dep list` shows a table of each root declaration: its id, its
-winning selection (the `ref`, `version` or `path`), its pin by its first 12
+winning selection under `selector` (the `ref`, the `version` range or
+`path`), its pin by its first 12
 characters, its state (`realized`, `missing`, `stale` when `dep/<id>` holds
 another identity than its pin, which `mach dep pull` restores, or `out of
 range` for a `version` selection whose range excludes the pinned release, with
@@ -284,8 +286,8 @@ hedge -> std, which requires ref = "tag/v2.1.0"`). A cell with nothing to show
 reads `-`:
 
 ```
-dependency  version  pin           state     source
-std         ^10.1.1  378ad6bb40a8  realized  https://github.com/briar-systems/mach-std
+dependency  selector  pin           state     source
+std         ^10.1.1   378ad6bb40a8  realized  https://github.com/briar-systems/mach-std
 ``` `mach dep outdated` names the requirements of a chosen
 release that a root or a fixed dependency overrides (`app declares b by ref
 "branch/main", overriding app -> a 1.0.0 requires b ^1.2`).
@@ -546,15 +548,27 @@ written beside it first so a failure leaves it as it was. A `dep/<id>` that is
 a symlink or a file is refused and left as it is.
 
 Each step prints a [result](readout.md#results) on stdout: the verb and the
-dependency, then what was done as fields, a Git dependency's `ref` or `version`
-and its `pin`, a path dependency's `source` and `copy`. A Git dependency pull
-found already at its pin prints `unchanged` with its selection and pin, so a
-pull with nothing to do still names every dependency it checked:
+dependency, then what was done as fields. A Git dependency names its selector,
+its `range` for a `version` selection or its `ref`, then for a range the
+`release` its pin is published at, as the manifest realized there states it,
+and its `pin`. A path dependency names its `source` and `copy`. An update names
+the release and the pin it moved from, as `release 0.19.1 -> 0.19.2`, and where
+only one side is a release, that one. `mach dep update` and `mach dep add` name
+the pin the manifest held before the command, so a pin the command moved is
+`updated` even where `dep/<id>` already held the new one; `pull` names what
+`dep/<id>` held. A Git dependency pull found already at its
+pin prints `unchanged` with its selection and pin, so a pull with nothing to do
+still names every dependency it checked:
 
 ```
 realized std
-  version  ^10.5.0
-  pin      1c484f5f57d9
+  range    ^10.5.0
+  release  10.7.0
+  pin      195d5a43ff38
+updated tls
+  range    ^0.19.0
+  release  0.19.1 -> 0.19.2
+  pin      2cc244edd3c2 -> d8f9c1c0e8fc
 updated yaml
   ref  tag/v0.3.0
   pin  1c484f5f57d9 -> 3a113d95e02e

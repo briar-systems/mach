@@ -29,6 +29,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.package.closure`](cl
 pub rec Row {
     name:    str;
     version: str;
+    selects: str;
     pin:     str;
     state:   str;
     source:  str;
@@ -43,6 +44,7 @@ one row of `mach dep list`: a root declaration, or under it a requirement it ove
 | :--- | :--- | :--- |
 | `name` | `str` | the declared id |
 | `version` | `str` | the range or the ref it selects by, `-` for a path |
+| `selects` | `str` | what `version` holds, as a result's field names it: `range` or `ref`, nil for a path |
 | `pin` | `str` | the pin the manifest holds, short, `-` for none |
 | `state` | `str` | realized, missing, stale, out of range, unreadable or invalid |
 | `source` | `str` | its git url or its path |

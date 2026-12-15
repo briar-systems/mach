@@ -59,8 +59,8 @@ release
 artifact  kind  entry          targets  out
 app       bin   bin/main.mach  *        out/linux-x86_64/debug/bin/app  default
 
-dependency  version  pin           state     source
-std         ^10.3.0  2d888a65beda  realized  https://github.com/briar-systems/mach-std
+dependency  selector  pin           state     source
+std         ^10.3.0   2d888a65beda  realized  https://github.com/briar-systems/mach-std
 ```
 
 `mach project info <path> <key>` shows what each key it names means, its shape,
