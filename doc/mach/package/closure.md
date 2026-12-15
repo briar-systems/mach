@@ -42,9 +42,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`ranges_held`](#ranges_held) | hold the closure `doc` declares, as dep/ now holds it, to every version range it states, as a build locates and holds it, so a command that realizes a closure never leaves one a build refuses |
 | [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's note on a dependency it could not realize both name it |
 | [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a dependency a source realizes, which the root manifest does not pin |
-| [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, and say so unless `quiet`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
+| [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, recording on `r` what it held and the release found at `identity`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
+| [`said`](#said) | say what a command did to each dependency of the closure `reqs`, in closure order: a path dependency's copy as its sync left it, and a git dependency's pin as moved from the pin `before` held for it, the manifest as the command found it (nil for a command that moves no pin), and otherwise from what dep/\<id> held |
 | [`stated_release`](#stated_release) | the release a realized tree at `dir` states, its manifest's `project.version` owned by `a`: the release published at its pin, as resolution reads a release's version from its manifest |
-| [`sync_path`](#sync_path) | sync the copy of the path dependency `id` with its source `src`, saying what the sync did unless quiet |
 | [`selector_of`](#selector_of) | what a git dependency selects its pin by, as a result's field names it: its ref, or its version range under `range` |
 | [`index`](#index) | the position of an identity among the requests |
 | [`requests_dnit`](#requests_dnit) | free every request and then the vector itself |
@@ -114,25 +114,27 @@ keeps one request per identity, and every range on it takes part in resolution
 
 ```mach
 pub rec Request {
-    id:          str;
-    url:         str;
-    src_path:    str;
-    ref:         str;
-    version:     str;
-    chain:       str;
-    requirer:    str;
-    root_decl:   bool;
-    is_git:      bool;
-    via_release: bool;
-    pin:         str;
-    seed:        str;
-    release:     str;
-    effect:      str;
-    range:       opt[mach.manifest.version.Range];
-    also:        Vector[RangeDecl];
-    decl:        str;
-    overrode:    Vector[Overridden];
-    copied:      u8;
+    id:           str;
+    url:          str;
+    src_path:     str;
+    ref:          str;
+    version:      str;
+    chain:        str;
+    requirer:     str;
+    root_decl:    bool;
+    is_git:       bool;
+    via_release:  bool;
+    pin:          str;
+    seed:         str;
+    release:      str;
+    held:         str;
+    held_release: str;
+    effect:       str;
+    range:        opt[mach.manifest.version.Range];
+    also:         Vector[RangeDecl];
+    decl:         str;
+    overrode:     Vector[Overridden];
+    copied:       u8;
 }
 ```
 
@@ -143,9 +145,11 @@ identity the root manifest pins it at, "" when it pins none, and a realizing wal
 the identity it chose for a fixed selection. `seed` is the declaring dependency's own pin
 for a range it declares, nil when it has none. `release` is the release a realizing walk
 found at the pin of a range, as the manifest there states it, nil before one is found.
-`decl` is the request's selector as its manifest line spells it; `overrode` holds, on
-a root declaration by `ref` or `path`, every differing requirement of the same identity it
-replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
+`held` is the identity dep/\<id> held when the walk replaced it, "" for none, and nil while
+the walk has not changed dep/\<id>; `held_release` is the release those files stated, nil
+where they stated none or select no release. `decl` is the request's selector as its
+manifest line spells it; `overrode` holds, on a root declaration by `ref` or `path`, every
+differing requirement of the same identity it replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
 package_path's copy outcomes
 
 ### Overridden
@@ -226,7 +230,7 @@ a release-selected git dependency: its requirements are the chosen release's
 ### realize
 
 ```mach
-pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, unchanged: bool, offline: bool, verify_only: bool,
+pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, offline: bool, verify_only: bool,
     candidate: *mach.manifest.load.Doc) err[mach.base.fail.Fail]
 ```
 
@@ -239,8 +243,7 @@ dep/ outside the closure, where a realizing walk notes and retains it
 | :--- | :--- |
 | `op` | the operation |
 | `reqs` | receives the closure, which the caller frees |
-| `quiet` | report no results |
-| `unchanged` | report a dependency found already at its pin as unchanged, as pull does |
+| `quiet` | report no results; what the walk did to each dependency is recorded on its request, which `said` reports |
 | `offline` | fetch nothing |
 | `verify_only` | change nothing |
 | `candidate` | the root manifest, or nil to read it from the project |
@@ -289,22 +292,36 @@ the refusal text for a dependency a source realizes, which the root manifest doe
 ### place
 
 ```mach
-pub fun place(op: *Operation, r: *Request, identity: str, quiet: bool, offline: bool) res[bool, mach.base.fail.Fail]
+pub fun place(op: *Operation, r: *Request, identity: str, offline: bool) res[bool, mach.base.fail.Fail]
 ```
 
-bring dep/\<id> to the files of `identity` unless it holds them already, and say so unless
-`quiet`: the source writes them into a staging directory beside dep/\<id>, which replaces
-dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was. the realized
-tree's own dep/ is dropped, since the root's dep/ owns the flat closure
+bring dep/\<id> to the files of `identity` unless it holds them already, recording on `r`
+what it held and the release found at `identity`: the source writes them into a staging
+directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a
+failure leaves dep/\<id> as it was. the realized tree's own dep/ is dropped, since the root's
+dep/ owns the flat closure
 
 | Parameter | |
 | :--- | :--- |
 | `op` | the operation |
 | `r` | the request, its source and selection |
 | `identity` | the identity to realize |
-| `quiet` | report no result |
 | `offline` | fetch nothing |
 | **returns** | whether dep/\<id> changed, err naming the failure |
+
+### said
+
+```mach
+pub fun said(op: *Operation, reqs: *Vector[Request], before: *mach.manifest.load.Doc, also: *Vector[Request], unchanged: bool)
+```
+
+say what a command did to each dependency of the closure `reqs`, in closure order: a path
+dependency's copy as its sync left it, and a git dependency's pin as moved from the pin
+`before` held for it, the manifest as the command found it (nil for a command that moves no
+pin), and otherwise from what dep/\<id> held. a request of `reqs` that left dep/\<id> as it
+was takes what dep/\<id> held from its request in `also`, an earlier walk of the same command
+that realized it (nil for none). a dependency neither moved is said unchanged when
+`unchanged` asks
 
 ### stated_release
 
@@ -321,19 +338,6 @@ the release published at its pin, as resolution reads a release's version from i
 | `a` | allocates the version text, which the caller owns |
 | `dir` | the realized tree |
 | **returns** | the version text, "" when the manifest states none; err when it cannot be read |
-
-### sync_path
-
-```mach
-pub fun sync_path(op: *Operation, id: str, chain: str, src: str, quiet: bool) res[u8, mach.base.fail.Fail]
-```
-
-sync the copy of the path dependency `id` with its source `src`, saying what the sync did
-unless quiet. the operation records the sync, so its closure walk leaves the copy as it is
-
-| Parameter | |
-| :--- | :--- |
-| **returns** | the copy outcome, one of package_path's COPY_MADE, COPY_REFRESHED and COPY_REUSED |
 
 ### selector_of
 
