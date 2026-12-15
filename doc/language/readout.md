@@ -373,7 +373,8 @@ rotate std.memory.raw_fill 3
 A line is the pass's name, the function's symbol and, for a pass that counts
 what it does, the count: calls inlined (`inline`), loops vectorised
 (`vectorise`), loops rotated (`rotate`), instructions moved (`licm`), blocks
-bypassed (`bypass`), switches formed (`switch`) and stores removed (`dse`). A pass
+bypassed (`bypass`), switches formed (`switch`), stores removed (`dse`) and
+loops versioned on a guard that no store of theirs reaches the record fields they reread (`fields`). A pass
 that counts nothing gives no count. Each line is written whole, so the lines of
 modules compiled side by side never mix, though their order between modules is
 the order the modules finish. A build that runs no optimisation pass reports
