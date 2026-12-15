@@ -382,6 +382,45 @@ cache holds carries no report. The flag only asks mirl for the report, which is
 mirl's: what each pass counts is stated by its pass record
 (`mirl.pass.record.Record.counts`).
 
+### Remarks
+
+A build with `--passes` also says what the optimiser could not do and why,
+where the source can change it. A remark names a load that runs on every trip
+of its loop only because a store in the same loop may write the bytes it
+reads, the store, and the fix to try:
+
+```
+remark: this load runs on every trip of its loop, because a store in the loop may write the bytes it reads
+  --> src/bench/neural_net.mach:78:14 in arena.bench.neural_net.update_weights
+  store at src/bench/neural_net.mach:81:9
+  help: if no store through another pointer writes the bytes read through `n`, promise it on the function with `#[param("n", "apart")]`
+```
+
+Where the load reads through a parameter that the store does not write
+through, the fix is `#[param("<name>", "apart")]` on the function. Otherwise
+it is reading the bytes into a local before the loop. A load the optimiser
+moves out of its loop in a later pass gives no remark, and a load is named
+once, by the first store that kept it. Remarks come only from a build that
+optimises, such as `-p release`, name only the project's own source, never a
+dependency's, and follow the build's other output on stdout, in source order.
+Under `--report json` or `--report lines` each is a `remark` record
+([report-records.md](report-records.md#other-records)).
+
+Asking for remarks never changes the code: a build with `--passes` writes the
+same bytes as one without. The build reads source positions for them, but
+writes debug information only where the profile asks for it.
+
+The build also writes its remarks to a `.remarks` file, replacing what an
+earlier build with `--passes` wrote there. The file is in the directory
+`[project].work` names up to its first part that holds a `{`, so `out` for
+`work = "out/{target.name}/{profile.name}"`, and in the project root where the
+first part holds one. `mach lsp` shows them as hints on a file whose text is
+still the text that build compiled, by its sha256, and on no other: an edit
+hides them until the next build with `--passes`. The file is in the
+[lines encoding](report-records.md#the-lines-encoding): a `source` record for
+each file the remarks name, its absolute `file` and the `sha256` of its text in
+lowercase hex, then a `remark` record each, with absolute paths.
+
 ## The test readout
 
 A test run reads like a build: the test build's readout, then the run's. Tests
