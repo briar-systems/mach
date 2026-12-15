@@ -28,6 +28,7 @@ use mach.base.fail;
 use base_source: mach.base.source;
 use mach.compile.backend.Back;
 use mach.compile.backend.refused_by_mink;
+use mach.compile.remark;
 use compile_view:  mach.compile.view;
 use lower_context: mach.lower.context;
 use mach.target.assembled;
@@ -68,6 +69,7 @@ use mirl_compile: mirl.target.compile;
 use mirl_family:  mirl.target.family;
 use mirl_head:    mirl.target.head;
 use mirl_options: mirl.target.options;
+use mirl_remark:  mirl.target.remark;
 use mirl_spirv:   mirl.target.spirv.error;
 use mirl.target.warning.Scalarized;
 use mirl.target.warning.Warning;
@@ -80,12 +82,29 @@ use mink_os:   mink.catalog.os;
 use mink.model.object;
 use mink.model.object.Object;
 
-# a module's object and the warnings mirl gave compiling it, each a failure of its warning's kind
-# with where mirl states it, both owned by the caller and given back with `dnit`, or the
-# warnings alone with `warnings_dnit` once the object has moved on
+# a module's object, the warnings mirl gave compiling it, each a failure of its warning's kind
+# with where mirl states it, and the remarks it gave, all owned by the caller and given back with `dnit`, or the
+# warnings and remarks alone with `warnings_dnit` once the object has moved on
 pub rec Compiled {
     object:   Object;
     warnings: vector.Vector[Unplaced];
+    remarks:  vector.Vector[Remark];
+}
+
+# a remark mirl gave, a load a store of its loop keeps in the loop (`mirl.target.remark.Kept`), not yet placed in
+# the build's sources, its text owned through the allocator the compile was given
+# ---
+# function:  the symbol of the function holding the load
+# load:      where the source reads, none where mirl states no location
+# store:     where the source writes, none where mirl states no location
+# parameter: the name of the function's parameter whose bytes the load reads, which a promise that they lie apart
+#            from what the store writes would free, nil where the load reads through none or the store writes
+#            through the same one
+pub rec Remark {
+    function:  str;
+    load:      opt[Spot];
+    store:     opt[Spot];
+    parameter: str;
 }
 
 # a failure of the compile before it is placed in the build's sources: the failure, where mirl's
@@ -115,12 +134,13 @@ pub rec Spot {
 # refused where `require` holds, as the profile's `simd = "require"` asks, and is a warning
 # otherwise, a refusal naming the dependency `owner` whose code the module is, nil for the project
 # being built. where `report` holds, mirl writes its report of the optimisation passes that changed
-# each function to stdout, each line whole. where `closed` holds, nothing outside the object refers into it, so mirl
+# each function to stdout, each line whole, and gives its remarks, which the compile hands back. the object states
+# debug information where `debug` holds, whatever locations the module carries. where `closed` holds, nothing outside the object refers into it, so mirl
 # leaves out what no root of its own reaches. a failure or warning carries the location mirl names, unplaced.
 # `name` is the object's, no other object's in a link. the module is the schedule's to rewrite, so
 # it is spent here
 pub fun compile(b: *Back, a: *A.Allocator, m: *Module, optimise: Optimise, checked: bool, relax: bool, unwind: bool, floats: relaxation.Relaxations,
-    require: bool, report: bool, closed: bool, streams: compile_view.Streams, stats: opt[*mirl_stats.Stats], name: str, owner: str) res[Compiled, Unplaced] {
+    require: bool, report: bool, debug: bool, closed: bool, streams: compile_view.Streams, stats: opt[*mirl_stats.Stats], name: str, owner: str) res[Compiled, Unplaced] {
     if (b.assembled == nil || b.prepared == nil) { ret res[Compiled, Unplaced].err{bare(fail.message("no target is open, so the build has no back end"))}; }
     var o: mirl_options.Options = mirl_options.Options{
         output:    mirl_options.Output.object{},
@@ -135,7 +155,9 @@ pub fun compile(b: *Back, a: *A.Allocator, m: *Module, optimise: Optimise, check
         unwind:    unwind,
         report:    opt[*std_writer.Writer].none{},
         scheduled: streams.scheduled,
-        closed:    closed
+        closed:    closed,
+        debug:     debug,
+        remarks:   report
     };
     var stdout: std_writer.Writer = fs.writer(fs.STDOUT);
     if (report) { o.report = opt[*std_writer.Writer].some{?stdout}; }
@@ -144,12 +166,33 @@ pub fun compile(b: *Back, a: *A.Allocator, m: *Module, optimise: Optimise, check
     val res_made: res[mirl_compile.Compiled, mirl_family.Error] = mirl_compile.compile(b.prepared, m.a, m, o);
     if (sel res_made.err) { ret res[Compiled, Unplaced].err{uncompiled(a, b, m, name, res_made.err)}; }
     var given: mirl_compile.Compiled = res_made.ok;
-    fin { vector.dnit[Warning](?given.warnings); }
+    fin {
+        vector.dnit[Warning](?given.warnings);
+        vector.dnit[mirl_remark.Remark](?given.remarks);
+    }
     # the object keeps the module's names, so a warning names its function through it, and the
     # module names nothing once the warnings are read
     mirl_module.lent_to(m, ?given.object.names);
-    var out: Compiled = Compiled{object: given.object, warnings: vector.init[Unplaced](a)};
-    var i:   usize    = 0;
+    var out: Compiled = Compiled{object: given.object, warnings: vector.init[Unplaced](a), remarks: vector.init[Remark](a)};
+    var r:   usize    = 0;
+    for (r < given.remarks.len) {
+        val res_remarked: res[Remark, fail.Fail] = remarked(a, m, given.remarks.data[r]);
+        r = r + 1;
+        if (sel res_remarked.err) {
+            mirl_module.spent(m);
+            dnit(a, ?out);
+            ret res[Compiled, Unplaced].err{bare(res_remarked.err)};
+        }
+        val res_held: res[usize, A.Error] = vector.push[Remark](?out.remarks, res_remarked.ok);
+        if (sel res_held.err) {
+            var lost: Remark = res_remarked.ok;
+            remark_dnit(a, ?lost);
+            mirl_module.spent(m);
+            dnit(a, ?out);
+            ret res[Compiled, Unplaced].err{bare(fail.refused(res_held.err))};
+        }
+    }
+    var i: usize = 0;
     for (i < given.warnings.len) {
         val res_said: res[opt[Unplaced], fail.Fail] = warned(a, m, name, require, owner, given.warnings.data[i]);
         if (sel res_said.err) {
@@ -181,7 +224,7 @@ pub fun compile(b: *Back, a: *A.Allocator, m: *Module, optimise: Optimise, check
     ret res[Compiled, Unplaced].ok{out};
 }
 
-# give back the warnings of what `compile` made, which own their text and places through `a`, the
+# give back the warnings and remarks of what `compile` made, which own their text and places through `a`, the
 # allocator it was given
 pub fun warnings_dnit(a: *A.Allocator, c: *Compiled) {
     var i: usize = 0;
@@ -190,6 +233,65 @@ pub fun warnings_dnit(a: *A.Allocator, c: *Compiled) {
         i = i + 1;
     }
     vector.dnit[Unplaced](?c.warnings);
+    var r: usize = 0;
+    for (r < c.remarks.len) {
+        remark_dnit(a, ?c.remarks.data[r]);
+        r = r + 1;
+    }
+    vector.dnit[Remark](?c.remarks);
+}
+
+# give back what a remark owns through `a`
+pub fun remark_dnit(a: *A.Allocator, r: *Remark) {
+    if (r.function != nil)  { str_free(a, r.function); }
+    if (r.parameter != nil) { str_free(a, r.parameter); }
+    if (sel r.load.some)    { str_free(a, r.load.some.path); }
+    if (sel r.store.some)   { str_free(a, r.store.some.path); }
+    r.function  = nil;
+    r.parameter = nil;
+    r.load      = opt[Spot].none{};
+    r.store     = opt[Spot].none{};
+}
+
+# the remark mirl gave of the module `m` as mach reads it: the function's symbol, the spots of the load and the store,
+# and the name lowering gave the parameter a promise would free the load through, where it gave one
+fun remarked(a: *A.Allocator, m: *Module, given: mirl_remark.Remark) res[Remark, fail.Fail] {
+    val k:         mirl_remark.Kept    = mirl_remark.about(given);
+    val res_fname: res[str, fail.Fail] = function_name(a, m, k.function);
+    if (sel res_fname.err) { ret res[Remark, fail.Fail].err{res_fname.err}; }
+    var made: Remark = Remark{function: res_fname.ok, load: spot_of(a, m, k.load_at), store: spot_of(a, m, k.store_at), parameter: nil};
+    if (sel k.load_root.some) {
+        var shared: bool = false;
+        if (sel k.store_root.some) { shared = k.store_root.some == k.load_root.some; }
+        if (!shared) {
+            val res_named: res[str, fail.Fail] = parameter_name(a, m, k.function, k.load_root.some);
+            if (sel res_named.err) {
+                remark_dnit(a, ?made);
+                ret res[Remark, fail.Fail].err{res_named.err};
+            }
+            made.parameter = res_named.ok;
+        }
+    }
+    ret res[Remark, fail.Fail].ok{made};
+}
+
+# the spot of the source location `at` of the debug table of `m`, none where it states none
+fun spot_of(a: *A.Allocator, m: *Module, at: opt[mirl_debug.Location]) opt[Spot] {
+    val u: Unplaced = unplaced(a, m, fail.message("a remark's place"), at);
+    ret u.at;
+}
+
+# the name lowering gave entry parameter `i` of function `f` of `m`, copied, nil where it gave none
+fun parameter_name(a: *A.Allocator, m: *Module, f: Function, i: u32) res[str, fail.Fail] {
+    if (f::usize >= m.functions.len) { ret res[str, fail.Fail].ok{nil}; }
+    val b: *mirl_function.Body = ?m.functions.data[f::usize].body;
+    if (b.blocks.len == 0)                           { ret res[str, fail.Fail].ok{nil}; }
+    if (i::usize >= b.blocks.data[0].parameters.len) { ret res[str, fail.Fail].ok{nil}; }
+    val name: opt[View] = b.values.data[b.blocks.data[0].parameters.data[i]].name;
+    if (sel name.none) { ret res[str, fail.Fail].ok{nil}; }
+    val res_copied: res[str, StrError] = str_copy_slice(a, name.some.data, 0, name.some.len);
+    if (sel res_copied.err) { ret res[str, fail.Fail].err{fail.str_refused(res_copied.err)}; }
+    ret res[str, fail.Fail].ok{res_copied.ok};
 }
 
 # give back a failure of the compile, placed or not: its text and places, and the paths of the
@@ -265,6 +367,25 @@ fun located(sources: *base_source.SourceMap, s: Spot) opt[base_source.Location] 
     val opt_offset: opt[usize] = base_source.offset_of(opt_loaded.some, base_source.Position{line: s.line, col: s.col});
     if (sel opt_offset.none) { ret opt[base_source.Location].none{}; }
     ret opt[base_source.Location].some{base_source.location(file, base_source.span(opt_offset.some, 1))};
+}
+
+# the remark `r` placed in `sources`, its load and store at the bytes of their spots, an invalid location for one the
+# sources do not hold. the placed remark takes over `r`'s text, which `r` holds no longer, and `r`'s spots are given
+# back through `a`, the allocator the compile was given
+pub fun remark_placed(a: *A.Allocator, sources: *base_source.SourceMap, r: *Remark) remark.Remark {
+    var made: remark.Remark = remark.Remark{function: r.function, load: base_source.location_nil(), store: base_source.location_nil(), parameter: r.parameter};
+    if (sel r.load.some) {
+        val opt_at: opt[base_source.Location] = located(sources, r.load.some);
+        if (sel opt_at.some) { made.load = opt_at.some; }
+    }
+    if (sel r.store.some) {
+        val opt_at: opt[base_source.Location] = located(sources, r.store.some);
+        if (sel opt_at.some) { made.store = opt_at.some; }
+    }
+    r.function  = nil;
+    r.parameter = nil;
+    remark_dnit(a, r);
+    ret made;
 }
 
 # give back what `compile` made: its object and its warnings

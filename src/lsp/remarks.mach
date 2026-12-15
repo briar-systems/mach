@@ -1,0 +1,221 @@
+# the remarks the last build that asked for mirl's report wrote for a project (`mach.build.remarks`), shown as hints
+# on a document whose text still hashes as that build compiled it. the server never compiles code for them: it
+# reads the remark file again only when the file changes, and finds where it lies again only when the manifest does
+
+use fs: std.filesystem;
+use std.text.string.str_dup;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+use std.types.view.View;
+
+use A: std.allocator;
+use std.allocator.Allocator;
+use std.collections.vector;
+use io_error: std.io.error;
+
+use mach.base.fail;
+use mach.base.intern;
+use build_remarks: mach.build.remarks;
+use mach.compile;
+use mach.host.output.layout;
+use manifest_model: mach.manifest.model;
+use sess:           mach.session;
+
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.render;
+
+# what is known of one project's remark file
+# ---
+# root:      the project root, owned
+# man_mtime: the manifest's mtime the path was found under
+# path:      the remark file, owned, nil where the manifest names none
+# modified:  the remark file's mtime when read, in nanoseconds
+# size:      its size when read
+# text:      its text, owned, nil where there was none to read
+# read:      its records, views into `text`, held while `text` is
+pub rec Held {
+    root:      str;
+    man_mtime: i64;
+    path:      str;
+    modified:  i64;
+    size:      usize;
+    text:      str;
+    read:      build_remarks.Read;
+}
+
+# the remark files of the workspace's projects
+pub rec Store {
+    alloc: *Allocator;
+    held:  vector.Vector[Held];
+}
+
+pub fun init(alloc: *Allocator) Store {
+    ret Store{alloc: alloc, held: vector.init[Held](alloc)};
+}
+
+pub fun dnit(s: *Store) {
+    var i: usize = 0;
+    for (i < s.held.len) {
+        held_dnit(s.alloc, ?s.held.data[i]);
+        i = i + 1;
+    }
+    vector.dnit[Held](?s.held);
+}
+
+fun held_dnit(a: *Allocator, h: *Held) {
+    forget(a, h);
+    if (h.path != nil) { str_free(a, h.path); }
+    if (h.root != nil) { str_free(a, h.root); }
+    h.path = nil;
+    h.root = nil;
+}
+
+fun forget(a: *Allocator, h: *Held) {
+    if (h.text != nil) {
+        build_remarks.read_dnit(?h.read);
+        str_free(a, h.text);
+    }
+    h.text     = nil;
+    h.modified = 0;
+    h.size     = 0;
+}
+
+# append a hint for each remark the project at `root` was given of the document at `path`, whose text is `text`,
+# where the text still hashes as the build compiled it
+# ---
+# s:         the store
+# b:         the diagnostics array being written
+# session:   the session the manifest is read through, the editor's own
+# root:      the project root
+# man_mtime: the manifest's mtime as the project last saw it
+# path:      the document's absolute path
+# text:      the document's text
+# written:   entries already in the array
+# ret:       entries in the array after these
+pub fun push(s: *Store, b: *json.Buf, session: *sess.Session, root: str, man_mtime: i64, path: str, text: str, written: usize) usize {
+    if (root == nil || path == nil || text == nil) { ret written; }
+    val h: *Held = held_for(s, session, root, man_mtime);
+    if (h == nil || h.text == nil) { ret written; }
+    var shown:   bool  = false;
+    var current: bool  = false;
+    val n:       usize = str_len(text);
+    var i:       usize = 0;
+    for (i < h.read.sources.len && !shown) {
+        val src: *build_remarks.Source = ?h.read.sources.data[i];
+        i = i + 1;
+        if (!build_remarks.value_is(src.file, path)) { cnt; }
+        shown   = true;
+        current = build_remarks.current(src, View{data: text::*u8, len: n});
+    }
+    if (!current) { ret written; }
+    var out: usize = written;
+    i = 0;
+    for (i < h.read.entries.len) {
+        val e: *build_remarks.Entry = ?h.read.entries.data[i];
+        i = i + 1;
+        if (!build_remarks.value_is(e.file, path) || e.byte >= n || e.column > e.byte + 1) { cnt; }
+        val start: usize = e.byte - (e.column - 1);
+        var r:     positions.LspRange;
+        r.start_line = e.line - 1;
+        r.start_char = positions.units_between(text, start, e.byte);
+        r.end_line   = r.start_line;
+        r.end_char   = r.start_char + 1;
+        if (out > 0) { json.buf_push_byte(b, ','); }
+        json.buf_push(b, "{\"range\":");
+        render.range(b, r);
+        json.buf_push(b, ",\"severity\":4,\"source\":\"mach\",\"code\":\"remark\",\"message\":");
+        push_message(b, s.alloc, e);
+        json.buf_push_byte(b, '}');
+        out = out + 1;
+    }
+    ret out;
+}
+
+fun push_message(b: *json.Buf, a: *Allocator, e: *build_remarks.Entry) {
+    var m:           json.Buf          = json.buf_init(a);
+    val res_message: res[str, A.Error] = build_remarks.unescaped(a, e.message);
+    val res_help:    res[str, A.Error] = build_remarks.unescaped(a, e.help);
+    if (sel res_message.ok) {
+        json.buf_push(?m, res_message.ok);
+        str_free(a, res_message.ok);
+    }
+    if (sel res_help.ok) {
+        json.buf_push(?m, "\nhelp: ");
+        json.buf_push(?m, res_help.ok);
+        str_free(a, res_help.ok);
+    }
+    val made: str = json.buf_str(?m);
+    if (made != nil) { json.buf_push_quoted(b, made); }
+    or               { json.buf_push_quoted(b, "remark"); }
+    json.buf_dnit(?m);
+}
+
+# what is known of the remark file of the project at `root`, read again where it changed, nil where nothing can be
+# held of it
+fun held_for(s: *Store, session: *sess.Session, root: str, man_mtime: i64) *Held {
+    var h: *Held = nil;
+    var i: usize = 0;
+    for (i < s.held.len && h == nil) {
+        if (str_equals(s.held.data[i].root, root)) { h = ?s.held.data[i]; }
+        i = i + 1;
+    }
+    if (h == nil) {
+        val res_root: res[str, A.Error] = str_dup(s.alloc, root);
+        if (sel res_root.err) { ret nil; }
+        var made:       Held                = Held{root: res_root.ok, man_mtime: 0 - 1, path: nil, modified: 0, size: 0, text: nil};
+        val res_pushed: res[usize, A.Error] = vector.push[Held](?s.held, made);
+        if (sel res_pushed.err) {
+            str_free(s.alloc, res_root.ok);
+            ret nil;
+        }
+        h = ?s.held.data[s.held.len - 1];
+    }
+    if (h.man_mtime != man_mtime || h.path == nil) {
+        forget(s.alloc, h);
+        if (h.path != nil) { str_free(s.alloc, h.path); }
+        h.path      = located(s.alloc, session, root);
+        h.man_mtime = man_mtime;
+    }
+    if (h.path == nil) { ret h; }
+    val res_meta: res[fs.Metadata, io_error.Error] = fs.metadata(h.path);
+    if (sel res_meta.err) {
+        forget(s.alloc, h);
+        ret h;
+    }
+    val modified: i64 = res_meta.ok.modified.sec * 1000000000 + res_meta.ok.modified.nsec;
+    if (h.text != nil && h.modified == modified && h.size == res_meta.ok.size) { ret h; }
+    forget(s.alloc, h);
+    val res_text: res[str, fs.FsError] = fs.read_string(s.alloc, h.path);
+    if (sel res_text.err) { ret h; }
+    val res_read: res[build_remarks.Read, A.Error] = build_remarks.read(s.alloc, View{data: res_text.ok::*u8, len: str_len(res_text.ok)});
+    if (sel res_read.err) {
+        str_free(s.alloc, res_text.ok);
+        ret h;
+    }
+    h.text     = res_text.ok;
+    h.read     = res_read.ok;
+    h.modified = modified;
+    h.size     = res_meta.ok.size;
+    ret h;
+}
+
+# where the project at `root` keeps its remark file, from its manifest's `[project].work`, nil where the manifest
+# cannot be read
+fun located(a: *Allocator, session: *sess.Session, root: str) str {
+    val res_manifest: res[manifest_model.Manifest, fail.Fail] = compile.load_manifest(session, root);
+    if (sel res_manifest.err) { ret nil; }
+    var m:        manifest_model.Manifest = res_manifest.ok;
+    val work:     str                     = intern.text(session.interner, m.work_tmpl);
+    val res_path: res[str, fail.Fail]     = layout.remarks(a, root, work);
+    manifest_model.dnit(?m, session.build_alloc);
+    if (sel res_path.err) { ret nil; }
+    ret res_path.ok;
+}

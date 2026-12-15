@@ -543,6 +543,23 @@ record: `file`, `line`, `column`, `function` and `secret`, the type it
 declassifies. `mach --version` writes a `version` record, `mach`, the
 compiler's version.
 
+Under `mach build --passes` each [remark](readout.md#remarks) is a `remark`
+record, after the build's other records:
+
+```json
+{"schema":4,"record":"remark","kind":"load_kept","function":"arena.bench.neural_net.update_weights","message":"this load runs on every trip of its loop, because a store in the loop may write the bytes it reads","file":"src/bench/neural_net.mach","line":78,"column":14,"byte":1840,"store":{"file":"src/bench/neural_net.mach","line":81,"column":9,"byte":1960},"parameter":"n","help":"if no store through another pointer writes the bytes read through `n`, promise it on the function with `#[param(\"n\", \"apart\")]`"}
+```
+
+| Member | Meaning |
+|---|---|
+| `kind` | what the remark is about. `load_kept` is a load that stays in its loop because a store of the loop may write what it reads, the only kind there is |
+| `function` | the symbol of the function the load is in |
+| `message` | what the remark says |
+| `file`, `line`, `column`, `byte` | where the load is, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
+| `store` | where the store is, as `file`, `line`, `column` and `byte`, null where mirl states no place for it |
+| `parameter` | the parameter whose `#[param("<name>", "apart")]` would free the load, null where the load reads through none, or the store writes through the same one |
+| `help` | the fix to try: the promise on `parameter`, or reading the bytes into a local before the loop |
+
 ## Readout records
 
 Under `-v` the [readout](readout.md) is written as records, each when its event
