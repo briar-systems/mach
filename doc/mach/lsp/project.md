@@ -37,7 +37,7 @@ has nothing to serve, so its FIRST build still runs inline.
 
 Source: [`src/lsp/project.mach`](../../../src/lsp/project.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.editor`](../editor.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.decl`](../front/ast/decl.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.resolve`](../front/resolve.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.lsp.build`](build.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.notes`](notes.md), [`mach.lsp.positions`](positions.md), [`mach.lsp.textdiff`](textdiff.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.editor`](../editor.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.decl`](../front/ast/decl.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.resolve`](../front/resolve.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.lsp.build`](build.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.notes`](notes.md), [`mach.lsp.positions`](positions.md), [`mach.lsp.remarks`](remarks.md), [`mach.lsp.textdiff`](textdiff.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -251,6 +251,7 @@ pub rec Workspace {
     building_root: u32;
     target:        str;
     max_worlds:    i64;
+    remarks:       mach.lsp.remarks.Store;
 }
 ```
 
@@ -270,6 +271,7 @@ project roots and the standalone-editor fallback
 | `building_root` | `u32` | index of the root being built; Root slots move, so the build is tied to an index rather than a pointer |
 | `target` | `str` | owned name of the target a project's own world reads when its manifest declares it, nil for mach's own selection |
 | `max_worlds` | `i64` | how many worlds of another target stay loaded |
+| `remarks` | `mach.lsp.remarks.Store` | the remark file each project's last build that asked for mirl's report wrote |
 
 ### ModuleView
 

@@ -10,7 +10,7 @@ dependency closure a plan's cells share.
 
 Source: [`src/compile/project.mach`](../../../src/compile/project.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../base/handle.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider.disk`](../base/source/provider/disk.md), [`mach.base.source.provider.overlay`](../base/source/provider/overlay.md), [`mach.compile.backend`](backend.md), [`mach.compile.cache.compiler`](cache/compiler.md), [`mach.compile.cache.objects`](cache/objects.md), [`mach.compile.cache.record`](cache/record.md), [`mach.compile.demand`](demand.md), [`mach.compile.readahead`](readahead.md), [`mach.compile.request`](request.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.expect`](../front/expect.md), [`mach.front.load`](../front/load.md), [`mach.lower.context`](../lower/context.md), [`mach.lower.linkage`](../lower/linkage.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.plan`](../manifest/plan.md), [`mach.manifest.template`](../manifest/template.md), [`mach.report.readout`](../report/readout.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md), [`mach.target.resolved`](../target/resolved.md), [`mach.type`](../type.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../base/handle.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider.disk`](../base/source/provider/disk.md), [`mach.base.source.provider.overlay`](../base/source/provider/overlay.md), [`mach.compile.backend`](backend.md), [`mach.compile.cache.compiler`](cache/compiler.md), [`mach.compile.cache.objects`](cache/objects.md), [`mach.compile.cache.record`](cache/record.md), [`mach.compile.demand`](demand.md), [`mach.compile.readahead`](readahead.md), [`mach.compile.remark`](remark.md), [`mach.compile.request`](request.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.expect`](../front/expect.md), [`mach.front.load`](../front/load.md), [`mach.lower.context`](../lower/context.md), [`mach.lower.linkage`](../lower/linkage.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.plan`](../manifest/plan.md), [`mach.manifest.template`](../manifest/template.md), [`mach.report.readout`](../report/readout.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md), [`mach.target.resolved`](../target/resolved.md), [`mach.type`](../type.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -45,7 +45,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`fresh_staged_dnit`](#fresh_staged_dnit) | a restored product stays staged across operations: it is keyed by the key it was read under and the next load discards it if that changed |
 | [`recorded_dnit`](#recorded_dnit) | give back the front end's warnings a module's record held |
 | [`lower_scope_dnit`](#lower_scope_dnit) | release the scope lowering bound a module's constants in |
-| [`dnit_project`](#dnit_project) | release a project and everything it owns; a nil project holds nothing |
+| [`remarks_dnit`](#remarks_dnit) | release a project and everything it owns; a nil project holds nothing give back the remarks the project holds |
+| [`dnit_project`](#dnit_project) | |
 | [`set_origin`](#set_origin) | attribute what the project's phases report directly, outside a query, to the phase now running: both the project's store and the session's |
 | [`init_project`](#init_project) | make `p` an empty project of session `s`, resetting the session's diagnostics and presentation |
 | [`dep_entries_dnit`](#dep_entries_dnit) | release `count` dependency entries and their array of `capacity`; a nil array owns nothing |
@@ -409,6 +410,9 @@ pub rec Project {
     # the cell's expanded `[project].work`, borrowed from its plan: the build
     # owns the layout beneath it
     out_dir: str;
+    # the remarks mirl gave compiling the modules, placed, in the order the modules completed, where the build asks
+    # for its report (`--passes`), their text owned through the session's backing allocator
+    remarks: std.collections.vector.Vector[mach.compile.remark.Remark];
     # the directory the build runs in, absolute and interned: a relative source path
     # resolves against it, and a build with debug information names it as every
     # unit's compilation directory
@@ -653,13 +657,20 @@ pub fun lower_scope_dnit(m: *ModuleEntry)
 
 release the scope lowering bound a module's constants in
 
+### remarks_dnit
+
+```mach
+pub fun remarks_dnit(p: *Project)
+```
+
+release a project and everything it owns; a nil project holds nothing
+give back the remarks the project holds
+
 ### dnit_project
 
 ```mach
 pub fun dnit_project(p: *Project)
 ```
-
-release a project and everything it owns; a nil project holds nothing
 
 ### set_origin
 

@@ -17,6 +17,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | [`relative`](#relative) | `path`, which `placed` put beneath `root`, relative to the root, as a view into it |
 | [`under`](#under) | `tree` beneath the work directory `work` |
 | [`within`](#within) | `name` within `tree` beneath `work`: a project's objects, a tested artifact's runs, a step's staging or a dependency's artifacts |
+| [`remarks`](#remarks) | where a project's remarks are written: REMARKS in the directory `[project].work` names before its first component that names a target, a profile or anything else a build expands (`work`, the template as the manifest writes it), the project root where its first component does |
 
 ---
 
@@ -35,6 +36,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | `DEPENDENCY` | `str` | `"dep"` | a dependency's artifact outputs, one subdirectory per dependency id |
 | `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS within CACHE |
 | `TREES` | `[8]str` | `[8]str{OBJ, IR, IR_OPT, ASM, TEST, CACHE, STAGE, DEPENDENCY}` |  |
+| `REMARKS` | `str` | `".remarks"` | the file a build that asks for mirl's report writes its remarks to, which the language server reads |
 
 ## Functions
 
@@ -86,4 +88,21 @@ pub fun within(a: *std.allocator.Allocator, work: str, tree: str, name: str) res
 
 `name` within `tree` beneath `work`: a project's objects, a tested artifact's
 runs, a step's staging or a dependency's artifacts
+
+### remarks
+
+```mach
+pub fun remarks(a: *std.allocator.Allocator, root: str, work: str) res[str, mach.base.fail.Fail]
+```
+
+where a project's remarks are written: REMARKS in the directory `[project].work` names before its first component
+that names a target, a profile or anything else a build expands (`work`, the template as the manifest writes it),
+the project root where its first component does. one file serves every cell of the project, so it holds the remarks
+of the last build that asked for them
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the path |
+| `root` | the project root |
+| **returns** | the path; err when it cannot be formatted |
 

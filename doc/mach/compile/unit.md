@@ -46,6 +46,7 @@ pub rec Codegen {
     floats:   mirl.pass.relaxation.Relaxations;
     require:  bool;
     report:   bool;
+    debug:    bool;
     closed:   bool;
 }
 ```
