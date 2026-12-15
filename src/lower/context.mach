@@ -115,8 +115,6 @@ use mirl_record:     mirl.target.record;
 use std.collections.slice.Slice;
 use std.types.view.View;
 
-val INITIAL_STACK_CAP: u32 = 8;
-
 # a loop the walk is inside, which `brk` and `cnt` branch out of
 # ---
 # header:      the block `cnt` branches to
@@ -511,10 +509,69 @@ pub rec LowerRequest {
     checks:     bool;
 }
 
+# reset by value at every function boundary
+pub rec FunctionState {
+    index:         u32;
+    ir_result:     Type;
+    source_result: type_kind.TypeId;
+    # the signature of the function being built, whose pointer parameters a copy of a
+    # function takes in the classes its call sites pass
+    signature: Type;
+    # the function being built is `#[naked]`, its body asm that binds no local
+    naked: bool;
+
+    pack_slots:    *value.Value;
+    pack_types:    *type_kind.TypeId;
+    pack_len:      u32;
+    pack_ret_type: type_kind.TypeId;
+
+    # the slot every return of the function being lowered hands an aggregate back from, made
+    # at the first return
+    ret_slot:     value.Value;
+    ret_slot_set: bool;
+    # the statements of the list being lowered after the one being lowered, from `rest_start`
+    # to `rest_end` of the statement id table, which a local's declaration reads its scope from
+    rest_start: u32;
+    rest_end:   u32;
+    # the function's one exit, made at its first return (see leave)
+    exit:     id.Block;
+    exit_set: bool;
+    # the expression statement being lowered, whose value nothing reads
+    discard_eid: ast_id.ExprId;
+}
+
+# per-function collections retain capacity across the unit
+pub rec FunctionBuffers {
+    loops:  collections_vector.Vector[LoopFrame];
+    fins:   collections_vector.Vector[ast_id.StmtId];
+    locals: map.Map[resolve.SymbolId, value.Value];
+    # the locals bound to their value, which have no slot (see binds_direct)
+    values: map.Map[resolve.SymbolId, value.Value];
+
+    # the slots of the locals whose storage has begun and not yet ended, innermost last
+    scoped: collections_vector.Vector[value.Value];
+    # the declarations waiting for the assignment each is lowered at, latest last
+    waiting: collections_vector.Vector[Waiting];
+    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
+    # wrote, having no initializer
+    zeroed: collections_vector.Vector[id.Value];
+}
+
+fun function_state(index: u32, result: Type) FunctionState {
+    ret FunctionState{
+        index:         index, ir_result: result, signature: irt.NONE,
+        source_result: type_kind.TYPE_NIL, pack_ret_type: type_kind.TYPE_NIL,
+        ret_slot:      value.none(), discard_eid: ast_id.EXPR_NIL,
+    };
+}
+
 # the state of one lowering: what its request gave, the mirl module and its builder, the
 # scope being read, and the walk's locals, loops, `fin` blocks and per-function state.
 # init_context makes it and dnit_context releases it, and its fields are described in place
 pub rec LowerContext {
+    current: FunctionState;
+    buffers: FunctionBuffers;
+
     interfaces: sema_interface.Reader;
     # the scopes another module's templates are lowered in, one per module, which this
     # lowering owns and binds in
@@ -543,19 +600,6 @@ pub rec LowerContext {
     unit:    *Unit;
     m:       *mirl_module.Module;
     builder: builder.Builder;
-    locals:  map.Map[resolve.SymbolId, value.Value];
-    # the locals bound to their value, which have no slot (see binds_direct)
-    values: map.Map[resolve.SymbolId, value.Value];
-
-    fn_index:   u32;
-    ret_type:   Type;
-    fn_ret_sem: type_kind.TypeId;
-    # the signature of the function being built, whose pointer parameters a copy of a
-    # function takes in the classes its call sites pass
-    fn_sig: Type;
-    # the function being built is `#[naked]`, its body asm that binds no local
-    fn_naked: bool;
-
     # the module's debug types by the substituted source type each describes
     debug_types: map.Map[type_kind.TypeId, mirl_debug.Type];
     # whether each type holds a secret in its own storage, asked once per type: 1 when
@@ -586,22 +630,6 @@ pub rec LowerContext {
     # whose code states none
     debug_owned_at: base_source.Span;
 
-    loops:    *LoopFrame;
-    loop_len: u32;
-    loop_cap: u32;
-
-    fins:    *ast_id.StmtId;
-    fin_len: u32;
-    fin_cap: u32;
-
-    # the slots of the locals whose storage has begun and not yet ended, innermost last
-    scoped: collections_vector.Vector[value.Value];
-    # the declarations waiting for the assignment each is lowered at, latest last
-    waiting: collections_vector.Vector[Waiting];
-    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
-    # wrote, having no initializer
-    zeroed: collections_vector.Vector[id.Value];
-
     # the instance set whose frames the code being lowered is read through: the module's own,
     # or the set of the instance being lowered, and the store that instance's constants are in
     instances:       *sema_instance.Set;
@@ -626,26 +654,7 @@ pub rec LowerContext {
     # the `#[gpu.spec]` var each specialization id the unit reads names, by the id
     specs: map.Map[u32, SpecClaim];
 
-    pack_slots:    *value.Value;
-    pack_types:    *type_kind.TypeId;
-    pack_len:      u32;
-    pack_ret_type: type_kind.TypeId;
-
     normal_object: *NormalObject;
-
-    # the slot every return of the function being lowered hands an aggregate back from, made
-    # at the first return
-    ret_slot:     value.Value;
-    ret_slot_set: bool;
-    # the statements of the list being lowered after the one being lowered, from `rest_start`
-    # to `rest_end` of the statement id table, which a local's declaration reads its scope from
-    rest_start: u32;
-    rest_end:   u32;
-    # the function's one exit, made at its first return (see leave)
-    exit:     id.Block;
-    exit_set: bool;
-    # the expression statement being lowered, whose value nothing reads
-    discard_eid: ast_id.ExprId;
 }
 
 fun scope_nil() ModuleScope {
@@ -962,51 +971,19 @@ pub fun init_context(lc: *LowerContext, reqs: *LowerRequest, count: usize, m: *m
     }
     lc.caps = res_caps.ok;
 
-    lc.locals = map.init[resolve.SymbolId, value.Value](s.alloc);
-    lc.values = map.init[resolve.SymbolId, value.Value](s.alloc);
-    var built: bool = false;
-    fin {
-        if (!built) {
-            map.dnit[resolve.SymbolId, value.Value](?lc.locals);
-            map.dnit[resolve.SymbolId, value.Value](?lc.values);
-            builder.dnit(?lc.builder);
-        }
-    }
-
-    lc.fn_index   = 0;
-    lc.ret_type   = irt.NONE;
-    lc.fn_ret_sem = type_kind.TYPE_NIL;
-    lc.fn_sig     = irt.NONE;
-    lc.fn_naked   = false;
-
-    val res_loops: res[*LoopFrame, A.Error] = A.allocate[LoopFrame](s.alloc, INITIAL_STACK_CAP::usize);
-    if (sel res_loops.err) { ret err[fail.Fail].err{fail.refused(res_loops.err)}; }
-    lc.loops    = res_loops.ok;
-    lc.loop_len = 0;
-    lc.loop_cap = INITIAL_STACK_CAP;
-
-    val res_fins: res[*ast_id.StmtId, A.Error] = A.allocate[ast_id.StmtId](s.alloc, INITIAL_STACK_CAP::usize);
-    if (sel res_fins.err) {
-        A.deallocate[LoopFrame](s.alloc, lc.loops, lc.loop_cap::usize);
-        ret err[fail.Fail].err{fail.refused(res_fins.err)};
-    }
-    lc.fins         = res_fins.ok;
-    lc.fin_len      = 0;
-    lc.fin_cap      = INITIAL_STACK_CAP;
-    lc.ret_slot     = value.none();
-    lc.ret_slot_set = false;
-    lc.rest_start   = 0;
-    lc.rest_end     = 0;
-    lc.exit_set     = false;
-    lc.discard_eid  = ast_id.EXPR_NIL;
+    lc.buffers.locals = map.init[resolve.SymbolId, value.Value](s.alloc);
+    lc.buffers.values = map.init[resolve.SymbolId, value.Value](s.alloc);
+    lc.current        = function_state(0, irt.NONE);
+    lc.buffers.loops  = collections_vector.init[LoopFrame](s.alloc);
+    lc.buffers.fins   = collections_vector.init[ast_id.StmtId](s.alloc);
 
     lc.instances       = req.module.instances;
     lc.instance_values = nil;
     lc.typed           = req.typed;
     lc.elements        = collections_vector.init[EachElement](s.alloc);
-    lc.scoped          = collections_vector.init[value.Value](s.alloc);
-    lc.waiting         = collections_vector.init[Waiting](s.alloc);
-    lc.zeroed          = collections_vector.init[id.Value](s.alloc);
+    lc.buffers.scoped  = collections_vector.init[value.Value](s.alloc);
+    lc.buffers.waiting = collections_vector.init[Waiting](s.alloc);
+    lc.buffers.zeroed  = collections_vector.init[id.Value](s.alloc);
     lc.copies          = collections_vector.init[ClassCopy](s.alloc);
     lc.exposures       = collections_vector.init[Exposure](s.alloc);
     lc.entries         = collections_vector.init[Entry](s.alloc);
@@ -1014,11 +991,6 @@ pub fun init_context(lc: *LowerContext, reqs: *LowerRequest, count: usize, m: *m
     lc.reached_at      = map.init[intern.StrId, u32](s.alloc);
     lc.zeros           = comptime_deep.init(s.alloc);
     lc.specs           = map.init[u32, SpecClaim](s.alloc);
-
-    lc.pack_slots    = nil;
-    lc.pack_types    = nil;
-    lc.pack_len      = 0;
-    lc.pack_ret_type = type_kind.TYPE_NIL;
 
     lc.debug_types    = map.init[type_kind.TypeId, mirl_debug.Type](s.alloc);
     lc.held           = map.init[type_kind.TypeId, u8](s.alloc);
@@ -1033,7 +1005,6 @@ pub fun init_context(lc: *LowerContext, reqs: *LowerRequest, count: usize, m: *m
     lc.debug_owns     = collections_vector.init[type_kind.TypeId](s.alloc);
     lc.debug_owned    = map.init[type_kind.TypeId, bool](s.alloc);
 
-    built = true;
     ret err[fail.Fail].ok{};
 }
 
@@ -1051,16 +1022,12 @@ pub fun module_enter(lc: *LowerContext, req: *LowerRequest) {
 # release a lowering context; a nil context holds nothing
 pub fun dnit_context(lc: *LowerContext) {
     if (lc == nil) { ret; }
-    map.dnit[resolve.SymbolId, value.Value](?lc.locals);
-    map.dnit[resolve.SymbolId, value.Value](?lc.values);
+    map.dnit[resolve.SymbolId, value.Value](?lc.buffers.locals);
+    map.dnit[resolve.SymbolId, value.Value](?lc.buffers.values);
     builder.dnit(?lc.builder);
 
-    if (lc.loops != nil && lc.loop_cap > 0) {
-        A.deallocate[LoopFrame](lc.s.alloc, lc.loops, lc.loop_cap::usize);
-    }
-    if (lc.fins != nil && lc.fin_cap > 0) {
-        A.deallocate[ast_id.StmtId](lc.s.alloc, lc.fins, lc.fin_cap::usize);
-    }
+    collections_vector.dnit[LoopFrame](?lc.buffers.loops);
+    collections_vector.dnit[ast_id.StmtId](?lc.buffers.fins);
     if (lc.scopes != nil && lc.scope_cap > 0) {
         A.deallocate[ModuleScope](lc.s.alloc, lc.scopes, lc.scope_cap::usize);
     }
@@ -1077,25 +1044,14 @@ pub fun dnit_context(lc: *LowerContext) {
     lc.scope_cap = 0;
     lc.scope_top = 0;
 
-    lc.loops        = nil;
-    lc.loop_len     = 0;
-    lc.loop_cap     = 0;
-    lc.fins         = nil;
-    lc.fin_len      = 0;
-    lc.fin_cap      = 0;
-    lc.ret_slot     = value.none();
-    lc.ret_slot_set = false;
-    lc.rest_start   = 0;
-    lc.rest_end     = 0;
-    lc.exit_set     = false;
-    lc.discard_eid  = ast_id.EXPR_NIL;
+    lc.current = function_state(0, irt.NONE);
 
     lc.instances       = nil;
     lc.instance_values = nil;
     collections_vector.dnit[EachElement](?lc.elements);
-    collections_vector.dnit[value.Value](?lc.scoped);
-    collections_vector.dnit[Waiting](?lc.waiting);
-    collections_vector.dnit[id.Value](?lc.zeroed);
+    collections_vector.dnit[value.Value](?lc.buffers.scoped);
+    collections_vector.dnit[Waiting](?lc.buffers.waiting);
+    collections_vector.dnit[id.Value](?lc.buffers.zeroed);
     collections_vector.dnit[ClassCopy](?lc.copies);
     var e: usize = 0;
     for (e < lc.exposures.len) {
@@ -1108,11 +1064,6 @@ pub fun dnit_context(lc: *LowerContext) {
     map.dnit[intern.StrId, u32](?lc.reached_at);
     comptime_deep.dnit(?lc.zeros);
     map.dnit[u32, SpecClaim](?lc.specs);
-
-    lc.pack_slots    = nil;
-    lc.pack_types    = nil;
-    lc.pack_len      = 0;
-    lc.pack_ret_type = type_kind.TYPE_NIL;
 
     map.dnit[type_kind.TypeId, mirl_debug.Type](?lc.debug_types);
     map.dnit[type_kind.TypeId, u8](?lc.held);
@@ -1549,32 +1500,20 @@ pub fun type_store(lc: *LowerContext) *type.TypeInterner {
     ret lc.s.types;
 }
 
-# reset the per-function state to lower function `fn_index`, whose mirl result type is `ret_type`:
-# no locals, loops or `fin` blocks, and no armed destination, result slot, exit or pack
+# reuse the buffers and start a fresh function
+# ---
+# lc:       lowering context
+# fn_index: index in the unit
+# ret_type: result type in MIRL
 pub fun begin_function(lc: *LowerContext, fn_index: u32, ret_type: Type) {
-    map.clear[resolve.SymbolId, value.Value](?lc.locals);
-    map.clear[resolve.SymbolId, value.Value](?lc.values);
-    collections_vector.clear[value.Value](?lc.scoped);
-    collections_vector.clear[Waiting](?lc.waiting);
-    collections_vector.clear[id.Value](?lc.zeroed);
-    lc.loop_len   = 0;
-    lc.fin_len    = 0;
-    lc.fn_index   = fn_index;
-    lc.ret_type   = ret_type;
-    lc.fn_ret_sem = type_kind.TYPE_NIL;
-    lc.fn_sig     = irt.NONE;
-    lc.fn_naked   = false;
-
-    lc.ret_slot     = value.none();
-    lc.ret_slot_set = false;
-    lc.rest_start   = 0;
-    lc.rest_end     = 0;
-    lc.exit_set     = false;
-
-    lc.pack_slots    = nil;
-    lc.pack_types    = nil;
-    lc.pack_len      = 0;
-    lc.pack_ret_type = type_kind.TYPE_NIL;
+    map.clear[resolve.SymbolId, value.Value](?lc.buffers.locals);
+    map.clear[resolve.SymbolId, value.Value](?lc.buffers.values);
+    collections_vector.clear[value.Value](?lc.buffers.scoped);
+    collections_vector.clear[Waiting](?lc.buffers.waiting);
+    collections_vector.clear[id.Value](?lc.buffers.zeroed);
+    collections_vector.clear[LoopFrame](?lc.buffers.loops);
+    collections_vector.clear[ast_id.StmtId](?lc.buffers.fins);
+    lc.current = function_state(fn_index, ret_type);
 }
 
 # bind a local to `v`, the stack slot it lives in, in place of any direct binding
@@ -1585,8 +1524,8 @@ pub fun begin_function(lc: *LowerContext, fn_index: u32, ret_type: Type) {
 # ret: nothing, or the refusal when the map cannot grow
 pub fun bind_local(lc: *LowerContext, sym: resolve.SymbolId, v: value.Value) err[fail.Fail] {
     var key: resolve.SymbolId = sym;
-    map.remove[resolve.SymbolId, value.Value](?lc.values, ?key);
-    val res_bind: res[bool, A.Error] = map.insert[resolve.SymbolId, value.Value](?lc.locals, sym, v);
+    map.remove[resolve.SymbolId, value.Value](?lc.buffers.values, ?key);
+    val res_bind: res[bool, A.Error] = map.insert[resolve.SymbolId, value.Value](?lc.buffers.locals, sym, v);
     if (sel res_bind.err) { ret err[fail.Fail].err{fail.refused(res_bind.err)}; }
     ret err[fail.Fail].ok{};
 }
@@ -1640,7 +1579,7 @@ fun constant_paths(lc: *LowerContext, ir: Type) bool {
 # whether the function being lowered returns an aggregate held whole, which its returns pass to
 # its one exit as the exit's parameter
 pub fun returns_whole(lc: *LowerContext) bool {
-    ret !lc.fn_naked && holds_whole(lc, lc.fn_ret_sem, lc.ret_type);
+    ret !lc.current.naked && holds_whole(lc, lc.current.source_result, lc.current.ir_result);
 }
 
 # bind a local to the value it is. a bool is read as its byte, since the test it came from
@@ -1649,8 +1588,8 @@ pub fun bind_direct(lc: *LowerContext, sym: resolve.SymbolId, v: value.Value) er
     var key:  resolve.SymbolId = sym;
     var held: value.Value      = v;
     held.truthy = false;
-    map.remove[resolve.SymbolId, value.Value](?lc.locals, ?key);
-    val res_bind: res[bool, A.Error] = map.insert[resolve.SymbolId, value.Value](?lc.values, sym, held);
+    map.remove[resolve.SymbolId, value.Value](?lc.buffers.locals, ?key);
+    val res_bind: res[bool, A.Error] = map.insert[resolve.SymbolId, value.Value](?lc.buffers.values, sym, held);
     if (sel res_bind.err) { ret err[fail.Fail].err{fail.refused(res_bind.err)}; }
     ret err[fail.Fail].ok{};
 }
@@ -1661,7 +1600,7 @@ pub fun bind_direct(lc: *LowerContext, sym: resolve.SymbolId, v: value.Value) er
 # sym: the local's symbol
 # ret: the value, none when it is not bound directly
 pub fun lookup_direct(lc: *LowerContext, sym: resolve.SymbolId) opt[value.Value] {
-    val opt_get: opt[*value.Value] = map.get[resolve.SymbolId, value.Value](?lc.values, ?sym);
+    val opt_get: opt[*value.Value] = map.get[resolve.SymbolId, value.Value](?lc.buffers.values, ?sym);
     if (sel opt_get.some) { ret opt[value.Value].some{@opt_get.some}; }
     ret opt[value.Value].none{};
 }
@@ -1672,7 +1611,7 @@ pub fun lookup_direct(lc: *LowerContext, sym: resolve.SymbolId) opt[value.Value]
 # sym: the local's symbol
 # ret: the slot, none when it is not bound to one
 pub fun lookup_local(lc: *LowerContext, sym: resolve.SymbolId) opt[value.Value] {
-    val opt_get: opt[*value.Value] = map.get[resolve.SymbolId, value.Value](?lc.locals, ?sym);
+    val opt_get: opt[*value.Value] = map.get[resolve.SymbolId, value.Value](?lc.buffers.locals, ?sym);
     if (sel opt_get.some) { ret opt[value.Value].some{@opt_get.some}; }
     ret opt[value.Value].none{};
 }
@@ -1684,16 +1623,14 @@ pub fun lookup_local(lc: *LowerContext, sym: resolve.SymbolId) opt[value.Value] 
 # exit:   the block after it
 # ret:    nothing, or the refusal when the stack cannot grow
 pub fun push_loop(lc: *LowerContext, header: id.Block, exit: id.Block) err[fail.Fail] {
-    val err_grown: err[A.Error] = growth.reserve[LoopFrame](lc.s.alloc, ?lc.loops, ?lc.loop_cap, lc.loop_len::usize + 1);
-    if (sel err_grown.err) { ret err[fail.Fail].err{fail.refused(err_grown.err)}; }
     var f: LoopFrame;
-    f.header              = header;
-    f.exit                = exit;
-    f.fin_depth           = lc.fin_len;
-    f.scope_depth         = lc.scoped.len::u32;
-    f.temps               = builder.temps_mark(?lc.builder);
-    lc.loops[lc.loop_len] = f;
-    lc.loop_len           = lc.loop_len + 1;
+    f.header      = header;
+    f.exit        = exit;
+    f.fin_depth   = lc.buffers.fins.len::u32;
+    f.scope_depth = lc.buffers.scoped.len::u32;
+    f.temps       = builder.temps_mark(?lc.builder);
+    val pushed: res[usize, A.Error] = collections_vector.push[LoopFrame](?lc.buffers.loops, f);
+    if (sel pushed.err) { ret err[fail.Fail].err{fail.refused(pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
 
@@ -1701,7 +1638,7 @@ pub fun push_loop(lc: *LowerContext, header: id.Block, exit: id.Block) err[fail.
 # ---
 # lc: the lowering context
 pub fun pop_loop(lc: *LowerContext) {
-    if (lc.loop_len > 0) { lc.loop_len = lc.loop_len - 1; }
+    collections_vector.pop[LoopFrame](?lc.buffers.loops);
 }
 
 # the innermost loop
@@ -1709,8 +1646,8 @@ pub fun pop_loop(lc: *LowerContext) {
 # lc:  the lowering context
 # ret: its frame, borrowed until the next push, or nil outside a loop
 pub fun current_loop(lc: *LowerContext) *LoopFrame {
-    if (lc.loop_len == 0) { ret nil; }
-    ret ?lc.loops[lc.loop_len - 1];
+    if (lc.buffers.loops.len == 0) { ret nil; }
+    ret ?lc.buffers.loops.data[lc.buffers.loops.len - 1];
 }
 
 # open a `fin` block, run when the walk leaves its enclosing block
@@ -1719,10 +1656,8 @@ pub fun current_loop(lc: *LowerContext) *LoopFrame {
 # body: the block's statement
 # ret:  nothing, or the refusal when the stack cannot grow
 pub fun push_fin(lc: *LowerContext, body: ast_id.StmtId) err[fail.Fail] {
-    val err_grown: err[A.Error] = growth.reserve[ast_id.StmtId](lc.s.alloc, ?lc.fins, ?lc.fin_cap, lc.fin_len::usize + 1);
-    if (sel err_grown.err) { ret err[fail.Fail].err{fail.refused(err_grown.err)}; }
-    lc.fins[lc.fin_len] = body;
-    lc.fin_len          = lc.fin_len + 1;
+    val pushed: res[usize, A.Error] = collections_vector.push[ast_id.StmtId](?lc.buffers.fins, body);
+    if (sel pushed.err) { ret err[fail.Fail].err{fail.refused(pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
 
@@ -1731,7 +1666,7 @@ pub fun push_fin(lc: *LowerContext, body: ast_id.StmtId) err[fail.Fail] {
 # lc:  the lowering context
 # ret: the count, a mark pop_fins_to takes
 pub fun fin_count(lc: *LowerContext) u32 {
-    ret lc.fin_len;
+    ret lc.buffers.fins.len::u32;
 }
 
 # the `fin` block opened `i`th, counting from the outermost
@@ -1740,8 +1675,8 @@ pub fun fin_count(lc: *LowerContext) u32 {
 # i:   its position
 # ret: its statement, or STMT_NIL past the open ones
 pub fun fin_at(lc: *LowerContext, i: u32) ast_id.StmtId {
-    if (i >= lc.fin_len) { ret ast_id.STMT_NIL; }
-    ret lc.fins[i];
+    if (i::usize >= lc.buffers.fins.len) { ret ast_id.STMT_NIL; }
+    ret lc.buffers.fins.data[i];
 }
 
 # close every `fin` block opened after `mark`
@@ -1749,7 +1684,7 @@ pub fun fin_at(lc: *LowerContext, i: u32) ast_id.StmtId {
 # lc:   the lowering context
 # mark: a count fin_count gave
 pub fun pop_fins_to(lc: *LowerContext, mark: u32) {
-    if (mark < lc.fin_len) { lc.fin_len = mark; }
+    if (mark::usize < lc.buffers.fins.len) { collections_vector.truncate[ast_id.StmtId](?lc.buffers.fins, mark::usize); }
 }
 
 # a slot for a local whose storage begins here and ends where control leaves its block (`end_scopes_from`)
@@ -1765,7 +1700,7 @@ pub fun local_for(lc: *LowerContext, tid: type_kind.TypeId, ir: Type) res[value.
     if (sel err_stated.err) { ret res[value.Value, fail.Fail].err{err_stated.err}; }
     val err_begun: err[fail.Fail] = builder.emit_scope(?lc.builder, res_slot.ok, true);
     if (sel err_begun.err) { ret res[value.Value, fail.Fail].err{err_begun.err}; }
-    val res_pushed: res[usize, A.Error] = collections_vector.push[value.Value](?lc.scoped, res_slot.ok);
+    val res_pushed: res[usize, A.Error] = collections_vector.push[value.Value](?lc.buffers.scoped, res_slot.ok);
     if (sel res_pushed.err) { ret res[value.Value, fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret res_slot;
 }
@@ -1780,20 +1715,20 @@ pub rec Waiting {
 
 # hold the declaration `w` until its assignment is lowered
 pub fun wait_for(lc: *LowerContext, w: Waiting) err[fail.Fail] {
-    val res_pushed: res[usize, A.Error] = collections_vector.push[Waiting](?lc.waiting, w);
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Waiting](?lc.buffers.waiting, w);
     if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
 
 # the declaration waiting for the statement `sid`, no longer waiting once given
 pub fun waiting_at(lc: *LowerContext, sid: ast_id.StmtId) opt[Waiting] {
-    var i: usize = lc.waiting.len;
+    var i: usize = lc.buffers.waiting.len;
     for (i > 0) {
         i = i - 1;
-        if (ast_id.stmt_same(lc.waiting.data[i].at, sid)) {
-            val w: Waiting = lc.waiting.data[i];
-            lc.waiting.data[i] = lc.waiting.data[lc.waiting.len - 1];
-            lc.waiting.len     = lc.waiting.len - 1;
+        if (ast_id.stmt_same(lc.buffers.waiting.data[i].at, sid)) {
+            val w: Waiting = lc.buffers.waiting.data[i];
+            lc.buffers.waiting.data[i] = lc.buffers.waiting.data[lc.buffers.waiting.len - 1];
+            lc.buffers.waiting.len     = lc.buffers.waiting.len - 1;
             ret opt[Waiting].some{w};
         }
     }
@@ -1802,7 +1737,7 @@ pub fun waiting_at(lc: *LowerContext, sid: ast_id.StmtId) opt[Waiting] {
 
 # note that the pointer local `slot` holds the `nil` its declaration wrote
 pub fun mark_zeroed(lc: *LowerContext, slot: value.Value) err[fail.Fail] {
-    val res_pushed: res[usize, A.Error] = collections_vector.push[id.Value](?lc.zeroed, slot.id);
+    val res_pushed: res[usize, A.Error] = collections_vector.push[id.Value](?lc.buffers.zeroed, slot.id);
     if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
@@ -1810,8 +1745,8 @@ pub fun mark_zeroed(lc: *LowerContext, slot: value.Value) err[fail.Fail] {
 # whether `slot` is a pointer local that holds the `nil` its declaration wrote
 pub fun zeroed(lc: *LowerContext, slot: value.Value) bool {
     var i: usize = 0;
-    for (i < lc.zeroed.len) {
-        if (lc.zeroed.data[i] == slot.id) { ret true; }
+    for (i < lc.buffers.zeroed.len) {
+        if (lc.buffers.zeroed.data[i] == slot.id) { ret true; }
         i = i + 1;
     }
     ret false;
@@ -1822,7 +1757,7 @@ pub fun zeroed(lc: *LowerContext, slot: value.Value) bool {
 # lc:  the lowering context
 # ret: the count, a mark `end_scopes_from` and `pop_scopes_to` take
 pub fun scope_count(lc: *LowerContext) u32 {
-    ret lc.scoped.len::u32;
+    ret lc.buffers.scoped.len::u32;
 }
 
 # the storage of each local begun since `mark` ended, the latest first, where control still reaches
@@ -1831,11 +1766,11 @@ pub fun scope_count(lc: *LowerContext) u32 {
 # mark: a count scope_count gave
 # ret:  nothing, or the failure mirl's builder kept
 pub fun end_scopes_from(lc: *LowerContext, mark: u32) err[fail.Fail] {
-    var i: usize = lc.scoped.len;
+    var i: usize = lc.buffers.scoped.len;
     for (i > mark::usize) {
         i = i - 1;
         if (block_terminated(lc)) { ret err[fail.Fail].ok{}; }
-        val err_ended: err[fail.Fail] = builder.emit_scope(?lc.builder, lc.scoped.data[i], false);
+        val err_ended: err[fail.Fail] = builder.emit_scope(?lc.builder, lc.buffers.scoped.data[i], false);
         if (sel err_ended.err) { ret err_ended; }
     }
     ret err[fail.Fail].ok{};
@@ -1846,7 +1781,7 @@ pub fun end_scopes_from(lc: *LowerContext, mark: u32) err[fail.Fail] {
 # lc:   the lowering context
 # mark: a count scope_count gave
 pub fun pop_scopes_to(lc: *LowerContext, mark: u32) {
-    if (mark::usize < lc.scoped.len) { lc.scoped.len = mark::usize; }
+    if (mark::usize < lc.buffers.scoped.len) { lc.buffers.scoped.len = mark::usize; }
 }
 
 # the pointer type, which every address is held in
@@ -2285,10 +2220,10 @@ pub fun storage_align(lc: *LowerContext, ir: Type) u64 {
 # an aggregate does where it is the slot every return hands back. a naked function has no
 # frame to undo, so each of its returns is its own
 fun leaves_shared(lc: *LowerContext, v: value.Value) bool {
-    if (lc.fn_naked)                                     { ret false; }
+    if (lc.current.naked)                                { ret false; }
     if (value.is_none(v))                                { ret true; }
-    if (!irt.is_aggregate(?lc.m.types, v.ty) || v.whole) { ret irt.same(v.ty, lc.ret_type); }
-    ret lc.ret_slot_set && v.kind == value.VAL_SSA && v.id == lc.ret_slot.id;
+    if (!irt.is_aggregate(?lc.m.types, v.ty) || v.whole) { ret irt.same(v.ty, lc.current.ir_result); }
+    ret lc.current.ret_slot_set && v.kind == value.VAL_SSA && v.id == lc.current.ret_slot.id;
 }
 
 # return `v` from the function, none for no value. every return branches to one exit block,
@@ -2297,33 +2232,33 @@ fun leaves_shared(lc: *LowerContext, v: value.Value) bool {
 pub fun leave(lc: *LowerContext, v: value.Value) err[fail.Fail] {
     if (!leaves_shared(lc, v)) { ret builder.emit_ret(?lc.builder, v); }
     val scalar: bool = !value.is_none(v) && (!irt.is_aggregate(?lc.m.types, v.ty) || v.whole);
-    if (!lc.exit_set) {
-        var held:   [1]Type = [1]Type{lc.ret_type};
-        var secret: [1]bool = [1]bool{type_contains_secret(lc, lc.fn_ret_sem)};
+    if (!lc.current.exit_set) {
+        var held:   [1]Type = [1]Type{lc.current.ir_result};
+        var secret: [1]bool = [1]bool{type_contains_secret(lc, lc.current.source_result)};
         var n:      u32     = 0;
         if (scalar) { n = 1; }
-        lc.exit     = builder.block_make_with(?lc.builder, ?held[0], ?secret[0], n);
-        lc.exit_set = true;
+        lc.current.exit     = builder.block_make_with(?lc.builder, ?held[0], ?secret[0], n);
+        lc.current.exit_set = true;
     }
     if (scalar) {
         var args: [1]value.Value = [1]value.Value{v};
-        ret builder.emit_br_args(?lc.builder, lc.exit, ?args[0], 1);
+        ret builder.emit_br_args(?lc.builder, lc.current.exit, ?args[0], 1);
     }
-    ret builder.emit_br(?lc.builder, lc.exit);
+    ret builder.emit_br(?lc.builder, lc.current.exit);
 }
 
 # write the one exit the function's returns branch to, where it has one
 pub fun emit_exit(lc: *LowerContext) err[fail.Fail] {
-    if (!lc.exit_set) { ret err[fail.Fail].ok{}; }
-    builder.set_block(?lc.builder, lc.exit);
-    if (irt.is_none(lc.ret_type)) { ret builder.emit_ret_void(?lc.builder); }
-    if (irt.is_aggregate(?lc.m.types, lc.ret_type) && !returns_whole(lc)) {
-        var whole: value.Value = value.retype(lc.ret_slot, lc.ret_type);
-        whole.secret = type_contains_secret(lc, lc.fn_ret_sem);
+    if (!lc.current.exit_set) { ret err[fail.Fail].ok{}; }
+    builder.set_block(?lc.builder, lc.current.exit);
+    if (irt.is_none(lc.current.ir_result)) { ret builder.emit_ret_void(?lc.builder); }
+    if (irt.is_aggregate(?lc.m.types, lc.current.ir_result) && !returns_whole(lc)) {
+        var whole: value.Value = value.retype(lc.current.ret_slot, lc.current.ir_result);
+        whole.secret = type_contains_secret(lc, lc.current.source_result);
         ret builder.emit_ret(?lc.builder, whole);
     }
-    var result: value.Value = builder.block_param(?lc.builder, lc.exit, 0, lc.ret_type);
-    result.whole = irt.is_aggregate(?lc.m.types, lc.ret_type);
+    var result: value.Value = builder.block_param(?lc.builder, lc.current.exit, 0, lc.current.ir_result);
+    result.whole = irt.is_aggregate(?lc.m.types, lc.current.ir_result);
     ret builder.emit_ret(?lc.builder, result);
 }
 
@@ -2354,11 +2289,11 @@ pub fun tag_payload(lc: *LowerContext, tid: type_kind.TypeId, i: u32) res[opt[sh
 # lc:  the lowering context
 # ret: the slot, or the refusal to make it
 pub fun result_slot(lc: *LowerContext) res[value.Value, fail.Fail] {
-    if (lc.ret_slot_set) { ret res[value.Value, fail.Fail].ok{lc.ret_slot}; }
-    val res_made: res[value.Value, fail.Fail] = builder.alloca_aligned(?lc.builder, lc.ret_type, storage_align(lc, lc.ret_type));
+    if (lc.current.ret_slot_set) { ret res[value.Value, fail.Fail].ok{lc.current.ret_slot}; }
+    val res_made: res[value.Value, fail.Fail] = builder.alloca_aligned(?lc.builder, lc.current.ir_result, storage_align(lc, lc.current.ir_result));
     if (sel res_made.err) { ret res_made; }
-    lc.ret_slot     = res_made.ok;
-    lc.ret_slot_set = true;
+    lc.current.ret_slot     = res_made.ok;
+    lc.current.ret_slot_set = true;
     ret res_made;
 }
 
@@ -4269,8 +4204,8 @@ pub fun class_copy(lc: *LowerContext, origin: module.ModuleId, decl: ast_id.Decl
 
 # the function being built requires constant time
 pub fun building_constant_time(lc: *LowerContext) bool {
-    if (lc.fn_index::usize >= lc.m.functions.len) { ret false; }
-    ret mirl_function.in_constant_time(lc.m.functions.data[lc.fn_index].data.constant_time);
+    if (lc.current.index::usize >= lc.m.functions.len) { ret false; }
+    ret mirl_function.in_constant_time(lc.m.functions.data[lc.current.index].data.constant_time);
 }
 
 # the instance `id` of the set being read, named `name`, is reached from the code being lowered: it
