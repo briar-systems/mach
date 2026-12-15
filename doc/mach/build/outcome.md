@@ -16,6 +16,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 | :--- | :--- | :--- |
 | [`BuildSeverity`](#buildseverity) | `def` |  |
 | [`BuildOutcome`](#buildoutcome) | `rec` | what a build produced |
+| [`Point`](#point) | `rec` | a place in a source file a remark names: the one byte there |
+| [`Remark`](#remark) | `rec` | one remark of a build, as its record and its text show it (`mach.compile.remark`) |
 | [`Declassified`](#declassified) | `rec` | one declassification of the source, a `:>T` |
 
 | Functions | |
@@ -24,6 +26,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 | [`outcome_dnit`](#outcome_dnit) | release an outcome and everything it recorded; nil is a no-op |
 | [`record_artifact`](#record_artifact) | every record_* copies what it stores into the outcome's allocator; a refused copy or push leaves the outcome exactly as it was and releases the copies made before the refusal |
 | [`record_test`](#record_test) | t's text is borrowed; the outcome keeps its own copy |
+| [`remark_dnit`](#remark_dnit) | give back what a remark the outcome holds owns through `a`, the outcome's allocator |
+| [`record_remark`](#record_remark) | r's texts but its kind and message, which are static, are borrowed; the outcome keeps its own copies |
 | [`record_declassified`](#record_declassified) | d's texts are borrowed; the outcome keeps its own copies |
 | [`severity_of`](#severity_of) | the build severity a failure stands at |
 | [`fold_fail`](#fold_fail) | a reported or user failure is the user's; the severity never regresses |
@@ -56,6 +60,7 @@ pub rec BuildOutcome {
     artifacts:    Vector[Artifact];
     tests:        Vector[mach.report.testrun.TestArtifact];
     declassified: Vector[Declassified];
+    remarks:      Vector[Remark];
 }
 ```
 
@@ -70,6 +75,55 @@ way, failures and diagnostics included, went to the build's readout sink
 | `artifacts` | `Vector[Artifact]` | the outputs written, in build order |
 | `tests` | `Vector[mach.report.testrun.TestArtifact]` | the test dispatchers built, for the runner |
 | `declassified` | `Vector[Declassified]` | the declassifications a check listed, in module then source order |
+| `remarks` | `Vector[Remark]` | the remarks a build that asked for mirl's report gave (`mach.build.remarks`), in source order |
+
+### Point
+
+```mach
+pub rec Point {
+    file:   str;
+    line:   usize;
+    column: usize;
+    byte:   usize;
+    digest: [32]u8;
+}
+```
+
+a place in a source file a remark names: the one byte there
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `file` | `str` | the path of its file, as a record names it, nil for no place |
+| `line` | `usize` | its line, from 1 |
+| `column` | `usize` | its column, from 1, in bytes |
+| `byte` | `usize` | its byte offset in the file, from 0 |
+| `digest` | `[32]u8` | the sha256 of the text of its file the build compiled |
+
+### Remark
+
+```mach
+pub rec Remark {
+    kind:      str;
+    function:  str;
+    message:   str;
+    help:      str;
+    parameter: str;
+    load:      Point;
+    store:     Point;
+}
+```
+
+one remark of a build, as its record and its text show it (`mach.compile.remark`)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `kind` | `str` | what kind of remark it is, a static name |
+| `function` | `str` | the symbol of the function holding what it is about |
+| `message` | `str` | what it says, static text |
+| `help` | `str` | the fix it names |
+| `parameter` | `str` | the parameter the fix promises, nil for none |
+| `load` | `Point` | where the source reads |
+| `store` | `Point` | where the source writes, its file nil where the remark places none |
 
 ### Declassified
 
@@ -128,6 +182,22 @@ pub fun record_test(bo: *BuildOutcome, t: mach.report.testrun.TestArtifact) err[
 ```
 
 t's text is borrowed; the outcome keeps its own copy. a nil text stays nil
+
+### remark_dnit
+
+```mach
+pub fun remark_dnit(a: *std.allocator.Allocator, r: *Remark)
+```
+
+give back what a remark the outcome holds owns through `a`, the outcome's allocator
+
+### record_remark
+
+```mach
+pub fun record_remark(bo: *BuildOutcome, r: Remark) err[std.allocator.Error]
+```
+
+r's texts but its kind and message, which are static, are borrowed; the outcome keeps its own copies
 
 ### record_declassified
 

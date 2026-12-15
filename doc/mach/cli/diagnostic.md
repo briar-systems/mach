@@ -42,6 +42,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`format_named`](#format_named) | the format a `--report` value names |
 | [`is_records`](#is_records) | whether the report writes records rather than human text |
 | [`record_open`](#record_open) | open a record of `kind` on a records report, for a command whose record is its own to lay out: it writes the fields through mach.report.record and closes it with `record.end` |
+| [`record_file`](#record_file) | the path a record names the source file `p` by, as every record of the report names one |
 | [`report_page`](#report_page) | write a page: for a person on stdout, or as its records on stderr |
 | [`report_plan`](#report_plan) | write a build plan: for a person on stdout, or as its records on stderr |
 | [`report_init`](#report_init) | start a report in place; it holds its own arena, so it stays where it was made until `report_dnit` |
@@ -442,6 +443,14 @@ out: it writes the fields through mach.report.record and closes it with `record.
 | `r` | the command's report, one `is_records` holds of |
 | `o` | the record, opened in place |
 | `kind` | the record type |
+
+### record_file
+
+```mach
+pub fun record_file(r: *Report, p: str) str
+```
+
+the path a record names the source file `p` by, as every record of the report names one
 
 ### report_page
 

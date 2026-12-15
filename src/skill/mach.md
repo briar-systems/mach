@@ -360,6 +360,7 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 | `noreturn` | fun, ext, asm statement | control never comes back |
 | `cold` | fun, ext | rarely called: the paths to it are laid out apart, never inlined |
 | `result("fresh")` | fun, ext | the pointer the result holds (itself, or the payload of a tag's one pointer case) is nil or reaches an object nothing else reaches; trusted, never checked |
+| `param("n", "apart")` | fun | for each call, no other pointer writes the span of bytes accessed through pointer parameter `n`, and `n` writes nothing another pointer accesses; one per parameter; trusted, and trapped on where checks are on |
 | `constant_time("soft")`, `("hard")` | fun, def of a fun type | constant-time boundary, see the secrecy topic |
 | `convention("platform")`, `("mach")` | fun, def of a fun type | calling convention, C's for a callback or a type C calls through (symbol boundaries are the platform's already) |
 | `extension("sha", ...)` | fun | allow extensions the target lacks (caller checks the CPU) |

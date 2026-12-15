@@ -75,6 +75,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`is_float`](#is_float) | whether `tid`, with any secret qualifier stripped, is a float primitive |
 | [`is_pointer_like`](#is_pointer_like) | whether `tid`, with any secret qualifier stripped, is held as an address: `ptr`, a typed pointer or a function |
 | [`is_pointer`](#is_pointer) | whether `tid`, with any secret qualifier stripped, is a typed pointer |
+| [`addresses`](#addresses) | whether `tid`, with any secret qualifier stripped, is `ptr` or a typed pointer |
 | [`promised`](#promised-1) | where the result type `tid` holds the pointer a promise is of |
 | [`deref_one`](#deref_one) | the type a typed pointer points at, any secret qualifier on the pointer stripped |
 | [`is_secret`](#is_secret) | whether `tid` is itself secret-qualified, not merely holding a secret |
@@ -804,6 +805,14 @@ whether `tid`, with any secret qualifier stripped, is a typed pointer
 | `ti` | the type store |
 | `tid` | the type asked about |
 | **returns** | true when it is, false for every other type and an id the store does not hold |
+
+### addresses
+
+```mach
+pub fun addresses(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether `tid`, with any secret qualifier stripped, is `ptr` or a typed pointer
 
 ### promised
 

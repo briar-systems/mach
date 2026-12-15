@@ -59,7 +59,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`set_block`](#set_block) | move the cursor to the end of block `k` |
 | [`block_terminated`](#block_terminated) | whether block `k` already ends |
 | [`terminated`](#terminated) | whether the block being built already ends |
-| [`set_loc`](#set_loc) | the source location of what is built next, recorded for debug info when it is on |
+| [`set_loc`](#set_loc) | the source location of what is built next, recorded where the build keeps locations |
 | [`current_loc`](#current_loc) | the source location of what is being built |
 | [`location_of`](#location_of) | the debug table's location of a source location, none when it has no file |
 | [`set_secret`](#set_secret) | whether the next instructions are marked secret: a load, call or atomic read of a secret |
@@ -160,6 +160,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`result_whole`](#result_whole) | hold the next call's aggregate result whole, with no slot, unless it lands in a destination |
 | [`result_into`](#result_into) | land the next call's aggregate result in `slot`, storage of the result's type nothing reads yet |
 | [`param`](#param) | parameter `i` of the function being built, of `ty`: an aggregate held `whole` is the parameter itself, and any other lands in a slot of its own, whose address is the value |
+| [`name_param`](#name_param) | give the function's entry parameter `i` its source name, which a remark names it by |
 | [`emit_br`](#emit_br) | end the block with a branch to `target`, which takes no arguments |
 | [`emit_br_args`](#emit_br_args) | a branch to `target`, passing one argument per parameter of it |
 | [`emit_cbr`](#emit_cbr) | end the block with a branch on `c`, compared with zero, to `then_b` or `else_b` |
@@ -261,7 +262,7 @@ the state lowering emits a module's code through
 | `stated` | `bool` | whether the next accesses state the memory they reach |
 | `marks` | `Marks` | the marks the next memory accesses take from the place they reach |
 | `loc` | `mach.base.source.Location` | the source location of what is being built |
-| `debug` | `bool` | whether locations are recorded for debug info |
+| `debug` | `bool` | whether locations are recorded, for debug information or for remarks |
 | `sources` | `*mach.base.source.SourceMap` | the source files locations are read against |
 | `files` | `std.collections.vector.Vector[u32]` | per source file, its debug table file, NO_FILE before one is made |
 | `failure` | `opt[mach.base.fail.Fail]` | lowering's first failure, kept until done |
@@ -733,7 +734,7 @@ whether the block being built already ends
 pub fun set_loc(b: *Builder, loc: mach.base.source.Location)
 ```
 
-the source location of what is built next, recorded for debug info when it is on
+the source location of what is built next, recorded where the build keeps locations
 
 | Parameter | |
 | :--- | :--- |
@@ -1914,6 +1915,14 @@ pub fun param(b: *Builder, i: u32, ty: Type, whole: bool) res[mach.lower.value.V
 
 parameter `i` of the function being built, of `ty`: an aggregate held `whole` is the
 parameter itself, and any other lands in a slot of its own, whose address is the value
+
+### name_param
+
+```mach
+pub fun name_param(b: *Builder, i: u32, name: View) err[mach.base.fail.Fail]
+```
+
+give the function's entry parameter `i` its source name, which a remark names it by
 
 ### emit_br
 

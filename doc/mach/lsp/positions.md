@@ -53,6 +53,7 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.lsp.textdiff`](t
 | [`range_of`](#range_of) | the LSP range covering a byte span in `file` |
 | [`span_equals`](#span_equals) | whether the bytes under `span` in `t` spell `name`, without copying |
 | [`span_text`](#span_text) | an owned copy of the source text a span covers, nil-terminated, or nil on an empty span / allocation failure |
+| [`units_between`](#units_between) | the LSP `character` units, in the negotiated encoding, of the bytes [from, to) of `text`, as the column of `to` on a line that starts at `from` |
 | [`offset_in_text`](#offset_in_text) | the byte offset of a 0-based LSP (line, character) within raw text |
 
 ---
@@ -375,6 +376,15 @@ decl name or type as written
 | `span` | the byte range to copy |
 | `alloc` | allocator backing the returned string |
 | **returns** | owned copy of the span text, or nil |
+
+### units_between
+
+```mach
+pub fun units_between(text: str, from: usize, to: usize) usize
+```
+
+the LSP `character` units, in the negotiated encoding, of the bytes [from, to) of `text`, as the column of `to` on
+a line that starts at `from`
 
 ### offset_in_text
 
