@@ -56,6 +56,7 @@ uses generic words such as `input` and `shared`.
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
 #[cold]              # the function is rarely called (fun or ext; no arguments)
 #[result("fresh")]   # a promise of the pointer the result holds; the fact is "fresh"
+#[param("n", "apart")] # a promise of the pointer parameter n for each call; the fact is "apart"
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
 #[intrinsic(tgt,set,name,...)] # the instruction or mirl operation this function is ("mirl" names every target, then its orderings)
@@ -1280,6 +1281,63 @@ ext fun malloc(size: u64) ptr;
 - **Weak defaults** promise nothing to their callers, since another definition
   may replace the body that made the promise.
 - It stands at most once on a function. A new fact is a new string argument.
+
+### `param(name, fact)` — a promise of a pointer parameter
+
+`#[param(name, fact)]` promises a fact of a pointer parameter of a function,
+for each call of it. The one fact is `"apart"`. A build without the run-time
+checks never checks it and trusts it in the function's body, so a wrong promise
+is undefined behaviour there. A build with them traps on the writes it can see
+break it (below).
+
+```mach fragment
+#[param("n", "apart")]
+fun update_weights(n: *Neuron, rate: f64) {
+    var i: u64 = 0;
+    for (i < n.inputs.len) {
+        val s: *Synapse = n.inputs.data[i];
+        s.weight = s.weight + rate * n.error * s.input;
+        i = i + 1;
+    }
+}
+```
+
+- **Apart.** During the call, take the span from the lowest to the highest byte
+  accessed through `n`, or through an address computed from `n` by member,
+  element or offset. No pointer not computed from `n` writes a byte of that
+  span, and no byte such a pointer accesses is written through `n`. A pointer
+  loaded from memory is such a pointer, even one loaded out of `*n`. Above, the
+  store through `s` writes no byte of `*n`'s span, so the optimiser no longer
+  has to read `n.inputs.data`, `n.inputs.len` and `n.error` again on each trip
+  for fear the store changed them.
+- **Where `n` is let out.** Once the body stores `n` to memory, passes it to a
+  call, or turns it into an integer, a pointer read after that may hold it, and
+  the optimiser takes nothing from the promise for the accesses after that
+  point.
+- **Calls.** The promise is the body's to rely on, for one call at a time, so
+  a function that makes one is not inlined unless it states
+  `#[inline("always")]`. Then the optimiser keeps the promise for the inlined
+  body where the call stands in no loop of the caller, and drops it inside a
+  loop, where each trip is another call.
+- **The check.** Where the run-time checks are on (the profile's `checks` key,
+  [manifest.md](manifest.md#profilename)), the function keeps the lowest and the
+  highest byte accessed through `n` so far, and before each write through a
+  pointer not computed from `n` it traps if the bytes written meet that span.
+  The trap is the target's trap, the same as a failed index or payload check, and
+  a debug build's line information locates it. The check sees the function's
+  own body only, not what a callee does, so a write before the first access
+  through `n` and a write in a callee are not caught. A correct program never
+  trips it. With checks off nothing is added.
+- **Which parameter.** The name must be a parameter of the function, of a
+  pointer type (`ptr` or a typed pointer), and not comptime. Anything else is
+  refused: a name that is no parameter with `attribute.argument`, and a
+  parameter that is no pointer, or an `ext` function, with
+  `attribute.misplaced`. A generic parameter `T` is no pointer whatever an
+  instance makes of it.
+- **Several parameters.** Write one `#[param]` for each parameter. A parameter
+  named twice is refused with `attribute.duplicate`.
+- **Weak defaults** promise nothing, since another definition may replace the
+  body.
 
 ### `extension(names)` — an outlier function
 

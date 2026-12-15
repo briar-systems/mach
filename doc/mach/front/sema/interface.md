@@ -155,6 +155,7 @@ one module-level function, `val` or `var`
 ```mach
 pub rec Param {
     comptime: bool;
+    apart:    bool;
 }
 ```
 
@@ -163,6 +164,7 @@ one parameter of a declared function, as an importer's lowering needs it
 | Field | Type | |
 | :--- | :--- | :--- |
 | `comptime` | `bool` | whether the parameter is a `$` comptime parameter |
+| `apart` | `bool` | whether a `#[param]` promises it apart (`mach.front.attribute.param_apart`) |
 
 ### Exported
 

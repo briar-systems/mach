@@ -20,7 +20,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 
 | Functions | |
 | :--- | :--- |
-| [`compile`](#compile) | the mirl module `m` compiled to mink's object under the setting `optimise`, its schedule's own checks run with `checked`, the linker let relax its code with `relax`, its frames stated for unwind tables where `unwind` holds, and the float relaxations `floats` permitted, the module's text after the pass schedule and masc's listing of the object written where `streams` names writers for them, and its stages timed and counted into `stats` when there is one |
+| [`compile`](#compile) | the mirl module `m` compiled to mink's object under the setting `optimise`, its schedule's own checks run with `checked`, the run-time checks of what the module promises emitted with `checks`, the linker let relax its code with `relax`, its frames stated for unwind tables where `unwind` holds, and the float relaxations `floats` permitted, the module's text after the pass schedule and masc's listing of the object written where `streams` names writers for them, and its stages timed and counted into `stats` when there is one |
 | [`warnings_dnit`](#warnings_dnit) | give back the warnings of what `compile` made, which own their text and places through `a`, the allocator it was given |
 | [`unplaced_dnit`](#unplaced_dnit) | give back a failure of the compile, placed or not: its text and places, and the paths of the spots it still holds, all owned through `a`, the allocator the compile was given |
 | [`placed`](#placed) | the failure `u` placed in `sources`: one about a function as a whole at the function's definition, as `defined`, the facts the module's lowering kept, states it, and any other at the byte of its spot, with the bytes of the spots it names besides as its related places, as `located` finds them |
@@ -78,12 +78,12 @@ a source position as mirl's debug table states it: the path of its file, its lin
 ### compile
 
 ```mach
-pub fun compile(b: *Back, a: *std.allocator.Allocator, m: *Module, optimise: Optimise, checked: bool, relax: bool, unwind: bool, floats: mirl.pass.relaxation.Relaxations,
+pub fun compile(b: *Back, a: *std.allocator.Allocator, m: *Module, optimise: Optimise, checked: bool, checks: bool, relax: bool, unwind: bool, floats: mirl.pass.relaxation.Relaxations,
     require: bool, report: bool, closed: bool, streams: mach.compile.view.Streams, stats: opt[*mirl.base.stats.Stats], name: str, owner: str) res[Compiled, Unplaced]
 ```
 
 the mirl module `m` compiled to mink's object under the setting `optimise`, its schedule's own checks
-run with `checked`, the linker let relax its code with `relax`, its frames stated for unwind tables where `unwind`
+run with `checked`, the run-time checks of what the module promises emitted with `checks`, the linker let relax its code with `relax`, its frames stated for unwind tables where `unwind`
 holds, and the float relaxations `floats`
 permitted, the module's text after the pass schedule and masc's listing of the object written where `streams` names
 writers for them, and its stages

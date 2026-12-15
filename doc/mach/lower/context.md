@@ -40,7 +40,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Waiting`](#waiting) | `rec` | a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init` that is the first statement of its block to name it |
 | [`FnSig`](#fnsig) | `rec` | a function's signature: its parameters and result, each narrow integer stating the extension its source type's signedness gives it a function's ir signature and the source types it was lowered from |
 | [`Trusted`](#trusted) | `rec` | what a caller may trust of a function from its declaration alone |
-| [`Promising`](#promising) | `rec` | the promises a function's facts make of its result, held while its declaration is added, which copies them |
+| [`Promising`](#promising) | `rec` | the promises a function's declaration makes, held while its declaration is added, which copies them |
 
 | Functions | |
 | :--- | :--- |
@@ -177,12 +177,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`entry_function`](#entry_function) | the entry under the convention of `entered` of the function `link`, which `callee` names under its own signature `own`: a function of this module whose body calls it, defined in every object that names it across the line as one merged definition, so its address is one across the link, and weak where the target's objects hold no merged definitions |
 | [`entry_of`](#entry_of) | the entry `entry_function` makes, as a function value of the convention of `entered` |
 | [`emit_entry`](#emit_entry) | the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns |
+| [`promising_init`](#promising_init) | no promises yet, which `promising_dnit` gives back |
+| [`promising_dnit`](#promising_dnit) | |
 | [`promises`](#promises) | the promises `p` holds, borrowed from it |
-| [`promising`](#promising-1) | the promises the facts `promised` make of the result of source type `result`, into `out`: of the result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's placement holds it in |
+| [`promising`](#promising-1) | the promises a declaration makes, into `out`: the facts `promised` of the result of source type `result`, of the result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's placement holds it in, and the `apart` of each of `params` its `#[param]` promises, by its place among the parameters a call passes at run time |
 | [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it |
 | [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
-| [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its interface entry `d` declares: of a `#[weak]` default only that it is cold, since what runs need not be the body it promised of, and a rare call stays rare whichever body runs |
+| [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its entry `d` of the interface `iface` declares: of a `#[weak]` default only that it is cold, since what runs need not be the body it promised of, and a rare call stays rare whichever body runs |
 | [`trusted_of`](#trusted_of) | what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it |
 | [`named_by_others`](#named_by_others) | whether code outside the module in scope may name its `pub` function `did`: so unless the request lowering that module carries the build's reading of every module (compile/named) and it finds no other module naming it |
 | [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
@@ -208,7 +210,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0, cold: false}` | a declaration that states nothing a caller may trust |
+| `NO_PARAMS` | `Slice[mach.front.sema.interface.Param]` | `Slice[sema_interface.Param]{data: nil, size: 0}` | no parameter a promise is of |
+| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0, params: NO_PARAMS, cold: false}` | a declaration that states nothing a caller may trust |
 
 ## Types
 
@@ -818,6 +821,7 @@ a function's ir signature and the source types it was lowered from
 pub rec Trusted {
     timed:    ConstantTime;
     promised: mach.front.attribute.Facts;
+    params:   Slice[mach.front.sema.interface.Param];
     cold:     bool;
 }
 ```
@@ -828,25 +832,25 @@ what a caller may trust of a function from its declaration alone
 | :--- | :--- | :--- |
 | `timed` | `ConstantTime` | the constant-time mode it states |
 | `promised` | `mach.front.attribute.Facts` | the facts its `#[result]` promises of its result |
+| `params` | `Slice[mach.front.sema.interface.Param]` | its parameters as its declaration states them, which hold what its `#[param]` promises of each, borrowed from the module's interface or the caller |
 | `cold` | `bool` | it states `#[cold]`, so a call of it is rare. a hint of placement that changes nothing a program computes, so a caller takes it of a `#[weak]` default too |
 
 ### Promising
 
 ```mach
 pub rec Promising {
-    list:  [8]Promise;
+    list:  std.collections.vector.Vector[Promise];
     at:    [2]u32;
     depth: usize;
-    len:   usize;
 }
 ```
 
-the promises a function's facts make of its result, held while its declaration is added, which copies them
+the promises a function's declaration makes, held while its declaration is added, which copies them
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `list` | `[8]Promise` | the promises, `len` of them |
-| `at` | `[2]u32` | the members from the result down to the pointer they are of, `depth` of them |
+| `list` | `std.collections.vector.Vector[Promise]` | the promises |
+| `at` | `[2]u32` | the members from the result down to the pointer a result promise is of, `depth` of them |
 
 ## Functions
 
@@ -2277,6 +2281,20 @@ pub fun emit_entry(lc: *LowerContext, e: Entry) err[mach.base.fail.Fail]
 
 the body of entry `e`: a call of its function with every parameter it takes, returning what the call returns
 
+### promising_init
+
+```mach
+pub fun promising_init(lc: *LowerContext) Promising
+```
+
+no promises yet, which `promising_dnit` gives back
+
+### promising_dnit
+
+```mach
+pub fun promising_dnit(p: *Promising)
+```
+
 ### promises
 
 ```mach
@@ -2288,12 +2306,13 @@ the promises `p` holds, borrowed from it
 ### promising
 
 ```mach
-pub fun promising(lc: *LowerContext, result: mach.type.kind.TypeId, promised: mach.front.attribute.Facts, out: *Promising) err[mach.base.fail.Fail]
+pub fun promising(lc: *LowerContext, result: mach.type.kind.TypeId, promised: mach.front.attribute.Facts, params: Slice[mach.front.sema.interface.Param], out: *Promising) err[mach.base.fail.Fail]
 ```
 
-the promises the facts `promised` make of the result of source type `result`, into `out`: of the result itself where it
-is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's
-placement holds it in. a result sema refused as holding no such pointer promises nothing
+the promises a declaration makes, into `out`: the facts `promised` of the result of source type `result`, of the
+result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and
+member the tag's placement holds it in, and the `apart` of each of `params` its `#[param]` promises, by its place
+among the parameters a call passes at run time. a result sema refused as holding no such pointer promises nothing
 
 ### ensure_extern_function
 
@@ -2327,11 +2346,11 @@ replace, as a `#[weak]` default, since what runs need not be the body that was c
 ### declaration_trusted
 
 ```mach
-pub fun declaration_trusted(d: *mach.front.sema.interface.Declaration) Trusted
+pub fun declaration_trusted(iface: *mach.front.sema.interface.Interface, d: *mach.front.sema.interface.Declaration) Trusted
 ```
 
-what a caller may trust of the function its interface entry `d` declares: of a `#[weak]` default only that it is cold,
-since what runs need not be the body it promised of, and a rare call stays rare whichever body runs
+what a caller may trust of the function its entry `d` of the interface `iface` declares: of a `#[weak]` default only
+that it is cold, since what runs need not be the body it promised of, and a rare call stays rare whichever body runs
 
 ### trusted_of
 

@@ -44,6 +44,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
 | [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
 | [`result_facts`](#result_facts) | the facts `d`'s `#[result]` promises, none when it has none |
+| [`param_apart`](#param_apart) | whether a `#[param]` of `d` promises its parameter `ord` apart |
 | [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
 | [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
@@ -110,6 +111,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `RESULT` | `Id` | `39` |  |
 | `IFCONVERT` | `Id` | `40` |  |
 | `COLD` | `Id` | `41` |  |
+| `PARAM` | `Id` | `42` |  |
 | `PLACE_CASE` | `Places` | `0x800` |  |
 | `PLACES_ANY` | `Places` | `0x17FF` |  |
 | `FLAG_ROLE` | `Flags` | `0x2` |  |
@@ -118,7 +120,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `FLAG_PLACE_CHECKED` | `Flags` | `0x20` |  |
 | `FLAG_DEFINES` | `Flags` | `0x40` |  |
 | `FLAG_LOAD_STRINGS` | `Flags` | `0x80` |  |
+| `FLAG_REPEATS` | `Flags` | `0x100` |  |
 | `FACT_FRESH` | `Facts` | `1` |  |
+| `PARAM_APART` | `str` | `"apart"` | the fact a `#[param]` may promise of a pointer parameter: for each call, the bytes from the lowest to the highest accessed through the parameter, or through an address computed from it by member, element or offset, are written through no other pointer during the call, and no byte another pointer accesses is written through it |
 
 ## Types
 
@@ -154,6 +158,7 @@ what a row asks of its attribute beyond its arguments and places
 | `FLAG_PLACE_CHECKED` |  | the attribute refuses a misplacement itself, in a diagnostic of its own kind |
 | `FLAG_DEFINES` |  | it supplies the type of a `def` that states none |
 | `FLAG_LOAD_STRINGS` |  | its strings are read before type checking, or by another module's, so each must be one the load evaluates; any other may be one only type checking evaluates |
+| `FLAG_REPEATS` |  | it may stand more than once, each naming its own subject, which the row's own rule holds apart |
 
 ### Row
 
@@ -185,7 +190,7 @@ one attribute
 | `integers` | `u32` | one bit per argument the row checks as an integer constant, `argument` the refusal of a string or integer argument of the wrong kind |
 | `words` | `u32` | one bit per integer argument the row holds to an unsigned 32-bit value, the one literal word its target states it in |
 | `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
-| `duplicate` | `str` | the refusal of a second one, since every attribute stands at most once |
+| `duplicate` | `str` | the refusal of a second one, since every attribute stands at most once, or of one naming a subject another names where it repeats |
 
 ### Facts
 
@@ -252,6 +257,15 @@ pub fun result_facts(itn: *mach.base.intern.Interner, c: *mach.front.comptime.sc
 ```
 
 the facts `d`'s `#[result]` promises, none when it has none. every reader of the facts asks here, so none disagree
+
+### param_apart
+
+```mach
+pub fun param_apart(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str, d: *mach.front.ast.decl.Decl, ord: u32) bool
+```
+
+whether a `#[param]` of `d` promises its parameter `ord` apart. every reader of the promise asks here, so none
+disagree. `source` is the text of the module `a` reads
 
 ### inline_mode
 
