@@ -1282,7 +1282,7 @@ ext fun malloc(size: u64) ptr;
   may replace the body that made the promise.
 - It stands at most once on a function. A new fact is a new string argument.
 
-### `param(name, fact)` — a promise of a pointer parameter
+### Pointer parameter promises with `param(name, fact)`
 
 `#[param(name, fact)]` promises a fact of a pointer parameter of a function,
 for each call of it. The one fact is `"apart"`. A build without the run-time
@@ -1310,24 +1310,27 @@ fun update_weights(n: *Neuron, rate: f64) {
   store through `s` writes no byte of `*n`'s span, so the optimiser no longer
   has to read `n.inputs.data`, `n.inputs.len` and `n.error` again on each trip
   for fear the store changed them.
-- **Where `n` is let out.** Once the body stores `n` to memory, passes it to a
-  call, or turns it into an integer, a pointer read after that may hold it, and
-  the optimiser takes nothing from the promise for the accesses after that
-  point.
-- **Calls.** The promise is the body's to rely on, for one call at a time, so
-  a function that makes one is not inlined unless it states
-  `#[inline("always")]`. Then the optimiser keeps the promise for the inlined
-  body where the call stands in no loop of the caller, and drops it inside a
-  loop, where each trip is another call.
-- **The check.** Where the run-time checks are on (the profile's `checks` key,
-  [manifest.md](manifest.md#profilename)), the function keeps the lowest and the
-  highest byte accessed through `n` so far, and before each write through a
-  pointer not computed from `n` it traps if the bytes written meet that span.
-  The trap is the target's trap, the same as a failed index or payload check, and
-  a debug build's line information locates it. The check sees the function's
-  own body only, not what a callee does, so a write before the first access
-  through `n` and a write in a callee are not caught. A correct program never
-  trips it. With checks off nothing is added.
+- **Shared reads.** Two pointers may read the same bytes. If the call reads
+  bytes 0 and 15 through `n`, its span also includes bytes 1 through 14.
+  Writing byte 8 through an independent pointer violates the promise even
+  though the call never reads that byte through `n`. A load through another
+  pointer also conflicts with a write through `n` to the same byte.
+- **Derived pointers.** A selection between two addresses derived from `n`
+  retains the promise. Selecting between `n` and an unrelated pointer gives
+  no proof for the selected address. A call that retains the pointer may
+  make it available through later loads. The optimiser follows direct calls
+  when their bodies show where the pointer goes.
+- **Inlining.** The promise holds for one invocation. Ordinary inlining can
+  carry it onto the copied accesses when the call site cannot repeat and
+  there is room for its proofs. Otherwise the call stays in place.
+  `#[inline("always")]` can expand a call without carrying its promises.
+- **Run-time checks.** With [checks](manifest.md#profilename) enabled on
+  targets with numeric addresses, the function tracks the span seen so far.
+  A write through an independent pointer into that span traps, with a source
+  location in debug builds. A write before the span covers that byte, a
+  conflicting read, or a write inside a callee can go undetected. The check
+  cannot establish that the promise holds. Disabling checks removes the
+  instrumentation.
 - **Which parameter.** The name must be a parameter of the function, of a
   pointer type (`ptr` or a typed pointer), and not comptime. Anything else is
   refused: a name that is no parameter with `attribute.argument`, and a
