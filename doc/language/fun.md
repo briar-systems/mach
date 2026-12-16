@@ -308,6 +308,54 @@ an enclosing comptime parameter, as `narrow(m + 200)` inside `fun wide($m: u8)`,
 is held to the type at each instance of the enclosing function, where `m` has a
 value.
 
+### A function as a comptime argument
+
+A comptime parameter of function type takes a function the compiler knows: one
+named bare or through its module (`alias.f`), an instance of a generic function
+with its type arguments written (`twice[u32]`), a module `val` holding a
+function, or an enclosing comptime parameter that holds one. Each distinct
+function makes its own instance, and inside it a call through the parameter is
+a direct call to that function, which the optimizer may inline as any direct
+call. The parameter is still a value of its type: it may be stored, passed on to
+another comptime parameter, or passed at run time.
+
+```mach
+use std.runtime;
+
+fun brighten(x: u32) u32 {
+    ret x + 10;
+}
+
+fun twice[T](x: T) T {
+    ret x + x;
+}
+
+fun transform($f: fun(u32) u32, dst: *u32, src: *u32, n: u64) {
+    var i: u64 = 0;
+    for (i < n) {
+        dst[i] = f(src[i]);
+        i = i + 1;
+    }
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var src: [2]u32 = [2]u32{1, 2};
+    var dst: [2]u32;
+    transform(brighten, ?dst[0], ?src[0], 2);
+    if (dst[1] != 12) { ret 1; }
+    transform(twice[u32], ?dst[0], ?src[0], 2);
+    if (dst[1] != 4) { ret 2; }
+    ret 0;
+}
+```
+
+The function is held to the parameter's type as a runtime argument is, so a
+function of another signature is refused as `type.mismatch`. A function value
+known only at run time, as a `var` or a runtime parameter of function type, is
+refused as `comptime.argument_not_constant`. Each instance is named after the
+module path and name of its function, so a build always names it alike.
+
 A comptime value parameter sizes types in the body of its function. Each
 instance resolves the types its parameters size at its own values, so
 `var xs: [N]i64;` in `fun h($N: i64)` is three elements long in `h(3)` and one in

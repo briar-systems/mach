@@ -216,7 +216,7 @@ std's generics (`res[T, E]`, `opt[T]`, `err[E]`, the collections, `std.derive`) 
 
 ## Comptime value parameters
 
-`$name: T` in a parameter list takes an argument the compiler knows: a literal, a `val` constant (also from another module, bare or `alias.CONST`), or an enclosing comptime parameter. Each distinct value makes its own instance, the parameter is stripped from the ABI, and it may sit anywhere among runtime parameters. In the body it is named bare, gates `$if`, and sizes types.
+`$name: T` in a parameter list takes an argument the compiler knows: a literal, a `val` constant (also from another module, bare or `alias.CONST`), a named function for a parameter of function type, or an enclosing comptime parameter. Each distinct value makes its own instance, the parameter is stripped from the ABI, and it may sit anywhere among runtime parameters. In the body it is named bare, gates `$if`, and sizes types.
 
 ```mach
 val MODE_DOUBLE: u8 = 0;
@@ -241,6 +241,24 @@ fun demo() i64 {
 - **Every arm of a `$if` gated on a comptime parameter is resolved and type checked**, since each call selects its own arm. Only the selected arm is emitted. A `$error` in an arm fires once per instance that selects it, reported at the call.
 - A comptime parameter sizes types only in the body. In a parameter or return type it is refused (`array.length_not_const`).
 - An argument out of the parameter's range is refused, never truncated (`comptime.overflow`, `comptime argument 300 is out of range for u8 (0..255)`).
+- **A `$` parameter of function type takes a function the compiler knows**: one named bare or as `alias.f`, an instance of a generic one with its type arguments written (`twice[u32]`), a module `val` holding one, or an enclosing `$` parameter. Each distinct function makes its own instance, and a call through the parameter is a direct call, which the optimizer may inline. A function value known only at run time is refused (`comptime.argument_not_constant`).
+
+```mach
+fun brighten(x: u32) u32 { ret x + 10; }
+
+fun transform($f: fun(u32) u32, dst: *u32, src: *u32, n: u64) {
+    var i: u64 = 0;
+    for (i < n) {
+        dst[i] = f(src[i]);
+        i = i + 1;
+    }
+}
+
+fun run(dst: *u32, src: *u32, n: u64) {
+    transform(brighten, dst, src, n);
+    # wrong: var g: fun(u32) u32 = brighten; transform(g, dst, src, n);   -> comptime.argument_not_constant
+}
+```
 
 | Refusal | Meaning |
 |---|---|
