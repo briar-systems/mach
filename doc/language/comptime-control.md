@@ -123,7 +123,8 @@ fun main(argc: i64, argv: **u8) i64 {
 Rules:
 
 - The argument bound to a `$`-parameter must be a compile-time constant at the
-  call site (a literal, a `val` constant, or another comptime parameter). A runtime
+  call site (a literal, a `val` constant, a named function for a parameter of
+  function type, or another comptime parameter). A runtime
   value is rejected with `comptime.argument_not_constant` (`comptime argument
   is not a compile-time constant`). A
   cross-module constant works, whether imported by bare name or as a qualified
