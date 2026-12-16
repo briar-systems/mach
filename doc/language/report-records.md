@@ -547,17 +547,19 @@ Under `mach build --passes` each [remark](readout.md#remarks) is a `remark`
 record, after the build's other records:
 
 ```json
-{"schema":4,"record":"remark","kind":"load_kept","function":"arena.bench.neural_net.update_weights","message":"this load runs on every trip of its loop, because a store in the loop may write the bytes it reads","file":"src/bench/neural_net.mach","line":78,"column":14,"byte":1840,"store":{"file":"src/bench/neural_net.mach","line":81,"column":9,"byte":1960},"parameter":"n","help":"if no store through another pointer writes the bytes read through `n`, promise it on the function with `#[param(\"n\", \"apart\")]`"}
+{"schema":4,"record":"remark","kind":"hoist","cause":"fact","fact":"apart","function":"arena.bench.neural_net.update_weights","message":"this load runs on every trip of its loop, because a store in the loop may write the bytes it reads","file":"src/bench/neural_net.mach","line":78,"column":14,"byte":1840,"against":{"file":"src/bench/neural_net.mach","line":81,"column":9,"byte":1960},"parameter":"n","help":"if no store through another pointer writes the bytes read through `n`, promise it on the function with `#[param(\"n\", \"apart\")]`"}
 ```
 
 | Member | Meaning |
 |---|---|
-| `kind` | `load_kept` for a possible write to an invariant load, `vector_alias` for possible overlap across widths, `vector_width` when no width passed the checks, or `vector_cost` when vector work did not beat scalar work in the cost model |
-| `function` | the symbol of the function holding the access |
-| `message` | what the remark says |
-| `file`, `line`, `column`, `byte` | where the reported access is, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
-| `store` | where the store is, as `file`, `line`, `column` and `byte`, null where mirl states no place for it |
-| `parameter` | the parameter whose `#[param("<name>", "apart")]` would free the load, null where the load reads through none, or the store writes through the same one |
+| `kind` | the optimization missed: `hoist` for a load that runs on every trip of its loop, `vectorize` for a loop left scalar, `divide` for a division by a value the same on every trip |
+| `cause` | `fact` where a fact is missing, `shape` where no pass handles the loop's shape, `cost` where the cost model favored the scalar code |
+| `fact` | the missing fact, `apart` for bytes a load reads that a store may write, `power_of_two` for a divisor or `float_regroup` for a float sum or product a loop carries, null for another cause |
+| `function` | the symbol of the function holding what the remark is about |
+| `message` | what the remark says, with the shape or the compared costs for those causes |
+| `file`, `line`, `column`, `byte` | where what the remark is about is, a load, a loop's test or a division, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
+| `against` | where the code that stands against the missing fact is, the store a load's bytes may be written by, as `file`, `line`, `column` and `byte`, null where there is none or mirl states no place for it |
+| `parameter` | the parameter the fact is about: the one whose `#[param("<name>", "apart")]` would free the load, or the divisor, null where no parameter carries it, or the store writes through the same one |
 | `help` | a suggestion specific to this decision |
 
 ## Readout records
