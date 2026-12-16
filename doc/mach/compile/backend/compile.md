@@ -103,7 +103,7 @@ a source position as mirl's debug table states it: the path of its file, its lin
 ### compile
 
 ```mach
-pub fun compile(b: *Back, a: *std.allocator.Allocator, m: *Module, optimise: Optimise, checked: bool, checks: bool, relax: bool, unwind: bool, floats: mirl.pass.relaxation.Relaxations,
+pub fun compile(b: *Back, a: *std.allocator.Allocator, m: *Module, optimise: Optimise, checked: bool, checks: bool, relax: bool, unwind: bool, floats: mirl.ir.relaxation.Relaxations,
     require: bool, report: bool, debug: bool, closed: bool, streams: mach.compile.view.Streams, stats: opt[*mirl.base.stats.Stats], name: str, owner: str) res[Compiled, Unplaced]
 ```
 

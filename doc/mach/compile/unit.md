@@ -43,7 +43,7 @@ pub rec Codegen {
     checks:   bool;
     relax:    bool;
     unwind:   bool;
-    floats:   mirl.pass.relaxation.Relaxations;
+    floats:   mirl.ir.relaxation.Relaxations;
     require:  bool;
     report:   bool;
     debug:    bool;

@@ -151,7 +151,7 @@ pub rec BuildRequest {
     sections_at: mach.base.source.Location;
     unwind:      bool;
     # the float relaxations the profile's `relax` permits, which mirl's floats build option states
-    floats: mirl.pass.relaxation.Relaxations;
+    floats: mirl.ir.relaxation.Relaxations;
     # the artifact's declared subsystem, none for the host's
     subsystem: opt[*mink.catalog.subsystem.Subsystem];
     simd:      mach.manifest.model.SimdMode;

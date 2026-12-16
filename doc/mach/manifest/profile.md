@@ -87,7 +87,7 @@ otherwise. a key that names no optimization pass is refused where it is written,
 ### floats_of
 
 ```mach
-pub fun floats_of(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, named: str, names: *NameList) res[mirl.pass.relaxation.Relaxations, mach.base.fail.Fail]
+pub fun floats_of(a: *std.allocator.Allocator, itn: *mach.base.intern.Interner, named: str, names: *NameList) res[mirl.ir.relaxation.Relaxations, mach.base.fail.Fail]
 ```
 
 the float relaxations a profile's `relax` list names, as mirl's relaxation table reads

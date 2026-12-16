@@ -56,7 +56,9 @@ uses generic words such as `input` and `shared`.
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
 #[cold]              # the function is rarely called (fun or ext; no arguments)
 #[result("fresh")]   # a promise of the pointer the result holds; the fact is "fresh"
-#[param("n", "apart")] # a promise of the pointer parameter n for each call; the fact is "apart"
+#[param("n", "apart")] # a promise of the pointer parameter n for each call; the fact is "apart", "mut" or "ref"
+#[pure]              # calls read and write no memory past the callee's frame (def of a function type, or ext)
+#[relax("float-reassoc")] # a float relaxation this function's body permits, one per attribute
 #[extension("a", "b")] # the function may use these instruction-set extensions
 #[embed("path")]     # compile-time file embedding (val only)
 #[intrinsic(tgt,set,name,...)] # the instruction or mirl operation this function is ("mirl" names every target, then its orderings)
@@ -85,7 +87,9 @@ Attributes appear **before** the declaration they target, one per line or
 space-separated on the same line. They attach to the immediately following
 declaration only and do not bleed across declarations. Each attribute stands
 at most once on a declaration: a second of the same name, with the same
-arguments or others, is refused with `attribute.duplicate`.
+arguments or others, is refused with `attribute.duplicate`. `param` and `relax`
+repeat, each naming its own parameter or relaxation, and a second naming the
+same one is refused the same way.
 
 ```mach fragment
 #[inline("always")]
@@ -1324,10 +1328,10 @@ ext fun malloc(size: u64) ptr;
 ### Pointer parameter promises with `param(name, fact)`
 
 `#[param(name, fact)]` promises a fact of a pointer parameter of a function,
-for each call of it. The one fact is `"apart"`. A build without the run-time
-checks never checks it and trusts it in the function's body, so a wrong promise
-is undefined behaviour there. A build with them traps on the writes it can see
-break it (below).
+for each call of it. The facts are `"apart"`, `"mut"` and `"ref"`. A build
+without the run-time checks never checks it and trusts it in the function's
+body, so a wrong promise is undefined behaviour there. A build with them traps
+on the breaks it can see (below).
 
 ```mach fragment
 #[param("n", "apart")]
@@ -1349,6 +1353,16 @@ fun update_weights(n: *Neuron, rate: f64) {
   store through `s` writes no byte of `*n`'s span, so the optimiser no longer
   has to read `n.inputs.data`, `n.inputs.len` and `n.error` again on each trip
   for fear the store changed them.
+- **Mut.** Apart, and also: the pointer is never `nil`, and every byte of the
+  value it points at (`$size_of` of its pointee) may be read and written for
+  the whole call, whether or not the body reaches it, even where a loop runs no
+  trip. The optimiser may then read or write those bytes on a path that did
+  not, as a field kept in a register across a loop and stored once after it.
+- **Ref.** Apart, and also: the pointer is never `nil`, every byte of the value
+  it points at may be read for the whole call, and no byte of it is written
+  during the call, through it or through any other pointer. The optimiser may
+  then read it once and keep the value across stores and calls of the body,
+  and may read it ahead of a loop that runs no trip.
 - **Shared reads.** Two pointers may read the same bytes. If the call reads
   bytes 0 and 15 through `n`, its span also includes bytes 1 through 14.
   Writing byte 8 through an independent pointer violates the promise even
@@ -1367,19 +1381,98 @@ fun update_weights(n: *Neuron, rate: f64) {
   targets with numeric addresses, the function tracks the span seen so far.
   A write through an independent pointer into that span traps, with a source
   location in debug builds. A write before the span covers that byte, a
-  conflicting read, or a write inside a callee can go undetected. The check
+  conflicting read, or a write inside a callee can go undetected. A `mut` or
+  `ref` parameter that is `nil` traps on entry, and every write of the body
+  outside its own unescaped locals is tested against a `ref` parameter's span,
+  so a write through the `ref` pointer itself traps. That the bytes may be
+  read or written for the whole call is not checked past `nil`. The check
   cannot establish that the promise holds. Disabling checks removes the
   instrumentation.
 - **Which parameter.** The name must be a parameter of the function, of a
   pointer type (`ptr` or a typed pointer), and not comptime. Anything else is
   refused: a name that is no parameter with `attribute.argument`, and a
   parameter that is no pointer, or an `ext` function, with
+  `attribute.misplaced`. A `mut` or `ref` parameter is a typed pointer, whose
+  pointee's size is the bytes it promises, and `ptr` is refused with
   `attribute.misplaced`. A generic parameter `T` is no pointer whatever an
   instance makes of it.
 - **Several parameters.** Write one `#[param]` for each parameter. A parameter
   named twice is refused with `attribute.duplicate`.
 - **Weak defaults** promise nothing, since another definition may replace the
   body.
+
+### `pure` — calls that depend on their arguments alone
+
+`#[pure]` on an alias of a function type makes a pure function type, and on an
+`ext` function declares that function pure. A call of a pure function reads and
+writes no memory past its own frame, so its result depends on its arguments
+alone. It may trap or never return, and does so alike for the same arguments.
+
+```mach fragment
+#[pure]
+#[convention("platform")]
+def Weight: fun(u64) u64;
+
+pub fun energy(x: *u64, n: u64, weight: Weight) u64 { ... }
+
+#[pure]
+ext fun hypot(x: f64, y: f64) f64;
+```
+
+- **What it buys.** Two equal calls are one call, a call whose arguments do not
+  change in a loop leaves it, and a loop that calls with what an earlier trip
+  passed reuses that trip's result: above, `weight(x[i - 1])` reads the
+  `weight(x[i])` of the trip before, the loop's first trip peeled to make it.
+  A pure call ends no load's availability, so a load moves past it.
+- **The type.** A pure function type is another type than the impure one. A
+  value of a pure type converts to the impure type, never the other way, and a
+  cast gives no purity.
+- **Checked where it is given.** A function named where a pure type is
+  expected, as `energy(x, n, square)`, converts to it, and is held to purity
+  by the effects mirl infers of its body: one that reads or writes memory past
+  its frame, through a pointer, a global or a call of something impure, is
+  refused with `pure.effect`, naming the access. The check runs in every
+  build, optimised or not, where the function's body is compiled in the same
+  unit as the naming, as a function of the same module or a generic instance.
+  A function whose body another unit compiles is trusted.
+- **Trusted on `ext`.** An `ext` function's body is not compiled from mach, so
+  `#[pure]` on it is trusted, and a wrong one is undefined behaviour. A value of
+  any other function type, as a parameter of an impure type, does not convert
+  to a pure type.
+- It stands on an alias of a function type that takes no C variadic arguments,
+  or on an `ext` function that takes none, and anywhere else is refused with
+  `attribute.misplaced`.
+
+### `relax(name)` — a float relaxation of one function
+
+`#[relax(name)]` permits one departure from exact float semantics in the body
+of one function, spelled as the profile's [`relax`](manifest.md) key spells it:
+`"float-reassoc"` or `"float-contract"`. Several are several attributes, one per
+line.
+
+```mach fragment
+#[relax("float-reassoc")]
+#[relax("float-contract")]
+fun dot(x: *f64, y: *f64, n: u64) f64 { ... }
+```
+
+- **The set.** A function's relaxations are the build's, from its profile,
+  joined with its own. Every pass that relaxes reads the set of the function
+  it is in, so one function may reassociate its sums while the rest of the
+  program stays exact.
+- **Inlining.** Code inlined into a function keeps no more than the function's
+  own set, and the function keeps no more than the inlined code's: an
+  expansion leaves the caller the meet of the two sets. An exact callee is
+  expanded into a relaxed caller only where it states `inline("always")`,
+  since the expansion would leave the caller's own operations exact. Inlining
+  a relaxed function into an exact one never relaxes the caller's operations.
+- **Arguments.** One argument per attribute: `#[relax("float-reassoc",
+  "float-contract")]` is refused with `attribute.arity`. A name no relaxation
+  spells is refused with `attribute.argument`, and a relaxation named twice on
+  one function with `attribute.duplicate`.
+- It stands on a function with a body. An `ext` function or one with none is
+  refused with `attribute.misplaced`. Nothing checks a relaxation, which is a
+  permission, never a promise.
 
 ### `extension(names)` — an outlier function
 

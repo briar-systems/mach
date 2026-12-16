@@ -131,6 +131,7 @@ modules or generic instances raise it.
 | `comptime`, `gate`, `each` | compile-time evaluation, intrinsics and descriptors, `$if` gates, `$each`, and the user's own `$error` (`comptime.user_error`) |
 | `attribute`, `expect`, `extension`, `embed`, `handle`, `abi_type`, `op`, `naked`, `noreturn`, `fin`, `ext` | attributes and the declarations they shape |
 | `test`, `testing` | `test` blocks and `#[testing]` declarations |
+| `pure` | a function given to a `#[pure]` function type whose body reads or writes memory past its frame (`pure.effect`) |
 | `secret` | the secrecy rules in the source (`secret.branch`), and the constant-time validation of emitted code (`secret.unverifiable`) |
 | `vector` | vector types and operations, including the scalar fallback (`vector.scalarize`) |
 | `asm` | inline assembly: syntax, instructions, operands, extensions, labels and locals |
