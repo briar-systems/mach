@@ -9,6 +9,29 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.13.0] - 2026-12-16
+
+8.12.0 can miscompile a loop nest that loop fusion fuses where an index is scaled by a large run-time multiplier, as `src[k * m + j]`. 8.13.0 takes mirl 0.26.0, which refuses the fused copy there (mirl#1323).
+
+### Added
+
+- `#[pure]` on a `def` of a function type or on an `ext fun`. A pure function type is its own type: a pure value converts to the impure type, never the reverse. A function given where a pure type is expected is checked for effects where its body is in the unit (`pure.effect`), and an `ext` is trusted. Calls of a pure function merge and leave loops (#5429).
+- `#[param("n", "mut")]` and `#[param("n", "ref")]` on a typed pointer parameter promise `apart` and that the pointee's bytes may be accessed, so a field reached through one stays in a register across a loop. With checks, a nil one traps on entry and a write into a `ref`'s bytes traps (#5429).
+- `#[relax("name")]` joins a function's own float relaxations to the build's, one name per attribute (#5429).
+- A `$` parameter of function type takes a function the compiler knows: one named bare or as `alias.f`, a generic instance with its type arguments written, a module `val` holding one, or an enclosing `$` parameter. Each function makes its own instance, and a call through the parameter is a direct call that may be inlined. A pixel map given its transform this way runs in 603 ns, from 15046 ns with the function passed at run time (#5430).
+- `#[vectorize("require")]` fails the build with `vector.required` when an innermost loop of the function stays scalar, giving the loop's remark as the reason (#5428).
+
+### Changed
+
+- Remarks name what was missed and one cause: a missing fact with the promise or setting that would give it (`#[param("<name>", "apart")]`, a divisor known to be a power of two, `relax = ["float-reassoc"]`), a loop shape no pass handles, or a cost the model declined with both estimates. The remark report record gains `kind`, `cause` and `fact`, `store` becomes `against`, and `at` holds the subject's location (#5428).
+- mirl 0.26.0: loops whose pointers, bound and fields come from a record are versioned on one range test and keep updated fields in registers, AVX2 reductions use the full width with four accumulators and integer min and max, an unsigned division by a proved power of two is a shift or a mask, a small constant-bound loop with early exits is unrolled in full, a branch between two loads from one object becomes one load of a selected address, and loop values keep their registers across cold calls.
+- Expression lowering passes aggregate storage choices explicitly and reuses its buffers across functions, inline bodies are bound once in stable module order, and vectorizer decisions reach build output and the language server's hints (#5426).
+- std 10.18.2, mink 0.10.6 and masc 0.9.5.
+
+### Fixed
+
+- Loop fusion no longer miscompiles a nest whose index is scaled by a large run-time multiplier (mirl#1323). mirl 0.26.0 also no longer crashes versioning a loop entered from a conditional branch (mirl#1324), and forms a record-field range test at address width for a loop counted by a 32-bit value (mirl#1327).
+
 ## [8.12.0] - 2026-12-15
 
 ### Added
