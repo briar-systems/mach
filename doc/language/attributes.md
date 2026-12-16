@@ -50,7 +50,7 @@ uses generic words such as `input` and `shared`.
 #[thread]            # one copy of a module var per thread (no arguments)
 #[constant_time("soft")] # constant-time boundary; the mode is "soft" or "hard"
 #[convention("platform")] # the calling convention a function or function type is called by: "mach" or "platform"
-#[vectorize("never")] # opt out of auto-vectorization
+#[vectorize("never")] # opt out of auto-vectorization; "require" fails the build on a scalar loop
 #[ifconvert("never")] # keep branches as branches, never turned into selects
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
@@ -496,8 +496,8 @@ the calls the inliner already expanded into it.
 The inliner never expands a call of an `inline("never")` function, a call
 within a recursive call cycle, an indirect call, a call of a
 [`weak`](#weakstr--a-definition-as-a-link-time-default), `naked` or
-`vectorize("never")` or `ifconvert("never")` function, or any call inside a
-`vectorize("never")` function, whatever the attribute says. A `constant_time`
+`vectorize("never")`, `vectorize("require")` or `ifconvert("never")` function,
+or any call inside a `vectorize("never")` function, whatever the attribute says. A `constant_time`
 function is expanded only into another `constant_time` function whose call
 trusts it by the two declarations alone (a `soft` caller, or a `hard` callee),
 so its instructions never leave a constant-time validated body, and a function
@@ -513,7 +513,7 @@ A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
 its functions another module may call that the rules above may expand: one that
 is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
-`ifconvert("never")`, exported from a
+`vectorize("require")`, `ifconvert("never")`, exported from a
 shared image, run by the loader or marked `#[extension]`, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
 promotion, and whose body names neither a string literal nor a generic instance.
@@ -564,9 +564,9 @@ caller's instruction cache, or to hold code size down on a constrained target.
 
 - A second `inline` on the same function is refused with `attribute.duplicate`,
   so `"always"` and `"never"` never contradict each other.
-- `vectorize("never")` and `ifconvert("never")` already keep their function
-  from being inlined as a side effect, so pairing either with `inline("never")`
-  is legal but redundant.
+- `vectorize("never")`, `vectorize("require")` and `ifconvert("never")` already
+  keep their function from being inlined as a side effect, so pairing any of
+  them with `inline("never")` is legal but redundant.
 - It changes nothing but which calls are expanded. It binds in every build, and
   a build that does not optimize runs no inliner at all, so `inline("never")`
   is inert there.
@@ -1070,8 +1070,8 @@ callback, is marked `"platform"`.
 
 Excludes a function from loop auto-vectorization, so its loops compile to scalar
 code even in the release pipeline on a vector-capable target. Applies to
-functions only, and takes one mode, `"never"`. v6 spelled it `#[scalar]`, which
-is refused naming its replacement.
+functions only, and takes one mode, `"never"` here, or `"require"` (below). v6
+spelled it `#[scalar]`, which is refused naming its replacement.
 
 ```mach fragment
 #[vectorize("never")]
@@ -1085,6 +1085,45 @@ for a scalar reference twin in a differential test, or where vectorized codegen
 is undesirable for a specific function. For a whole build no `vectorize` key exists:
 `optimize` schedules vectorization and `passes.vectorise = false` leaves it out
 (see [manifest.md](manifest.md#passes)).
+
+### `vectorize("require")` — fail the build on a loop left scalar
+
+Requires every loop of a function to be vectorized, and fails the build when
+one stays scalar, with the reason the optimizer gives for that loop as the
+error. Applies to functions only. It never changes what is generated: it turns
+the [remark](readout.md#remarks) a build with `--passes` would show for the
+loop into an error.
+
+```mach fragment
+#[vectorize("require")]
+fun scale(dst: *f32, src: *f32, gain: f32, n: u64) { ... }
+```
+
+```
+error[vector.required] 'scale' of 'demo' requires its loops vectorized, but this loop stays scalar, because a store in it may write the bytes a load of it reads. if no store through another pointer writes the bytes read through `src`, promise it on the function with `#[param("src", "apart")]`
+```
+
+What "a loop" means:
+
+- Every innermost loop the function's optimized body holds. An outer loop is
+  never vectorized itself, and is satisfied when its innermost loops are.
+- A loop of a callee the inliner expanded into the function counts, since it
+  runs in the function's code. A callee that must keep its own loops out of the
+  requirement is marked `inline("never")`, or carries its own `vectorize`.
+- A loop the optimizer removes, as one unrolled whole or folded to its result,
+  leaves nothing to run scalar and is satisfied. The scalar tail a vectorized
+  loop runs its last trips in is part of that loop, not a loop of its own.
+- The function is never inlined into a caller, so its loops are checked where
+  they run.
+
+The error names the first loop left scalar, in the optimizer's words: a missing
+fact, such as bytes a load reads that a store may write (fixed with
+`#[param("<name>", "apart")]` where the caller can guarantee it), a loop shape
+no vectorizer form takes, or a cost estimate that favors the scalar loop. Each
+is the cause the loop's remark names. A function that requires vectorization
+keeps its source locations and parameter names in every build, so the error
+points at the loop. The check runs only where the build vectorizes: a profile
+that does not optimize, or one with `passes.vectorise = false`, checks nothing.
 
 ### `ifconvert("never")` — keep branches as branches
 

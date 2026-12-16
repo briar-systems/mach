@@ -385,7 +385,21 @@ counts is stated by its pass record (`mirl.pass.record.Record.counts`).
 ### Remarks
 
 A build with `--passes` reports missed loop optimizations at their source
-locations. For example, a store can keep an invariant load inside the loop.
+locations. Every remark names what was missed and one of three causes:
+
+- A fact is missing: which one, what it is about, and where the code that
+  stands against it is. A store that may write the bytes a load reads keeps the
+  load in its loop, and the fix is `#[param("<name>", "apart")]` where the
+  caller can guarantee the separation. A divisor not known to be a power of two
+  keeps a division in its loop. A float sum or product carried around a loop
+  keeps it scalar unless the profile permits regrouping it with
+  `relax = ["float-reassoc"]`.
+- No pass handles the shape: the loop is not one any form the optimizer makes
+  fits, such as one not counted by an index stepping by one.
+- The cost model declined, with the costs it compared, as for a short loop whose
+  vector form costs more than the scalar one.
+
+For example, a store can keep an invariant load inside the loop.
 
 ```
 remark: this load runs on every trip of its loop, because a store in the loop may write the bytes it reads
@@ -398,10 +412,13 @@ Use `#[param("<name>", "apart")]` only if the caller can guarantee the
 reported separation for every call. A load moved out by a later pass drops
 out of the report.
 
-For vectorization, a remark can identify overlapping streams of different
-widths, the lack of a legal vector width, or a cost estimate that favors
-the scalar loop. A load can have both a hoisting and a vectorization
-remark. The language server shows each as a hint.
+Every innermost loop the vectorizer leaves scalar has a remark at its loop test,
+`this loop stays scalar, because ...`. Where a load of the loop has a missing
+fact, the loop's remark names that fact, so the one promise that frees the load
+is the one that lets the loop vectorize. A load can have both a hoisting and a
+vectorization remark. The language server shows each as a hint, and
+[`#[vectorize("require")]`](attributes.md#vectorizerequire--fail-the-build-on-a-loop-left-scalar)
+turns a function's vectorization remark into an error.
 
 Remarks come only from a build that
 optimises, such as `-p release`, name only the project's own source, never a
