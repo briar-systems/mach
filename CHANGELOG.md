@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.14.0] - 2026-12-16
+
+mach takes mirl 0.27.0, the rest of the performance work under #5435.
+
+### Added
+
+- Three optimization passes a profile can turn off by name under `[profile.<name>.passes]`. `pack` packs isomorphic operations on adjacent fields of one block into vector operations: a record update that moved `x`, `y` and `z` one at a time runs in 14.2 us, from 18.6 us (mirl#1342). `overflow` forms one add-with-carry from an add and the compare that tests it for a wrap (mirl#1344). `shrinkwrap` sets a function's frame up only on the paths that need it, so an early return touches no saved register (mirl#748).
+
+### Changed
+
+- mirl 0.27.0. Compares and branches fold by the facts the range analysis already knows: a binary search runs in 6.7 ms, from 8.6 ms (mirl#1339). If-conversion joins two branches on compares of one value only where they make one range compare, so `a == 1 || a == 2 || a == 3` becomes one test (mirl#1340, mirl#1354, mirl#1356). A copy or fill of unknown length moves by size class with no byte loop for lengths of two or more (mirl#1338). x86-64 multiplies by 3, 5 or 9 times a power of two with a pair of `lea` (mirl#1341), and a loop's two-address operations need no copy of an operand that dies round the back edge (mirl#1343).
+
 ## [8.13.0] - 2026-12-16
 
 8.12.0 can miscompile a loop nest that loop fusion fuses where an index is scaled by a large run-time multiplier, as `src[k * m + j]`. 8.13.0 takes mirl 0.26.0, which refuses the fused copy there (mirl#1323).
