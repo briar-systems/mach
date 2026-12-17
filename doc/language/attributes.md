@@ -395,7 +395,10 @@ marked soft and hard, a record is its own dotted
 origin FQN, a comptime value is its literal, and a variadic-pack instance carries
 a `pack` marker before its element list. A test's symbol is its qualified name,
 `<module path>#<identifier>` (see [test.md](test.md#grammar)). There is no prefix:
-a mangled name always contains a `.` or a `#`, and a C identifier never can. Both `.` and `$` are legal in an inline-asm symbol, so
+a mangled name always contains a `.` or a `#`, and a C identifier never can. A
+`symbol` that spells a mangled name anyway is that name where the target's C prefix
+is empty, so stating one the module also defines is refused with `name.duplicate`
+there, while Darwin's underscore keeps the two apart. Both `.` and `$` are legal in an inline-asm symbol, so
 any emitted symbol can be named from `asm` — but the spelling is not a stability
 promise, and binding to one from C is not a supported use.
 
