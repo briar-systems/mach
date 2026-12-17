@@ -389,7 +389,7 @@ Notes are diagnostic records with `severity: "note"`: `dep.note`, `dep.effect`, 
 {"schema":4,"record":"test","name":"app.calc#is_even__three","module":"app.calc","file":"src/calc.mach","line":19,"index":1,"target":"linux-x86_64","profile":"debug","outcome":"exit","cause":null,"code":3,"timeout_ns":0,"duration_ns":441595,"exe":"./out/linux-x86_64/debug/test/app/app","output":"./out/linux-x86_64/debug/test/app/log/1.log","origin":"test"}
 {"schema":4,"record":"run_end","passed":1,"failed":1,"skipped":1,"total":3,"duration_ns":1063992,"mismatch":1,"infrastructure_failure":0,"resource_exhaustion":0,"timed_out":0,"origin":"test"}
 {"schema":4,"record":"skip","target":"linux-aarch64","profile":"debug","reason":"not native to this host"}
-{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"failure","exit_code":1,"time_us":135757,"built":[{"out":"./out/linux-x86_64/debug/test/app/app","modules":56,"rebuilt":0,"bytes":54488,"time_us":135757}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"failure","exit_code":1,"time_us":135757,"built":[{"artifact":"app","kind":"bin","out":"./out/linux-x86_64/debug/test/app/app","modules":56,"rebuilt":0,"bytes":54488,"time_us":135757}]}
 ```
 
 - `outcome`: `pass`, `skip` (status 77), `exit` (non-zero status in `code`), `signal`, `timeout`, `spawn` (launch refused, reason in `cause`), `other`.
@@ -404,7 +404,7 @@ Notes are diagnostic records with `severity: "note"`: `dep.note`, `dep.effect`, 
 | `errors`, `warnings`, `notes` | counts of diagnostic records before it |
 | `outcome` | `success` (exit 0), `failure`, `interrupted` (with `event`, as `SIGINT`) |
 | `exit_code` | the command's exit code |
-| `time_us`, `built` | when units built: each `{out, modules, rebuilt, bytes, time_us}`, `out` and `bytes` absent where there is no single output |
+| `time_us`, `built` | when units built: each `{artifact, kind, out, modules, rebuilt, bytes, time_us}`, `kind` the artifact's (`bin`, `static`, `shared`, `object`, `module`), `out` and `bytes` absent where there is no single output |
 
 Other records: `removed` (`path`, plus `artifact`, `target`, `profile` for a build) from a failed cell or `mach clean`. `host` and `target` from `mach info`. `project` and `key` from `mach project info`, `keys`, `get`. Under `-v` `unit`, `phase`, `counter`, `growth`, and under `-vv` also `phase_item`, `fact`.
 

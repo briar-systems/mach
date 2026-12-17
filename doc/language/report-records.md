@@ -734,7 +734,11 @@ before it):
 
 The human text ends the same way, with the single line `interrupted by SIGINT`.
 
-A `built` object has the unit's `out` (string, absent when the unit wrote no
+A `built` object has the unit's `artifact` (string, the `[artifact.X]` name, as
+the `unit` record names it, `<owner>.<artifact>` for a dependency's), its
+`kind` (string, the artifact's `kind` as the manifest spells it: `bin`,
+`static`, `shared`, `object` or `module`, the artifact's under `mach test` too,
+whose `out` is the test executable), `out` (string, absent when the unit wrote no
 output, as a `--list` run's), `modules` (integer), `rebuilt` (integer, the units
 the build compiled code for rather than taking from the object cache), `bytes`
 (integer, present when the output is one file: an executable, a static or shared
@@ -742,19 +746,19 @@ library or a finished module, never an `object` artifact's objects) and `time_us
 (integer).
 
 ```json
-{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":262071,"built":[{"out":"demo/out/linux-x86_64/debug/bin/demo","modules":51,"rebuilt":1,"bytes":52040,"time_us":262071}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":262071,"built":[{"artifact":"demo","kind":"bin","out":"demo/out/linux-x86_64/debug/bin/demo","modules":51,"rebuilt":1,"bytes":52040,"time_us":262071}]}
 ```
 
 A static library, and `mach test -a archive --list`, which links nothing and so has no `out`:
 
 ```json
-{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48814,"built":[{"out":"./out/j2/lib/calc.a","modules":1,"rebuilt":1,"bytes":3640,"time_us":48814}]}
-{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48183,"built":[{"modules":1,"rebuilt":1,"time_us":48183}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48814,"built":[{"artifact":"archive","kind":"static","out":"./out/j2/lib/calc.a","modules":1,"rebuilt":1,"bytes":3640,"time_us":48814}]}
+{"schema":4,"record":"summary","errors":0,"warnings":0,"notes":0,"outcome":"success","exit_code":0,"time_us":48183,"built":[{"artifact":"archive","kind":"static","modules":1,"rebuilt":1,"time_us":48183}]}
 ```
 
 ```
-summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=48409	built.out=./out/l2/lib/calc.a	built.modules=1	built.rebuilt=1	built.bytes=3640	built.time_us=48409
-summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=47618	built.modules=1	built.rebuilt=1	built.time_us=47618
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=48409	built.artifact=archive	built.kind=static	built.out=./out/l2/lib/calc.a	built.modules=1	built.rebuilt=1	built.bytes=3640	built.time_us=48409
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=success	exit_code=0	time_us=47618	built.artifact=archive	built.kind=static	built.modules=1	built.rebuilt=1	built.time_us=47618
 ```
 
 ## The lines encoding
@@ -774,7 +778,7 @@ record.
 ```
 diagnostic	schema=4	severity=error	code=name.unresolved	message=unresolved identifier `helpr`	origin=resolve	primary.file=src/bin/main.mach	primary.line=5	primary.column=9	primary.end_line=5	primary.end_column=14	primary.byte_start=84	primary.byte_end=89	help=did you mean `helper`?	fixes.label=replace with `helper`	fixes.edits.file=src/bin/main.mach	fixes.edits.line=5	fixes.edits.column=9	fixes.edits.end_line=5	fixes.edits.end_column=14	fixes.edits.byte_start=84	fixes.edits.byte_end=89	fixes.edits.replacement=helper
 run_end	schema=4	passed=2	failed=1	skipped=1	total=4	duration_ns=1374916	mismatch=1	infrastructure_failure=0	resource_exhaustion=0	timed_out=0	origin=test
-summary	schema=4	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us=102176	built.out=./out/linux-x86_64/debug/test/app/app	built.modules=28	built.rebuilt=0	built.bytes=36408	built.time_us=102176
+summary	schema=4	errors=0	warnings=0	notes=0	outcome=failure	exit_code=1	time_us=102176	built.artifact=app	built.kind=bin	built.out=./out/linux-x86_64/debug/test/app/app	built.modules=28	built.rebuilt=0	built.bytes=36408	built.time_us=102176
 ```
 
 ## Stability
