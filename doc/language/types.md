@@ -386,10 +386,11 @@ two vectors with the same lane count, `::` converts each lane with the scalar
 rule (a lane of `-7` becomes `-7.0` in `i32x4::f32x4`), and `:~` reads the
 bits of any vector of the same byte size. The lane-wise operators and the
 comparison-to-mask rule are in [operators.md](operators.md), including the
-shifts, whose two forms are `vec << vec` and `vec >> vec` with a count of the
-same shape (a uniform count is the same count in every lane of a literal,
-`v >> u32x4{k, k, k, k}`, and a scalar count is refused with
-`vector.shift_count`). What a target without hardware SIMD does with a vector
+shifts, whose two forms are `v << w` with `w` a count of the same shape,
+shifting each lane by its own count, and `v << n` with `n` any scalar integer,
+shifting every lane by `n`. A shift's count is a parameter of the shift, not an
+operand combined with the value, so it is the one place a scalar meets a
+vector. What a target without hardware SIMD does with a vector
 operator is the `simd` profile lever ([manifest.md](manifest.md),
 [policy.md](policy.md)).
 

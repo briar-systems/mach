@@ -325,7 +325,7 @@ pub fun add(a: i64, b: i64) i64 {
 | secret | `^T`, constant-time data |
 | std aliases | `bool` (`u1`), `usize`/`isize` (pointer width), `char` (`u8`), `str` (`*char`) |
 
-A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with constant `n`. Vector operators are lane-wise between the same shape, and a comparison yields an unsigned mask vector.
+A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with constant `n`. Vector operators are lane-wise between the same shape, and a comparison yields an unsigned mask vector. A shift's count is the exception: `v << n` with a scalar integer `n` shifts every lane by `n`, and `v << w` with a vector `w` of `v`'s type shifts each lane by its own.
 
 ## Operators and casts
 
