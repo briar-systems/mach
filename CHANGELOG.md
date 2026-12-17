@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.17.0] - 2026-12-17
+
+mach takes mirl 0.32.1 and mach-std 10.20.1.
+
+### Changed
+
+- mirl 0.32.0 and 0.32.1:
+  - A large copy or fill calls one shared routine per program instead of expanding at every site, and wasm builds with bulk memory use `memory.copy` and `memory.fill`. Compiling mirl takes 6.4% fewer cycles.
+  - A loop keeps a local record's fields in registers when its address goes only to calls that don't keep it, such as a vector's cold `grow`. LangArena Graph::DFS runs 14% fewer instructions.
+  - x86 copies a value of 32 bits or fewer with a 32-bit `mov`, so mach's compiler is 15.4 KB smaller.
+  - Register allocation reads what each value is rebuilt from once, not twice.
+- mach-std 10.20.1: `state_dir`, `runtime_dir`, file URIs, and Windows' own rules for `path.resolve` and `is_abs`.
+
 ## [8.16.0] - 2026-12-17
 
 mach takes mirl 0.31.1, masc 0.9.7 and mink 0.10.7.
