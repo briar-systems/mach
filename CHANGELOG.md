@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.17.1] - 2026-12-17
+
+mach takes mirl 0.33.0 and mink 0.10.8.
+
+### Fixed
+
+- mirl 0.33.0:
+  - Jump threading could hoist instructions into a block that the threaded edges no longer passed through, leaving invalid IR that compiled without an error. `std.io.runtime.wait` and `git.repository.open` were affected, and their code is now built from valid IR.
+  - aarch64 pairs secret loads and stores into `ldp` and `stp` outside constant-time functions.
+- mink 0.10.8: a darwin shared library with no sections, such as a library that exports nothing, now links.
+
 ## [8.17.0] - 2026-12-17
 
 mach takes mirl 0.32.1 and mach-std 10.20.1.
