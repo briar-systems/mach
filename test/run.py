@@ -34,8 +34,10 @@
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
-# words or in a manifest of the copy is the copy's absolute path, and each `<name>.bundle` in the copy
-# is cloned to a bare repository `<name>.git` beside it, so a `git` source can be a `file://` URL.
+# words or in a manifest of the copy is the copy's absolute path, and `file://{work}` its file URL,
+# `file:///D:/a/b` for `D:\a\b` on windows, and each `<name>.bundle` in the copy is cloned to a
+# bare repository `<name>.git` beside it, so a `git` source can be a `file://` URL. `{sep}` in a
+# step's text is the host's path separator, as a diagnostic spells the path of a file.
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
@@ -53,7 +55,10 @@
 # under test/out, never the caller's, with no display driver and no debugger.
 # exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
 # failed and some run or step was skipped.
-import argparse, concurrent.futures, json, os, re, resource, shutil, signal, subprocess, sys
+import argparse, concurrent.futures, json, os, pathlib, re, shutil, signal, subprocess, sys
+
+if os.name == 'posix':
+    import resource
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -307,16 +312,20 @@ def wine_prepare():
 TOOL_ENV = {'wine': (wine_prepare, wine_env)}
 
 # how a trap ends a run, as its return code, by the tool's name: wasmtime exits 128 + SIGABRT, wine
-# with the low byte of STATUS_ILLEGAL_INSTRUCTION. natively and under every other tool (qemu
-# raises the guest's signal) the trap instruction ends the run by SIGILL
+# with the low byte of STATUS_ILLEGAL_INSTRUCTION. under every other tool (qemu raises the guest's
+# signal) the trap instruction ends the run by SIGILL
 TOOL_TRAP = {'wasmtime': 134, 'wine': 0xC000001D & 0xff}
+
+# how a trap ends a native run: a windows host reports STATUS_ILLEGAL_INSTRUCTION whole, every
+# other host the trap instruction's SIGILL
+NATIVE_TRAP = 0xC000001D if os.name == 'nt' else -signal.SIGILL
 
 
 def trap_code(runner):
     # the return code a trap of a run through `runner` ends with
     if runner:
         return TOOL_TRAP.get(os.path.basename(runner[0]), -signal.SIGILL)
-    return -signal.SIGILL
+    return NATIVE_TRAP
 
 
 def tool_env(runner):
@@ -483,6 +492,13 @@ def one_project(cfg, path):
     return why, skipped
 
 
+def work_spelled(text, work, toml):
+    # `text` with `file://{work}` as the work directory's file URL and any other `{work}` as its
+    # path, escaped as a TOML basic string holds it where `toml` says the text is a manifest's
+    text = text.replace('file://{work}', pathlib.Path(work).as_uri())
+    return text.replace('{work}', work.replace('\\', '\\\\').replace('"', '\\"') if toml else work)
+
+
 def project_steps(cfg, path, skipped):
     rel = os.path.relpath(path, HERE)
     work = os.path.join(HERE, 'out', rel.replace(os.sep, '-'))
@@ -505,7 +521,7 @@ def project_steps(cfg, path, skipped):
                     held = f.read()
                 if '{work}' in held:
                     with open(manifest, 'w', encoding='utf-8') as f:
-                        f.write(held.replace('{work}', work))
+                        f.write(work_spelled(held, work, True))
     for n, code, argv, text, absent, tools in steps(path):
         if tools and cfg.host_only:
             skipped.append(f'{rel} step {n} (@{",".join(tools)}): --host-only')
@@ -515,7 +531,8 @@ def project_steps(cfg, path, skipped):
             skipped.append(f'{rel} step {n} (@{",".join(tools)}): {", ".join(missing)} not on the path')
             continue
         if not isinstance(code, str):
-            argv = [word.replace('{work}', work) for word in argv]
+            argv = [work_spelled(word, work, False) for word in argv]
+            text = text.replace('{sep}', os.sep) if text is not None else None
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
             if d.returncode != 0:
@@ -544,8 +561,9 @@ def project_steps(cfg, path, skipped):
 
 
 def main():
-    # a run that traps leaves no core file, and every run inherits the limit
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # a run that traps leaves no core file, and every run inherits the limit. windows writes none
+    if os.name == 'posix':
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     ap = argparse.ArgumentParser()
     ap.add_argument('--mach', default='mach')
     ap.add_argument('--mink', default='mink')
