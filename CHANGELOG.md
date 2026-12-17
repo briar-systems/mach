@@ -9,7 +9,9 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
-## [8.15.0] - 2026-12-17
+## [8.15.1] - 2026-12-17
+
+8.15.0 was tagged with the compiler still reporting 8.14.0 and never published. 8.15.1 is that release.
 
 mach takes mirl 0.28.0 and masc 0.9.6, the next round of the performance work under #5435, with two SPIR-V fixes.
 
