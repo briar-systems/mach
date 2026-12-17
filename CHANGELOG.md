@@ -9,6 +9,35 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.16.0] - 2026-12-17
+
+mach takes mirl 0.31.1, masc 0.9.7 and mink 0.10.7.
+
+### Changed
+
+- mirl 0.29.0 to 0.31.0, x86-64:
+  - AVX2 and AVX-512 shuffle and slide across their whole width: lane-crossing AVX2 shuffles run in 1.30G cycles, from 5.66G.
+  - AVX-512 masks live in the k registers.
+  - Builds use xmm16 to xmm31 through the evex forms.
+  - f16 lanes are held natively under AVX-512FP16.
+  - Selection counts the register a constant takes, and a tied operation picks the form whose operand dies where the result goes, so fewer copies are made. LangArena Compress::ArithEncode runs 4.2% fewer instructions.
+  - BMI2 builds rotate by a constant with `rorx`, which keeps its source, so SHA-256's `sigma0` drops from nine instructions to six.
+  - A test after and, or, xor, add or sub, in any form or at the start of a block with one predecessor, reuses their flags.
+- mirl 0.29.0 to 0.31.0, riscv V: the unit slides and shuffles at every `zvl`.
+- mirl 0.29.0 to 0.31.0, compile time:
+  - Analyses are brought up to date from a journal of each edit, not recomputed, so compiling mach runs 3.9% fewer instructions.
+  - A callee promising a fresh result is inlined with the promise kept.
+  - Register allocation asks fewer candidate locations, so allocating mink's `macho/dump` costs 13% less, with every decision unchanged.
+- masc 0.9.7: x86 rows name the evex form that reaches registers 16 to 31.
+- `mach init` declares the six hosts mach ships to: windows-aarch64 is in, linux-riscv64 out (#5458).
+
+### Fixed
+
+- SysV x86-64 passes 256-bit and 512-bit vectors, and records wrapping one, in ymm and zmm registers where the build has them, as the psABI says. They went on the stack in 8-byte pieces, which disagreed with C. Code that passes such a vector across a `#[symbol]`, `ext` or `#[export]` boundary must be rebuilt on both sides (mirl#1207).
+- Windows x64 returns a 256-bit or 512-bit vector in ymm0 or zmm0 where the build has the register, as MSVC and clang do (mirl#1207).
+- A darwin shared library with no code, such as one holding only debug info, links and signs. It came out with no `__TEXT` segment, which code signing needs (mink 0.10.7).
+- Converting an integer narrower than a pointer to a pointer zero-extends it. x86-64 carried the register's upper bits into the address, and aarch64 and riscv refused it (mirl#1381).
+
 ## [8.15.1] - 2026-12-17
 
 8.15.0 was tagged with the compiler still reporting 8.14.0 and never published. 8.15.1 is that release.
