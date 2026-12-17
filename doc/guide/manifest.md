@@ -33,7 +33,7 @@ git     = "https://github.com/briar-systems/mach-std"
 version = "^10.2.0"
 ```
 
-`mach init` writes this shape with six targets and a second profile, `release`. An unknown table or key is an error, and a required key has no default:
+`mach init` writes this shape with a second profile, `release`, and six targets, the hosts mach ships to: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`, `windows-x86_64` and `windows-aarch64`. An unknown table or key is an error, and a required key has no default:
 
 ```text
 error[manifest.missing_required] mach.toml: [profile.debug] is missing required key 'simd'. a profile declares optimize, debug and simd
