@@ -144,7 +144,10 @@ link over the previous, leaving only the last with no warning. Narrow with `-a`,
 and `-p`.
 
 `-o` names a canonical path inside the project root, as an artifact's `out` does:
-relative, `/`-separated, with no `.` or `..` component and no empty one.
+relative, with no `.` or `..` component and no empty one. The command line spells
+it as the host does, so on Windows `\` separates its components as `/` does, and
+`-w`, an entry file and a `--source` directory inside the current one are read the
+same way.
 `-o ../mach`, `-o ./mach` and `-o /tmp/mach` are refused with `-o must name a
 canonical path inside the project root, relative, with no . or .. component`, so
 a build never writes outside the tree it was asked to build.
