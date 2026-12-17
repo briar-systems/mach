@@ -143,7 +143,7 @@ for its rounding.
 
 `&` `|` `^` `~` `<<` `>>` — work on integer scalars. On integer-lane vectors
 all six apply lane-wise, and a vector shift's count is a vector of the same
-shape (see [SIMD vectors](#simd-vectors)).
+shape or a scalar integer (see [SIMD vectors](#simd-vectors)).
 
 ```mach fragment
 val x: i64    = (a & b) | (c ^ d);
@@ -579,26 +579,31 @@ the two differ only in how they are realized.
 | Lane family | `+` `-` | `*` | `/` | `%` | `& \| ^ ~` | `<< >>` | `== != < > <= >=` |
 |---|---|---|---|---|---|---|---|
 | float — `f16x8`, `f32x4`, `f64x2` | yes | yes | yes | no | — | no | → same-shape unsigned mask |
-| integer — `i8x16` `i16x8` `i32x4` `i64x2` (+ unsigned) | yes | yes | yes | no | yes | yes, by a same-shape count | → same-shape unsigned mask |
+| integer — `i8x16` `i16x8` `i32x4` `i64x2` (+ unsigned) | yes | yes | yes | no | yes | yes, by a same-shape or a scalar count | → same-shape unsigned mask |
 
 Both operands of a binary operator must be the **same** vector shape: there is no
-implicit scalar↔vector mixing and no cross-shape widening. Anything the table
-marks `no` is a compile error, not a silent fallback:
+implicit scalar↔vector mixing and no cross-shape widening, so `v + 3` is an
+error. A shift's count is the exception, because it is a parameter of the shift
+rather than data combined with the value, as it is for a scalar shift. Anything
+the table marks `no` is a compile error, not a silent fallback:
 
 - no vector `%` on any lane type;
 - bitwise `& | ^ ~` and the shifts `<< >>` require integer lanes;
-- a shift's count is a vector of the shifted type, never a scalar: `vec << vec`
-  and `vec >> vec` are the only two forms, and `v << 3` is an error that names
-  the form to write instead.
+- a shift takes one of two counts. `v << w` and `v >> w`, with `w` a vector of
+  `v`'s type, shift each lane by the count in the same lane. `v << n` and
+  `v >> n`, with `n` a scalar of any integer type, shift every lane by `n`. The
+  result has `v`'s type either way, and a scalar shifted by a vector count is
+  an error.
 
-A vector shift shifts each lane by the count in the same lane, and each lane
-follows the scalar operator exactly: `>>` is arithmetic on signed lanes and
-logical on unsigned ones, a lane count at or above the lane width saturates
-(`0`, or the sign fill for an arithmetic `>>`), and a lane count that is a
-compile-time constant at or above the width is an error. Whether a target
-packs a shift depends on its lane type alone, never on what the count holds.
-A uniform count, the same count in every lane of a literal, can take a shorter
-sequence, as one instruction on every baseline instruction set:
+Each lane of a vector shift follows the scalar operator exactly: `>>` is
+arithmetic on signed lanes and logical on unsigned ones, a count at or above
+the lane width saturates (`0`, or the sign fill for an arithmetic `>>`), a
+scalar count wider than the lane included, and a count that is a compile-time
+constant at or above the width, a scalar or any lane of a literal, is an error.
+Whether a target packs a shift depends on its lane type alone, never on what
+the count holds. A uniform count, a scalar or the same count in every lane of a
+literal, can take a shorter sequence, as one instruction on every baseline
+instruction set:
 
 ```mach
 use std.runtime;
@@ -607,17 +612,17 @@ use std.runtime;
 fun main(argc: i64, argv: **u8) i64 {
     val x: u32x4 = u32x4{1, 2, 0x80000000, 0xF0};
     val n: u32   = argc::u32 + 31;          # 32 at run time
-    val h: u32x4 = x >> u32x4{4, 4, 4, 4};  # one psrld on x86_64
-    val k: u32x4 = x << u32x4{n, n, n, n};  # at the lane width: every lane is 0
+    val h: u32x4 = x >> 4;                  # one psrld on x86_64
+    val k: u32x4 = x << n;                  # at the lane width: every lane is 0
     val m: u32x4 = x << u32x4{0, 1, 2, 3};  # a count per lane
     if (h[3] != 0x0F || k[2] != 0 || m[1] != 4) { ret 1; }
     ret 0;
 }
 ```
 
-```mach error a vector shift count must be a vector of the shifted type, not a scalar
+```mach error shift count 32 is at least the width of `u32` (32 bits)
 fun f(x: u32x4) u32x4 {
-    ret x << 3;
+    ret x << 32;
 }
 ```
 
@@ -696,8 +701,8 @@ target's features, so a debug build and an optimised one, and a count written
 in the shift or held in a local or a parameter, all get the same answer under
 `simd = "require"`. What the count holds only picks the sequence: on x86_64 a
 count the backend sees is the same value in every lane shifts every lane by
-that one value in one instruction. It sees one where the shift's operand is a
-literal of one value in every lane (`x >> u32x4{n, n, n, n}`), or, in a build
+that one value in one instruction. It sees one where the count is a scalar
+(`x >> n`) or a literal of one value in every lane (`x >> u32x4{n, n, n, n}`), or, in a build
 that promotes locals to registers (`-O`), a local holding one. Any other count
 is shifted in the vector registers once per lane, by that lane's count, and
 the lanes merged by packed shuffles, so no lane passes through a general
