@@ -36,6 +36,9 @@ mach takes mirl 0.31.1, masc 0.9.7 and mink 0.10.7.
 - SysV x86-64 passes 256-bit and 512-bit vectors, and records wrapping one, in ymm and zmm registers where the build has them, as the psABI says. They went on the stack in 8-byte pieces, which disagreed with C. Code that passes such a vector across a `#[symbol]`, `ext` or `#[export]` boundary must be rebuilt on both sides (mirl#1207).
 - Windows x64 returns a 256-bit or 512-bit vector in ymm0 or zmm0 where the build has the register, as MSVC and clang do (mirl#1207).
 - A darwin shared library with no code, such as one holding only debug info, links and signs. It came out with no `__TEXT` segment, which code signing needs (mink 0.10.7).
+- On Windows, a build reused nothing from the previous build, because the object cache recorded paths with `\` and looked them up with `/`. Every Windows build recompiled every module. Only changed modules are rebuilt now (#5456).
+- On Windows, an entry, `-o`, `-w` and `--source` may be named with `\` (#5456).
+- The template rename's fix-it escapes the strings it writes into `mach.toml` as TOML, as every other writer already did (#5456).
 - Converting an integer narrower than a pointer to a pointer zero-extends it. x86-64 carried the register's upper bits into the address, and aarch64 and riscv refused it (mirl#1381).
 
 ## [8.15.1] - 2026-12-17
