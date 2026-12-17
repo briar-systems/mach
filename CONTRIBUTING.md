@@ -117,8 +117,8 @@ python3 test/lsp/protocol.py a
 ```
 
 CI builds the compiler from the seed release and then with itself, and runs
-the unit tests with what it built, on each host it builds on. It does not run
-the language server's suite.
+the unit tests and the corpus (`--host-only`) with what it built, on each host
+it builds on. It does not run the language server's suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
