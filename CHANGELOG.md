@@ -9,6 +9,37 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.15.0] - 2026-12-17
+
+mach takes mirl 0.28.0 and masc 0.9.6, the next round of the performance work under #5435, with two SPIR-V fixes.
+
+### Added
+
+- A vector shifts by a scalar count, as `v << 3` or `v >> n`, shifting every lane by the same amount (#5447).
+- Three optimization passes a profile can turn off by name under `[profile.<name>.passes]`:
+  - `sink` forms an address step again next to the loads and stores that use it, so it isn't held in a register across calls (mirl#1365).
+  - `logic` folds and, or, xor and not over three values into one instruction where the target has one: SHA-256's majority and sigma0 are each one `vpternlogd` under AVX-512 (mirl#1362).
+  - `loopfit` aligns a hot loop so it touches as few 64-byte lines as its length allows, which makes loop speed stop depending on where the code lands. It costs about 0.9% of code size (mirl#1364, mirl#747).
+
+### Changed
+
+- mirl 0.28.0:
+  - Hot loops are laid out as one run. LangArena Sieve takes 4.6G cycles, from 5.4G, and Brainfuck::Recursion 6.0G to 6.3G, from 7.4G in 8.12.0 (mirl#1364).
+  - A three-point stencil reuses the load of the next element across trips (mirl#1345).
+  - Vector shifts by a constant use the immediate form, and AVX-512 forms vector rotates (mirl#1361).
+  - Chains of constant shifts fold, and a repeated compare reuses its flags (mirl#1359).
+- A private module `val` that no code outside its unit names gets local linkage, so an unreferenced one, and a constant every use of which was folded, leaves nothing in the object (mirl#1363).
+- `mach doc` leaves an array, record, tag or vector constant's value out of its table (#5440).
+
+### Fixed
+
+- A run-time shift count of a wider type than the shifted value saturates as documented (#5447).
+- SPIR-V: a physical pointer carried between blocks has its address defined, where release builds failed to link with "an id is used and never defined" (mirl#1375).
+- SPIR-V: reading or writing a `u1` local compiles in debug builds, including on targets without 8-bit integers (mirl#1376).
+- aarch64: a bulk copy with a 32-bit length compiles (mirl#1352).
+- x86-64 no longer emits a self-move when widening a truncation to a truth value (mirl#1298).
+- An x86 symbol whose first part spells a register, as `cs.mach`, is read as a symbol in listings (masc#808).
+
 ## [8.14.0] - 2026-12-16
 
 mach takes mirl 0.27.0, the rest of the performance work under #5435.
