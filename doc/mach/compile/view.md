@@ -34,8 +34,8 @@ Source: [`src/compile/view.mach`](../../../src/compile/view.mach)
 | :--- | :--- | :--- | :--- |
 | `NONE` | `Set` | `0` | the empty set |
 | `COUNT` | `usize` | `3` | the views a build can write |
-| `VIEWS` | `[COUNT]View` | `[COUNT]View{ View{name: "ir", tree: layout.IR, ext: "mirl", source: Source.lowered{}}, View{name: "ir-opt", tree: layout.IR_OPT, ext: "mirl", source: Source.scheduled{}}, View{name: "asm", tree: layout.ASM, ext: "masc", source: Source.listing{}}, }` | every view, in the order `--emit` lists them |
-| `UNSTREAMED` | `Streams` | `Streams{scheduled: opt[*io_writer.Writer].none{}, listing: opt[*io_writer.Writer].none{}}` | no text written as mirl compiles |
+| `VIEWS` | `[COUNT]View` | `[COUNT]View{...}` | every view, in the order `--emit` lists them |
+| `UNSTREAMED` | `Streams` | `Streams{...}` | no text written as mirl compiles |
 
 ## Types
 

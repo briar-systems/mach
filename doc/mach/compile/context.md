@@ -23,7 +23,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `TARGET` | `mach.session.query.Kind` | `query.Kind{name: "build context", role: query.INPUT, owner: query.KEY_UNOWNED}` | the build context of the last frozen build, keyed 0 |
+| `TARGET` | `mach.session.query.Kind` | `query.Kind{...}` | the build context of the last frozen build, keyed 0 |
 
 ## Functions
 

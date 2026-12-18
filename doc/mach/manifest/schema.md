@@ -56,6 +56,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`project_id_refused`](#project_id_refused) | the refusal of a `[project].id` that is no project id, which the manifest writes where the caller places it |
 | [`dep_name_refused`](#dep_name_refused) | the refusal of a dependency name that is no project id: a dependency is named by the project id it declares, which a `use` path spells |
 | [`is_project_path`](#is_project_path) | whether `value` is a canonical strict descendant of the project root: non-empty, '/'-separated, no '\\', not absolute, no drive letter, no empty component, no '.' or '..' component |
+| [`project_spelling`](#project_spelling) | `path`, as a command line names it in the host's spelling, with each separator the host reads written `/`, the spelling `is_project_path` holds a path to |
 | [`check_path`](#check_path) | refuse a path that `is_project_path` does not admit, naming it as `field` and pointing at `sp`, the value as written |
 | [`ids_of`](#ids_of) | intern every element of an array of strings the schema check has admitted |
 | [`holder`](#holder) | how many of a key's leading segments name the table its row's key is written in |
@@ -611,6 +612,22 @@ whether `value` is a canonical strict descendant of the project root: non-empty,
 | :--- | :--- |
 | `value` | the candidate path |
 | **returns** | true when every rule holds |
+
+### project_spelling
+
+```mach
+pub fun project_spelling(a: *std.allocator.Allocator, path: str) res[str, StrError]
+```
+
+`path`, as a command line names it in the host's spelling, with each separator the host reads
+written `/`, the spelling `is_project_path` holds a path to. on windows `\` separates as `/`
+does, and elsewhere a `\` is a byte of a name and is kept, for `is_project_path` to refuse
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the result |
+| `path` | the path as written |
+| **returns** | the respelled copy; err when it cannot be allocated |
 
 ### check_path
 

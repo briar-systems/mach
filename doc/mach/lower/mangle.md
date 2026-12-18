@@ -110,7 +110,8 @@ pub fun value_instance_name(
 the symbol of a value instance: its declaration's name with each comptime value after a `$`
 
 an integer is its decimal magnitude with `n` before a negative one, a float is `fx` and the
-sixteen hex digits of its binary64 bits, and a string is quoted with `\` and `"` escaped
+sixteen hex digits of its binary64 bits, a string is quoted with `\` and `"` escaped, and a
+function is `fn.` and its declaration's name, with each type argument of a generic one after `$$`
 
 | Parameter | |
 | :--- | :--- |

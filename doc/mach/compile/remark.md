@@ -2,11 +2,11 @@
 
 # mach.compile.remark
 
-the remarks of a build that asks for mirl's report (`--passes`): what the optimiser left undone and why, placed in
-the build's sources. mirl gives them (`mirl.target.remark`) and never changes the code for them, the compile of each
-module hands them back (`mach.compile.backend.compile.Remark`), and the project keeps them, placed, until the build
-shows them and writes them for the language server (`mach.build.remarks`). a new kind of remark is a new kind name
-and a case of the text below, with no change to how one is carried
+placed optimization remarks for build reports, the language server and a function that requires its loops vectorized
+
+mirl gives each remark as one record: the optimization missed, the instruction it is about and its cause (a missing
+fact, a shape no pass handles, or a cost the model declined), which `mirl.target.remark` states. this is the one place
+mach words a remark, from that record alone
 
 Source: [`src/compile/remark.mach`](../../../src/compile/remark.mach)
 
@@ -19,17 +19,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | Functions | |
 | :--- | :--- |
 | [`dnit`](#dnit) | give back what a remark owns through `a` |
-| [`message`](#message) | what a remark says |
-| [`help`](#help) | the fix a remark names: the promise on its parameter where it has one, and otherwise hoisting the load by hand, allocated through `a` |
-| [`placed`](#placed) | whether a remark's load stands at a place the sources hold |
+| [`kind`](#kind) | the name of the optimization a remark missed, as its record's `kind` states it |
+| [`cause`](#cause) | the name of a remark's cause, as its record's `cause` states it |
+| [`fact`](#fact) | the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark of another cause |
+| [`message`](#message) | what a remark says: what was missed, and why |
+| [`help`](#help) | the fix a remark names |
+| [`placed`](#placed) | whether a remark stands at a place the sources hold |
 
 ---
-
-## Constants
-
-| Name | Type | Value | |
-| :--- | :--- | :--- | :--- |
-| `LOAD_KEPT` | `str` | `"load_kept"` | the kind of remark that a store of its loop keeps a load in the loop, the only one there is |
 
 ## Types
 
@@ -37,9 +34,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 ```mach
 pub rec Remark {
+    missed:    Missed;
+    cause:     Cause;
     function:  str;
-    load:      mach.base.source.Location;
-    store:     mach.base.source.Location;
+    at:        mach.base.source.Location;
+    against:   mach.base.source.Location;
     parameter: str;
 }
 ```
@@ -48,10 +47,12 @@ one remark, placed
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `function` | `str` | the symbol of the function holding the load |
-| `load` | `mach.base.source.Location` | where the source reads, an invalid location where mirl stated none |
-| `store` | `mach.base.source.Location` | where the source writes, an invalid location where mirl stated none |
-| `parameter` | `str` | the parameter a promise that its bytes lie apart from what the store writes would free the load through, nil where the load reads through none or the store writes through the same one |
+| `missed` | `Missed` | the optimization missed |
+| `cause` | `Cause` | why, as mirl gives it |
+| `function` | `str` | the symbol of the function holding the instruction it is about |
+| `at` | `mach.base.source.Location` | where the source holds that instruction, an invalid location where mirl stated none |
+| `against` | `mach.base.source.Location` | where the source holds the instruction against a missing fact, as a store that may write the bytes a load reads, an invalid location where there is none or mirl stated none |
+| `parameter` | `str` | the parameter a promise of which gives the missing fact, or that holds the value it is about, nil where none does |
 
 ## Functions
 
@@ -63,13 +64,37 @@ pub fun dnit(a: *std.allocator.Allocator, r: *Remark)
 
 give back what a remark owns through `a`
 
+### kind
+
+```mach
+pub fun kind(r: *Remark) str
+```
+
+the name of the optimization a remark missed, as its record's `kind` states it
+
+### cause
+
+```mach
+pub fun cause(r: *Remark) str
+```
+
+the name of a remark's cause, as its record's `cause` states it
+
+### fact
+
+```mach
+pub fun fact(r: *Remark) str
+```
+
+the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark of another cause
+
 ### message
 
 ```mach
-pub fun message(r: *Remark) str
+pub fun message(a: *std.allocator.Allocator, r: *Remark) res[str, mach.base.fail.Fail]
 ```
 
-what a remark says
+what a remark says: what was missed, and why
 
 ### help
 
@@ -77,8 +102,7 @@ what a remark says
 pub fun help(a: *std.allocator.Allocator, r: *Remark) res[str, mach.base.fail.Fail]
 ```
 
-the fix a remark names: the promise on its parameter where it has one, and otherwise hoisting the load by hand,
-allocated through `a`
+the fix a remark names
 
 ### placed
 
@@ -86,5 +110,5 @@ allocated through `a`
 pub fun placed(r: *Remark) bool
 ```
 
-whether a remark's load stands at a place the sources hold
+whether a remark stands at a place the sources hold
 

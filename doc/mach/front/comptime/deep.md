@@ -71,7 +71,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | `NODE_REFUSED` | `NodeKind` | `3` | a leaf that has no compile-time value, with the refusal reading it gives |
 | `NODE_ADDRESS` | `NodeKind` | `4` | the address of `symbol`, then of the place its members step to: a field, named, or an element, unnamed, each a scalar holding its ordinal at the type it steps into |
 | `NODE_LINKED` | `NodeKind` | `5` | an integer the link fixes: its members the address added, a scalar holding the constant added as an i64's bits, and where it has a third the address taken away |
-| `NONE` | `Node` | `Node{shape: 0xFFFFFFFF, at: 0}` | the node of no value |
+| `NONE` | `Node` | `Node{...}` | the node of no value |
 | `NO_SHAPE` | `u32` | `0xFFFFFFFF` | no shape a builder expects of a value |
 | `PROJECT_MEMBER` | `ProjectionKind` | `1` |  |
 | `PROJECT_UNSELECTED` | `ProjectionKind` | `2` | a case literal holding another case, `head` |

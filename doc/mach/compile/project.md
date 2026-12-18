@@ -10,7 +10,7 @@ dependency closure a plan's cells share.
 
 Source: [`src/compile/project.mach`](../../../src/compile/project.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../base/handle.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider.disk`](../base/source/provider/disk.md), [`mach.base.source.provider.overlay`](../base/source/provider/overlay.md), [`mach.compile.backend`](backend.md), [`mach.compile.cache.compiler`](cache/compiler.md), [`mach.compile.cache.objects`](cache/objects.md), [`mach.compile.cache.record`](cache/record.md), [`mach.compile.demand`](demand.md), [`mach.compile.readahead`](readahead.md), [`mach.compile.remark`](remark.md), [`mach.compile.request`](request.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.expect`](../front/expect.md), [`mach.front.load`](../front/load.md), [`mach.lower.context`](../lower/context.md), [`mach.lower.linkage`](../lower/linkage.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.plan`](../manifest/plan.md), [`mach.manifest.template`](../manifest/template.md), [`mach.report.readout`](../report/readout.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md), [`mach.target.resolved`](../target/resolved.md), [`mach.type`](../type.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../base/handle.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider.disk`](../base/source/provider/disk.md), [`mach.base.source.provider.overlay`](../base/source/provider/overlay.md), [`mach.compile.backend`](backend.md), [`mach.compile.cache.compiler`](cache/compiler.md), [`mach.compile.cache.objects`](cache/objects.md), [`mach.compile.cache.record`](cache/record.md), [`mach.compile.demand`](demand.md), [`mach.compile.offer.storage`](offer/storage.md), [`mach.compile.readahead`](readahead.md), [`mach.compile.remark`](remark.md), [`mach.compile.request`](request.md), [`mach.front.comptime.scope`](../front/comptime/scope.md), [`mach.front.expect`](../front/expect.md), [`mach.front.load`](../front/load.md), [`mach.lower.context`](../lower/context.md), [`mach.lower.linkage`](../lower/linkage.md), [`mach.manifest.link`](../manifest/link.md), [`mach.manifest.model`](../manifest/model.md), [`mach.manifest.plan`](../manifest/plan.md), [`mach.manifest.template`](../manifest/template.md), [`mach.report.readout`](../report/readout.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md), [`mach.target.resolved`](../target/resolved.md), [`mach.type`](../type.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -20,8 +20,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Closure`](#closure) | `rec` | a root manifest's located dependency closure: every dependency realized under dep/, its manifest read once, and its direct edges |
 | [`ProjectConfig`](#projectconfig) | `rec` | what a configured build cell compiles and where it writes |
 | [`ArtifactEntry`](#artifactentry) | `rec` | an artifact entry the union walk loads: the entry module, the artifact it is of, its kind and where the artifact's `entry` is written in the manifest |
+| [`ModuleSummary`](#modulesummary) | `rec` | identities needed after the front end releases the source |
 | [`ModuleEntry`](#moduleentry) | `rec` | a module the project loaded: its identity, what the load decided for it, and the codegen staging of its objects |
-| [`Offer`](#offer) | `rec` | a module's offer: mirl's text of the bodies it offers and its names list, a line per symbol the text states (mirl.opt.offer), both drawn from `a` |
 | [`Record`](#record) | `rec` | the cache record a compiled object carries into `obj/`, nil until the cache publishes one |
 | [`TestObject`](#testobject) | `rec` | a module's test object, beside its normal object and never changing it: the module's tests and what they reach that the normal object does not define |
 | [`Project`](#project) | `rec` | one project compiled for one build cell: its request, configuration and target, its module table with each module's products and objects, the object cache's state and the link job |
@@ -34,7 +34,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`closure_init`](#closure_init) | a closure that holds no dependency |
 | [`closure_dnit`](#closure_dnit) | free every entry of a closure, leaving it empty |
 | [`kind_name`](#kind_name) | the manifest's spelling of artifact kind `k`, interned: `bin` for an executable, else its output kind's |
-| [`offer_dnit`](#offer_dnit) | give back an offer's bytes, leaving it empty |
 | [`record_dnit`](#record_dnit) | give back a record's bytes |
 | [`unit_count`](#unit_count) | the units the build compiles its emitted modules in, one object each: one per module, or one for them all where the family that compiles the build takes an artifact whole |
 | [`unit_module`](#unit_module) | the module whose entry holds unit `u`'s object, mirl text and listing: the module itself, or for an artifact taken whole the last module emitted, which no other emitted module imports |
@@ -247,6 +246,24 @@ pub rec ArtifactEntry {
 an artifact entry the union walk loads: the entry module, the artifact it is of, its kind and
 where the artifact's `entry` is written in the manifest
 
+### ModuleSummary
+
+```mach
+pub rec ModuleSummary {
+    object:   [32]u8;
+    template: [32]u8;
+    ready:    bool;
+}
+```
+
+identities needed after the front end releases the source
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `object` | `[32]u8` | complete module key shared with its test object |
+| `template` | `[32]u8` | digest used by modules instantiating this module's generics |
+| `ready` | `bool` | both keys have been computed for this load |
+
 ### ModuleEntry
 
 ```mach
@@ -267,14 +284,7 @@ pub rec ModuleEntry {
     cache_checked: bool;
     cache_hit:     bool;
     cache_under:   [32]u8;
-    # the key this load built for the module's object, when it has one, which covers its whole
-    # source and keys its test object
-    cache_key:   [32]u8;
-    cache_keyed: bool;
-    # what the module's readers' keys read of it, beside cache_key (compile/cache, key_module):
-    # surface_digest its importers', template_digest an instance's of its declaring module
-    surface_digest:  [32]u8;
-    template_digest: [32]u8;
+    summary:       ModuleSummary;
     # the module's object is reused, its record stands for its whole source, and nothing the
     # build compiles imports it, so the build does not ask for its front end: its record stands
     # in for its front end's warnings, which `recorded` holds
@@ -300,37 +310,13 @@ pub rec ModuleEntry {
     # its importers as soon as it is made and moved here at its unit's completion, or read from the record of its
     # restored object, empty when it offers none. only the owner replaces it, at its own unit's completion, and the
     # bytes it held were handed to no unit of that pass
-    offer: Offer;
+    offer: mach.compile.offer.storage.Offer;
 }
 ```
 
 a module the project loaded: its identity, what the load decided for it, and the codegen
 staging of its objects. its front-end products are the query engine's, keyed by its file and
 its stable id, and read through mach.compile.frontend
-
-### Offer
-
-```mach
-pub rec Offer {
-    a:         *std.allocator.Allocator;
-    text:      *u8;
-    text_len:  u32;
-    names:     *u8;
-    names_len: u32;
-}
-```
-
-a module's offer: mirl's text of the bodies it offers and its names list, a line per symbol the text states
-(mirl.opt.offer), both drawn from `a`. both nil when it offers nothing. its bytes never move while it is held, so a
-unit's run reads them as views
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `a` | `*std.allocator.Allocator` | the allocator its bytes are drawn from, nil when it holds none |
-| `text` | `*u8` | the text of the offered bodies |
-| `text_len` | `u32` | its length |
-| `names` | `*u8` | its names list |
-| `names_len` | `u32` | their length |
 
 ### Record
 
@@ -562,14 +548,6 @@ pub fun kind_name(p: *Project, k: Spelled) res[mach.base.intern.StrId, mach.base
 ```
 
 the manifest's spelling of artifact kind `k`, interned: `bin` for an executable, else its output kind's
-
-### offer_dnit
-
-```mach
-pub fun offer_dnit(o: *Offer)
-```
-
-give back an offer's bytes, leaving it empty
 
 ### record_dnit
 

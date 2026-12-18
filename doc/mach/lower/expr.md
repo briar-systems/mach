@@ -11,7 +11,7 @@ global's initializer folds to.
 
 Source: [`src/lower/expr.mach`](../../../src/lower/expr.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast.expr`](../front/ast/expr.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.comptime.value`](../front/comptime/value.md), [`mach.front.resolve`](../front/resolve.md), [`mach.lower.builder`](builder.md), [`mach.lower.context`](context.md), [`mach.lower.value`](value.md), [`mach.type.kind`](../type/kind.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast.expr`](../front/ast/expr.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.comptime.value`](../front/comptime/value.md), [`mach.front.resolve`](../front/resolve.md), [`mach.lower.builder`](builder.md), [`mach.lower.context`](context.md), [`mach.lower.storage`](storage.md), [`mach.lower.value`](value.md), [`mach.type.kind`](../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -31,8 +31,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`try_lower_comptime_intrinsic`](#try_lower_comptime_intrinsic) | lower a call of a comptime intrinsic a runtime value stands for: a comptime path, `$type_name`, `$type_id`, `$zeroize`, or a layout measurement as `$size_of` |
 | [`expr_names`](#expr_names) | whether the expression `eid` may name the local `sym`, anything not read taken to |
 | [`expr_span_of`](#expr_span_of) | where expression `eid` is written; an expression its syntax lacks records an internal failure and has the empty span |
-| [`lower_into`](#lower_into) | the value a store into `dest` consumes, as `lower_stored_rvalue` gives it, with `dest` armed as the place an aggregate value of `eid` is built in when `armed` holds |
-| [`lower_stored_rvalue`](#lower_stored_rvalue) | the value a store consumes |
+| [`lower_for_store`](#lower_for_store) | evaluate a store source with its own storage request |
 | [`branch_on`](#branch_on) | branch to `then_b` where the condition `eid` holds, else to `else_b` |
 | [`condition_value`](#condition_value) | the truth a branch tests of `v`, the value of the condition `eid`: a comparison, a logical operator or a runtime `sel` as it is, any other value compared equal to 1 |
 | [`refuse_mixed`](#refuse_mixed) | refuse the pointer `v` written where `at` holds a pointer of the type `held` names, when one of the two is physical and the other logical: memory, a result and a parameter no call names a storage of hold physical pointers only, and a pointer local holds the class its initializer gave it, so a logical pointer stored there, or a physical one where a logical one is held, is a register one path makes logical and another physical (types.md, "pointers on spir-v") |
@@ -193,25 +192,20 @@ pub fun expr_span_of(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.
 where expression `eid` is written; an expression its syntax lacks records an internal failure
 and has the empty span
 
-### lower_into
+### lower_for_store
 
 ```mach
-pub fun lower_into(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId, armed: bool, dest: mach.lower.value.Value, in_place: bool, borrowed: *bool, built: *bool) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun lower_for_store(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId, req: *mach.lower.storage.Request) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-the value a store into `dest` consumes, as `lower_stored_rvalue` gives it, with `dest` armed as the place an
-aggregate value of `eid` is built in when `armed` holds. `built` says it was built there, leaving nothing to store.
-whatever destination was armed before is armed again after
+evaluate a store source with its own storage request
 
-### lower_stored_rvalue
-
-```mach
-pub fun lower_stored_rvalue(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId, in_place: bool, borrowed: *bool) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-the value a store consumes. when `in_place` holds, nothing writes memory between this read
-and the store, so an aggregate place is read where it lies and the store copies from it:
-the aggregate copy is overlap-safe, so no snapshot sits between them
+| Parameter | |
+| :--- | :--- |
+| `ctx` | current lowering |
+| `eid` | source expression |
+| `req` | permissions and the resulting storage choice |
+| **returns** | the value consumed by the store or the lowering failure |
 
 ### branch_on
 

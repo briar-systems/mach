@@ -124,6 +124,8 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_generic_param`](#intern_generic_param) | the type of one type parameter of a generic declaration |
 | [`intern_function`](#intern_function) | the function type of a signature |
 | [`with_timed`](#with_timed) | the function type `tid` with the constant-time mode `timed` in place of its own |
+| [`with_pure`](#with_pure) | the function type `tid` stating `#[pure]` where `pure` holds, and not where it does not |
+| [`pure_of`](#pure_of) | whether the function type `tid` states `#[pure]`, false for any other type |
 | [`with_convention`](#with_convention) | the function type `tid` called by the convention `convention` in place of its own |
 | [`convention_of`](#convention_of) | the calling convention the function type `tid` states, CONVENTION_MACH for any other type |
 | [`is_fun_type`](#is_fun_type) | whether `tid` is a function type |
@@ -178,7 +180,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | `TIMED_HARD` | `u8` | `2` |  |
 | `CONVENTION_MACH` | `u8` | `0` | the calling convention a function type is called by, part of its identity: mach's own, the default, or the target's platform convention, which code other than mach's calls by |
 | `CONVENTION_PLATFORM` | `u8` | `1` |  |
-| `CONVENTIONS` | `[2]str` | `[2]str{"mach", "platform"}` | the name `#[convention]` spells each convention by, indexed by its value |
+| `CONVENTIONS` | `[2]str` | `[2]str{...}` | the name `#[convention]` spells each convention by, indexed by its value |
 | `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
 | `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
 | `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
@@ -261,6 +263,7 @@ pub rec TypeFun {
     c_variadic:     bool;
     timed:          u8;
     convention:     u8;
+    pure:           bool;
     next_in_bucket: TypeId;
 }
 ```
@@ -275,6 +278,7 @@ the parts of a function type
 | `c_variadic` | `bool` | whether it takes C variadic arguments after its parameters |
 | `timed` | `u8` | the constant-time mode it states, one of the `TIMED_` values, part of its identity |
 | `convention` | `u8` | the calling convention it is called by, one of the `CONVENTION_` values, part of its identity |
+| `pure` | `bool` | a call of a value of it reads and writes no memory past its callee's frame, so its result depends on its arguments alone (`#[pure]`), part of its identity |
 | `next_in_bucket` | `TypeId` | the next function type whose signature hash shares its bucket, TYPE_NIL at the end |
 
 ### TypeOwner
@@ -1438,7 +1442,7 @@ the type of one type parameter of a generic declaration
 ### intern_function
 
 ```mach
-pub fun intern_function(ti: *TypeInterner, ret_type: TypeId, params: *TypeId, count: u32, c_variadic: bool, timed: u8, convention: u8) res[TypeId, mach.base.fail.Fail]
+pub fun intern_function(ti: *TypeInterner, ret_type: TypeId, params: *TypeId, count: u32, c_variadic: bool, timed: u8, convention: u8, pure: bool) res[TypeId, mach.base.fail.Fail]
 ```
 
 the function type of a signature
@@ -1452,6 +1456,7 @@ the function type of a signature
 | `c_variadic` | whether it takes C variadic arguments after them |
 | `timed` | the constant-time mode it states, one of the `TIMED_` values |
 | `convention` | the calling convention it is called by, one of the `CONVENTION_` values |
+| `pure` | whether it states `#[pure]` |
 | **returns** | the interned type, or a failure for nil `params` with a nonzero count or growing the store |
 
 ### with_timed
@@ -1461,6 +1466,22 @@ pub fun with_timed(ti: *TypeInterner, tid: TypeId, timed: u8) res[TypeId, mach.b
 ```
 
 the function type `tid` with the constant-time mode `timed` in place of its own
+
+### with_pure
+
+```mach
+pub fun with_pure(ti: *TypeInterner, tid: TypeId, pure: bool) res[TypeId, mach.base.fail.Fail]
+```
+
+the function type `tid` stating `#[pure]` where `pure` holds, and not where it does not
+
+### pure_of
+
+```mach
+pub fun pure_of(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether the function type `tid` states `#[pure]`, false for any other type
 
 ### with_convention
 

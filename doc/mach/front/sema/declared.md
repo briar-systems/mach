@@ -13,8 +13,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- |
 | [`seed_builtins`](#seed_builtins) | seed the walk's built-in bindings, of which there are none: it does nothing |
 | [`timed_of`](#timed_of) | the constant-time mode `#[constant_time]` gives a declaration |
-| [`fun_value_type`](#fun_value_type) | the type of a function's value, its signature marked with the mode the function is declared constant time in, so it converts to a function type marked no stronger |
-| [`alias_type`](#alias_type) | the type an alias names for its written type: the function type marked with the mode its `#[constant_time]` states, the one alias that is not the type it is written as, else the written type itself |
+| [`fun_value_type`](#fun_value_type) | the type of a function's value, its signature marked with the mode the function is declared constant time in, so it converts to a function type marked no stronger, and an `ext` function's marked `#[pure]` where it states that |
+| [`alias_type`](#alias_type) | the type an alias names for its written type: the function type marked with the mode its `#[constant_time]` states, its `#[convention]` and its `#[pure]`, the one alias that is not the type it is written as, else the written type itself |
 | [`stated_convention`](#stated_convention) | the convention `#[convention]` states on a declaration, none where it states none |
 | [`boundary`](#boundary) | whether a function is a symbol boundary, which code mach did not compile may call or define: an `ext fun`, one named by `#[symbol]`, exported, a `#[weak]` default or `#[naked]`, or one taking C variadic arguments |
 | [`fun_convention`](#fun_convention) | the convention a function is called by: the one its `#[convention]` states, else the platform's for a symbol boundary and mach's own for any other |
@@ -83,7 +83,8 @@ pub fun fun_value_type(sc: *mach.front.sema.context.SemaContext, d: *mach.front.
 ```
 
 the type of a function's value, its signature marked with the mode the function is declared
-constant time in, so it converts to a function type marked no stronger. a `#[weak]` default,
+constant time in, so it converts to a function type marked no stronger, and an `ext` function's marked `#[pure]`
+where it states that. a `#[weak]` default,
 which another definition may replace, and a declaration with no body of its own state no mode
 
 | Parameter | |
@@ -100,8 +101,8 @@ pub fun alias_type(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.
 ```
 
 the type an alias names for its written type: the function type marked with the mode its
-`#[constant_time]` states, the one alias that is not the type it is written as, else the
-written type itself. a misplaced mark is refused by the attribute's validation and names
+`#[constant_time]` states, its `#[convention]` and its `#[pure]`, the one alias that is not the type it is written
+as, else the written type itself. a misplaced mark is refused by the attribute's validation and names
 the written type
 
 | Parameter | |

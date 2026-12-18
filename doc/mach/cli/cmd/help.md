@@ -18,8 +18,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "help", aliases: args.NO_WORDS, help: "show help for a command", usage: "[command [action]]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: 2, passthrough: false}` | `mach help`, and the page any command renders for `--help` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach help` to beyond the parse |
+| `COMMAND` | `std.args.Command` | `std_args.Command{...}` | `mach help`, and the page any command renders for `--help` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach help` to beyond the parse |
 
 ## Functions
 

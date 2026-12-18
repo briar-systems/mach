@@ -69,7 +69,7 @@ pub rec Lowered {
     lower:     std.chrono.duration.Duration;
     functions: u64;
     ir_count:  u64;
-    offers:    Slice[mach.compile.offer.Candidate];
+    bound:     mach.compile.offer.Bound;
     spent:     bool;
 }
 ```
@@ -83,7 +83,7 @@ until `dnit`
 | `lower` | `std.chrono.duration.Duration` | lowering the module into mirl |
 | `functions` | `u64` | the module's functions, as mirl's module holds them |
 | `ir_count` | `u64` | the instructions lowering built into its bodies, as mirl's bodies hold them |
-| `offers` | `Slice[mach.compile.offer.Candidate]` | the other modules' offers of their bodies the module may bind before it is compiled (compile/offer), views on the heap of offers handed over, which outlive the compile |
+| `bound` | `mach.compile.offer.Bound` | the other modules' offers of their bodies and the pieces of each the module binds before it is compiled (compile/offer), views of offers handed over, which outlive the compile, chosen on the unit's heap |
 | `spent` | `bool` | compiling the module tore down the heap |
 
 ### Job

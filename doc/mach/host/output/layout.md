@@ -35,7 +35,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | `STAGE` | `str` | `".stage"` | build step scratch space, one subdirectory per step, reset before the step runs |
 | `DEPENDENCY` | `str` | `"dep"` | a dependency's artifact outputs, one subdirectory per dependency id |
 | `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS within CACHE |
-| `TREES` | `[8]str` | `[8]str{OBJ, IR, IR_OPT, ASM, TEST, CACHE, STAGE, DEPENDENCY}` |  |
+| `TREES` | `[8]str` | `[8]str{...}` |  |
 | `REMARKS` | `str` | `".remarks"` | the file a build that asks for mirl's report writes its remarks to, which the language server reads |
 
 ## Functions

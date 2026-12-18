@@ -197,7 +197,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `UNMARKED` | `Marks` | `Marks{volatile: false, coherent: false}` |  |
+| `UNMARKED` | `Marks` | `Marks{...}` |  |
 
 ## Types
 

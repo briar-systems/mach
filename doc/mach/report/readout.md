@@ -44,7 +44,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Tally`](#tally) | `rec` | a counter's value: one module's under LEVEL_ITEMS, named by it, or the unit's total under LEVEL_PHASES, with a nil name |
 | [`Fact`](#fact) | `rec` | one fact of what a phase settled, under LEVEL_ITEMS: the target's isa, abi and the rest |
 | [`Closed`](#closed) | `def` | what a unit's summary closes: an artifact built, a check, a test build's dispatcher, or a unit that failed or was never built |
-| [`Summary`](#summary) | `rec` | a unit finished: what it closed, its artifact, target and profile, the output path, the modules in it, the compiled units the build made code for of the units it holds, whether the output was written, its size in bytes when the output is one file, whether phase rows were kept and so `other` holds the time no row accounts for, the unit's wall time, and what a unit that failed or was not built removed from an earlier build, nil past the last |
+| [`Summary`](#summary) | `rec` | a unit finished: what it closed, its artifact, the artifact's kind as a manifest's `kind` spells it, its target and profile, the output path, the modules in it, the compiled units the build made code for of the units it holds, whether the output was written, its size in bytes when the output is one file, whether phase rows were kept and so `other` holds the time no row accounts for, the unit's wall time, and what a unit that failed or was not built removed from an earlier build, nil past the last |
 | [`Failure`](#failure) | `rec` | a failure that reached no diagnostic store, and the phase it is reported under |
 | [`Reported`](#reported) | `rec` | one diagnostic, reported once, with the sources it points into |
 | [`TestResult`](#testresult) | `rec` | one test's result, filled in place when the test finishes |
@@ -138,7 +138,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `PHASE_COUNT` | `usize` | `19` |  |
 | `PHASE_NONE` | `Phase` | `0xffffffff` | no phase: a row's parent when it has none |
 | `STAGE_COUNT` | `usize` | `7` | mirl's and masc's stages, the rows a module's step carves out of prepare, in the order mirl runs them |
-| `STAGES` | `[STAGE_COUNT]Phase` | `[STAGE_COUNT]Phase{PASSES, SELECT, ALLOC, FRAME, EMIT, LAYOUT, ENCODE}` |  |
+| `STAGES` | `[STAGE_COUNT]Phase` | `[STAGE_COUNT]Phase{...}` |  |
 | `DETAIL_COUNT` | `Detail` | `0` | its count and the noun that counts it: `55 modules` |
 | `DETAIL_TARGET` | `Detail` | `1` | the unit's target and profile: `linux-x86_64 debug` |
 | `DETAIL_REUSED` | `Detail` | `2` | what the cache reused: `none reused`, `51 reused` |
@@ -303,6 +303,7 @@ unit that failed or was never built
 pub rec Summary {
     closed:   Closed;
     artifact: str;
+    kind:     str;
     target:   str;
     profile:  str;
     out:      str;
@@ -319,9 +320,9 @@ pub rec Summary {
 }
 ```
 
-a unit finished: what it closed, its artifact, target and profile, the output path, the
-modules in it, the compiled units the build made code for of the units it holds, whether
-the output was written, its size in bytes when the output is one file, whether phase rows
+a unit finished: what it closed, its artifact, the artifact's kind as a manifest's `kind`
+spells it, its target and profile, the output path, the modules in it, the compiled units
+the build made code for of the units it holds, whether the output was written, its size in bytes when the output is one file, whether phase rows
 were kept and so `other` holds the time no row accounts for, the unit's wall time, and
 what a unit that failed or was not built removed from an earlier build, nil past the last
 

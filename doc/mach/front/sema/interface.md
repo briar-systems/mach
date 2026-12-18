@@ -9,7 +9,7 @@ holds and points into no syntax tree, scope or other product
 
 Source: [`src/front/sema/interface.mach`](../../../../src/front/sema/interface.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.template`](template.md), [`mach.session.module`](../../session/module.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.attribute`](../attribute.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.template`](template.md), [`mach.session.module`](../../session/module.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -54,6 +54,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `DECLARATION_PLACED` | `DeclarationFlags` | `256` | a var `#[at]` places, at the address its author states, so no convention's floor holds of it |
 | `DECLARATION_FOREIGN` | `DeclarationFlags` | `512` | a function code mach does not compile may name (attribute.named_outside), so every reference to it keeps to what foreign code expects of it |
 | `DECLARATION_COLD` | `DeclarationFlags` | `1024` | a `#[cold]` function, rarely called: a call of it is laid out apart, a `#[weak]` default's included |
+| `DECLARATION_PURE` | `DeclarationFlags` | `2048` | a `#[pure]` ext function: a call of it reads and writes no memory past its frame, trusted from its declaration |
 
 ## Types
 
@@ -155,7 +156,7 @@ one module-level function, `val` or `var`
 ```mach
 pub rec Param {
     comptime: bool;
-    apart:    bool;
+    fact:     mach.front.attribute.ParamFact;
 }
 ```
 
@@ -164,7 +165,7 @@ one parameter of a declared function, as an importer's lowering needs it
 | Field | Type | |
 | :--- | :--- | :--- |
 | `comptime` | `bool` | whether the parameter is a `$` comptime parameter |
-| `apart` | `bool` | whether a `#[param]` promises it apart (`mach.front.attribute.param_apart`) |
+| `fact` | `mach.front.attribute.ParamFact` | what its `#[param]` promises of it (`mach.front.attribute.param_fact`) |
 
 ### Exported
 

@@ -71,7 +71,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `TEST_KEY_BIT` | `u64` | `0x100000000` | a module's test object is keyed in the query database by its stable id and this bit |
-| `OBJECT_KEY` | `mach.session.query.Kind` | `query.Kind{name: "object key", role: query.INPUT, owner: query.KEY_MODULE}` | the key a module's reused object was built under, keyed by its stable id and the test bit |
+| `OBJECT_KEY` | `mach.session.query.Kind` | `query.Kind{...}` | the key a module's reused object was built under, keyed by its stable id and the test bit |
 
 ## Types
 

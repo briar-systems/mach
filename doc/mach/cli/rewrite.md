@@ -37,7 +37,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dif
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `CHECK` | `std.args.Flag` | `std_args.Flag{long: "check", short: 0, value: nil, repeat: false, negatable: false, help: "report what would change without writing"}` | `--check`, which every command over this pass takes |
+| `CHECK` | `std.args.Flag` | `std_args.Flag{...}` | `--check`, which every command over this pass takes |
 | `STREAM_NAME` | `str` | `"<stdin>"` | how diagnostics and the check listing name the stream |
 | `SINK_FILE` | `Sink` | `0` |  |
 | `SINK_STREAM` | `Sink` | `1` |  |

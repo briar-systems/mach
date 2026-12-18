@@ -27,7 +27,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 | [`record_artifact`](#record_artifact) | every record_* copies what it stores into the outcome's allocator; a refused copy or push leaves the outcome exactly as it was and releases the copies made before the refusal |
 | [`record_test`](#record_test) | t's text is borrowed; the outcome keeps its own copy |
 | [`remark_dnit`](#remark_dnit) | give back what a remark the outcome holds owns through `a`, the outcome's allocator |
-| [`record_remark`](#record_remark) | r's texts but its kind and message, which are static, are borrowed; the outcome keeps its own copies |
+| [`record_remark`](#record_remark) | r's texts but its kind, cause and fact, which are static, are borrowed; the outcome keeps its own copies |
 | [`record_declassified`](#record_declassified) | d's texts are borrowed; the outcome keeps its own copies |
 | [`severity_of`](#severity_of) | the build severity a failure stands at |
 | [`fold_fail`](#fold_fail) | a reported or user failure is the user's; the severity never regresses |
@@ -104,12 +104,14 @@ a place in a source file a remark names: the one byte there
 ```mach
 pub rec Remark {
     kind:      str;
+    cause:     str;
+    fact:      str;
     function:  str;
     message:   str;
     help:      str;
     parameter: str;
-    load:      Point;
-    store:     Point;
+    at:        Point;
+    against:   Point;
 }
 ```
 
@@ -117,13 +119,15 @@ one remark of a build, as its record and its text show it (`mach.compile.remark`
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `kind` | `str` | what kind of remark it is, a static name |
+| `kind` | `str` | the optimization missed, a static name |
+| `cause` | `str` | why, a static name: `fact`, `shape` or `cost` |
+| `fact` | `str` | the missing fact, a static name, nil for a remark of another cause |
 | `function` | `str` | the symbol of the function holding what it is about |
-| `message` | `str` | what it says, static text |
+| `message` | `str` | what it says |
 | `help` | `str` | the fix it names |
-| `parameter` | `str` | the parameter the fix promises, nil for none |
-| `load` | `Point` | where the source reads |
-| `store` | `Point` | where the source writes, its file nil where the remark places none |
+| `parameter` | `str` | the parameter the fact is about, nil for none |
+| `at` | `Point` | where the source holds what it is about |
+| `against` | `Point` | where the source holds what stands against the missing fact, its file nil where the remark places none |
 
 ### Declassified
 
@@ -197,7 +201,7 @@ give back what a remark the outcome holds owns through `a`, the outcome's alloca
 pub fun record_remark(bo: *BuildOutcome, r: Remark) err[std.allocator.Error]
 ```
 
-r's texts but its kind and message, which are static, are borrowed; the outcome keeps its own copies
+r's texts but its kind, cause and fact, which are static, are borrowed; the outcome keeps its own copies
 
 ### record_declassified
 
