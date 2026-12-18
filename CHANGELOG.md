@@ -9,6 +9,25 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.18.0] - 2026-12-17
+
+mach takes mirl 0.34.1.
+
+### Added
+
+- Each entry of the build report's `built` names its `artifact` and `kind` (`bin`, `static`, `shared`, `object` or `module`), so a tool can tell which output to run (#5465).
+
+### Changed
+
+- A function returning a tag of two cases, such as std's `res`, `opt` and `err`, returns its case in the carry flag under mach's own convention on x86-64 (System V) and aarch64. A caller branches on the flag directly with no compare. mach's own build runs 1.38% fewer instructions, and its code is 28.5 KB smaller. The convention is internal, and platform-convention functions are unchanged (#5467, mirl#1217).
+- mirl 0.34.0:
+  - A value already stored to a frame slot, including a field of a record, is reloaded from that slot instead of getting a second spill slot, and stored values forward across joins. mach's release binary is 101 KB smaller.
+  - Integers of 32 bits or fewer spill in 4 bytes on x86-64, aarch64 and riscv64.
+
+### Fixed
+
+- mirl 0.34.1: on wasm32 and riscv32 at `-O`, a store or fill to an array could be dropped, or a load folded to a stale value, when a later access used a 64-bit index. An element address at such an index is now kept within the array it indexes.
+
 ## [8.17.1] - 2026-12-17
 
 mach takes mirl 0.33.0 and mink 0.10.8.
