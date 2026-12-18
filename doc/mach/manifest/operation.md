@@ -14,7 +14,7 @@ on the way, is owned by the allocator it is handed, which is meant to be an aren
 
 Source: [`src/manifest/operation.mach`](../../../src/manifest/operation.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.manifest.domain`](domain.md), [`mach.manifest.schema`](schema.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.manifest.domain`](domain.md), [`mach.manifest.schema`](schema.md), [`mach.manifest.select`](select.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`reading`](#reading-1) | what the edited text writes under `key`, as `mach project get` reads it |
 | [`describe`](#describe) | the keys a scope holds, as `mach project keys` lists them: every section of the document root with no scope, every key of a section's or an entry's rows for one, or the one key a scope names, each with its value and its domain where the scope is edited |
 | [`target_line`](#target_line) | a declared target as a page lists it, marked when it is the host's |
-| [`summary`](#summary-1) | the project's page, read from the edited text once it passes `check` |
+| [`summary`](#summary-1) | the project's page, read from the edited text once it passes `check`, its work directory and each artifact's out resolved for the one target and profile the selection names |
 | [`dep_added`](#dep_added) | the text with the dependency `spec` declares added, as `mach project add <path> dep` adds an entry and `set` writes its keys, the manifest's text alone and nothing fetched |
 | [`dep_removed`](#dep_removed) | the text with the dependency `name` removed, as `mach project remove <path> dep` removes it |
 | [`pin_written`](#pin_written) | the text with `[dep.<name>].pin` set to `pin`: the declaration's key when the manifest declares the dependency, and otherwise a table of the pin alone, the pin of an identity the closure reaches through another dependency |
@@ -227,7 +227,7 @@ an artifact, a family's member among them, as the project's page lists it
 | `entry` | `str` | its entry source |
 | `default` | `bool` | a command with no -a builds it |
 | `targets` | `Vector[str]` | the targets it builds for, as written |
-| `out` | `str` | the file it is written to for the default target and profile, nil where it writes no one file or does not build for the default target |
+| `out` | `str` | the file it is written to for the summary's target and profile, nil where it writes no one file or does not build for that target |
 
 ### Summary
 
@@ -259,7 +259,7 @@ package manager reports
 | `admitted` | `bool` | the range admits the running compiler |
 | `root` | `str` | the project directory |
 | `src` | `str` | `[project].src` |
-| `work` | `str` | the work directory for the default target and profile, the template where it cannot be resolved |
+| `work` | `str` | the work directory for the summary's target and profile, the template where it cannot be resolved |
 | `targets` | `Vector[TargetLine]` | the declared targets, or the host's alone where none is declared |
 | `profiles` | `Vector[ProfileLine]` | the declared profiles |
 | `artifacts` | `Vector[ArtifactLine]` | the artifacts, a family's members among them |
@@ -564,16 +564,18 @@ a declared target as a page lists it, marked when it is the host's
 ### summary
 
 ```mach
-pub fun summary(a: *std.allocator.Allocator, p: *Project) res[Summary, mach.base.fail.Fail]
+pub fun summary(a: *std.allocator.Allocator, p: *Project, selection: *mach.manifest.select.Selectors) res[Summary, mach.base.fail.Fail]
 ```
 
-the project's page, read from the edited text once it passes `check`
+the project's page, read from the edited text once it passes `check`, its work directory and
+each artifact's out resolved for the one target and profile the selection names
 
 | Parameter | |
 | :--- | :--- |
 | `a` | owns the summary and a refusal's text |
 | `p` | the project |
-| **returns** | the summary; the refusal `check` makes |
+| `selection` | the `-t` and `-p` patterns; an axis given none takes the manifest's default, and a target left to it is each artifact's own |
+| **returns** | the summary; the refusal `check` makes, and the selection's when it names an unknown target or profile or resolves to several cells |
 
 ### dep_added
 

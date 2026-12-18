@@ -7,7 +7,8 @@ manifest by, so an edit that would leave a manifest no build loads is refused
 before anything is written. The keys are described in [manifest.md](manifest.md).
 
 ```
-mach project info   <path> [key]
+mach project info   <path> [-t <target>] [-p <profile>]
+mach project info   <path> <key>
 mach project get    <path> <key>
 mach project set    <path> <key>=<value>...
 mach project unset  <path> <key>...
@@ -62,6 +63,18 @@ app       bin   bin/main.mach  *        out/linux-x86_64/debug/bin/app  default
 dependency  selector  pin           state     source
 std         ^10.3.0   2d888a65beda  realized  https://github.com/briar-systems/mach-std
 ```
+
+`-t` and `-p` select a target and a profile as [`mach build`](build.md)
+selects them, and the work directory and every artifact's file are resolved for
+that target and profile, so a tool learns where `mach build <path> -t <target>
+-p <profile>` writes each artifact without building it. An artifact that does
+not build for the target delivers no file there, and its `out` is `-`. With `-p`
+alone each artifact keeps the target it takes by default. A page lists one file
+for each artifact, so a selection that names several targets or several
+profiles, through globs or a repeated flag, is refused with
+`selection.ambiguous`, and the page takes no `-a` and no `--all`. A key's page
+resolves nothing, and `-t` or `-p` beside a key is refused with
+`cli.flag_inapplicable`.
 
 `mach project info <path> <key>` shows what each key it names means, its shape,
 whether it is required, what it means left out, what the manifest writes for it,
