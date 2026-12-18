@@ -402,7 +402,7 @@ read it:
 | `admitted` | boolean | whether the range holds the running compiler |
 | `root` | string | the project's root, as the command was given it |
 | `src` | string | the source directory under the root |
-| `work` | string | the work directory for the default target and profile |
+| `work` | string | the work directory for the target and profile `-t` and `-p` select, the default ones where neither is given |
 
 A **project_target** record is one target a manifest declares, under `mach
 project info` and `mach dep info`. It is a target of the manifest, where a
@@ -420,9 +420,10 @@ A **profile** record is one profile: `name`, `default` (whether a command with
 no `-p` takes it), `optimize` and `debug`.
 
 An **artifact** record is one artifact: `name`, `kind`, `entry`, `targets`, the
-target names it lists as written, `out`, the file it delivers for the default
-target and profile, `null` where it delivers none there, and `default`, whether
-a command with no `-a` builds it.
+target names it lists as written, `out`, the file it delivers for the target
+and profile `-t` and `-p` select (the default ones where neither is given),
+`null` where it delivers none there, and `default`, whether a command with no
+`-a` builds it.
 
 A **dependency** record is one declared dependency, under `mach project info`,
 `mach dep list` and, for what a manifest declares, `mach dep info`:

@@ -58,6 +58,13 @@ A pair flag is given once. `-v` and `-q` do not combine.
 # wrong: mach test . -v -q -> cli.flag_conflict
 ```
 
+`mach project info` takes `-t` and `-p` and resolves `work` and each artifact's `out` for the one (target, profile) they name, so a tool asks where a build writes without building. It lists every artifact, so it takes no `-a` and no `--all`, and an `artifact` record holds one `out`, so a selection of several targets or profiles is refused. With `-p` alone each artifact keeps its own default target.
+```sh
+mach project info . -t linux-aarch64 -p release --report lines
+# wrong: mach project info . -t 'linux-*' -> selection.ambiguous
+# wrong: mach project info . --all -> cli.flag_unknown
+```
+
 `mach check` takes the selection flags, `-v`/`-q`, `--declassified` and `--dep-warnings` only. It writes nothing and takes no `-o` or `--set`. It stops before code generation, so only `mach build` reports an `asm` block's instructions (`asm.syntax` on an instruction, `asm.extension`, `asm.unsupported`), `spirv.*` and `op.*`, `secret.unverifiable` and `secret.target_*`, and `link.*`. A clean check is not a clean build.
 ```sh
 # wrong: mach check . -o x -> cli.flag_unknown
