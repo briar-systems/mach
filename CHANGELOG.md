@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.19.0] - 2026-12-18
+
+mach takes mirl 0.34.2 and mink 0.10.9.
+
+### Added
+
+- `mach project info` takes `-t` and `-p`, selecting a target and profile as `mach build` does, and reports the work directory and outputs for that selection. An ambiguous selection is refused, and so is `--all` (#5470).
+
+### Changed
+
+- mirl 0.34.2: on x86, an `and` or `xor` of two vector masks is itself a mask, so an any-lane test of it is two instructions shorter.
+
+### Fixed
+
+- `mach doc` writes an aggregate constant's value as its type and `{...}`, where it wrote an empty Value cell. The committed reference is regenerated (#5475).
+- mirl 0.34.2: a function under `#[extension]` that opens wider registers, such as avx2's `ymm`, avx512's `zmm` or riscv V's vector registers, kept values in them across calls that overwrote them. Calls now clobber every register the function's own selection holds.
+- mink 0.10.9: riscv calls relaxed to a shorter form are checked again on every pass, so a layout change can no longer leave a `c.jal` out of reach and fail the link.
+
 ## [8.18.0] - 2026-12-17
 
 mach takes mirl 0.34.1.
