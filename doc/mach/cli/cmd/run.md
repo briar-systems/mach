@@ -22,8 +22,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "run", aliases: args.NO_WORDS, help: "run a built executable, passing arguments after --", usage: "<path> [-- args...]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: true}` | `mach run` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: Slice[*std_args.Flag]{data: ?REFUSED[0], size: REFUSED_N}, refusal: "run executes an existing artifact", conflicts: args.NO_CONFLICTS}` | what mach holds `mach run` to beyond the parse |
+| `COMMAND` | `std.args.Command` | `std_args.Command{...}` | `mach run` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach run` to beyond the parse |
 
 ## Functions
 

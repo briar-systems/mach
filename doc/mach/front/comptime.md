@@ -12,6 +12,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | Functions | |
 | :--- | :--- |
 | [`evaluate`](#evaluate) | the compile-time value of an expression, with no float width given by its context |
+| [`evaluate_function`](#evaluate_function) | the function an argument of a `$` parameter of function type names, as the phase resolves it, or the function an enclosing `$` parameter binds |
 | [`evaluate_at_float_width`](#evaluate_at_float_width) | the compile-time value of an expression whose unsuffixed float literals read at `fw` a secret is readable only under a `:>` or in lowering |
 | [`evaluate_secret_at_float_width`](#evaluate_secret_at_float_width) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
 | [`declared_float_width`](#declared_float_width) | the float width a declared type spells: a primitive float name, read through `^` |
@@ -61,6 +62,33 @@ the compile-time value of an expression, with no float width given by its contex
 | `e` | the expression |
 | `interner` | the interner its strings live in |
 | **returns** | the value, or why it has none: refused, waiting on a phase or an instance, or internal |
+
+### evaluate_function
+
+```mach
+pub fun evaluate_function[T](
+    c: *mach.front.comptime.scope.ComptimeCtx,
+    cap_ctx: *T,
+    caps: mach.front.comptime.capability.PhaseCapabilities[T],
+    a: *mach.front.ast.Ast,
+    source: str,
+    e: mach.front.ast.id.ExprId,
+    interner: *mach.base.intern.Interner) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+```
+
+the function an argument of a `$` parameter of function type names, as the phase resolves it, or
+the function an enclosing `$` parameter binds. any other value is known only at run time
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the scope it reads and binds in |
+| `cap_ctx` | the phase context |
+| `caps` | the phase's capabilities |
+| `a` | the tree |
+| `source` | the tree's source text |
+| `e` | the expression |
+| `interner` | the interner its strings live in |
+| **returns** | the function value, or why it has none |
 
 ### evaluate_at_float_width
 

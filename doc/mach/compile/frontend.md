@@ -46,14 +46,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `PARSE` | `mach.session.query.Kind` | `query.Kind{ name: "parse", role: query.DERIVED, owner: query.KEY_FILE, origin: diagnostic.ORIGIN_LOAD, compute: parse_compute, finalize: parse_finalize }` | a file's parse: the syntax tree and how the parse stood, keyed by the file |
-| `LOAD_VIEW` | `mach.session.query.Kind` | `query.Kind{name: "load view", role: query.INPUT, owner: query.KEY_MODULE}` | the digest of what the load walk decided for a module, keyed by its stable id |
-| `MODULE_NUMBER` | `mach.session.query.Kind` | `query.Kind{name: "module number", role: query.INPUT, owner: query.KEY_MODULE}` | the module id this build numbers a module with, keyed by its stable id |
-| `RESOLVE` | `mach.session.query.Kind` | `query.Kind{ name: "resolve", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: resolve_compute, finalize: resolve_finalize }` | a module's resolution, keyed by its stable id |
-| `EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_RESOLVE, compute: exports_compute, finalize: exports_finalize, equal: exports_equal }` | what a module's resolution exports to an importer, keyed by its stable id |
-| `SEMA` | `mach.session.query.Kind` | `query.Kind{ name: "sema", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: sema_compute, finalize: sema_finalize }` | a module's types, keyed by its stable id |
-| `TYPED_EXPORTS` | `mach.session.query.Kind` | `query.Kind{ name: "typed exports", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: typed_exports_compute, finalize: surface_finalize, equal: surface_equal }` | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
-| `INSTANCE_SURFACES` | `mach.session.query.Kind` | `query.Kind{ name: "instance surfaces", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_SEMA, compute: instance_surfaces_compute, finalize: instance_surfaces_finalize }` | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
+| `PARSE` | `mach.session.query.Kind` | `query.Kind{...}` | a file's parse: the syntax tree and how the parse stood, keyed by the file |
+| `LOAD_VIEW` | `mach.session.query.Kind` | `query.Kind{...}` | the digest of what the load walk decided for a module, keyed by its stable id |
+| `MODULE_NUMBER` | `mach.session.query.Kind` | `query.Kind{...}` | the module id this build numbers a module with, keyed by its stable id |
+| `RESOLVE` | `mach.session.query.Kind` | `query.Kind{...}` | a module's resolution, keyed by its stable id |
+| `EXPORTS` | `mach.session.query.Kind` | `query.Kind{...}` | what a module's resolution exports to an importer, keyed by its stable id |
+| `SEMA` | `mach.session.query.Kind` | `query.Kind{...}` | a module's types, keyed by its stable id |
+| `TYPED_EXPORTS` | `mach.session.query.Kind` | `query.Kind{...}` | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
+| `INSTANCE_SURFACES` | `mach.session.query.Kind` | `query.Kind{...}` | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
 
 ## Types
 

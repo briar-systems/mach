@@ -159,7 +159,7 @@ one declaration of an entry
 | `clauses` | `Vector[Clause]` | the arms it sits in, outermost first; none at the top level |
 | `attributes` | `Vector[str]` | each `#[...]` as written but `#[deprecated]`, which is the entry's deprecation |
 | `signature` | `Text` | the declaration without its attributes: a function without its body, a record, union or tag with its fields or cases, a `def` with its base, a binding without its value, a `fwd` with its path |
-| `value` | `str` | a binding's initializer as written, "" for every other kind |
+| `value` | `str` | a binding's initializer as written, an aggregate literal (array, record, tag or vector) as its head with its body elided, `T{...}`; "" for every other kind |
 
 ### Element
 

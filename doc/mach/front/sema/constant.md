@@ -16,6 +16,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](..
 | Functions | |
 | :--- | :--- |
 | [`named`](#named) | the value of the module constant the bare name `eid` names: one of this module's, bound on first read, or one an imported module published |
+| [`function_named`](#function_named) | the function `eid` names as the argument of a `$` parameter of function type: a function named bare or through its module, an instance of a generic one at the type arguments written, or the function a module `val` holds |
 | [`member`](#member) | the value of the module constant a path names, which for a path through a module is the imported constant itself |
 | [`bind`](#bind) | binds the module `val` `did` declares when its initializer is a compile-time constant |
 | [`rejected`](#rejected) | whether the evaluator rejected the initializer of the module `val` `did` when it was bound |
@@ -48,6 +49,17 @@ pub fun named(sc: *mach.front.sema.context.SemaContext, eid: mach.front.ast.id.E
 
 the value of the module constant the bare name `eid` names: one of this module's, bound on
 first read, or one an imported module published
+
+### function_named
+
+```mach
+pub fun function_named(sc: *mach.front.sema.context.SemaContext, eid: mach.front.ast.id.ExprId) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail]
+```
+
+the function `eid` names as the argument of a `$` parameter of function type: a function named
+bare or through its module, an instance of a generic one at the type arguments written, or the
+function a module `val` holds. none where it names no function, which the evaluator then reads.
+an instance whose type arguments an enclosing generic decides awaits that instance
 
 ### member
 

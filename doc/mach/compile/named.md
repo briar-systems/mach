@@ -38,7 +38,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `OUTSIDE` | `mach.session.query.Kind` | `query.Kind{name: "named outside", role: query.INPUT, owner: query.KEY_MODULE}` | the query input of a module's fact, keyed by its stable index: the outside flags of its declarations |
+| `OUTSIDE` | `mach.session.query.Kind` | `query.Kind{...}` | the query input of a module's fact, keyed by its stable index: the outside flags of its declarations |
 
 ## Functions
 

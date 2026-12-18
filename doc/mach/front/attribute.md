@@ -35,16 +35,20 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Flags`](#flags) | `def` | what a row asks of its attribute beyond its arguments and places |
 | [`Row`](#row) | `rec` | one attribute |
 | [`Facts`](#facts) | `def` | the facts a `#[result]` promises of the pointer its function's result holds, one bit each |
+| [`ParamFact`](#paramfact) | `def` | the fact a `#[param]` promises of a pointer parameter, PARAM_NONE where it promises none |
 
 | Functions | |
 | :--- | :--- |
+| [`param_fact_named`](#param_fact_named) | the fact a `#[param]` argument names, PARAM_NONE for any other |
 | [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
 | [`id_of`](#id_of) | the attribute the name at `name` in `source` spells, NONE when it spells none |
 | [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
 | [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
 | [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
 | [`result_facts`](#result_facts) | the facts `d`'s `#[result]` promises, none when it has none |
-| [`param_apart`](#param_apart) | whether a `#[param]` of `d` promises its parameter `ord` apart |
+| [`param_fact`](#param_fact) | the fact a `#[param]` of `d` promises of its parameter `ord`, PARAM_NONE where none does |
+| [`relaxations_of`](#relaxations_of) | the relaxations `d`'s `#[relax]` attributes permit its own body, one each, exact where it states none |
+| [`vectorize_mode`](#vectorize_mode) | the mode `d`'s `#[vectorize]` names, "never" or "require", or none |
 | [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
 | [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
@@ -112,6 +116,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `IFCONVERT` | `Id` | `40` |  |
 | `COLD` | `Id` | `41` |  |
 | `PARAM` | `Id` | `42` |  |
+| `PURE` | `Id` | `43` |  |
+| `RELAX` | `Id` | `44` |  |
 | `PLACE_CASE` | `Places` | `0x800` |  |
 | `PLACES_ANY` | `Places` | `0x17FF` |  |
 | `FLAG_ROLE` | `Flags` | `0x2` |  |
@@ -122,7 +128,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `FLAG_LOAD_STRINGS` | `Flags` | `0x80` |  |
 | `FLAG_REPEATS` | `Flags` | `0x100` |  |
 | `FACT_FRESH` | `Facts` | `1` |  |
-| `PARAM_APART` | `str` | `"apart"` | the fact a `#[param]` may promise of a pointer parameter: for each call, the bytes from the lowest to the highest accessed through the parameter, or through an address computed from it by member, element or offset, are written through no other pointer during the call, and no byte another pointer accesses is written through it |
+| `PARAM_NONE` | `ParamFact` | `0` |  |
+| `PARAM_APART` | `ParamFact` | `1` |  |
+| `PARAM_MUT` | `ParamFact` | `2` |  |
+| `PARAM_REF` | `ParamFact` | `3` |  |
 
 ## Types
 
@@ -205,7 +214,30 @@ compiler trusts the author, as it trusts every fact an `ext` declaration states
 | :--- | :--- | :--- |
 | `FACT_FRESH` |  | the pointer is nil or addresses an object no pointer existing when the call returns reaches |
 
+### ParamFact
+
+```mach
+pub def ParamFact: u8
+```
+
+the fact a `#[param]` promises of a pointer parameter, PARAM_NONE where it promises none. nothing checks a fact
+where the build does not check
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `PARAM_APART` |  | for each call, the bytes from the lowest to the highest accessed through the parameter, or through an address computed from it by member, element or offset, are written through no other pointer during the call, and no byte another pointer accesses is written through it. a pointer loaded from memory is another pointer |
+| `PARAM_MUT` |  | apart, never nil, and every byte of what it points at may be read and written for the whole call, whether or not the body reaches it |
+| `PARAM_REF` |  | apart, never nil, every byte of what it points at may be read for the whole call, and no byte of it is written during the call, through it or any other pointer |
+
 ## Functions
+
+### param_fact_named
+
+```mach
+pub fun param_fact_named(name: str) ParamFact
+```
+
+the fact a `#[param]` argument names, PARAM_NONE for any other
 
 ### row
 
@@ -258,14 +290,31 @@ pub fun result_facts(itn: *mach.base.intern.Interner, c: *mach.front.comptime.sc
 
 the facts `d`'s `#[result]` promises, none when it has none. every reader of the facts asks here, so none disagree
 
-### param_apart
+### param_fact
 
 ```mach
-pub fun param_apart(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str, d: *mach.front.ast.decl.Decl, ord: u32) bool
+pub fun param_fact(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str, d: *mach.front.ast.decl.Decl, ord: u32) ParamFact
 ```
 
-whether a `#[param]` of `d` promises its parameter `ord` apart. every reader of the promise asks here, so none
-disagree. `source` is the text of the module `a` reads
+the fact a `#[param]` of `d` promises of its parameter `ord`, PARAM_NONE where none does. every reader of the promise
+asks here, so none disagree. `source` is the text of the module `a` reads
+
+### relaxations_of
+
+```mach
+pub fun relaxations_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) mirl.ir.relaxation.Relaxations
+```
+
+the relaxations `d`'s `#[relax]` attributes permit its own body, one each, exact where it states none. every reader
+of the set asks here, so none disagree. a name no relaxation spells permits nothing, which validation refuses
+
+### vectorize_mode
+
+```mach
+pub fun vectorize_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+```
+
+the mode `d`'s `#[vectorize]` names, "never" or "require", or none
 
 ### inline_mode
 

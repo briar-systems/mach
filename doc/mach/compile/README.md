@@ -27,11 +27,11 @@ The directory's root module is [`mach.compile`](../compile.md).
 | [`identity`](identity.md) | source identity: what a merged definition was made from, independent of how it was compiled (mink.model.merged) |
 | [`load`](load.md) | loading a project's modules: the load walk, reloads after an edit, and the emit order |
 | [`named`](named.md) | which `pub` functions code outside their module may name, worked out over every loaded module before any is keyed |
-| [`offer`](offer.md) | offers: the bodies a module's normal object offers the inliners of the modules that import it (design 2.7) |
+| [`offer`](offer.md) | choose and bind inline bodies across compilation units |
 | [`passes`](passes.md) | the back half's query kinds, and the passes that drive a project's modules through the build |
 | [`project`](project.md) | one project compiled for one build cell: its configuration, target, modules and objects |
 | [`readahead`](readahead.md) | files read and parsed ahead of the load walk |
-| [`remark`](remark.md) | the remarks of a build that asks for mirl's report (`--passes`): what the optimiser left undone and why, placed in the build's sources |
+| [`remark`](remark.md) | placed optimization remarks for build reports, the language server and a function that requires its loops vectorized |
 | [`request`](request.md) | a build request: what one build is asked to do, from its profile and the command line |
 | [`surface`](surface.md) | what of a module's source text a reader of it depends on, as the spans a walk of its syntax omits |
 | [`union`](union.md) | the union build's targets, under which every gate is decided, and every artifact's entry in the order the entries load |
@@ -44,6 +44,7 @@ The directory's root module is [`mach.compile`](../compile.md).
 | :--- | :--- |
 | [`backend/`](backend/README.md) | the back half a build hands its lowered modules to: the target mirl readies once for the build, on which compile/backend/compile has mirl compile each unit to mink's object in memory, mink laying an object out in the target's format or reading one back, and mink linking objects into an image |
 | [`cache/`](cache/README.md) | the persistent object cache |
+| [`offer/`](offer/README.md) | choose and bind inline bodies across compilation units |
 | [`wake/`](wake/README.md) | the wait one thread ends for another, where the host has a second thread |
 | [`workers/`](workers/README.md) | the threads a codegen pass compiles on, where the host has threads to give |
 

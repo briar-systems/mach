@@ -41,7 +41,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `SOURCE_IDENTITY` | `mach.session.query.Kind` | `query.Kind{ name: "source identity", role: query.DERIVED, owner: query.KEY_MODULE, origin: diagnostic.ORIGIN_LOWER, compute: module_compute }` | a module's source identity, keyed by its stable id |
+| `SOURCE_IDENTITY` | `mach.session.query.Kind` | `query.Kind{...}` | a module's source identity, keyed by its stable id |
 
 ## Functions
 

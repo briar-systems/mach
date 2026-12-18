@@ -12,7 +12,7 @@ steps a manifest declares, and tests
 | [`engine`](engine.md) | the build engine, which runs a plan cell by cell through its phases |
 | [`outcome`](outcome.md) | what a build produced: artifacts, test dispatchers, declassifications, worst severity |
 | [`plan`](plan.md) | the build plan: the units a request selects, with every decision the engine executes |
-| [`remarks`](remarks.md) | the remarks of a build that asks for mirl's report (`--passes`) as the build hands them on: each placed at the file, line and column of its load and store, kept for the root project's own cells, once each in source order, and written to the remark file (`layout.remarks`) the language server reads |
+| [`remarks`](remarks.md) | the remarks of a build that asks for mirl's report (`--passes`) as the build hands them on: each placed at the file, line and column of what it is about and of what stands against its missing fact, kept for the root project's own cells, once each in source order, and written to the remark file (`layout.remarks`) the language server reads |
 | [`resource`](resource.md) | an executable's resources as a 32-bit resource file, the input mink builds a PE image's resource tree from: its icon's images and their group, its version information and its application manifest (Win32 RESOURCEHEADER, VS_VERSIONINFO, and the icon directory of an .ico file) |
 | [`step`](step.md) | the build steps a manifest declares: each step's inputs are collected, its invocation expanded, its outputs staged and published, and its stamp kept, so a step runs again only when what it reads changed |
 | [`testing`](testing.md) | a test build's tests: the run's selection and its dispatcher |

@@ -121,6 +121,9 @@ pub rec PhaseCapabilities[T] {
     # the store of published constant values of the module with a stable id, which only the
     # phases that read interfaces hold
     store: fun(*T, u32) res[*mach.front.comptime.deep.Store, mach.front.comptime.failure.EvalFail];
+    # the function an expression names, as a `$` parameter of function type takes it, which
+    # only sema resolves: none where it names no function
+    function: fun(*T, mach.front.ast.id.ExprId) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail];
 }
 ```
 

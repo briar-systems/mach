@@ -29,7 +29,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`bytes`](#bytes) | write `buf` to `path`, whose parent exists, a refusal naming it as `role`, nil for a product its path names |
 | [`writer`](#writer) | stream `path`, whose parent exists, through `write_cb`, staged in `a` so a writer of many small pieces makes few writes to the file; a refusal names it as `role`, nil for a product its path names |
 | [`replace`](#replace) | replace a source-tree file through a sibling temporary and rename, so the destination is either the old content or the complete new content |
-| [`mirror_fqn`](#mirror_fqn) | the file a module's output takes under `base`: its dotted name as a path, with `suffix` as the extension |
+| [`mirror_fqn`](#mirror_fqn) | the file a module's output takes under `base`: its dotted name as a path, with `suffix` as the extension, placed as layout.placed places a path |
 | [`fill`](#fill) | write `buf` to the temporary `t`, a refusal naming the destination and the temporary it was written through |
 | [`read_back`](#read_back) | read the whole of a file the build wrote, a refusal naming `path` |
 | [`through_temporary`](#through_temporary) | `write` fills a sibling temporary of `destination` through `fill`, which is then renamed over it: a reader sees the previous file or the complete new one, never a torn one, and a failed write leaves the previous file and no temporary |
@@ -118,7 +118,7 @@ pub fun mirror_fqn(a: *std.allocator.Allocator, base: *u8, fqn: str, suffix: str
 ```
 
 the file a module's output takes under `base`: its dotted name as a path,
-with `suffix` as the extension
+with `suffix` as the extension, placed as layout.placed places a path
 
 ### fill
 

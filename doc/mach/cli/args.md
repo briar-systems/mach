@@ -28,6 +28,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`removed_in`](#removed_in) | whether the removed spelling `row` stands in an invocation whose leading words after `mach` are `path`, as `dep add . regex`: a row for every command does, and a row for one command only within that command |
 | [`operand`](#operand) | the operand at a position among a line's operands |
 | [`value`](#value) | the value a flag was last given |
+| [`project_path_value`](#project_path_value) | the value of a flag naming a path inside the project, in the spelling a project path takes (manifest_schema.project_spelling), nil when the flag is not given |
 | [`values`](#values) | every value a flag was given, in argument order |
 | [`refusal`](#refusal) | a parsed line's refusal as a failure, in mach's words where mach knows more of the option than the parser and the parser's words otherwise |
 | [`run`](#run) | run a parsed line and report how it ended through one report, in the format `--report` selects, human when that format is itself malformed: its refusal when it holds one, then a flag combination the command refuses, otherwise the handler, given an arena this call owns |
@@ -48,49 +49,49 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | `EMIT_KIND_OBJ` | `u8` | `1` | the objects, with no link |
 | `EMIT_KIND_EXE` | `u8` | `2` | the linked artifact |
 | `EMIT_ERROR` | `str` | `"--emit expects asm, ir, ir-opt, obj or exe"` | the refusal of an `--emit` value no product is named by |
-| `ARTIFACT` | `std.args.Flag` | `std_args.Flag{long: "artifact", short: 'a', value: "pattern", repeat: true, negatable: false, help: "select artifacts by name or glob (default: the default selection)"}` | `--artifact <pattern>`, `-a`, a selector |
-| `TARGET` | `std.args.Flag` | `std_args.Flag{long: "target", short: 't', value: "pattern", repeat: true, negatable: false, help: "which targets: a name or glob of the manifest's targets in a project, a <sys>-<arch> in an entry build (default: the host's)"}` | `--target <pattern>`, `-t`, a selector, or an entry build's target |
-| `PROFILE` | `std.args.Flag` | `std_args.Flag{long: "profile", short: 'p', value: "pattern", repeat: true, negatable: false, help: "select profiles by name or glob (default: the default profile)"}` | `--profile <pattern>`, `-p`, a selector |
-| `ALL` | `std.args.Flag` | `std_args.Flag{long: "all", short: 0, value: nil, repeat: false, negatable: false, help: "select every artifact, target and profile no selector narrows"}` | `--all`, which fills every selector not given with `*` |
-| `OUTPUT` | `std.args.Flag` | `std_args.Flag{long: "output", short: 'o', value: "path", repeat: false, negatable: false, help: "write the linked artifact to this path"}` | `-o <path>`, the linked artifact's path |
-| `VERBOSE` | `std.args.Flag` | `std_args.Flag{long: "verbose", short: 'v', value: nil, repeat: true, negatable: false, help: "show each phase as it closes, -vv each module too"}` | `--verbose`, `-v`, once for each build phase's row and twice, as `-vv`, for each module or file as well; what each readout level shows is the readout contract, doc/language/readout.md |
-| `QUIET` | `std.args.Flag` | `std_args.Flag{long: "quiet", short: 'q', value: nil, repeat: false, negatable: false, help: "suppress non-error output"}` | `--quiet`, `-q` |
-| `SET` | `std.args.Flag` | `std_args.Flag{long: "set", short: 0, value: "key=value", repeat: true, negatable: false, help: "set a manifest key for this invocation"}` | `--set <key=value>`, a manifest key over every table of its section |
-| `VERIFY` | `std.args.Flag` | `std_args.Flag{long: "verify", short: 0, value: nil, repeat: false, negatable: false, help: "run the module and code generation verifiers"}` | `--verify`, mach's and mirl's verifiers over every lowered module |
-| `OPTIMIZE` | `std.args.Flag` | `std_args.Flag{long: "optimize", short: 'O', value: nil, repeat: false, negatable: true, help: "optimize, or not with --no-optimize (default: the profile's)"}` | `--optimize`, `-O`, the profile's `optimize = true` for this invocation, and `--no-optimize`, its `optimize = false` |
-| `DEBUG` | `std.args.Flag` | `std_args.Flag{long: "debug", short: 0, value: nil, repeat: false, negatable: true, help: "emit debug information, or not with --no-debug (default: the profile's)"}` | `--debug`, the profile's `debug = true` for this invocation, and `--no-debug`, its `debug = false` |
-| `CHECKS` | `std.args.Flag` | `std_args.Flag{long: "checks", short: 0, value: nil, repeat: false, negatable: true, help: "emit the run-time checks, or not with --no-checks (default: the profile's)"}` | `--checks`, the profile's `checks = true` for this invocation, and `--no-checks`, its `checks = false` |
-| `SOURCE` | `std.args.Flag` | `std_args.Flag{long: "source", short: 0, value: "name=dir", repeat: true, negatable: false, help: "bind a module prefix to a directory (default: the entry's directory)"}` | `--source <name=dir>`, a source root of an entry build |
-| `KIND` | `std.args.Flag` | `std_args.Flag{long: "kind", short: 'k', value: "bin\|static\|shared\|object\|module", repeat: false, negatable: false, help: "the product to make (default: bin)"}` | `--kind <product>`, `-k`, the product of an entry build's artifact, by mink's name for it |
-| `LINKAGE` | `std.args.Flag` | `std_args.Flag{long: "linkage", short: 0, value: "pie\|dynamic\|static", repeat: false, negatable: false, help: "how the executable links (default: the target's)"}` | `--linkage <linkage>`, how an entry build's executable is linked, by mink's name for it |
-| `ENV` | `std.args.Flag` | `std_args.Flag{long: "env", short: 0, value: "name", repeat: false, negatable: false, help: "the environment (default: the target's)"}` | `--env <name>` |
-| `ABI` | `std.args.Flag` | `std_args.Flag{long: "abi", short: 0, value: "name", repeat: false, negatable: false, help: "the calling convention (default: the target's)"}` | `--abi <name>` |
-| `ISA` | `std.args.Flag` | `std_args.Flag{long: "isa", short: 0, value: "selection", repeat: false, negatable: false, help: "the instruction set (default: the target's)"}` | `--isa <selection>` |
-| `EXT` | `std.args.Flag` | `std_args.Flag{long: "ext", short: 0, value: "name", repeat: true, negatable: false, help: "add an instruction set extension, once each"}` | `--ext <name>` |
-| `CODE_MODEL` | `std.args.Flag` | `std_args.Flag{long: "code-model", short: 0, value: "name", repeat: false, negatable: false, help: "the code model (default: the target's)"}` | `--code-model <name>` |
-| `WORK` | `std.args.Flag` | `std_args.Flag{long: "work-dir", short: 'w', value: "path", repeat: false, negatable: false, help: "the work directory (default: the project's)"}` | `-w <path>`, the work directory |
-| `EMIT` | `std.args.Flag` | `std_args.Flag{long: "emit", short: 0, value: "asm\|ir\|ir-opt\|obj\|exe", repeat: true, negatable: false, help: "a product to write, once each (default: exe)"}` | `--emit <kind>`, once per product |
-| `THREADS` | `std.args.Flag` | `std_args.Flag{long: "threads", short: 0, value: "n", repeat: false, negatable: false, help: "how many threads a build compiles and links on, and test processes run at once (default: host CPUs)"}` | `--threads <n>` |
-| `LIB_DIR` | `std.args.Flag` | `std_args.Flag{long: "library-dir", short: 'L', value: "dir", repeat: true, negatable: false, help: "add a library search directory"}` | `--library-dir <dir>`, `-L` |
-| `FRAMEWORK_DIR` | `std.args.Flag` | `std_args.Flag{long: "framework-dir", short: 'F', value: "dir", repeat: true, negatable: false, help: "add a framework search directory"}` | `--framework-dir <dir>`, `-F` |
-| `LIB` | `std.args.Flag` | `std_args.Flag{long: "library", short: 'l', value: "name", repeat: true, negatable: false, help: "link a library, object or archive by name"}` | `--library <name>`, `-l` |
-| `DEP_WARNINGS` | `std.args.Flag` | `std_args.Flag{long: "dep-warnings", short: 0, value: nil, repeat: false, negatable: false, help: "also show dependencies' warnings, each under its own allow and #[expect]"}` | `--dep-warnings` |
-| `NO_CACHE` | `std.args.Flag` | `std_args.Flag{long: "no-cache", short: 0, value: nil, repeat: false, negatable: false, help: "rebuild without reusing cached objects or steps"}` | `--no-cache` |
-| `REPORT` | `std.args.Flag` | `std_args.Flag{long: "report", short: 0, value: "human\|json\|lines", repeat: false, negatable: false, help: "report as human text, NDJSON records or tab-separated record lines (default: human)"}` | `--report <human\|json\|lines>`: how everything a command reports reaches stderr: human text, or its records |
-| `PASSES` | `std.args.Flag` | `std_args.Flag{long: "passes", short: 0, value: nil, repeat: false, negatable: false, help: "print each optimization pass that changed each function, and what it did, and remark on what a pass could not do and why"}` | `--passes`: each module's report of the optimisation passes that changed each of its functions, which mirl writes |
-| `PLAN` | `std.args.Flag` | `std_args.Flag{long: "plan", short: 0, value: nil, repeat: false, negatable: false, help: "print the build plan without building"}` | `--plan` |
-| `HELP` | `std.args.Flag` | `std_args.Flag{long: "help", short: 'h', value: nil, repeat: false, negatable: false, help: "show help"}` | `--help`, `-h`: the invocation asks for its command's page instead of running it, which takes precedence over every refusal but an unknown command |
-| `VERSION` | `std.args.Flag` | `std_args.Flag{long: "version", short: 0, value: nil, repeat: false, negatable: false, help: "print the version"}` | `--version`, the compiler's version alone on one line |
-| `RUNNER` | `std.args.Flag` | `std_args.Flag{long: "runner", short: 0, value: "cmd", repeat: false, negatable: false, help: "run through this command (default: the target's)"}` | `--runner <cmd>` |
-| `TIMEOUT` | `std.args.Flag` | `std_args.Flag{long: "timeout", short: 0, value: "duration", repeat: false, negatable: false, help: "stop after a duration such as 30s"}` | `--timeout <duration>` |
-| `ALLOW_UNRUNNABLE` | `std.args.Flag` | `std_args.Flag{long: "allow-unrunnable", short: 0, value: nil, repeat: false, negatable: false, help: "succeed when nothing selected can run on this host"}` | `--allow-unrunnable` |
-| `OFFLINE` | `std.args.Flag` | `std_args.Flag{long: "offline", short: 0, value: nil, repeat: false, negatable: false, help: "resolve from releases already fetched"}` | `--offline` |
+| `ARTIFACT` | `std.args.Flag` | `std_args.Flag{...}` | `--artifact <pattern>`, `-a`, a selector |
+| `TARGET` | `std.args.Flag` | `std_args.Flag{...}` | `--target <pattern>`, `-t`, a selector, or an entry build's target |
+| `PROFILE` | `std.args.Flag` | `std_args.Flag{...}` | `--profile <pattern>`, `-p`, a selector |
+| `ALL` | `std.args.Flag` | `std_args.Flag{...}` | `--all`, which fills every selector not given with `*` |
+| `OUTPUT` | `std.args.Flag` | `std_args.Flag{...}` | `-o <path>`, the linked artifact's path |
+| `VERBOSE` | `std.args.Flag` | `std_args.Flag{...}` | `--verbose`, `-v`, once for each build phase's row and twice, as `-vv`, for each module or file as well; what each readout level shows is the readout contract, doc/language/readout.md |
+| `QUIET` | `std.args.Flag` | `std_args.Flag{...}` | `--quiet`, `-q` |
+| `SET` | `std.args.Flag` | `std_args.Flag{...}` | `--set <key=value>`, a manifest key over every table of its section |
+| `VERIFY` | `std.args.Flag` | `std_args.Flag{...}` | `--verify`, mach's and mirl's verifiers over every lowered module |
+| `OPTIMIZE` | `std.args.Flag` | `std_args.Flag{...}` | `--optimize`, `-O`, the profile's `optimize = true` for this invocation, and `--no-optimize`, its `optimize = false` |
+| `DEBUG` | `std.args.Flag` | `std_args.Flag{...}` | `--debug`, the profile's `debug = true` for this invocation, and `--no-debug`, its `debug = false` |
+| `CHECKS` | `std.args.Flag` | `std_args.Flag{...}` | `--checks`, the profile's `checks = true` for this invocation, and `--no-checks`, its `checks = false` |
+| `SOURCE` | `std.args.Flag` | `std_args.Flag{...}` | `--source <name=dir>`, a source root of an entry build |
+| `KIND` | `std.args.Flag` | `std_args.Flag{...}` | `--kind <product>`, `-k`, the product of an entry build's artifact, by mink's name for it |
+| `LINKAGE` | `std.args.Flag` | `std_args.Flag{...}` | `--linkage <linkage>`, how an entry build's executable is linked, by mink's name for it |
+| `ENV` | `std.args.Flag` | `std_args.Flag{...}` | `--env <name>` |
+| `ABI` | `std.args.Flag` | `std_args.Flag{...}` | `--abi <name>` |
+| `ISA` | `std.args.Flag` | `std_args.Flag{...}` | `--isa <selection>` |
+| `EXT` | `std.args.Flag` | `std_args.Flag{...}` | `--ext <name>` |
+| `CODE_MODEL` | `std.args.Flag` | `std_args.Flag{...}` | `--code-model <name>` |
+| `WORK` | `std.args.Flag` | `std_args.Flag{...}` | `-w <path>`, the work directory |
+| `EMIT` | `std.args.Flag` | `std_args.Flag{...}` | `--emit <kind>`, once per product |
+| `THREADS` | `std.args.Flag` | `std_args.Flag{...}` | `--threads <n>` |
+| `LIB_DIR` | `std.args.Flag` | `std_args.Flag{...}` | `--library-dir <dir>`, `-L` |
+| `FRAMEWORK_DIR` | `std.args.Flag` | `std_args.Flag{...}` | `--framework-dir <dir>`, `-F` |
+| `LIB` | `std.args.Flag` | `std_args.Flag{...}` | `--library <name>`, `-l` |
+| `DEP_WARNINGS` | `std.args.Flag` | `std_args.Flag{...}` | `--dep-warnings` |
+| `NO_CACHE` | `std.args.Flag` | `std_args.Flag{...}` | `--no-cache` |
+| `REPORT` | `std.args.Flag` | `std_args.Flag{...}` | `--report <human\|json\|lines>`: how everything a command reports reaches stderr: human text, or its records |
+| `PASSES` | `std.args.Flag` | `std_args.Flag{...}` | `--passes`: each module's report of the optimisation passes that changed each of its functions, which mirl writes |
+| `PLAN` | `std.args.Flag` | `std_args.Flag{...}` | `--plan` |
+| `HELP` | `std.args.Flag` | `std_args.Flag{...}` | `--help`, `-h`: the invocation asks for its command's page instead of running it, which takes precedence over every refusal but an unknown command |
+| `VERSION` | `std.args.Flag` | `std_args.Flag{...}` | `--version`, the compiler's version alone on one line |
+| `RUNNER` | `std.args.Flag` | `std_args.Flag{...}` | `--runner <cmd>` |
+| `TIMEOUT` | `std.args.Flag` | `std_args.Flag{...}` | `--timeout <duration>` |
+| `ALLOW_UNRUNNABLE` | `std.args.Flag` | `std_args.Flag{...}` | `--allow-unrunnable` |
+| `OFFLINE` | `std.args.Flag` | `std_args.Flag{...}` | `--offline` |
 | `REMOVED_N` | `usize` | `20` | row count of REMOVED |
-| `REMOVED` | `[REMOVED_N]Removed` | `[REMOVED_N]Removed{ Removed{command: "", name: "-g", use: "--debug"}, Removed{command: "", name: "-d", use: "--debug"}, Removed{command: "", name: "-s", use: "--source"}, Removed{command: "", name: "-e", use: "--emit"}, Removed{command: "", name: "-O0", use: "--no-optimize"}, Removed{command: "", name: "-O2", use: "-O or --optimize"}, Removed{command: "", name: "--emit-asm", use: "--emit asm"}, Removed{command: "", name: "--emit-ir", use: "--emit ir"}, Removed{command: "", name: "--jobs", use: "--threads"}, Removed{command: "", name: "--pie", use: "--linkage pie, or the linkage key of a bin artifact"}, Removed{command: "", name: "--simd", use: "--set simd=<mode>"}, Removed{command: "", name: "--arch", use: "-t <sys>-<arch>"}, Removed{command: "", name: "--sys", use: "-t <sys>-<arch>"}, Removed{command: "", name: "--of", use: "the target's system, which implies the object format"}, Removed{command: "", name: "--platform", use: "--set platform=<name>"}, Removed{command: "", name: "--subsystem", use: "--set subsystem=<name>"}, Removed{command: "", name: "--base", use: "--set base=<address>"}, Removed{command: "", name: "--stack-reserve", use: "--set stack_reserve=<bytes>"}, Removed{command: "", name: "--stack-commit", use: "--set stack_commit=<bytes>"}, Removed{command: "dep add", name: "--version", use: "--range"}, }` | the options a previous major took, each refused by name with what to write instead |
-| `NO_WORDS` | `Slice[str]` | `Slice[str]{data: nil, size: 0}` | no words, for a command with no aliases |
-| `NO_COMMANDS` | `Slice[*std.args.Command]` | `Slice[*std_args.Command]{data: nil, size: 0}` | no commands, for a command nothing is nested under |
-| `NO_FLAGS` | `Slice[*std.args.Flag]` | `Slice[*std_args.Flag]{data: nil, size: 0}` | no flags |
-| `NO_CONFLICTS` | `Slice[Conflict]` | `Slice[Conflict]{data: nil, size: 0}` | no conflicts of a command's own |
+| `REMOVED` | `[REMOVED_N]Removed` | `[REMOVED_N]Removed{...}` | the options a previous major took, each refused by name with what to write instead |
+| `NO_WORDS` | `Slice[str]` | `Slice[str]{...}` | no words, for a command with no aliases |
+| `NO_COMMANDS` | `Slice[*std.args.Command]` | `Slice[*std_args.Command]{...}` | no commands, for a command nothing is nested under |
+| `NO_FLAGS` | `Slice[*std.args.Flag]` | `Slice[*std_args.Flag]{...}` | no flags |
+| `NO_CONFLICTS` | `Slice[Conflict]` | `Slice[Conflict]{...}` | no conflicts of a command's own |
 
 ## Types
 
@@ -277,6 +278,15 @@ the value a flag was last given
 | `inv` | the parsed line |
 | `flag` | a flag that takes a value |
 | **returns** | the value, or none when the flag did not occur or occurred without one |
+
+### project_path_value
+
+```mach
+pub fun project_path_value(a: *std.allocator.Allocator, inv: *std.args.Parsed, flag: *std.args.Flag) res[*u8, mach.base.fail.Fail]
+```
+
+the value of a flag naming a path inside the project, in the spelling a project path takes
+(manifest_schema.project_spelling), nil when the flag is not given
 
 ### values
 

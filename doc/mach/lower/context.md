@@ -35,12 +35,15 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`Reached`](#reached) | `rec` | an instance the object's code reaches, as a set being read names it: the set and its id there, and whether constant-time code calls it |
 | [`InstanceReader`](#instancereader) | `rec` | how lowering reads an instance: the instance product of the instance a set names, which the reader's owner keeps alive for the lowering's life, and how its definition is bound where no constant-time code calls it |
 | [`LowerRequest`](#lowerrequest) | `rec` | what one lowering of a module is asked to do and what it reads, made by request the fields not listed here are described in place |
+| [`FunctionState`](#functionstate) | `rec` | reset by value at every function boundary |
+| [`FunctionBuffers`](#functionbuffers) | `rec` | per-function collections retain capacity across the unit |
 | [`LowerContext`](#lowercontext) | `rec` | the state of one lowering: what its request gave, the mirl module and its builder, the scope being read, and the walk's locals, loops, `fin` blocks and per-function state |
 | [`Declared`](#declared) | `rec` | a module-level declaration as the interface of its module describes it |
 | [`Waiting`](#waiting) | `rec` | a local declared with no initializer, lowered as its declaration at the statement `at`, the assignment `NAME = init` that is the first statement of its block to name it |
 | [`FnSig`](#fnsig) | `rec` | a function's signature: its parameters and result, each narrow integer stating the extension its source type's signedness gives it a function's ir signature and the source types it was lowered from |
 | [`Trusted`](#trusted) | `rec` | what a caller may trust of a function from its declaration alone |
 | [`Promising`](#promising) | `rec` | the promises a function's declaration makes, held while its declaration is added, which copies them |
+| [`Own`](#own) | `rec` | what a declaration states of itself, past what it promises of its result and its parameters |
 
 | Functions | |
 | :--- | :--- |
@@ -83,7 +86,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`member_offset`](#member_offset) | the byte offset of field or case `index` of the source type `tid`, lowered as `ir`: a record's field, a union's member at zero, or a tag case's payload, which a case with none does not have |
 | [`field_offset`](#field_offset) | a field descriptor's offset, from the layout lowering gives the owning type |
 | [`type_store`](#type_store) | the type store a comptime evaluation during lowering reads |
-| [`begin_function`](#begin_function) | reset the per-function state to lower function `fn_index`, whose mirl result type is `ret_type`: no locals, loops or `fin` blocks, and no armed destination, result slot, exit or pack |
+| [`begin_function`](#begin_function) | reuse the buffers and start a fresh function |
 | [`bind_local`](#bind_local) | bind a local to `v`, the stack slot it lives in, in place of any direct binding |
 | [`binds_direct`](#binds_direct) | whether a local of source type `tid`, held in `ir`, is bound to its value and has no slot: a scalar that holds no secret, or an aggregate held whole, which nothing stores to, takes the address of or names in an asm block, and, for an aggregate, whose parts nothing writes or takes the address of |
 | [`holds_whole`](#holds_whole) | whether a value of source type `tid`, held in the aggregate `ir`, is held whole, a mirl value with no storage: a record, tag or union of at most two pointer widths that holds no secret, is neither volatile nor coherent and has no array or vector in it, so each of its members is reached by a constant path, on a target whose memory a value's bytes can be reinterpreted in |
@@ -120,7 +123,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`guard_case_of`](#guard_case_of) | the case sema found a live guard fixes of the tag place `eid` read whole (`sema.guard.record_case`), in the frame the code is read through: an instance's or an iteration's frame records its own, and the module's own code is read from the module's table |
 | [`tag_payload`](#tag_payload) | the area and member that hold case `i` of the tag `tid`, none for a case that holds nothing |
 | [`result_slot`](#result_slot) | the slot an aggregate result of the function being lowered is built in and returned from: one for every return, so the result is built where the caller receives it, made on first ask |
-| [`take_into`](#take_into) | the armed destination, taken once, when the expression being lowered is the armed one and builds an aggregate of `ir`, which the destination holds; none for any other |
 | [`slot_for`](#slot_for) | a stack slot for a temporary of the source type `tid`, held in `ir`, with the bytes `tid` lays out as public stated, its storage scoped to the statement making it (`builder.temp_alloca`) |
 | [`state_slot`](#state_slot) | state on the alloca of `slot`, which holds a value of source type `tid` held in `ir`, the bytes `tid` lays out as public (`public_ranges`), nothing for a type that is no type |
 | [`public_ranges`](#public_ranges) | the public byte ranges of a value of source type `tid`, held in `ir`, into `out`, ascending and none touching another: every byte its secret ranges leave, a tag's discriminant and padding included |
@@ -169,6 +171,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`function_named`](#function_named) | the function of the module named `name`, none when no function is |
 | [`global_named`](#global_named) | the global of the module named `name`, none when no global is |
 | [`define_function`](#define_function) | the module's definition of a function, whose name the source in scope writes at `span`: a reference earlier in the module declared it, and the definition takes the declaration's place |
+| [`promise_pure`](#promise_pure) | state function `f` pure (`mirl.ir.function.Fact.pure`), as a function given to a pure function type is: mirl checks the statement where `f`'s body is in the unit, refusing it with the effect that breaks it, and trusts it where the body is another unit's |
 | [`hold_signature`](#hold_signature) | the unit holds one function for a symbol, so the `ext fun`s and the definition its modules state the symbol `name` with, as the function `d` declared by `did` does, state one signature |
 | [`hold_definition`](#hold_definition) | the object defines the symbol `name` as `what`, from the declaration whose name the module or template in scope writes at `span` |
 | [`hold_reference`](#hold_reference) | the object refers, at the node the lowering stands on, to the declaration `decl` of the module `origin` by the symbol `name` |
@@ -180,15 +183,15 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`promising_init`](#promising_init) | no promises yet, which `promising_dnit` gives back |
 | [`promising_dnit`](#promising_dnit) | |
 | [`promises`](#promises) | the promises `p` holds, borrowed from it |
-| [`promising`](#promising-1) | the promises a declaration makes, into `out`: the facts `promised` of the result of source type `result`, of the result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's placement holds it in, and the `apart` of each of `params` its `#[param]` promises, by its place among the parameters a call passes at run time |
+| [`promising`](#promising-1) | the promises a declaration makes, into `out`: the facts `promised` of the result of `sig`, of the result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the tag's placement holds it in, the fact each of `params` its `#[param]` promises, by its place among the parameters a call passes at run time, a `mut` or `ref` one reaching the bytes of what the parameter's type points at, and what `own` states of the function |
 | [`ensure_extern_function`](#ensure_extern_function) | the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it |
-| [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
+| [`stated_callee`](#stated_callee) | the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked with no constant-time mode and not pure: the type's mode, its purity, and the secret parameters, secret result and public pointers a function of that signature declares, so the call is trusted as one naming such a function is |
 | [`declaration_mode`](#declaration_mode) | the mode the declaration `d` states its function holds constant time in: none for one a definition elsewhere may replace, as a `#[weak]` default, since what runs need not be the body that was checked |
 | [`declaration_trusted`](#declaration_trusted) | what a caller may trust of the function its entry `d` of the interface `iface` declares: of a `#[weak]` default only that it is cold, since what runs need not be the body it promised of, and a rare call stays rare whichever body runs |
 | [`trusted_of`](#trusted_of) | what a caller may trust of the function `decl` of module `origin`, as its module's interface publishes it |
 | [`named_by_others`](#named_by_others) | whether code outside the module in scope may name its `pub` function `did`: so unless the request lowering that module carries the build's reading of every module (compile/named) and it finds no other module naming it |
 | [`lowers_own_scope`](#lowers_own_scope) | whether the module in scope is one this lowering defines, so its private functions are this unit's own |
-| [`declared_naming`](#declared_naming) | which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming) |
+| [`declared_naming`](#declared_naming) | which code may name a function, or a private module binding, another object defines, by the flags its interface publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming) |
 | [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image, named as its interface publishes |
 | [`convention_of`](#convention_of) | the convention the function `decl` of module `origin` is called by, as its module's interface publishes it |
 | [`class_copy`](#class_copy) | the copy of the function `decl` of `origin`, linked as `base`, whose pointer parameters take the classes `sig` states, declared here and lowered once the module's own declarations are, of the instance `instance` of the set being read where it is one |
@@ -210,8 +213,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `NO_PARAMS` | `Slice[mach.front.sema.interface.Param]` | `Slice[sema_interface.Param]{data: nil, size: 0}` | no parameter a promise is of |
-| `UNTRUSTED` | `Trusted` | `Trusted{timed: ConstantTime.none{}, promised: 0, params: NO_PARAMS, cold: false}` | a declaration that states nothing a caller may trust |
+| `NO_PARAMS` | `Slice[mach.front.sema.interface.Param]` | `Slice[sema_interface.Param]{...}` | no parameter a promise is of |
+| `UNTRUSTED` | `Trusted` | `Trusted{...}` | a declaration that states nothing a caller may trust |
+| `NO_OWN` | `Own` | `Own{...}` | a declaration that states nothing of itself |
 
 ## Types
 
@@ -612,10 +616,71 @@ the fields not listed here are described in place
 | `directory` | `mach.base.intern.StrId` | the directory the build runs in, which debug information names as the unit's compilation directory |
 | `checks` | `bool` | whether the run-time checks are emitted, as the build request composes it |
 
+### FunctionState
+
+```mach
+pub rec FunctionState {
+    index:         u32;
+    ir_result:     Type;
+    source_result: mach.type.kind.TypeId;
+    # the signature of the function being built, whose pointer parameters a copy of a
+    # function takes in the classes its call sites pass
+    signature: Type;
+    # the function being built is `#[naked]`, its body asm that binds no local
+    naked: bool;
+
+    pack_slots:    *mach.lower.value.Value;
+    pack_types:    *mach.type.kind.TypeId;
+    pack_len:      u32;
+    pack_ret_type: mach.type.kind.TypeId;
+
+    # the slot every return of the function being lowered hands an aggregate back from, made
+    # at the first return
+    ret_slot:     mach.lower.value.Value;
+    ret_slot_set: bool;
+    # the statements of the list being lowered after the one being lowered, from `rest_start`
+    # to `rest_end` of the statement id table, which a local's declaration reads its scope from
+    rest_start: u32;
+    rest_end:   u32;
+    # the function's one exit, made at its first return (see leave)
+    exit:     mirl.ir.id.Block;
+    exit_set: bool;
+    # the expression statement being lowered, whose value nothing reads
+    discard_eid: mach.front.ast.id.ExprId;
+}
+```
+
+reset by value at every function boundary
+
+### FunctionBuffers
+
+```mach
+pub rec FunctionBuffers {
+    loops:  std.collections.vector.Vector[LoopFrame];
+    fins:   std.collections.vector.Vector[mach.front.ast.id.StmtId];
+    locals: std.collections.map.Map[mach.front.resolve.SymbolId, mach.lower.value.Value];
+    # the locals bound to their value, which have no slot (see binds_direct)
+    values: std.collections.map.Map[mach.front.resolve.SymbolId, mach.lower.value.Value];
+
+    # the slots of the locals whose storage has begun and not yet ended, innermost last
+    scoped: std.collections.vector.Vector[mach.lower.value.Value];
+    # the declarations waiting for the assignment each is lowered at, latest last
+    waiting: std.collections.vector.Vector[Waiting];
+    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
+    # wrote, having no initializer
+    zeroed: std.collections.vector.Vector[mirl.ir.id.Value];
+}
+```
+
+per-function collections retain capacity across the unit
+
 ### LowerContext
 
 ```mach
 pub rec LowerContext {
+    current: FunctionState;
+    buffers: FunctionBuffers;
+
     interfaces: mach.front.sema.interface.Reader;
     # the scopes another module's templates are lowered in, one per module, which this
     # lowering owns and binds in
@@ -644,19 +709,6 @@ pub rec LowerContext {
     unit:    *Unit;
     m:       *mirl.ir.module.Module;
     builder: mach.lower.builder.Builder;
-    locals:  std.collections.map.Map[mach.front.resolve.SymbolId, mach.lower.value.Value];
-    # the locals bound to their value, which have no slot (see binds_direct)
-    values: std.collections.map.Map[mach.front.resolve.SymbolId, mach.lower.value.Value];
-
-    fn_index:   u32;
-    ret_type:   Type;
-    fn_ret_sem: mach.type.kind.TypeId;
-    # the signature of the function being built, whose pointer parameters a copy of a
-    # function takes in the classes its call sites pass
-    fn_sig: Type;
-    # the function being built is `#[naked]`, its body asm that binds no local
-    fn_naked: bool;
-
     # the module's debug types by the substituted source type each describes
     debug_types: std.collections.map.Map[mach.type.kind.TypeId, mirl.ir.debug.record.Type];
     # whether each type holds a secret in its own storage, asked once per type: 1 when
@@ -687,22 +739,6 @@ pub rec LowerContext {
     # whose code states none
     debug_owned_at: mach.base.source.Span;
 
-    loops:    *LoopFrame;
-    loop_len: u32;
-    loop_cap: u32;
-
-    fins:    *mach.front.ast.id.StmtId;
-    fin_len: u32;
-    fin_cap: u32;
-
-    # the slots of the locals whose storage has begun and not yet ended, innermost last
-    scoped: std.collections.vector.Vector[mach.lower.value.Value];
-    # the declarations waiting for the assignment each is lowered at, latest last
-    waiting: std.collections.vector.Vector[Waiting];
-    # the slots of the pointer locals on a target whose pointers have classes that hold the `nil` their declaration
-    # wrote, having no initializer
-    zeroed: std.collections.vector.Vector[mirl.ir.id.Value];
-
     # the instance set whose frames the code being lowered is read through: the module's own,
     # or the set of the instance being lowered, and the store that instance's constants are in
     instances:       *mach.front.sema.instance.Set;
@@ -727,40 +763,7 @@ pub rec LowerContext {
     # the `#[gpu.spec]` var each specialization id the unit reads names, by the id
     specs: std.collections.map.Map[u32, SpecClaim];
 
-    pack_slots:    *mach.lower.value.Value;
-    pack_types:    *mach.type.kind.TypeId;
-    pack_len:      u32;
-    pack_ret_type: mach.type.kind.TypeId;
-
     normal_object: *NormalObject;
-
-    # while armed, the call argument whose aggregate read may use its source in place;
-    # borrow_now says the read being lowered is that one, borrow_hit that it did
-    borrow_armed: bool;
-    borrow_eid:   mach.front.ast.id.ExprId;
-    borrow_now:   bool;
-    borrow_hit:   bool;
-    # while armed, the expression whose aggregate value may be built in `into_slot`, storage
-    # nothing else reads yet; into_now says the expression being lowered is that one, into_hit
-    # that its value was built there
-    into_armed: bool;
-    into_eid:   mach.front.ast.id.ExprId;
-    into_slot:  mach.lower.value.Value;
-    into_now:   bool;
-    into_hit:   bool;
-    # the slot every return of the function being lowered hands an aggregate back from, made
-    # at the first return
-    ret_slot:     mach.lower.value.Value;
-    ret_slot_set: bool;
-    # the statements of the list being lowered after the one being lowered, from `rest_start`
-    # to `rest_end` of the statement id table, which a local's declaration reads its scope from
-    rest_start: u32;
-    rest_end:   u32;
-    # the function's one exit, made at its first return (see leave)
-    exit:     mirl.ir.id.Block;
-    exit_set: bool;
-    # the expression statement being lowered, whose value nothing reads
-    discard_eid: mach.front.ast.id.ExprId;
 }
 ```
 
@@ -826,6 +829,7 @@ pub rec Trusted {
     promised: mach.front.attribute.Facts;
     params:   Slice[mach.front.sema.interface.Param];
     cold:     bool;
+    pure:     bool;
 }
 ```
 
@@ -837,6 +841,7 @@ what a caller may trust of a function from its declaration alone
 | `promised` | `mach.front.attribute.Facts` | the facts its `#[result]` promises of its result |
 | `params` | `Slice[mach.front.sema.interface.Param]` | its parameters as its declaration states them, which hold what its `#[param]` promises of each, borrowed from the module's interface or the caller |
 | `cold` | `bool` | it states `#[cold]`, so a call of it is rare. a hint of placement that changes nothing a program computes, so a caller takes it of a `#[weak]` default too |
+| `pure` | `bool` | it is an `ext` function that states `#[pure]`, so a call of it reads and writes no memory past its frame |
 
 ### Promising
 
@@ -854,6 +859,22 @@ the promises a function's declaration makes, held while its declaration is added
 | :--- | :--- | :--- |
 | `list` | `std.collections.vector.Vector[Promise]` | the promises |
 | `at` | `[2]u32` | the members from the result down to the pointer a result promise is of, `depth` of them |
+
+### Own
+
+```mach
+pub rec Own {
+    pure:    bool;
+    relaxed: mirl.ir.relaxation.Relaxations;
+}
+```
+
+what a declaration states of itself, past what it promises of its result and its parameters
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `pure` | `bool` | a call of it reads and writes no memory past its frame (`#[pure]`) |
+| `relaxed` | `mirl.ir.relaxation.Relaxations` | the float relaxations its own body permits past the build's (`#[relax]`) |
 
 ## Functions
 
@@ -1306,8 +1327,13 @@ the type store a comptime evaluation during lowering reads
 pub fun begin_function(lc: *LowerContext, fn_index: u32, ret_type: Type)
 ```
 
-reset the per-function state to lower function `fn_index`, whose mirl result type is `ret_type`:
-no locals, loops or `fin` blocks, and no armed destination, result slot, exit or pack
+reuse the buffers and start a fresh function
+
+| Parameter | |
+| :--- | :--- |
+| `lc` | lowering context |
+| `fn_index` | index in the unit |
+| `ret_type` | result type in MIRL |
 
 ### bind_local
 
@@ -1709,15 +1735,6 @@ one for every return, so the result is built where the caller receives it, made 
 | :--- | :--- |
 | `lc` | the lowering context |
 | **returns** | the slot, or the refusal to make it |
-
-### take_into
-
-```mach
-pub fun take_into(lc: *LowerContext, ir: Type) opt[mach.lower.value.Value]
-```
-
-the armed destination, taken once, when the expression being lowered is the armed one and
-builds an aggregate of `ir`, which the destination holds; none for any other
 
 ### slot_for
 
@@ -2209,6 +2226,16 @@ pub fun define_function(lc: *LowerContext, data: FunctionData, info: FnInfo, spa
 the module's definition of a function, whose name the source in scope writes at `span`: a
 reference earlier in the module declared it, and the definition takes the declaration's place
 
+### promise_pure
+
+```mach
+pub fun promise_pure(lc: *LowerContext, f: u32) err[mach.base.fail.Fail]
+```
+
+state function `f` pure (`mirl.ir.function.Fact.pure`), as a function given to a pure function type is: mirl checks
+the statement where `f`'s body is in the unit, refusing it with the effect that breaks it, and trusts it where the
+body is another unit's
+
 ### hold_signature
 
 ```mach
@@ -2311,13 +2338,14 @@ the promises `p` holds, borrowed from it
 ### promising
 
 ```mach
-pub fun promising(lc: *LowerContext, result: mach.type.kind.TypeId, promised: mach.front.attribute.Facts, params: Slice[mach.front.sema.interface.Param], out: *Promising) err[mach.base.fail.Fail]
+pub fun promising(lc: *LowerContext, sig: FnSig, promised: mach.front.attribute.Facts, params: Slice[mach.front.sema.interface.Param], own: Own, out: *Promising) err[mach.base.fail.Fail]
 ```
 
-the promises a declaration makes, into `out`: the facts `promised` of the result of source type `result`, of the
-result itself where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and
-member the tag's placement holds it in, and the `apart` of each of `params` its `#[param]` promises, by its place
-among the parameters a call passes at run time. a result sema refused as holding no such pointer promises nothing
+the promises a declaration makes, into `out`: the facts `promised` of the result of `sig`, of the result itself
+where it is a pointer, and of the payload of its one pointer case where it is a tag, at the area and member the
+tag's placement holds it in, the fact each of `params` its `#[param]` promises, by its place among the parameters a
+call passes at run time, a `mut` or `ref` one reaching the bytes of what the parameter's type points at, and what
+`own` states of the function. a result sema refused as holding no such pointer promises nothing
 
 ### ensure_extern_function
 
@@ -2335,8 +2363,8 @@ pub fun stated_callee(lc: *LowerContext, tid: mach.type.kind.TypeId) res[opt[mir
 ```
 
 the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked
-with no constant-time mode: the type's mode, and the secret parameters, secret result and public pointers a function
-of that signature declares, so the call is trusted as one naming such a function is. a value of the type holds only
+with no constant-time mode and not pure: the type's mode, its purity, and the secret parameters, secret result and
+public pointers a function of that signature declares, so the call is trusted as one naming such a function is. a value of the type holds only
 a function declared so, which sema decides, and the declaration names no symbol
 
 ### declaration_mode
@@ -2388,8 +2416,9 @@ whether the module in scope is one this lowering defines, so its private functio
 pub fun declared_naming(flags: mach.front.sema.interface.DeclarationFlags) Naming
 ```
 
-which code may name a function another module defines, by the flags its interface publishes: foreign for an `ext`
-and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming)
+which code may name a function, or a private module binding, another object defines, by the flags its interface
+publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every
+other (mach.lower.naming)
 
 ### function_reference_linkage
 

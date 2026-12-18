@@ -30,10 +30,10 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "build", aliases: args.NO_WORDS, help: "compile a project or one entry file", usage: "<path\|entry.mach> [inputs...]", flags: Slice[*std_args.Flag]{data: ?BUILD_FLAGS[0], size: BUILD_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: false}` | `mach build` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: Slice[args.Conflict]{data: ?BUILD_CONFLICTS[0], size: BUILD_CONFLICTS_N}}` | what mach holds `mach build` to beyond the parse |
-| `CHECK` | `std.args.Command` | `std_args.Command{name: "check", aliases: args.NO_WORDS, help: "check project source without building", usage: "<path>", flags: Slice[*std_args.Flag]{data: ?CHECK_FLAGS[0], size: CHECK_FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach check` |
-| `CHECK_POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach check` to beyond the parse |
+| `COMMAND` | `std.args.Command` | `std_args.Command{...}` | `mach build` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach build` to beyond the parse |
+| `CHECK` | `std.args.Command` | `std_args.Command{...}` | `mach check` |
+| `CHECK_POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach check` to beyond the parse |
 
 ## Types
 

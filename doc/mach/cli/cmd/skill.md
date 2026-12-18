@@ -21,8 +21,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "skill", aliases: args.NO_WORDS, help: "show the agent skills for this compiler", usage: "[topic]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: 1, passthrough: false}` | `mach skill` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach skill` to beyond the parse |
+| `COMMAND` | `std.args.Command` | `std_args.Command{...}` | `mach skill` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach skill` to beyond the parse |
 
 ## Functions
 

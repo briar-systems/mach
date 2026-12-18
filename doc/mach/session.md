@@ -35,7 +35,7 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `FILE_TEXT` | `mach.session.query.Kind` | `query.Kind{name: "file text", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file's text as the session loaded it, keyed by the file's index |
+| `FILE_TEXT` | `mach.session.query.Kind` | `query.Kind{...}` | a file's text as the session loaded it, keyed by the file's index |
 
 ## Types
 

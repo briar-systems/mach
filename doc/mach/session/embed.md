@@ -40,7 +40,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 | :--- | :--- | :--- | :--- |
 | `EMBED_OK` | `EmbedStatus` | `0` |  |
 | `EMBED_UNREADABLE` | `EmbedStatus` | `3` |  |
-| `EMBED_FILE` | `mach.session.query.Kind` | `query.Kind{name: "embedded file", role: query.INPUT, owner: query.KEY_UNOWNED}` | a file a module embeds, as the cache last saw it: its status and digest, keyed by the interned path |
+| `EMBED_FILE` | `mach.session.query.Kind` | `query.Kind{...}` | a file a module embeds, as the cache last saw it: its status and digest, keyed by the interned path |
 
 ## Types
 

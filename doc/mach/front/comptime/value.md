@@ -12,6 +12,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | Type | | |
 | :--- | :--- | :--- |
 | [`CTKind`](#ctkind) | `def` |  |
+| [`FunRef`](#funref) | `rec` |  |
 | [`CTValue`](#ctvalue) | `rec` | an integer value is 128 bits in data.w; data.i is its low limb, and a signed value sign-fills the high limb so every reader of a value that fits 64 bits sees the same i64 it always did |
 
 | Functions | |
@@ -53,6 +54,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`const_elem_untyped`](#const_elem_untyped) | a constant element whose checked type is not yet known: name resolution and loading bind case literals this way, and type checking rebinds them with the declared type |
 | [`const_elem_value`](#const_elem_value) | a constant element read at type `ty` |
 | [`node_ref`](#node_ref) | a node of a module's published constant values |
+| [`fun_value`](#fun_value) | a function value |
+| [`fun_same`](#fun_same) | whether two function values name the same function |
 | [`ct_str`](#ct_str) | a string value |
 | [`ct_u1`](#ct_u1) | the truth value `held`, a u1: a comparison's answer, and the type a condition requires |
 | [`is_u1`](#is_u1) | whether a value is a u1 |
@@ -77,6 +80,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | `CT_KIND_CASE` | `CTKind` | `7` | a tag case descriptor from `$cases(T)`: the same owner/index shape as a field descriptor |
 | `CT_KIND_NON_INTEGER` | `CTKind` | `8` | an integer constant whose declared type is a def chain ending outside the integers; data.s is the interned refusal naming the chain, and reading it fails with that refusal |
 | `CT_KIND_NODE` | `CTKind` | `9` | a node of a module's published constant values (see comptime.deep), read at type `ty`; `module` is the stable id of the module whose store holds it |
+| `CT_KIND_FUN` | `CTKind` | `10` | a function named where a `$` parameter of function type takes it: the declaration `decl` of the module with stable id `module`, which defines it as `canon` |
 
 ## Types
 
@@ -84,6 +88,17 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 ```mach
 pub def CTKind: u8
+```
+
+### FunRef
+
+```mach
+pub rec FunRef {
+    module:   u32;
+    decl:     u32;
+    canon:    mach.base.intern.StrId;
+    instance: mach.type.kind.TypeId;
+}
 ```
 
 ### CTValue
@@ -106,6 +121,7 @@ pub rec CTValue {
         pelem: PackElemRef;
         celem: ConstElemRef;
         node: NodeRef;
+        fn: FunRef;
     };
 }
 ```
@@ -573,6 +589,30 @@ a node of a module's published constant values
 | `at` | the offset of its payload |
 | `ty` | the type id it is read at |
 | **returns** | the value |
+
+### fun_value
+
+```mach
+pub fun fun_value(module: u32, decl: u32, canon: mach.base.intern.StrId, instance: mach.type.kind.TypeId) CTValue
+```
+
+a function value
+
+| Parameter | |
+| :--- | :--- |
+| `module` | the stable id of the module that declares it |
+| `decl` | its declaration there |
+| `canon` | the name that module defines it under |
+| `instance` | TYPE_NIL for a plain function, the type instance naming a generic one's arguments |
+| **returns** | the value |
+
+### fun_same
+
+```mach
+pub fun fun_same(a: CTValue, b: CTValue) bool
+```
+
+whether two function values name the same function
 
 ### ct_str
 

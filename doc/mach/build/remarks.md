@@ -3,7 +3,7 @@
 # mach.build.remarks
 
 the remarks of a build that asks for mirl's report (`--passes`) as the build hands them on: each placed at the
-file, line and column of its load and store, kept for the root project's own cells, once each in source order,
+file, line and column of what it is about and of what stands against its missing fact, kept for the root project's own cells, once each in source order,
 and written to the remark file (`layout.remarks`) the language server reads.
 
 the remark file is in the `lines` encoding of the report records (`mach.report.record`): a `source` record for
@@ -24,9 +24,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.build.outcome`](outc
 | Functions | |
 | :--- | :--- |
 | [`list`](#list) | the remarks the cell `unit` of `p` gave of the project's own modules, placed, recorded in `bo` |
-| [`settle`](#settle) | put the remarks of `bo` in source order, by the place of the load and then of the store, and drop a remark two cells gave of one module |
+| [`settle`](#settle) | put the remarks of `bo` in source order, by the place of what each is about, its kind, and the place of what stands against it, and drop a remark two cells gave of one module |
 | [`write`](#write) | write the remarks of `bo` to the remark file of the plan's project, replacing what an earlier build wrote there |
-| [`fields`](#fields) | the fields of a `remark` record, after its schema and type, in the order the record page lists them, its load's file named `load_file` and its store's `store_file` |
+| [`fields`](#fields) | the fields of a `remark` record, after its schema and type, in the order the record page lists them, the file of what it is about named `at_file` and that of what stands against its missing fact `against_file` |
 | [`read_dnit`](#read_dnit) | |
 | [`read`](#read-1) | read the records of a remark file's text, skipping a line of any other type or one that does not parse, as a newer compiler may add both |
 | [`value_is`](#value_is) | whether the value `v`, escaped as the `lines` encoding writes it, reads as `s` |
@@ -107,8 +107,8 @@ code, in its own cell or compiled into this one, records none, as it is not the 
 pub fun settle(bo: *mach.build.outcome.BuildOutcome)
 ```
 
-put the remarks of `bo` in source order, by the place of the load and then of the store, and drop a remark two
-cells gave of one module
+put the remarks of `bo` in source order, by the place of what each is about, its kind, and the place of what stands
+against it, and drop a remark two cells gave of one module
 
 ### write
 
@@ -128,11 +128,11 @@ write the remarks of `bo` to the remark file of the plan's project, replacing wh
 ### fields
 
 ```mach
-pub fun fields(o: *mach.report.record.Record, r: *mach.build.outcome.Remark, load_file: str, store_file: str)
+pub fun fields(o: *mach.report.record.Record, r: *mach.build.outcome.Remark, at_file: str, against_file: str)
 ```
 
-the fields of a `remark` record, after its schema and type, in the order the record page lists them, its load's
-file named `load_file` and its store's `store_file`
+the fields of a `remark` record, after its schema and type, in the order the record page lists them, the file of
+what it is about named `at_file` and that of what stands against its missing fact `against_file`
 
 ### read_dnit
 

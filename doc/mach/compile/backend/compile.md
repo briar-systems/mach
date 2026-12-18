@@ -15,7 +15,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../
 | Type | | |
 | :--- | :--- | :--- |
 | [`Compiled`](#compiled) | `rec` | a module's object, the warnings mirl gave compiling it, each a failure of its warning's kind with where mirl states it, and the remarks it gave, all owned by the caller and given back with `dnit`, or the warnings and remarks alone with `warnings_dnit` once the object has moved on |
-| [`Remark`](#remark) | `rec` | a remark mirl gave, a load a store of its loop keeps in the loop (`mirl.target.remark.Kept`), not yet placed in the build's sources, its text owned through the allocator the compile was given |
+| [`Remark`](#remark) | `rec` | a remark before the build maps its source locations |
 | [`Unplaced`](#unplaced) | `rec` | a failure of the compile before it is placed in the build's sources: the failure, where mirl's debug table states it, the places of the failures it names besides itself, each owned through the allocator the compile was given, and the function of the module it is about as a whole when it is about one, whose definition is its place |
 | [`Spot`](#spot) | `rec` | a source position as mirl's debug table states it: the path of its file, its line and its column |
 
@@ -53,22 +53,25 @@ warnings and remarks alone with `warnings_dnit` once the object has moved on
 
 ```mach
 pub rec Remark {
+    missed:    mirl.target.remark.Missed;
+    cause:     mirl.target.remark.Cause;
     function:  str;
-    load:      opt[Spot];
-    store:     opt[Spot];
+    at:        opt[Spot];
+    against:   opt[Spot];
     parameter: str;
 }
 ```
 
-a remark mirl gave, a load a store of its loop keeps in the loop (`mirl.target.remark.Kept`), not yet placed in
-the build's sources, its text owned through the allocator the compile was given
+a remark before the build maps its source locations
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `function` | `str` | the symbol of the function holding the load |
-| `load` | `opt[Spot]` | where the source reads, none where mirl states no location |
-| `store` | `opt[Spot]` | where the source writes, none where mirl states no location |
-| `parameter` | `str` | the name of the function's parameter whose bytes the load reads, which a promise that they lie apart from what the store writes would free, nil where the load reads through none or the store writes through the same one |
+| `missed` | `mirl.target.remark.Missed` | the optimization missed |
+| `cause` | `mirl.target.remark.Cause` | why, as mirl gives it |
+| `function` | `str` | the symbol of the function holding the instruction it is about |
+| `at` | `opt[Spot]` | where the source holds that instruction, none where mirl states no location |
+| `against` | `opt[Spot]` | where the source holds the instruction against a missing fact, none where there is none or mirl states no location |
+| `parameter` | `str` | the name of the function's parameter a promise of which gives the missing fact, or that holds the value it is about, nil where none does |
 
 ### Unplaced
 

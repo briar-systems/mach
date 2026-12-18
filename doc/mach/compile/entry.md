@@ -69,7 +69,7 @@ what the command line states of an entry build
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `entry` | `str` | the entry file, a canonical path under the current directory |
+| `entry` | `str` | the entry file, a canonical path under the current directory, `/`-separated |
 | `kind` | `str` | the artifact's product, mink's spelling |
 | `linkage` | `str` | the `--linkage` spelling, nil for the target's default |
 | `sources` | `*str` | each `--source` value, `name=dir` as written |

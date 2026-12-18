@@ -557,7 +557,9 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer |
 | `EXT_TYPE` | `Kind` | `570` | an `ext fun` parameter or result of a type with no C meaning: a tag, an integer wider than the target's C convention states, or an array by value |
 | `MIGRATE_NOTE` | `Kind` | `571` | what `mach migrate` found and left for the person: a dependency it did not migrate, or the `ext fun` declarations it read as written |
-| `COUNT` | `usize` | `571` |  |
+| `VECTOR_REQUIRED` | `Kind` | `572` | a function that requires its loops vectorized holds one the optimizer left scalar |
+| `PURE_EFFECT` | `Kind` | `573` | a function given to a `#[pure]` function type whose body reads or writes memory past its frame, as mirl's effects inference finds it |
+| `COUNT` | `usize` | `573` |  |
 
 ## Types
 

@@ -27,8 +27,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMMAND` | `std.args.Command` | `std_args.Command{name: "fmt", aliases: args.NO_WORDS, help: "format source in the canonical layout", usage: "<path>\|<file>\|-", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 1, operand_max: 1, passthrough: false}` | `mach fmt` |
-| `POLICY` | `mach.cli.args.Policy` | `args.Policy{refused: args.NO_FLAGS, refusal: "", conflicts: args.NO_CONFLICTS}` | what mach holds `mach fmt` to beyond the parse |
+| `COMMAND` | `std.args.Command` | `std_args.Command{...}` | `mach fmt` |
+| `POLICY` | `mach.cli.args.Policy` | `args.Policy{...}` | what mach holds `mach fmt` to beyond the parse |
 
 ## Types
 

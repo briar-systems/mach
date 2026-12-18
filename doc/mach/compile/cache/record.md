@@ -14,8 +14,9 @@ the count of the symbols the module defines for its test object to declare
 and per symbol its name, then the count of the instances the object holds a
 copy of and per instance its symbol, its 32-byte key and the count and names
 of the modules it reads, then the length and bytes of the module's offer of
-its bodies and of the names it offers (compile/offer), every number a
-little-endian u32 and every name its length then its bytes
+its bodies and of the names it offers (compile/offer), then the count and
+names of the modules its offer refers to, every number a little-endian u32
+and every name its length then its bytes
 
 Source: [`src/compile/cache/record.mach`](../../../../src/compile/cache/record.mach)
 
@@ -86,6 +87,9 @@ pub rec Facts {
     offer_len:   u32;
     offered:     *u8;
     offered_len: u32;
+    # the modules whose declarations the offer's bodies name, whose offers an importer binding them reads next
+    referred:       *mach.base.intern.StrId;
+    referred_count: u32;
 }
 ```
 
