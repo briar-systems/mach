@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.19.1] - 2026-12-18
+
+mach takes mirl 0.34.3.
+
+### Fixed
+
+- mirl 0.34.3: on aarch64, a function returning a tag of two cases, such as std's `res`, `opt` and `err`, could return a failure as success when the bits above the tag's discriminant in its register weren't zero. Under mach's own convention, the copy of the case into the carry flag read the whole register instead of the case's bit. mach 8.18.0 and 8.19.0 have this bug, so rebuild anything built with them for aarch64. x86-64 and other targets were never affected.
+
 ## [8.19.0] - 2026-12-18
 
 mach takes mirl 0.34.2 and mink 0.10.9.
