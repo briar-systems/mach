@@ -106,6 +106,18 @@ exits 77 when nothing failed but something was skipped. Exit 0 means every run
 happened and passed. `--host-only` runs only what the host runs natively, for a
 host with no emulators.
 
+`--wasi-mach` names a compiler built for `wasi-wasm32`, the `mach.wasm` the
+release ships. Under `wasmtime`, it builds `test/wasi/entry.mach` to an object
+with each target file's flags. A fault shows only in a compiler run on the host
+it was built for, such as one that reads static tables laid out for that host.
+This check catches it before a release does. With the filter `wasi/entry`,
+only this check runs:
+
+```bash
+mach build . -p release -t wasi-wasm32 -o mach.wasm
+python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --wasi-mach mach.wasm wasi/entry
+```
+
 Unit tests are `test` blocks beside the code they cover, and `mach test` runs
 them. The language server under `src/lsp/` also has a suite that drives
 `mach lsp` over stdio as an editor does. Run both after a change to `src/lsp/`
@@ -118,7 +130,8 @@ python3 test/lsp/protocol.py a
 
 CI builds the compiler from the seed release and then with itself, and runs
 the unit tests and the corpus (`--host-only`) with what it built, on each host
-it builds on. It does not run the language server's suite.
+it builds on. It also builds `mach.wasm` as a release does, and runs the
+`--wasi-mach` check with it. It does not run the language server's suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).

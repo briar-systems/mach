@@ -6,7 +6,7 @@
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
 # package's under dep/ and any under test/) loads.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--jobs <n>] [--kinds] [--host-only] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--host-only] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -53,8 +53,12 @@
 # on its target's line or under the projects and in the summary, never reported as passing. a target
 # whose file names no tool has no runner, and its line says so. wine runs in a prefix of its own
 # under test/out, never the caller's, with no display driver and no debugger.
+# --wasi-mach names a compiler built for wasi-wasm32, as the release ships it, which builds
+# wasi/entry.mach to an object under wasmtime with each target file's flags, so a fault only a
+# compiler built for another host shows, as one reading static tables laid out for that host, fails
+# the target it breaks. its builds are skipped where wasmtime is absent or --host-only is given.
 # exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
-# failed and some run or step was skipped.
+# failed and some run, step or wasi compiler build was skipped.
 import argparse, concurrent.futures, json, os, pathlib, re, shutil, signal, subprocess, sys
 
 if os.name == 'posix':
@@ -373,6 +377,26 @@ def build(cfg, path, target):
     return p.returncode, errors(p.stdout + p.stderr), os.path.join(HERE, out)
 
 
+# the file the wasi compiler builds for each target
+WASI_ENTRY = os.path.join('wasi', 'entry.mach')
+
+
+def wasi_build(cfg, target):
+    # why the wasi compiler under wasmtime did not build the wasi entry for a target, or None.
+    # wasmtime gives it the directory the build runs in, which holds the entry and the work directory
+    cmd = ['wasmtime', 'run', '--dir', '.', cfg.wasi_mach, 'build', WASI_ENTRY.replace(os.sep, '/'), *target.flags,
+           '--emit', 'obj', '-w', f'out/wasi/{target.name}', '--report', 'json']
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return fail(WASI_ENTRY, target, f'the wasi compiler did not build it in {BUILD_TIMEOUT}s')
+    if p.returncode == 0:
+        return None
+    errs = errors(p.stdout + p.stderr)
+    why = f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {p.returncode} and no diagnostic: ' + ' '.join((p.stderr or p.stdout).split()[-40:])
+    return fail(WASI_ENTRY, target, f'the wasi compiler does not build it: {why}')
+
+
 def reports(cfg, path, target, host):
     # the `# reports:` lines of a file's header its build on the host's optimised target does not
     # report, as failures; nothing on any other target or for a file with no such line
@@ -569,6 +593,7 @@ def main():
     ap.add_argument('--mink', default='mink')
     ap.add_argument('--std', default=os.path.join(ROOT, 'dep', 'std'))
     ap.add_argument('--root', default=ROOT, help="the compiler's source tree, for its diagnostic kinds")
+    ap.add_argument('--wasi-mach', help='a compiler built for wasi-wasm32, which builds wasi/entry.mach for every target under wasmtime')
     ap.add_argument('--host-only', action='store_true', help="run only what the host runs natively, skipping each target's tool")
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--kinds', action='store_true', help='list the error kinds no refuse/ file names')
@@ -617,6 +642,13 @@ def main():
         loads = [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
         loads += [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
         sequences = [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
+        hosted = [t for t in targets if keep(t.name) or keep(WASI_ENTRY)] if cfg.wasi_mach else []
+        wasi_idle = None
+        if hosted and cfg.host_only:
+            wasi_idle = '--host-only'
+        elif hosted and not shutil.which('wasmtime'):
+            wasi_idle = 'wasmtime is not on the path'
+        wasi = [pool.submit(wasi_build, cfg, t) for t in hosted] if wasi_idle is None else []
         # runs a target's tool could make, skipped on this host, apart from targets with no runner at all
         runs_skipped = 0
         for j in jobs:
@@ -636,6 +668,15 @@ def main():
         print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed, {len(skipped)} steps skipped')
         for step in skipped:
             print(f'  skipped {step}')
+        wasi_skipped = 0
+        if hosted:
+            refused = [why for why in (j.result() for j in wasi) if why]
+            fails += refused
+            if wasi_idle is None:
+                print(f'wasi compiler: {len(wasi) - len(refused)} targets built, {len(refused)} failed')
+            else:
+                print(f'wasi compiler: {len(hosted)} builds skipped ({wasi_idle})')
+                wasi_skipped = len(hosted)
         print(f'runs: {runs_skipped} runs skipped')
         broken = [why for why in (j.result() for j in loads) if why]
         fails += broken
@@ -654,8 +695,8 @@ def main():
     if fails:
         print(f'{len(fails)} failed')
         sys.exit(1)
-    if runs_skipped or skipped:
-        print(f'0 failed, {runs_skipped} runs and {len(skipped)} steps skipped')
+    if runs_skipped or skipped or wasi_skipped:
+        print(f'0 failed, {runs_skipped} runs, {len(skipped)} steps and {wasi_skipped} wasi compiler builds skipped')
         sys.exit(77)
     print('ok')
     sys.exit(0)
