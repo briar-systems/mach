@@ -302,7 +302,10 @@ standing alone in a later arm reads exactly: "Only where `c` and not `a` nor
 opens with a blockquote, **Deprecated** and its message, above its docstring, and in a table its summary is followed by "(deprecated: ...)". Component lines
 become a table: a function's parameters with `ret` as its returns row, a
 type's fields or cases with their types. Constants are a table of name, type,
-value and summary, and so are variables.
+value and summary, and so are variables. The value is the initializer as
+written, but an aggregate literal (an array, record, tag or vector) shows only
+its type and `{...}`, as `Op{...}`: its body is source the page points at
+rather than repeats.
 
 A `fwd` is a row of the Forwards table under the name it exports: the kind of
 what it forwards, the declaration or module it comes from, linked, and its
