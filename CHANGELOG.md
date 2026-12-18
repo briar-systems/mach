@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.19.2] - 2026-12-18
+
+mach takes mirl 0.34.4.
+
+### Fixed
+
+- mirl 0.34.4: the wasm build of mach, the compiler machlang.org's playground runs, refused every x86-64 target from 8.16.0 on. Validating x86-64's selection table read past the end of one rule's tests.
+
+### Changed
+
+- CI builds mach for wasi-wasm32 on every run and has it build an object for every corpus target under wasmtime, so a wasm compiler that refuses a target fails CI (#5480).
+
 ## [8.19.1] - 2026-12-18
 
 mach takes mirl 0.34.3.
