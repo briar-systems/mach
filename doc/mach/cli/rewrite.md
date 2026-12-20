@@ -22,6 +22,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dif
 | [`report`](#report-1) | a pass with nothing read yet, which begins now: the live line shows its stage from here |
 | [`close`](#close) | the pass is over: the live line goes, under -v its log lines say what the transform and the writes took, then each file it rewrote or found differing has its result |
 | [`result`](#result) | the pass's closing result on stdout, which a stream operand's text never shares |
+| [`read_text`](#read_text) | everything a descriptor reads, to its end, as one nul-terminated string |
 | [`text_of`](#text_of) | the text of the file at `path`, none when it cannot be read as one |
 | [`project_none`](#project_none) | a project not read yet, which project_dnit leaves alone |
 | [`project_dnit`](#project_dnit) | |
@@ -174,6 +175,23 @@ files said so file by file and closes on nothing more
 | `check` | whether --check ran it |
 | `faulted` | whether the command found a fault beside the pass's files |
 | `sink` | the sink the pass wrote through |
+
+### read_text
+
+```mach
+pub fun read_text(a: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, fd: usize, name: str) res[str, mach.base.fail.Fail]
+```
+
+everything a descriptor reads, to its end, as one nul-terminated string. a nul byte inside is
+refused, since a transform, as the lexer, reads its input as a nul-terminated string
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the text |
+| `sources` | receives the text up to a refused nul byte, which the refusal points at |
+| `fd` | the descriptor, read and left open |
+| `name` | what the refusal calls the input |
+| **returns** | the text, or the refusal of a failed read or a nul byte |
 
 ### text_of
 

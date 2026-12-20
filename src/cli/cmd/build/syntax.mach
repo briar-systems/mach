@@ -1,0 +1,137 @@
+# `mach check --syntax`: one source lexed and parsed, and nothing more
+#
+# the operand is a source file or `-` for standard input. no project, source root or target is
+# read, so the check holds the text to the grammar alone: a name that resolves nowhere or a type
+# that does not match passes here and fails a full `mach check`. the diagnostics are the ones a
+# full check reports for the same text, under the same load origin, in every `--report` format.
+
+use std_args: std.args;
+use std.collections.slice.Slice;
+use fs:       std.filesystem;
+use io_error: std.io.error;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use A: std.allocator;
+
+use mach.base.diagnostic;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use base_source: mach.base.source;
+use mach.cli.args;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.exit;
+use mach.cli.rewrite;
+use front_parser: mach.front.parser;
+use mach.report.layout;
+use mach.report.readout;
+
+# `--syntax`, which makes `mach check` this check
+pub val FLAG: std_args.Flag = std_args.Flag{long: "syntax", short: 0, value: nil, repeat: false, negatable: false, help: "only lex and parse one source file, or - for stdin, with no project or target"};
+
+# the operand spelling that names stdin, as `mach fmt` spells it
+pub val STREAM_OPERAND: str = "-";
+
+# length of TAKES
+val TAKES_N: usize = 5;
+# the flags of `mach check` this check takes: every other one selects or configures a build,
+# and a syntax check reads neither a project nor a target
+val TAKES: [TAKES_N]*std_args.Flag = [TAKES_N]*std_args.Flag{?args.HELP, ?args.REPORT, ?args.VERBOSE, ?args.QUIET, ?FLAG};
+
+# whether this check takes a flag
+fun takes(f: *std_args.Flag) bool {
+    var i: usize = 0;
+    for (i < TAKES_N) {
+        if (TAKES[i] == f) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the first flag the line gives that this check does not take, refused by name
+fun inapplicable(a: *A.Allocator, inv: *std_args.Parsed) err[fail.Fail] {
+    val flags: Slice[*std_args.Flag] = inv.command.flags;
+    var i:     usize                 = 0;
+    for (i < flags.size) {
+        val f: *std_args.Flag = flags.data[i];
+        i = i + 1;
+        if (takes(f) || !std_args.given(inv, f)) { cnt; }
+        ret err[fail.Fail].err{fail.formatted_user(a, diagnostic_kind.CLI_FLAG_INAPPLICABLE,
+            "'{}' does not apply to mach check --syntax, which reads one source with no project or target", args.flag_name(a, f))};
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the text the operand names: stdin for `-`, otherwise the file, which must not be a directory
+# ---
+# a:       owns the text
+# sources: receives the text up to a nul byte read from stdin, which the refusal points at
+# operand: the operand as given
+# ret:     the text, or the refusal of the operand or its read
+fun operand_text(a: *A.Allocator, sources: *base_source.SourceMap, operand: str) res[str, fail.Fail] {
+    if (str_equals(operand, STREAM_OPERAND)) { ret rewrite.read_text(a, sources, fs.STDIN.handle.value, rewrite.STREAM_NAME); }
+    val res_is_dir: res[bool, io_error.Error] = fs.is_dir(operand);
+    if (sel res_is_dir.ok && res_is_dir.ok) {
+        ret res[str, fail.Fail].err{fail.formatted_user(a, diagnostic_kind.CLI_OPERAND,
+            "mach check --syntax reads one source file or - for stdin, and '{}' is a directory. a project is checked by mach check without --syntax", operand)};
+    }
+    val res_text: res[str, fs.FsError] = fs.read_string(a, operand);
+    if (sel res_text.err) {
+        ret res[str, fail.Fail].err{fail.refusal(a, diagnostic_kind.SOURCE_LOAD, fail.Op{verb: "read", role: "the source", path: operand, given: true}, fail.Cause.fs{res_text.err})};
+    }
+    ret res[str, fail.Fail].ok{res_text.ok};
+}
+
+# the check's result in human text: checked, or failed with its counts, and the time it took
+fun result(r: *cli_diagnostic.Report, name: str, errors: usize, warnings: usize, started: readout.Instant) {
+    if (!cli_diagnostic.results_shown(r)) { ret; }
+    var verb: layout.Verb = layout.CHECKED;
+    if (errors != 0) { verb = layout.FAILED; }
+    var et:     layout.Text;
+    var wt:     layout.Text;
+    var dt:     layout.Text;
+    var fields: [3]layout.Field = [3]layout.Field{
+        layout.Field{key: "errors", value: layout.nonzero(?et, errors::u64)},
+        layout.Field{key: "warnings", value: layout.nonzero(?wt, warnings::u64)},
+        layout.Field{key: "time", value: layout.duration(?dt, readout.elapsed(started))},
+    };
+    layout.result(cli_diagnostic.out(r), verb, cli_diagnostic.shown_path(name), ?fields[0], 3);
+}
+
+# `mach check --syntax <file>|-`: lex and parse the operand's text and report what the two found
+# ---
+# cx:  the call
+# ret: exit.OK when the text parses with no error, exit.USER when it reports one, and err for a flag
+#      this check does not take, an operand it cannot read, or a parse that failed internally
+pub fun run(cx: *args.Call) res[i64, fail.Fail] {
+    val err_taken: err[fail.Fail] = inapplicable(cx.a, cx.inv);
+    if (sel err_taken.err) { ret res[i64, fail.Fail].err{err_taken.err}; }
+    val started: readout.Instant = readout.sample();
+
+    # the text goes into the invocation's source map, which locates every diagnostic
+    val operand:  str                 = args.operand(cx.inv, 0)::str;
+    val res_text: res[str, fail.Fail] = operand_text(cx.a, cx.sources, operand);
+    if (sel res_text.err) { ret res[i64, fail.Fail].err{res_text.err}; }
+    var name: str = operand;
+    if (str_equals(operand, STREAM_OPERAND)) { name = rewrite.STREAM_NAME; }
+    val res_added: res[base_source.FileId, base_source.Error] = base_source.add(cx.sources, name, res_text.ok);
+    if (sel res_added.err) { ret res[i64, fail.Fail].err{fail.source_refused(res_added.err)}; }
+
+    var diags: diagnostic.DiagnosticStore = diagnostic.store_init(cx.a);
+    fin { diagnostic.store_dnit(?diags); }
+    diagnostic.set_origin(?diags, diagnostic.ORIGIN_LOAD);
+    val err_parsed: err[fail.Fail] = front_parser.check_text(cx.a, res_text.ok, res_added.ok, ?diags);
+    # the report counts what it renders, and nothing came before
+    cli_diagnostic.report_store(cx.report, cx.sources, ?diags);
+    if (sel err_parsed.err) { ret res[i64, fail.Fail].err{err_parsed.err}; }
+
+    result(cx.report, name, cx.report.errors, cx.report.warnings, started);
+    if (cx.report.errors != 0) { ret res[i64, fail.Fail].ok{exit.USER}; }
+    ret res[i64, fail.Fail].ok{exit.OK};
+}
