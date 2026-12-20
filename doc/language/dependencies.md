@@ -451,8 +451,9 @@ never fetches, never writes under `dep/`, runs no Git process, and checks no
 pin and no selector but a version range (see [Every range
 holds](#every-range-holds)). It builds what exists, so a stale dependency
 surfaces as a build error, and `mach dep pull` brings it back to its pin. A dependency with
-nothing realized, whether `dep/<id>` is absent or an empty directory, as on a
-fresh clone of a project that leaves `dep/` out of its repository, is refused
+nothing realized, whether `dep/<id>` is absent or a directory holding no
+`mach.toml`, as on a fresh clone of a project that leaves `dep/` out of its
+repository or after a branch switch removed the files Git tracked there, is refused
 naming that command (`error[dep.unrealized]
 dependency 'std' is not checked out at './dep/std'. run `mach dep pull .``,
 where the path is the project root as given). A build
@@ -541,8 +542,9 @@ identity, so the requirers' selectors are not checked against its pin (the
 override notes above name them).
 
 `mach dep pull` brings each dependency a source realizes to its pin and
-nothing more: a `dep/<id>` whose `.mach-realized` names the pin is left as it
-is, and anything else there, missing, holding another identity, or a directory
+nothing more: a `dep/<id>` whose `.mach-realized` names the pin beside its
+`mach.toml` is left as it is, and anything else there, a record left alone by a
+branch switch among it, missing, holding another identity, or a directory
 from before pins moved into the manifest, is replaced whole by the pin's files,
 written beside it first so a failure leaves it as it was. A `dep/<id>` that is
 a symlink or a file is refused and left as it is.

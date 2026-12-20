@@ -37,7 +37,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.manifest.model`](manife
 | [`dep_rel_of`](#dep_rel_of) | the path of a dependency's slot relative to the project root, `dep/<id>` |
 | [`dep_full_of`](#dep_full_of) | the path of a dependency's slot under a project root, `<root>/dep/<id>` |
 | [`realized_ids`](#realized_ids) | a dependency slot is a directory under dep/ named by a valid project id |
-| [`realized_at`](#realized_at) | the identity dep/\<id> at `dep_full` was realized from, owned by `a`, or an owned "" when it holds no realization record |
+| [`realized_at`](#realized_at) | the identity dep/\<id> at `dep_full` was realized from, owned by `a`, or an owned "" when it holds no realization: no record, or a record beside no manifest, as a branch switch leaves behind when git removes the files it tracks there and keeps the record it does not track |
 | [`record_realized`](#record_realized) | record in `dir` that its files were realized from `identity` |
 
 ---
@@ -161,7 +161,8 @@ pub fun realized_at(a: *std.allocator.Allocator, dep_full: str) res[str, mach.ba
 ```
 
 the identity dep/\<id> at `dep_full` was realized from, owned by `a`, or an owned "" when it
-holds no realization record
+holds no realization: no record, or a record beside no manifest, as a branch switch leaves
+behind when git removes the files it tracks there and keeps the record it does not track
 
 | Parameter | |
 | :--- | :--- |
