@@ -24,7 +24,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Functions | |
 | :--- | :--- |
 | [`root_dependency`](#root_dependency) | the root manifest's own declaration of a dependency |
-| [`unrealized_at`](#unrealized_at) | whether nothing is realized at `dep_dir`: it is absent, or an empty directory |
+| [`unrealized_at`](#unrealized_at) | whether nothing is realized at `dep_dir`: it is absent, or a directory holding no manifest, as a fresh clone leaves for a former gitlink or a branch switch leaves for files git removed |
 | [`compiler_admits`](#compiler_admits) | whether the running compiler satisfies the range `r` |
 | [`compiler_admitted`](#compiler_admitted) | whether the running compiler satisfies `text`, a range read raw from a manifest no check has passed; a range that does not parse counts as unmet |
 | [`range_outside`](#range_outside) | `text`, a compiler range read raw from a manifest before its schema, parsed, when the running compiler is outside it; none when it is not, or when it does not parse, which is the schema's to refuse |
@@ -44,7 +44,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`scope_closure_to_dependency`](#scope_closure_to_dependency) | make a resolved closure the closure of one of its dependencies: the dependency's entry becomes `p.config.owner` and `p.config.deps` keeps only what it reaches through its own edges, in closure order |
 | [`resolve_requirement_scopes`](#resolve_requirement_scopes) | the requirement scope of each project a configured cell compiles: the declaring project's, holding the cell artifact's requirements, then one per closure dependency, holding what its export library artifact requires |
 | [`resolve_cascade_libs`](#resolve_cascade_libs) | collect the exported `[link.*]` entries of the cell's dependencies that match its target each dependency is walked after the dependencies it reaches |
-| [`check_realized`](#check_realized) | refuse a dependency checkout a build cannot read: nothing realized at `dep_dir` (absent, or the empty directory a pin leaves on a fresh clone), or a symlink or other entry in its place |
+| [`check_realized`](#check_realized) | refuse a dependency checkout a build cannot read: nothing realized at `dep_dir` (absent, or a directory holding no manifest), or a symlink or other entry in its place |
 | [`diag_dep_manifest_error`](#diag_dep_manifest_error) | the message for a dependency whose manifest cannot be read |
 | [`dep_manifest_refused`](#dep_manifest_refused) | `read_err`, a failure to read or parse the manifest of the dependency `alias`, worded as one, with a note naming `chain`, the projects from the root that reach it |
 | [`check_dep_identity`](#check_dep_identity) | the manifest key, the directory under dep/ and the project id are one name |
@@ -135,8 +135,10 @@ the root manifest's own declaration of a dependency
 pub fun unrealized_at(alloc: *std.allocator.Allocator, dep_dir: str) res[bool, mach.base.fail.Fail]
 ```
 
-whether nothing is realized at `dep_dir`: it is absent, or an empty directory. a symlink or
-a non-empty directory is something, which locating it then judges
+whether nothing is realized at `dep_dir`: it is absent, or a directory holding no manifest,
+as a fresh clone leaves for a former gitlink or a branch switch leaves for files git removed.
+a symlink, a checkout's .git or a directory holding a manifest is something, which locating
+it then judges
 
 ### compiler_admits
 
@@ -397,8 +399,8 @@ each dependency is walked after the dependencies it reaches
 pub fun check_realized(s: *mach.session.Session, alias: str, dep_dir: str, root: str) err[mach.base.fail.Fail]
 ```
 
-refuse a dependency checkout a build cannot read: nothing realized at `dep_dir` (absent, or the
-empty directory a pin leaves on a fresh clone), or a symlink or other entry in its place
+refuse a dependency checkout a build cannot read: nothing realized at `dep_dir` (absent, or a
+directory holding no manifest), or a symlink or other entry in its place
 
 ### diag_dep_manifest_error
 
