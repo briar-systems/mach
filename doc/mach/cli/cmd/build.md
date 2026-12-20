@@ -5,8 +5,9 @@
 `mach build` and `mach check`, and the planning of a selection other commands share
 
 a project build makes one plan per selected profile and executes each, and an entry
-build states its whole project on the command line. `mach check` plans the same cells
-and runs only the front end. `mach clean` and `mach test` plan through
+build states its whole project on the command line. `mach check` plans the same cells,
+of a project or an entry file, and runs only the front end, or under `--syntax` only
+lexes and parses one source (`build/syntax.mach`). `mach clean` and `mach test` plan through
 `plan_selection` and `plan_invocation`.
 
 Source: [`src/cli/cmd/build.mach`](../../../../src/cli/cmd/build.mach)
@@ -127,7 +128,8 @@ pub fun check(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
 frontend only, load, resolve and sema, reporting the same diagnostics with the
 same classification. no build step runs, nothing is generated, compiled, linked
 or written, and a generated or embedded input that does not exist yet is an
-error naming it rather than a reason to run the step
+error naming it rather than a reason to run the step. under `--syntax` it is
+the syntax check instead, one source lexed and parsed with no project
 
 | Parameter | |
 | :--- | :--- |

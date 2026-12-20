@@ -21,7 +21,7 @@ mach build . -t linux-aarch64 -p release
 | Command | What it does |
 |---|---|
 | `build` | Compile a project, or one entry file |
-| `check` | Type-check a project without building it |
+| `check` | Type-check a project or one entry file without building it, or check one file's syntax |
 | `run` | Run an executable a build already wrote |
 | `test` | Build the project's tests and run them |
 | `fmt` | Format source in the canonical layout |
@@ -76,9 +76,16 @@ In a project, `-O`, `--debug` and `--checks` change the selected profile, so the
 
 ```sh
 mach check .
+mach check hello.mach --source std=dep/std
+mach check --syntax src/bin/main.mach
+mach check --syntax -
 ```
 
 `check` type-checks the source the selected artifacts reach and writes nothing, so it is the fast loop while editing. `--declassified` lists every [declassification](secrecy.md) in the project.
+
+The second line checks one entry file with no manifest. It takes what an entry build takes, `--source`, `-t`, `--kind`, `--linkage` and the narrowing flags `--env`, `--abi`, `--isa`, `--ext` and `--code-model`, so anything that builds can be checked.
+
+`--syntax` only lexes and parses one file, or stdin for `-`, which diagnostics name `<stdin>`. It reads no project, source root or target and takes no selection or entry flag, so it suits an editor or a tool checking a buffer before it is saved. A name that resolves nowhere or a type that does not match passes it and fails a full `check`. Stdin is read by `--syntax` alone, since a full check names the entry's module by its path.
 
 `check` stops before code generation, so what only the code generator sees is reported by `mach build` alone: the reading of an `asm` block's instructions (`asm.syntax` for an instruction, `asm.extension` and `asm.unsupported`, where `check` judges the block's head, operands and braces), a shader's SPIR-V and `op.*` refusals, the constant-time checks of encoded code (`secret.unverifiable` and `secret.target_*`), and the link (`link.*`). A clean `check` is not a clean build.
 

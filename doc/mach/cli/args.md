@@ -30,6 +30,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`value`](#value) | the value a flag was last given |
 | [`project_path_value`](#project_path_value) | the value of a flag naming a path inside the project, in the spelling a project path takes (manifest_schema.project_spelling), nil when the flag is not given |
 | [`values`](#values) | every value a flag was given, in argument order |
+| [`flag_name`](#flag_name) | how a flag is spelled in a refusal: its long spelling, else its short one |
 | [`refusal`](#refusal) | a parsed line's refusal as a failure, in mach's words where mach knows more of the option than the parser and the parser's words otherwise |
 | [`run`](#run) | run a parsed line and report how it ended through one report, in the format `--report` selects, human when that format is itself malformed: its refusal when it holds one, then a flag combination the command refuses, otherwise the handler, given an arena this call owns |
 | [`refuse`](#refuse) | report a parsed line's refusal through one report, in the format `--report` selects, human when that format is itself malformed |
@@ -302,6 +303,14 @@ every value a flag was given, in argument order
 | `inv` | the parsed line |
 | `flag` | the flag |
 | **returns** | the values, empty for a flag the command does not take; err when the vector cannot grow |
+
+### flag_name
+
+```mach
+pub fun flag_name(a: *std.allocator.Allocator, f: *std.args.Flag) str
+```
+
+how a flag is spelled in a refusal: its long spelling, else its short one
 
 ### refusal
 

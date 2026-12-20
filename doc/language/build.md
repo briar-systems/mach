@@ -83,7 +83,8 @@ typed, never against the project, so `mach build ../app x/libfoo.a` links
 `x/libfoo.a` under the working directory, not under `../app`. Any other operand is
 refused as `cli.operand`, since a library named without a path is `-l <name>`
 (see [ext-fun.md](ext-fun.md#command-line)). `mach check` takes the project
-alone.
+or an entry file alone, and under `--syntax` one source file or `-` (see
+[Syntax checks](#syntax-checks)).
 
 ## Enumerated cells are filtered, named ones are not
 
@@ -316,6 +317,29 @@ states its profile on the command line, as `-O` and `--debug` do, so a `--set`
 writes where the build always writes and needs no `-o`. In a project a `--set`
 changes a declared profile and names its output with `-o` or `-w` (see
 [Overriding a key for one build](manifest.md#overriding-a-key-for-one-build)).
+
+`mach check <entry>.mach` checks the project an entry build would build, stated by
+the same `--source`, `-k`, `--linkage`, `-t` and narrowing flags and refused by the
+same rules, so anything that builds can be checked. `-k` matters to a check because
+`$bin.kind` reads it. A check writes nothing, so it takes no `-o`, `--set` or lever.
+
+## Syntax checks
+
+`mach check --syntax <file>` lexes and parses one source file and stops. It reads no
+manifest, source root or target, so it holds the text to the grammar alone: a `use`
+of a module that does not exist, a name that resolves nowhere or a type that does
+not match passes it and fails a full check. Its diagnostics are the ones a full check
+reports for the same text, `syntax.*` and the lexer's `literal.*` and `source.*`,
+under the `load` origin, and `--report json` and `--report lines` write them as
+records with the closing summary. It exits `0` when the text parses with no error
+and `1` when it reports one.
+
+The operand `-` reads stdin to its end, as `mach fmt -` does, and diagnostics name
+it `<stdin>`. A nul byte in it is refused with `source.nul_byte`. Only `--syntax`
+reads stdin: a full check names its entry's module from the entry's path, which
+stdin has none of, so `mach check -` is refused with `cli.operand`. `--syntax` takes
+`--report`, `-v` and `-q`, and every selection or entry flag beside it is refused
+with `cli.flag_inapplicable`.
 
 ## See also
 

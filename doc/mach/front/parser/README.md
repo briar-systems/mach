@@ -4,7 +4,8 @@
 
 the parser's entry: one token stream parsed into a syntax tree, handed back only when
 the parse completed. its docstrings are linted by name resolution, for the project's
-own modules only
+own modules only. `check_text` is the syntax check on its own, a text lexed and parsed
+with nothing kept
 
 The directory's root module is [`mach.front.parser`](../parser.md).
 

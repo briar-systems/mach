@@ -65,9 +65,16 @@ mach project info . -t linux-aarch64 -p release --report lines
 # wrong: mach project info . --all -> cli.flag_unknown
 ```
 
-`mach check` takes the selection flags, `-v`/`-q`, `--declassified` and `--dep-warnings` only. It writes nothing and takes no `-o` or `--set`. It stops before code generation, so only `mach build` reports an `asm` block's instructions (`asm.syntax` on an instruction, `asm.extension`, `asm.unsupported`), `spirv.*` and `op.*`, `secret.unverifiable` and `secret.target_*`, and `link.*`. A clean check is not a clean build.
+`mach check` takes the selection flags, `-v`/`-q`, `--declassified`, `--dep-warnings` and an entry file's inputs (`--source`, `-k`, `--linkage`, `--env`, `--abi`, `--isa`, `--ext`, `--code-model`), so `mach check hello.mach --source std=dep/std` checks anything `mach build hello.mach` builds. It writes nothing and takes no `-o` or `--set`. It stops before code generation, so only `mach build` reports an `asm` block's instructions (`asm.syntax` on an instruction, `asm.extension`, `asm.unsupported`), `spirv.*` and `op.*`, `secret.unverifiable` and `secret.target_*`, and `link.*`. A clean check is not a clean build.
 ```sh
 # wrong: mach check . -o x -> cli.flag_unknown
+```
+
+`mach check --syntax <file|->` only lexes and parses one file, or stdin for `-` (named `<stdin>` in diagnostics), with no project, source root or target, and reports as `mach check` does, `--report json` included. A type or name error passes it. It takes `--report`, `-v` and `-q` only, and stdin is read by `--syntax` alone.
+```sh
+printf 'fun f() {}\n' | mach check --syntax - --report json
+# wrong: mach check - -> cli.operand
+# wrong: mach check --syntax main.mach -t linux-x86_64 -> cli.flag_inapplicable
 ```
 
 There is no lock file. A git dependency's pin is the `pin` key of its `[dep.<id>]` table, a full commit id that `dep add` and `dep update` write, and an identity reached only through another dependency is pinned by a `[dep.<id>]` table holding `pin` alone. Never write a pin by hand. A `mach.lock` is read by nothing.
@@ -78,14 +85,14 @@ There is no lock file. A git dependency's pin is the `pin` key of its `[dep.<id>
 mach <command> [options] <path> [operands]
 ```
 
-- `<path>` is a project directory or its `mach.toml`. `mach build` also takes an entry `.mach` file.
+- `<path>` is a project directory or its `mach.toml`. `mach build` and `mach check` also take an entry `.mach` file.
 - A value is the next word or follows `=`: `--report json`, `--report=json`. `--report` may also come before the command word.
 - `mach <command> --help` or `mach help <command>` lists every flag. `mach --version` prints the version.
 
 | Command | Does |
 |---|---|
 | `build <path\|entry.mach> [inputs...]` | compile and link every selected cell |
-| `check <path>` | parse, resolve and type-check the selected cells, write nothing |
+| `check <path\|entry.mach>`, `check --syntax <file\|->` | parse, resolve and type-check the selected cells, write nothing, or only lex and parse one file |
 | `run <path> [-- args]` | launch the program a build already wrote for one cell |
 | `test <path> [inputs...]` | build the tests the selected artifact reaches and run each in its own process |
 | `fmt <path\|file\|->` | rewrite source in the one canonical layout |
