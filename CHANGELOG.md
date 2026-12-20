@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.20.0] - 2026-12-20
+
+mach takes mirl 0.34.5.
+
+### Added
+
+- `mach check <entry.mach>` checks one entry file with no mach.toml. It takes the same `--source`, `-t`, `--kind`, `--linkage` and narrowing flags as `mach build <entry.mach>`, so anything that builds can be checked (#5477).
+- `mach check --syntax <file>` only lexes and parses one source file, with no project, source roots or target. `-` reads standard input, which diagnostics name `<stdin>`. Build and selection flags are refused with it (#5477).
+
+### Fixed
+
+- mirl 0.34.5: an optimized build could refuse a function at the `select` step with "a value's definition was removed". This happened when a loop kept a variable in a register and one path stored back the value it had just loaded, as in a loop adding `str_len` of a literal to a global (#5483).
+- `mach dep pull` failed reading `dep/<id>/mach.toml` when that directory held only the `.mach-realized` record, as git leaves it after a branch switch removes the tracked files. A dependency directory with no manifest now counts as unrealized, so pull fills it and `mach build` asks for `mach dep pull` (#5477).
+
 ## [8.19.2] - 2026-12-18
 
 mach takes mirl 0.34.4.
