@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.20.1] - 2026-12-21
+
+### Fixed
+
+- A statement `$if` gated on a bare comptime `u1` parameter, as `$if (four)`, passed `mach check` and then failed to build with an internal error, "sema gave a statement gate no verdict in this frame". `!four` on such a parameter was refused as not a u1. A comptime integer argument now takes its parameter's type, as a module constant takes its declared one (#5489).
+
 ## [8.20.0] - 2026-12-20
 
 mach takes mirl 0.34.5.
