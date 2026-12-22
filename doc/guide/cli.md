@@ -102,6 +102,8 @@ mach run . -- one two
 | `--runner <cmd>` | Launch the program through a command, such as `wine` |
 | `--timeout <duration>` | Stop the program after a duration such as `30s` |
 
+Under `--timeout` the program runs in its own process group, so that stopping it stops what it started too, and interrupting `mach` stops it as well. A program in that group cannot read from the terminal.
+
 ## `test`
 
 ```sh
