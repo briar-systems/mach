@@ -14,7 +14,7 @@ caller's, through `Reach`
 
 Source: [`src/type/shape.mach`](../../../src/type/shape.mach)
 
-Uses types from [`mach.type`](../type.md), [`mach.type.kind`](kind.md), [`mach.type.prim`](prim.md).
+Uses types from [`mach.base.float`](../base/float.md), [`mach.type`](../type.md), [`mach.type.kind`](kind.md), [`mach.type.prim`](prim.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -28,7 +28,8 @@ Uses types from [`mach.type`](../type.md), [`mach.type.kind`](kind.md), [`mach.t
 | [`physical_space`](#physical_space) | the address space whose pointers the target models as addresses where its pointers name a storage class each, as spir-v's PhysicalStorageBuffer, none on a target whose pointers are all addresses or that models none |
 | [`pointer_space`](#pointer_space) | the address space a source pointer is held in, which lowering builds and sema lays out alike: the physical one where the target's pointers name a storage class each, since memory holds no logical pointer, and the default space elsewhere (types.md, "pointers on spir-v") |
 | [`integer`](#integer) | a signless integer of `bits`, rounded up to a width mirl holds |
-| [`format`](#format) | the format of a float of `bits`, none for a width mirl has no format for |
+| [`format`](#format) | mirl's format of a float format, binary64 where none is stated |
+| [`format_from`](#format_from) | the float format mirl's format is |
 | [`scalar`](#scalar) | an integer or float primitive |
 | [`opaque`](#opaque) | an opaque type of `size` bytes at the alignment `align` |
 | [`of`](#of) | the shape of the source type `tid`, its secrecy and its substitution already the caller's |
@@ -159,10 +160,23 @@ a signless integer of `bits`, rounded up to a width mirl holds
 ### format
 
 ```mach
-pub fun format(bits: u32) opt[mirl.ir.type.format.Format]
+pub fun format(fmt: mach.base.float.Format) mirl.ir.type.format.Format
 ```
 
-the format of a float of `bits`, none for a width mirl has no format for
+mirl's format of a float format, binary64 where none is stated
+
+### format_from
+
+```mach
+pub fun format_from(f: mirl.ir.type.format.Format) mach.base.float.Format
+```
+
+the float format mirl's format is
+
+| Parameter | |
+| :--- | :--- |
+| `f` | mirl's format |
+| **returns** | its row of mach.base.float, FORMAT_NONE for one no float type has |
 
 ### scalar
 

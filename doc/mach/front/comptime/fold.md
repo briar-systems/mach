@@ -21,11 +21,11 @@ Uses types from [`mach.base.float`](../../base/float.md), [`mach.base.wide`](../
 | :--- | :--- |
 | [`fold_op`](#fold_op) | fold `op` over `n` operands of kind `k`, with the immediate type `to` where the row takes one |
 | [`int`](#int) | an integer operation at comptime's width over one or two operands |
-| [`flt`](#flt) | a float operation at width `w` over one or two operands, each the f64 that holds its value at that width, a nan result made by the target's rule `nans` |
+| [`flt`](#flt) | a float operation in `fmt` over one or two operands, each the f64 that holds its value in that format, a nan result made by the target's rule `nans` |
 | [`convert`](#convert) | a conversion of `x`, read as `from`, to `to` by mirl's conversion row `op`, a nan result made by the target's rule `nans` |
 | [`first`](#first) | the first result of a fold the caller knows cannot trap |
 | [`holds`](#holds) | whether a one-bit result is set |
-| [`float_of`](#float_of) | the float a fold at width `w` gave |
+| [`float_of`](#float_of) | the float a fold in `fmt` gave |
 | [`at_width`](#at_width) | the bits of `x` cut to `width` and extended back to comptime's width: sign extended for a signed width, zero extended otherwise |
 
 ---
@@ -43,7 +43,7 @@ Uses types from [`mach.base.float`](../../base/float.md), [`mach.base.wide`](../
 ```mach
 pub tag Kind: u8 {
     integer: u32;
-    float:   mach.base.float.FloatWidth;
+    float:   mach.base.float.Format;
 }
 ```
 
@@ -52,7 +52,7 @@ the type an operand or a result is read at
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `integer` | `u32` | an integer of this many bits |
-| `float` | `mach.base.float.FloatWidth` | a float of this width |
+| `float` | `mach.base.float.Format` | a float of this format |
 
 ### Answer
 
@@ -70,7 +70,7 @@ what one fold gives
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `folded` | `[2]mach.base.wide.Wide` | its results, at most two, each as the low 128 bits of its value: a float's are its own encoding at its width |
+| `folded` | `[2]mach.base.wide.Wide` | its results, at most two, each as the low 128 bits of its value: a float's are its own encoding in its format |
 | `zero` |  | the folder refused it by a division or remainder by zero |
 | `overflow` |  | the folder refused it by a quotient that does not fit |
 | `nan` |  | the folder refused it by a nan result whose bits the target's rule for its format leaves unknown |
@@ -107,11 +107,11 @@ an integer operation at comptime's width over one or two operands
 ### flt
 
 ```mach
-pub fun flt(op: Opcode, w: mach.base.float.FloatWidth, x: f64, y: f64, n: u32, nans: mach.target.facts.Nans) Answer
+pub fun flt(op: Opcode, fmt: mach.base.float.Format, x: f64, y: f64, n: u32, nans: mach.target.facts.Nans) Answer
 ```
 
-a float operation at width `w` over one or two operands, each the f64 that holds
-its value at that width, a nan result made by the target's rule `nans`
+a float operation in `fmt` over one or two operands, each the f64 that holds
+its value in that format, a nan result made by the target's rule `nans`
 
 ### convert
 
@@ -141,10 +141,10 @@ whether a one-bit result is set
 ### float_of
 
 ```mach
-pub fun float_of(a: Answer, w: mach.base.float.FloatWidth) f64
+pub fun float_of(a: Answer, fmt: mach.base.float.Format) f64
 ```
 
-the float a fold at width `w` gave
+the float a fold in `fmt` gave
 
 ### at_width
 

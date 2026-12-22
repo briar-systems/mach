@@ -15,19 +15,25 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | [`VaList`](#valist) | `tag` | what mirl says of the `va_list` of the target's own convention |
 | [`Listed`](#listed) | `rec` | the size and alignment of a `va_list` |
 | [`Registers`](#registers) | `rec` | the vector registers a vector aligns to: `narrow` the narrowest and `widest` the widest the build meets, in bits |
-| [`Nans`](#nans) | `rec` | the nan a target's float operations return in each format, binary16, binary32 and binary64 at the index of mirl's format, which mirl's folder reads |
+| [`Nans`](#nans) | `rec` | the nan a target's float operations return in each of mirl's formats, by the format's row, as mirl's folder reads it |
 | [`Facts`](#facts) | `rec` | what a program may ask of its target while it compiles: the tag ids, the extents of its primitives and vectors, the selection its extensions are read against, what a float operation makes of a NaN, and whether its functions take `asm`, as mirl's capabilities of the target state it |
 
 | Functions | |
 | :--- | :--- |
 | [`nans_none`](#nans_none) | no format's rule stated, as where no target is selected |
-| [`nans_at`](#nans_at) | the rule of the format of width `w`, binary64 for any other width |
+| [`nans_at`](#nans_at) | the rule of a float format, unstated for one mirl has no row for |
 | [`nans_held`](#nans_held) | whether any format's rule is stated, as it is wherever a target is selected |
 | [`traps`](#traps) | whether the target has an instruction that ends execution, which a run-time check's failure runs, as mirl declares its `unreachable`: false where it is undefined behaviour, as SPIR-V's |
 | [`of`](#of) | the facts of the target `t` mirl assembled as `x`: mink's rows by their tag ids, masc's selection, and what mirl lays out and guarantees |
 | [`none`](#none) | no target's facts, as where no target is selected |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `FORMATS` | `usize` | `types_format.ROW_COUNT::usize` | the rows of mirl's float format table |
 
 ## Types
 
@@ -76,12 +82,12 @@ the build meets, in bits
 
 ```mach
 pub rec Nans {
-    formats: [3]mirl.target.capability.Nans;
+    formats: [FORMATS]mirl.target.capability.Nans;
 }
 ```
 
-the nan a target's float operations return in each format, binary16, binary32
-and binary64 at the index of mirl's format, which mirl's folder reads
+the nan a target's float operations return in each of mirl's formats, by the format's row, as
+mirl's folder reads it
 
 ### Facts
 
@@ -104,6 +110,9 @@ pub rec Facts {
     # whether the target's C convention states how a 128-bit integer crosses a call, so an
     # `ext fun` may take or return one
     wide_stated: bool;
+    # whether C compiled for the target has a 16-bit float, so an `ext fun` may take or return one,
+    # which a target of no C convention refuses none of
+    half_stated: bool;
     # the scalar multiplies mirl runs in time independent of their operands, which
     # `$mach.build.ct_mul` reads
     multiplies: mach.target.ct.CtMulMask;
@@ -136,10 +145,10 @@ no format's rule stated, as where no target is selected
 ### nans_at
 
 ```mach
-pub fun nans_at(n: *Nans, w: mach.base.float.FloatWidth) mirl.target.capability.Nans
+pub fun nans_at(n: *Nans, fmt: mach.base.float.Format) mirl.target.capability.Nans
 ```
 
-the rule of the format of width `w`, binary64 for any other width
+the rule of a float format, unstated for one mirl has no row for
 
 ### nans_held
 

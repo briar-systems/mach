@@ -106,8 +106,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_trunc`](#emit_trunc) | `x` resized to the integer width of `to`, truncated or zero extended |
 | [`emit_sext`](#emit_sext) | `x` resized to the integer width of `to`, truncated or sign extended |
 | [`emit_zext`](#emit_zext) | `x` resized to the integer width of `to`, truncated or zero extended |
-| [`emit_fp_trunc`](#emit_fp_trunc) | `x` demoted to the float type `to`, `x` itself when it already is one |
-| [`emit_fp_ext`](#emit_fp_ext) | `x` promoted to the float type `to`, `x` itself when it already is one |
+| [`emit_fp_convert`](#emit_fp_convert) | `x` converted to the float type `to`, a vector lane by lane: exact where `to` holds every value of `x`'s format, else rounded once |
 | [`emit_fp_to_si`](#emit_fp_to_si) | the float `x` converted to the signed integer type `to` |
 | [`emit_fp_to_ui`](#emit_fp_to_ui) | the float `x` converted to the unsigned integer type `to` |
 | [`emit_si_to_fp`](#emit_si_to_fp) | the signed integer `x` converted to the float type `to` |
@@ -1334,35 +1333,22 @@ pub fun emit_zext(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.low
 | `to` | the integer type |
 | **returns** | the result, or the failure mirl's builder kept |
 
-### emit_fp_trunc
+### emit_fp_convert
 
 ```mach
-pub fun emit_fp_trunc(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_fp_convert(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-`x` demoted to the float type `to`, `x` itself when it already is one
+`x` converted to the float type `to`, a vector lane by lane: exact where `to` holds every value
+of `x`'s format, else rounded once. where neither format holds the other the value goes through
+the narrowest that holds both, whose step is exact
 
 | Parameter | |
 | :--- | :--- |
 | `b` | the builder |
 | `x` | the float |
-| `to` | the narrower float type |
-| **returns** | the result, or the failure mirl's builder kept |
-
-### emit_fp_ext
-
-```mach
-pub fun emit_fp_ext(b: *Builder, x: mach.lower.value.Value, to: Type) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-`x` promoted to the float type `to`, `x` itself when it already is one
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the float |
-| `to` | the wider float type |
-| **returns** | the result, or the failure mirl's builder kept |
+| `to` | the float type, of `x`'s lanes |
+| **returns** | the result, `x` itself when it already is one, or the failure mirl's builder kept |
 
 ### emit_fp_to_si
 

@@ -11,11 +11,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 
 | Functions | |
 | :--- | :--- |
-| [`evaluate`](#evaluate) | the compile-time value of an expression, with no float width given by its context |
+| [`evaluate`](#evaluate) | the compile-time value of an expression, with no float format given by its context |
 | [`evaluate_function`](#evaluate_function) | the function an argument of a `$` parameter of function type names, as the phase resolves it, or the function an enclosing `$` parameter binds |
-| [`evaluate_at_float_width`](#evaluate_at_float_width) | the compile-time value of an expression whose unsuffixed float literals read at `fw` a secret is readable only under a `:>` or in lowering |
-| [`evaluate_secret_at_float_width`](#evaluate_secret_at_float_width) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
-| [`declared_float_width`](#declared_float_width) | the float width a declared type spells: a primitive float name, read through `^` |
+| [`evaluate_at_float_format`](#evaluate_at_float_format) | the compile-time value of an expression whose unsuffixed float literals read at `fmt` a secret is readable only under a `:>` or in lowering |
+| [`evaluate_secret_at_float_format`](#evaluate_secret_at_float_format) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
+| [`declared_float_format`](#declared_float_format) | the float format a declared type spells: a primitive float name, read through `^` |
 | [`error_message`](#error_message) | the message of a `$error(...)` directive |
 | [`bind_pack_len`](#bind_pack_len) | bind the count of the pack function `d`'s pack under the pack's name in the open frame of `c`, which its instance reads as `.len` |
 | [`names_case`](#names_case) | a literal head names a tag case, `T.c{...}` or `T.[c]{...}`, read as its phase reads it: the parser records the case only for a head with generic arguments, and name resolution splits the others, so the answer is complete once the literal's head has been bound |
@@ -50,7 +50,7 @@ pub fun evaluate[T](
     interner: *mach.base.intern.Interner) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-the compile-time value of an expression, with no float width given by its context
+the compile-time value of an expression, with no float format given by its context
 
 | Parameter | |
 | :--- | :--- |
@@ -90,10 +90,10 @@ the function an enclosing `$` parameter binds. any other value is known only at 
 | `interner` | the interner its strings live in |
 | **returns** | the function value, or why it has none |
 
-### evaluate_at_float_width
+### evaluate_at_float_format
 
 ```mach
-pub fun evaluate_at_float_width[T](
+pub fun evaluate_at_float_format[T](
     c: *mach.front.comptime.scope.ComptimeCtx,
     cap_ctx: *T,
     caps: mach.front.comptime.capability.PhaseCapabilities[T],
@@ -101,10 +101,10 @@ pub fun evaluate_at_float_width[T](
     source: str,
     e: mach.front.ast.id.ExprId,
     interner: *mach.base.intern.Interner,
-    fw: mach.base.float.FloatWidth) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+    fmt: mach.base.float.Format) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-the compile-time value of an expression whose unsuffixed float literals read at `fw`
+the compile-time value of an expression whose unsuffixed float literals read at `fmt`
 a secret is readable only under a `:>` or in lowering
 
 | Parameter | |
@@ -116,13 +116,13 @@ a secret is readable only under a `:>` or in lowering
 | `source` | the tree's source text |
 | `e` | the expression |
 | `interner` | the interner its strings live in |
-| `fw` | the float width its context gives, FLOAT_W_NONE for none |
+| `fmt` | the float format its context gives, FORMAT_NONE for none |
 | **returns** | the value, or why it has none |
 
-### evaluate_secret_at_float_width
+### evaluate_secret_at_float_format
 
 ```mach
-pub fun evaluate_secret_at_float_width[T](
+pub fun evaluate_secret_at_float_format[T](
     c: *mach.front.comptime.scope.ComptimeCtx,
     cap_ctx: *T,
     caps: mach.front.comptime.capability.PhaseCapabilities[T],
@@ -130,26 +130,26 @@ pub fun evaluate_secret_at_float_width[T](
     source: str,
     e: mach.front.ast.id.ExprId,
     interner: *mach.base.intern.Interner,
-    fw: mach.base.float.FloatWidth) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+    fmt: mach.base.float.Format) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
 the value of the initializer of a constant whose declared type holds a secret, which may read
 other secret constants: the value it binds is secret in turn
 
-### declared_float_width
+### declared_float_format
 
 ```mach
-pub fun declared_float_width(a: *mach.front.ast.Ast, source: str, t: mach.front.ast.id.TypeId) mach.base.float.FloatWidth
+pub fun declared_float_format(a: *mach.front.ast.Ast, source: str, t: mach.front.ast.id.TypeId) mach.base.float.Format
 ```
 
-the float width a declared type spells: a primitive float name, read through `^`
+the float format a declared type spells: a primitive float name, read through `^`
 
 | Parameter | |
 | :--- | :--- |
 | `a` | the tree |
 | `source` | the tree's source text |
 | `t` | the declared type syntax |
-| **returns** | its width, FLOAT_W_NONE for a nil type, a generic name, a type that is no name or a name that is no float |
+| **returns** | its format, FORMAT_NONE for a nil type, a generic name, a type that is no name or a name that is no float |
 
 ### error_message
 

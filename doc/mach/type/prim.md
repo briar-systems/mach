@@ -14,7 +14,7 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.base.wide`](../bas
 | Type | | |
 | :--- | :--- | :--- |
 | [`PrimClass`](#primclass) | `def` |  |
-| [`PrimDesc`](#primdesc) | `rec` | bits:  what a value occupies, in memory and as an operand width: the bits that hold its value, the width of mirl's row of its layout |
+| [`PrimDesc`](#primdesc) | `rec` | bits:   what a value occupies, in memory and as an operand width:  the bits that hold its value, the width of mirl's row of its layout |
 | [`VecShape`](#vecshape) | `rec` | one vector the type table seeds |
 | [`IntRange`](#intrange) | `rec` | the magnitudes an integer kind admits: min_mag is the largest negated value (the signed minimum), max_mag the largest positive one, both exact to 128 bits |
 | [`VecForm`](#vecform) | `rec` | what a vector spelling such as `u32x4` says |
@@ -33,7 +33,7 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.base.wide`](../bas
 | [`int_range`](#int_range) | the values an integer kind admits a kind wider than 128 bits answers what an i128 holds when signed, and 0 to the i128 maximum when unsigned |
 | [`int_fits`](#int_fits) | whether a signed magnitude lies in a range |
 | [`int_fits_either_sign`](#int_fits_either_sign) | whether a magnitude fits a kind as a positive or as a negative value |
-| [`float_width_of`](#float_width_of) | the width of a float kind; FLOAT_W_NONE for every other kind |
+| [`float_format_of`](#float_format_of) | the format of a float kind, FORMAT_NONE for every other kind |
 | [`is_vector_spelling`](#is_vector_spelling) | whether a name has the form of a vector spelling, well formed or not |
 | [`vector_form`](#vector_form) | read a vector spelling such as `u32x4` |
 
@@ -43,7 +43,7 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.base.wide`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `PRIM_COUNT` | `u32` | `19` |  |
+| `PRIM_COUNT` | `u32` | `20` |  |
 | `PRIM_CLASS_NONE` | `PrimClass` | `0` |  |
 | `PRIM_CLASS_INT` | `PrimClass` | `1` |  |
 | `PRIM_CLASS_FLOAT` | `PrimClass` | `2` |  |
@@ -73,12 +73,14 @@ pub rec PrimDesc {
     signed: bool;
     bits:   u32;
     width:  u32;
+    format: mach.base.float.Format;
 }
 ```
 
-bits:  what a value occupies, in memory and as an operand
-width: the bits that hold its value, the width of mirl's row of its layout. only `u1`
-       differs: a byte holding 0 or 1
+bits:   what a value occupies, in memory and as an operand
+width:  the bits that hold its value, the width of mirl's row of its layout. only `u1`
+        differs: a byte holding 0 or 1
+format: the float format it is, FORMAT_NONE for a kind that is no float
 
 ### VecShape
 
@@ -276,13 +278,13 @@ whether a magnitude fits a kind as a positive or as a negative value
 | `kind` | the kind |
 | **returns** | true when either fits, and for a kind that is not an integer |
 
-### float_width_of
+### float_format_of
 
 ```mach
-pub fun float_width_of(kind: TypeKind) mach.base.float.FloatWidth
+pub fun float_format_of(kind: TypeKind) mach.base.float.Format
 ```
 
-the width of a float kind; FLOAT_W_NONE for every other kind
+the format of a float kind, FORMAT_NONE for every other kind
 
 ### is_vector_spelling
 

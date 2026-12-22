@@ -132,7 +132,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`block_terminated`](#block_terminated) | whether the block being built already ends |
 | [`is_void_ir`](#is_void_ir) | whether the mirl type `tid` is no type, as a function with no result returns |
 | [`expr_type_of`](#expr_type_of) | an expression's type inside an instance's scope is the instance's, never the template's: sema records the template's and every type decision here is made against this instance an expression's type as the frame the code is read through decided it, else the template's under the instance's substitution |
-| [`expr_float_width`](#expr_float_width) | the float width of expression `eid`'s type, a secret one's base |
+| [`expr_float_format`](#expr_float_format) | the float format of expression `eid`'s type, a secret one's base |
+| [`type_float_format`](#type_float_format) | the float format of the source type `tid`, a secret one's base, FORMAT_NONE for a type that is no float |
 | [`expr_is_secret`](#expr_is_secret) | whether expression `eid`'s type is outermost secret |
 | [`type_is_secret`](#type_is_secret) | whether the source type `tid` is outermost secret |
 | [`type_contains_secret`](#type_contains_secret) | whether a value of the source type `tid` holds a secret in any of its own bytes |
@@ -1830,19 +1831,27 @@ sema records the template's and every type decision here is made against this in
 an expression's type as the frame the code is read through decided it, else the template's
 under the instance's substitution
 
-### expr_float_width
+### expr_float_format
 
 ```mach
-pub fun expr_float_width(lc: *LowerContext, eid: mach.front.ast.id.ExprId) mach.base.float.FloatWidth
+pub fun expr_float_format(lc: *LowerContext, eid: mach.front.ast.id.ExprId) mach.base.float.Format
 ```
 
-the float width of expression `eid`'s type, a secret one's base
+the float format of expression `eid`'s type, a secret one's base
 
 | Parameter | |
 | :--- | :--- |
 | `lc` | the lowering context |
 | `eid` | the expression |
-| **returns** | the width, FLOAT_W_NONE for a type that is no float |
+| **returns** | the format, FORMAT_NONE for a type that is no float |
+
+### type_float_format
+
+```mach
+pub fun type_float_format(lc: *LowerContext, tid: mach.type.kind.TypeId) mach.base.float.Format
+```
+
+the float format of the source type `tid`, a secret one's base, FORMAT_NONE for a type that is no float
 
 ### expr_is_secret
 
