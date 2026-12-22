@@ -28,6 +28,11 @@ rather than silently changing what the name means:
 pub def f16: u16; # error: `f16` is a built-in type
 ```
 
+A `use` or `fwd` binds a name as a declaration does, so one that gives a type
+such a name is refused the same way, also where importers would reach it as
+`m.f16`. A name spelled as a vector (`f32x4`) is refused for a type with
+`decl.vector_spelled_name`, declared or imported.
+
 A value, function or field may take the name, since it never stands in type
 position:
 
