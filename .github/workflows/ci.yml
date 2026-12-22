@@ -1,23 +1,35 @@
 name: CI
 
-# the build, the unit tests and the test corpus. every pull request and every merge
-# queue entry bootstraps on linux, cross-compiles stage a for the linux targets,
-# builds natively on each linux host and runs the unit tests and the corpus there, and builds the
-# wasi compiler and runs it under wasmtime for every target of the corpus. the windows,
-# darwin and release lanes run when a dispatch names one, and `lane=all` on main
-# is the release gate. the other checks are local commands (CONTRIBUTING.md,
-# "Local checks").
+# the build, the unit tests and the test corpus. one linux runner builds the tree's compiler from the
+# seed release and cross-compiles it for every host, and everything after runs side by side on those
+# bytes. each host rebuilds its compiler and must get the same bytes back, which is the self-host
+# fixpoint, then runs the unit tests and its own targets' corpus. linux takes every other target. a
+# pull request runs the linux hosts and the merge queue all six. cd.yml calls this at release and
+# ships the compilers it tested. the other checks are local commands (CONTRIBUTING.md, "Local checks").
 
 on:
   pull_request:
   merge_group:
   workflow_dispatch:
     inputs:
-      lane:
-        description: lane to run beside the pull request lanes
+      profile:
+        description: the profile the hosts' compilers are built at
         type: choice
-        default: none
-        options: [none, all, windows, darwin, release]
+        default: debug
+        options: [debug, release]
+      hosts:
+        description: the hosts to test
+        type: choice
+        default: all
+        options: [all, linux]
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: debug
+      hosts:
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -31,30 +43,47 @@ defaults:
     shell: bash
 
 env:
-  # the published release that builds stage a. it moves to a later release only
-  # when the tree first needs something this one cannot read
-  SEED: 8.20.1
+  # the release that builds the tree's compiler: a version, or empty for the latest when the job starts.
+  # name one only while the latest cannot build the tree
+  SEED: ""
 
 jobs:
-  # build from the seed release once on linux and cross-compile a release stage a for each requested host
   bootstrap:
     name: bootstrap
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    outputs:
+      profile: ${{ steps.plan.outputs.profile }}
+      hosts: ${{ steps.plan.outputs.hosts }}
     steps:
       - uses: actions/checkout@v6
-      - id: targets
+      - name: plan
+        id: plan
         env:
-          LANE: ${{ inputs.lane || 'none' }}
+          PROFILE: ${{ inputs.profile || 'debug' }}
+          HOSTS: ${{ inputs.hosts || (github.event_name == 'pull_request' && 'linux' || 'all') }}
         run: |
-          case "$LANE" in
-            none) t=linux-x86_64,linux-aarch64 ;;
-            windows) t=linux-x86_64,linux-aarch64,windows-x86_64,windows-aarch64 ;;
-            darwin) t=linux-x86_64,linux-aarch64,darwin-aarch64,darwin-x86_64 ;;
-            release|all) t=linux-x86_64,linux-aarch64,windows-x86_64,windows-aarch64,darwin-aarch64,darwin-x86_64 ;;
-            *) echo "::error::unknown lane '$LANE'"; exit 1 ;;
-          esac
-          echo "targets=$t" >> "$GITHUB_OUTPUT"
+          # a tag never moves, so the queue tests a version no tag names yet as its release will be built
+          ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' mach.toml | head -1)
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            tag=$(git ls-remote --tags origin "refs/tags/v$ver")
+            [ -n "$tag" ] || PROFILE=release
+          fi
+          # `tools` marks a host that has every tool the corpus's projects name, where no step may skip
+          hosts=$(jq -c --arg only "$HOSTS" 'map(select($only == "all" or (.target | startswith($only))))' <<'JSON'
+          [
+            { "target": "linux-x86_64",    "runs-on": "ubuntu-latest",    "tools": true },
+            { "target": "linux-aarch64",   "runs-on": "ubuntu-24.04-arm", "tools": false },
+            { "target": "windows-x86_64",  "runs-on": "windows-latest",   "tools": true },
+            { "target": "windows-aarch64", "runs-on": "windows-11-arm",   "tools": false },
+            { "target": "darwin-x86_64",   "runs-on": "macos-15-intel",   "tools": false },
+            { "target": "darwin-aarch64",  "runs-on": "macos-15",         "tools": false }
+          ]
+          JSON
+          )
+          echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
+          echo "hosts=$hosts" >> "$GITHUB_OUTPUT"
+          echo "$ver at $PROFILE on $(jq -r 'map(.target) | join(", ")' <<< "$hosts")"
       # the install script checks the archive against the release's SHA256SUMS
       - name: install the seed
         run: MACH_VERSION="$SEED" MACH_INSTALL_DIR="$RUNNER_TEMP/seed" sh dist/install.sh
@@ -63,78 +92,119 @@ jobs:
         run: |
           "$RUNNER_TEMP/seed/mach" dep pull .
           "$RUNNER_TEMP/seed/mach" build . --profile debug -o a
+      # b builds everything after it, optimised for the time that takes and with its run-time checks on
       - name: build b with a
         run: |
           ./a dep pull .
-          ./a build . --profile release --threads 2 -o b
-      - name: cross-compile stage a for each host
+          ./a build . --profile release --checks --threads "$(nproc)" -o b
+      # each compiler is named as its host names its own, since a mach-o signature holds the file's name
+      - name: build each host's compiler and the wasi compiler with b
         env:
-          TARGETS: ${{ steps.targets.outputs.targets }}
+          PROFILE: ${{ steps.plan.outputs.profile }}
+          HOSTS: ${{ steps.plan.outputs.hosts }}
         run: |
-          host=
-          case "$(uname -m)" in
-            x86_64) host=linux-x86_64 ;;
-            aarch64) host=linux-aarch64 ;;
-          esac
-          IFS=, read -r -a targets <<< "$TARGETS"
-          for t in "${targets[@]}"; do
-            exe=
-            case "$t" in windows-*) exe=.exe ;; esac
-            mkdir -p "$RUNNER_TEMP/bootstrap-out/$t"
-            if [ "$t" = "$host" ]; then
-              cp b "$RUNNER_TEMP/bootstrap-out/$t/mach"
-            else
-              ./b build . --profile release -t "$t" -o "cross-$t$exe"
-              mv "cross-$t$exe" "$RUNNER_TEMP/bootstrap-out/$t/mach$exe"
-            fi
-          done
+          mkdir -p boot/tools
+          {
+            jq -r --arg p "$PROFILE" '.[].target | "\(.) \($p) boot/\(.)/mach\(if startswith("windows") then ".exe" else "" end)"' <<< "$HOSTS"
+            echo "wasi-wasm32 release boot/mach.wasm"
+          } | xargs -P 2 -L 1 sh -c 'mkdir -p "$(dirname "$2")" && ./b build . -t "$0" --profile "$1" --threads 2 -o "$2"'
+      # what the linux jobs run the corpus with, and the object every compiler must build of one file for each target
+      - name: build the corpus's tools with b
+        run: |
+          cp b boot/tools/mach
+          cp -r dep/mink "$RUNNER_TEMP/mink"
+          (cd "$RUNNER_TEMP/mink" && "$GITHUB_WORKSPACE/b" dep pull . && "$GITHUB_WORKSPACE/b" build . -a mink --profile release -o mink)
+          cp "$RUNNER_TEMP/mink/mink" boot/tools/mink
+          python3 test/run.py --mach ./b --write-digests boot/tools/digests.json wasi/entry
       - uses: actions/upload-artifact@v7
         with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap-out
+          name: compilers
+          path: boot
           retention-days: 1
           if-no-files-found: error
 
-  # the compiler built natively on each host from its cross-compiled stage a
+  # a host's compiler rebuilds itself, then runs the unit tests and the corpus of the targets the host runs
   host:
-    name: host ${{ matrix.target }}
-    needs: [bootstrap]
-    runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 240
+    name: host ${{ matrix.host.target }}
+    needs: bootstrap
+    runs-on: ${{ matrix.host.runs-on }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: x86_64-linux,  mach-target: linux-x86_64,  runs-on: ubuntu-latest, tools: true }
-          - { target: aarch64-linux, mach-target: linux-aarch64, runs-on: ubuntu-24.04-arm, tools: false }
+        host: ${{ fromJSON(needs.bootstrap.outputs.hosts) }}
+    env:
+      PROFILE: ${{ needs.bootstrap.outputs.profile }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap
-      - run: |
-          boot="$RUNNER_TEMP/bootstrap/${{ matrix.mach-target }}/mach"
+          name: compilers
+          path: boot
+      - name: rebuild the compiler and compare
+        run: |
+          exe= python=python3 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "$NUMBER_OF_PROCESSORS")
+          case "$RUNNER_OS" in
+            Windows) exe=.exe python=python ;;
+            macOS)
+              if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+                echo "::error::this runner is translated by rosetta 2, not native silicon"
+                exit 1
+              fi ;;
+          esac
+          boot=boot/${{ matrix.host.target }}/mach$exe
           chmod +x "$boot"
           "$boot" --version
           "$boot" dep pull .
-          "$boot" build . --profile debug --threads 2 -o mach
-          ./mach --version
-          echo "MACH=$PWD/mach" >> "$GITHUB_ENV"
-      # the unit tests, through the compiler this host just built
-      - run: '"$MACH" test . --timeout 20m --threads 2'
+          "$boot" build . --profile "$PROFILE" --threads "$cpus" -o "mach$exe"
+          cmp "$boot" "mach$exe" || { echo "::error::the compiler this host builds is not the one linux cross-compiled for it"; exit 1; }
+          {
+            echo "MACH=./mach$exe"
+            echo "EXE=$exe"
+            echo "PYTHON=$python"
+            echo "CPUS=$cpus"
+          } >> "$GITHUB_ENV"
+      - name: unit tests
+        run: '"$MACH" test . --timeout 20m --threads "$CPUS"'
       # the mink the tree pins, for the corpus's rules on what each artifact holds
       - name: build mink
         run: |
-          cp -r dep/mink "$RUNNER_TEMP/mink"
-          cd "$RUNNER_TEMP/mink"
-          "$MACH" dep pull .
-          "$MACH" build . -a mink -o mink
-          echo "MINK=$PWD/mink" >> "$GITHUB_ENV"
-      # wasm's own runtime and the spirv and wasm module validators, which emulate nothing, so the
-      # wasi legs run and the module legs are validated here. qemu and wine stay out, and their legs skip
+          cp -r dep/mink mink
+          (cd mink && "../$MACH" dep pull . && "../$MACH" build . -a mink -o "mink$EXE")
+      - name: llvm-dlltool
+        if: matrix.host.tools && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends llvm
+      - name: corpus
+        env:
+          # the corpus reads and prints the compiler's utf-8, not a windows code page
+          PYTHONUTF8: 1
+        run: |
+          code=0
+          "$PYTHON" test/run.py --mach "$MACH" --mink "mink/mink$EXE" --native --digests boot/tools/digests.json --jobs "$CPUS" || code=$?
+          # 77 is a project step skipped for a tool this host lacks, which a host with the tools runs
+          [ "$code" = 77 ] && [ "${{ matrix.host.tools }}" = false ] && code=0
+          exit "$code"
+
+  # every target no host runs itself: built, and run under qemu or wasmtime or validated where that can be.
+  # every tool is here, so a skipped run fails the job
+  foreign:
+    name: foreign ${{ matrix.shard }}
+    needs: bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: compilers
+          path: boot
       - name: corpus tools
-        if: matrix.tools
         run: |
           cd "$RUNNER_TEMP"
           curl -sSfLO https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/wasmtime-v51.0.2-x86_64-linux.tar.xz
@@ -148,173 +218,25 @@ jobs:
           echo "$RUNNER_TEMP/wasmtime-v51.0.2-x86_64-linux" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/wasm-tools-1.264.0-x86_64-linux" >> "$GITHUB_PATH"
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends spirv-tools
-      # the corpus, natively through the same compiler. a host with the corpus tools runs each leg
-      # whose tool is installed, and --host-only skips each run a target's tool would make elsewhere.
-      # a skipped run exits 77, so 77 is the pass and any other failure fails the job
+          sudo apt-get install -qy --no-install-recommends spirv-tools qemu-user
       - name: corpus
         run: |
-          code=0
-          only=--host-only
-          [ "${{ matrix.tools }}" = true ] && only=
-          python3 test/run.py --mach "$MACH" --mink "$MINK" $only --jobs "$(nproc)" || code=$?
-          [ "$code" -eq 0 ] || [ "$code" -eq 77 ] || exit "$code"
+          chmod +x boot/tools/mach boot/tools/mink
+          boot/tools/mach dep pull .
+          python3 test/run.py --mach boot/tools/mach --mink boot/tools/mink --foreign --shard ${{ matrix.shard }} --jobs "$(nproc)"
 
-  host-windows:
-    name: host ${{ matrix.target }}
-    needs: [bootstrap]
-    if: contains(fromJSON('["all", "windows"]'), inputs.lane)
-    runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: x86_64-windows,  mach-target: windows-x86_64,  runs-on: windows-latest }
-          - { target: aarch64-windows, mach-target: windows-aarch64, runs-on: windows-11-arm }
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap
-      - run: |
-          boot="$(cygpath -u "$RUNNER_TEMP")/bootstrap/${{ matrix.mach-target }}/mach.exe"
-          "$boot" --version
-          "$boot" dep pull .
-          "$boot" build . --profile debug --threads 2 -o mach.exe
-          ./mach.exe --version
-          echo "MACH=$PWD/mach.exe" >> "$GITHUB_ENV"
-      # the unit tests, through the compiler this host just built
-      - run: '"$MACH" test . --timeout 20m --threads 2'
-      # the mink the tree pins, for the corpus's rules on what each artifact holds
-      - name: build mink
-        run: |
-          tmp=$(cygpath -u "$RUNNER_TEMP")
-          cp -r dep/mink "$tmp/mink"
-          cd "$tmp/mink"
-          "$MACH" dep pull .
-          "$MACH" build . -a mink -o mink.exe
-          echo "MINK=$PWD/mink.exe" >> "$GITHUB_ENV"
-      # the corpus, natively through the same compiler. --host-only skips each run a target's tool would
-      # make, so exit 77 is the pass and any other failure fails the job
-      - name: corpus
-        env:
-          # the corpus reads and prints the compiler's utf-8, not the code page
-          PYTHONUTF8: 1
-        run: |
-          code=0
-          python test/run.py --mach "$(cygpath -w "$MACH")" --mink "$(cygpath -w "$MINK")" --host-only --jobs "$NUMBER_OF_PROCESSORS" || code=$?
-          [ "$code" -eq 0 ] || [ "$code" -eq 77 ] || exit "$code"
-
-  host-darwin:
-    name: host ${{ matrix.target }}
-    needs: [bootstrap]
-    if: contains(fromJSON('["all", "darwin"]'), inputs.lane)
-    runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-darwin, mach-target: darwin-aarch64, runs-on: macos-15 }
-          - { target: x86_64-darwin,  mach-target: darwin-x86_64,  runs-on: macos-15-intel }
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap
-      - run: |
-          if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
-            echo "::error::this runner is translated by rosetta 2, not native silicon"
-            exit 1
-          fi
-          boot="$RUNNER_TEMP/bootstrap/${{ matrix.mach-target }}/mach"
-          chmod +x "$boot"
-          "$boot" --version
-          "$boot" dep pull .
-          "$boot" build . --profile debug --threads 2 -o mach
-          ./mach --version
-          echo "MACH=$PWD/mach" >> "$GITHUB_ENV"
-      # the unit tests, through the compiler this host just built
-      - run: '"$MACH" test . --timeout 20m --threads 2'
-      # the mink the tree pins, for the corpus's rules on what each artifact holds
-      - name: build mink
-        run: |
-          cp -r dep/mink "$RUNNER_TEMP/mink"
-          cd "$RUNNER_TEMP/mink"
-          "$MACH" dep pull .
-          "$MACH" build . -a mink -o mink
-          echo "MINK=$PWD/mink" >> "$GITHUB_ENV"
-      # the corpus, natively through the same compiler. --host-only skips each run a target's tool would
-      # make, so exit 77 is the pass and any other failure fails the job
-      - name: corpus
-        run: |
-          code=0
-          python3 test/run.py --mach "$MACH" --mink "$MINK" --host-only --jobs "$(sysctl -n hw.ncpu)" || code=$?
-          [ "$code" -eq 0 ] || [ "$code" -eq 77 ] || exit "$code"
-
-  release:
-    name: release ${{ matrix.target }}
-    needs: [bootstrap]
-    if: contains(fromJSON('["all", "release"]'), inputs.lane)
-    runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: x86_64-linux,    mach-target: linux-x86_64,    runs-on: ubuntu-latest }
-          - { target: aarch64-linux,   mach-target: linux-aarch64,   runs-on: ubuntu-24.04-arm }
-          - { target: x86_64-windows,  mach-target: windows-x86_64,  runs-on: windows-latest }
-          - { target: aarch64-windows, mach-target: windows-aarch64, runs-on: windows-11-arm }
-          - { target: aarch64-darwin,  mach-target: darwin-aarch64,  runs-on: macos-15 }
-          - { target: x86_64-darwin,   mach-target: darwin-x86_64,   runs-on: macos-15-intel }
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap
-      - run: |
-          exe=
-          [ "$RUNNER_OS" = Windows ] && exe=.exe
-          boot_root=$RUNNER_TEMP/bootstrap
-          [ "$RUNNER_OS" = Windows ] && boot_root=$(cygpath -u "$boot_root")
-          if [ "$RUNNER_OS" = macOS ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
-            echo "::error::this runner is translated by rosetta 2, not native silicon"
-            exit 1
-          fi
-          boot="$boot_root/${{ matrix.mach-target }}/mach$exe"
-          [ "$RUNNER_OS" != Windows ] && chmod +x "$boot"
-          "$boot" --version
-          "$boot" dep pull .
-          "$boot" build . --profile release --threads 2 -o "mach$exe"
-          "./mach$exe" --version
-          echo "MACH=$PWD/mach$exe" >> "$GITHUB_ENV"
-
-  # the wasi compiler the release ships, built as cd.yml builds it and run under wasmtime to build
-  # for every target of the corpus, as only a compiler run on the host it was built for shows a
-  # fault of that host, such as a read of static tables laid out for it
+  # the wasi compiler the release ships, held to the object every other compiler builds for each target
   wasi:
     name: wasi compiler
-    needs: [bootstrap]
+    needs: bootstrap
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
-          name: bootstrap-compilers
-          path: ${{ runner.temp }}/bootstrap
-      - run: |
-          boot="$RUNNER_TEMP/bootstrap/linux-x86_64/mach"
-          chmod +x "$boot"
-          "$boot" --version
-          "$boot" dep pull .
-          "$boot" build . --profile release --threads 2 -t wasi-wasm32 -o mach.wasm
-          echo "MACH=$boot" >> "$GITHUB_ENV"
+          name: compilers
+          path: boot
       - name: wasmtime
         run: |
           cd "$RUNNER_TEMP"
@@ -322,17 +244,18 @@ jobs:
           echo 'e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe  wasmtime-v51.0.2-x86_64-linux.tar.xz' | sha256sum -c -
           tar -xf wasmtime-v51.0.2-x86_64-linux.tar.xz
           echo "$RUNNER_TEMP/wasmtime-v51.0.2-x86_64-linux" >> "$GITHUB_PATH"
-      # the corpus filtered to the wasi entry runs only the wasi compiler's builds, and any skip fails
       - name: every target through the wasi compiler
-        run: python3 test/run.py --mach "$MACH" --wasi-mach "$PWD/mach.wasm" --jobs "$(nproc)" wasi/entry
+        run: |
+          chmod +x boot/tools/mach
+          python3 test/run.py --mach boot/tools/mach --wasi-mach boot/mach.wasm --digests boot/tools/digests.json --jobs "$(nproc)" wasi/entry
 
   gate:
     name: gate
     if: always()
-    needs: [bootstrap, host, host-windows, host-darwin, release, wasi]
+    needs: [bootstrap, host, foreign, wasi]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: every needed job passed or was skipped
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - name: every job passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
         run: exit 1
