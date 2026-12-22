@@ -7,9 +7,11 @@
 a bodyless `def` marked `#[handle(target, constructor, operands...)]` is typed from its
 constructor and operands when the build selects its target, and is inert otherwise. a handle's
 representation is the target's, not the program's, so it may not be a field or payload, sit in
-an array or behind a pointer to a pointer, and a module binding of one must carry its
-descriptor attribute. only a handle binding takes `gpu.attachment`, which the target
-holds to the handles it declares subpass inputs.
+an array or behind a pointer to a pointer. mirl's catalog states whether a kind is a resource a
+descriptor binds, whose module binding must carry its descriptor attribute and which no local
+holds, or a value, which is held in a local, assigned, passed and returned and is never a module
+binding. only a handle binding takes `gpu.attachment`, which the target holds to the handles it
+declares subpass inputs.
 
 Source: [`src/front/sema/handle.mach`](../../../../src/front/sema/handle.mach)
 
@@ -28,6 +30,7 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | [`type_of`](#type_of) | the handle type the declaration `d` mints, inert when its target is not the one selected |
 | [`check_annotation_handles_all`](#check_annotation_handles_all) | every annotation's check shares one walk, so a type that several annotations spell, as a chain of defs each over the one before does, is walked once rather than once per annotation |
 | [`scan_begin`](#scan_begin) | begins a scan over the session's type table, reporting a failure as internal |
+| [`type_carries_bound`](#type_carries_bound) | whether `t` holds a handle a descriptor binds, directly or under a pointer, array or secret |
 | [`type_carries_handle`](#type_carries_handle) | whether `t` holds a handle, directly or under a pointer, array or secret |
 | [`annotation_refuses_indirection`](#annotation_refuses_indirection) | a binding whose written annotation holds a chain of pointers over a handle has drawn that annotation's refusal, and a binding whose type is inferred has no annotation to draw it |
 | [`check_handle_fields_all`](#check_handle_fields_all) | reports each field of the module's records and unions, and each payload of its tags, that holds a handle |
@@ -145,6 +148,20 @@ begins a scan over the session's type table, reporting a failure as internal
 | `scan` | the scan to begin, which the caller ends |
 | **returns** | true when the scan began |
 
+### type_carries_bound
+
+```mach
+pub fun type_carries_bound(sc: *mach.front.sema.context.SemaContext, t: mach.type.kind.TypeId) bool
+```
+
+whether `t` holds a handle a descriptor binds, directly or under a pointer, array or secret
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the sema context whose type table is read |
+| `t` | the type asked about |
+| **returns** | true when it carries one, false for a value handle |
+
 ### type_carries_handle
 
 ```mach
@@ -198,7 +215,8 @@ pub fun check_handle_decl(sc: *mach.front.sema.context.SemaContext, did: mach.fr
 
 holds a module binding to the rules of handle storage: a handle stands only as itself, is
 bound with `gpu.sampler` or `gpu.storage`, and `gpu.sampler` and `gpu.attachment` bind
-nothing else. a uniform, storage or push block of an ordinary type is an unpacked record
+nothing else. a handle that is a value has no binding and is refused here. a uniform, storage
+or push block of an ordinary type is an unpacked record
 
 | Parameter | |
 | :--- | :--- |

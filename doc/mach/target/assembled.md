@@ -22,6 +22,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.target.resolved`](re
 | [`carried`](#carried) | whether a target spelled `s` can be built for: mirl carries its architecture under a calling convention one of its hosts accepts |
 | [`isa_at`](#isa_at) | the instruction set at `i` that a target spelled `s` offers, none past the last: the ones it names (`baseline.named_at`), led for a target that names no default by its floor, marked as the default |
 | [`lists`](#lists) | whether the mirl family that serves targets of mink's architecture `arch` writes masc's listing of the objects it makes, which `--emit asm` reads |
+| [`handle_kind`](#handle_kind) | the row mirl's catalog states for the handles an architecture's targets mint under the name `kind`, as `spirv.image` |
 | [`assemble`](#assemble) | the target mirl assembles for `t`, with the build its added extensions select opened |
 | [`added`](#added) | the names the target adds over its baseline |
 | [`basis_of`](#basis_of) | the build basis the added extensions opened, none for a target that states no baseline |
@@ -107,6 +108,21 @@ whether the mirl family that serves targets of mink's architecture `arch` writes
 of the objects it makes, which `--emit asm` reads. the architecture's machine decides the family,
 so no target of it need assemble. false where mirl has no machine for it or no one family serves
 it, as no target of it is built
+
+### handle_kind
+
+```mach
+pub fun handle_kind(arch: str, kind: str) opt[*mirl.target.capability.Minted]
+```
+
+the row mirl's catalog states for the handles an architecture's targets mint under the name `kind`,
+as `spirv.image`. the architecture's machine states it, so no target of it need be selected
+
+| Parameter | |
+| :--- | :--- |
+| `arch` | the architecture, as a `#[handle]` names it |
+| `kind` | the kind's name, qualified by the architecture |
+| **returns** | its row, none where mirl has no machine for the architecture or mints no such kind |
 
 ### assemble
 

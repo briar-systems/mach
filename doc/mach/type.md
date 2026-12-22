@@ -106,7 +106,10 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_window`](#intern_window) | the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a vector of that width, or `count` elements of an array, a run-time array or through a pointer as `[count]T`; a secret object gives a secret window, as a whole read of it is secret |
 | [`intern_handle`](#intern_handle) | the handle type minted by `ctor` over `ops` a handle is identified by its constructor and operands alone, so an equal pair gives back the first handle whatever its name |
 | [`is_handle`](#is_handle) | whether `tid` is itself a handle type |
+| [`is_bound_handle`](#is_bound_handle) | whether `tid` is itself a handle a descriptor binds, and so not one the program holds as a value |
+| [`is_value_handle`](#is_value_handle) | whether `tid` is itself a handle the program holds as a value, whose size only the target knows |
 | [`carries_handle`](#carries_handle) | a handle, or a pointer, array or secret over one: every shape that places a handle where the program would own its storage |
+| [`carries_bound_handle`](#carries_bound_handle) | a handle a descriptor binds, or a pointer, array or secret over one |
 | [`handle_in_array`](#handle_in_array) | an array whose elements carry a handle, reached directly or through a pointer or secret |
 | [`handle_pointer_pointer`](#handle_pointer_pointer) | a pointer to a pointer to a handle, through any secret: the innermost double indirection of every deeper one, so a chain of pointers over a handle matches at exactly one level |
 | [`has_handle_pointer_pointer`](#has_handle_pointer_pointer) | a pointer to a pointer to a handle anywhere under the pointers, arrays and secrets of a type |
@@ -183,6 +186,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | `CONVENTIONS` | `[2]str` | `[2]str{...}` | the name `#[convention]` spells each convention by, indexed by its value |
 | `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
 | `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
+| `FACT_CARRIES_BOUND` | `u8` | `8` | as FACT_CARRIES_HANDLE, and the handle is a resource a descriptor binds |
 | `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
 | `PROJECTED_REACHES_SECRET` | `Projected` | `1` | the type reaches a secret anywhere, through pointers, with an instance's arguments counted where its generic places them (`query.deep.secret`) |
 | `PROJECTED_SPELLS_SECRET` | `Projected` | `2` | a secret is spelled anywhere the type reaches, through every edge and every instance argument (`query.reach.module_secret`) |
@@ -211,6 +215,7 @@ pub rec TypeHandle {
     ctor:      u32;
     ops_start: u32;
     ops_len:   u32;
+    value:     bool;
 }
 ```
 
@@ -222,6 +227,7 @@ the parts of a target handle type
 | `ctor` | `u32` | the constructor the target mints it by, NO_HANDLE_CTOR when none does |
 | `ops_start` | `u32` | where its operands start in the store's handle operand pool |
 | `ops_len` | `u32` | how many operands it has |
+| `value` | `bool` | whether its kind is a value the program holds, as mirl's catalog states it, rather than a resource a descriptor binds |
 
 ### TypeArray
 
@@ -1199,7 +1205,7 @@ vector of that width, or `count` elements of an array, a run-time array or throu
 ### intern_handle
 
 ```mach
-pub fun intern_handle(ti: *TypeInterner, name: mach.base.intern.StrId, ctor: u32, ops: *u32, count: u32) res[TypeId, mach.base.fail.Fail]
+pub fun intern_handle(ti: *TypeInterner, name: mach.base.intern.StrId, ctor: u32, ops: *u32, count: u32, value: bool) res[TypeId, mach.base.fail.Fail]
 ```
 
 the handle type minted by `ctor` over `ops`
@@ -1212,6 +1218,7 @@ a handle is identified by its constructor and operands alone, so an equal pair g
 | `ctor` | its constructor, NO_HANDLE_CTOR for one no target mints |
 | `ops` | its operands, copied into the store |
 | `count` | how many operands |
+| `value` | whether its kind is a value, which the constructor and its operands decide |
 | **returns** | the handle type, or the failure growing the store |
 
 ### is_handle
@@ -1228,6 +1235,22 @@ whether `tid` is itself a handle type
 | `tid` | the type asked about |
 | **returns** | true when it is, false for every other type and an id the store does not hold |
 
+### is_bound_handle
+
+```mach
+pub fun is_bound_handle(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether `tid` is itself a handle a descriptor binds, and so not one the program holds as a value
+
+### is_value_handle
+
+```mach
+pub fun is_value_handle(ti: *TypeInterner, tid: TypeId) bool
+```
+
+whether `tid` is itself a handle the program holds as a value, whose size only the target knows
+
 ### carries_handle
 
 ```mach
@@ -1236,6 +1259,15 @@ pub fun carries_handle(ti: *TypeInterner, tid: TypeId) bool
 
 a handle, or a pointer, array or secret over one: every shape that places a handle
 where the program would own its storage
+
+### carries_bound_handle
+
+```mach
+pub fun carries_bound_handle(ti: *TypeInterner, tid: TypeId) bool
+```
+
+a handle a descriptor binds, or a pointer, array or secret over one. a value handle, which the
+program holds and moves as it does any value, is none
 
 ### handle_in_array
 

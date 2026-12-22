@@ -51,7 +51,7 @@ fun sqrt(x: f32) f32;
 # wrong: fun spin(n: u32) u32 { ret spin(n + 1); } -> spirv.recursion
 ```
 
-**Textures and samplers are handles bound at module level.** A handle is never a local, a field, or an array element, so there are no descriptor arrays. Pass the binding itself, or a pointer to it.
+**Textures and samplers are handles bound at module level.** Such a handle is never a local, a field, or an array element, so there are no descriptor arrays. Pass the binding itself, or a pointer to it.
 ```mach fragment
 colour = sample(albedo, uv);
 # wrong: val s: Sampler2D = albedo; -> handle.storage
@@ -430,7 +430,7 @@ fun main() {
 
 Indexes into `[]T` are never bounds-checked. `[0]T` is not a run-time array.
 
-## Handles: images and samplers
+## Handles: images, samplers and cooperative matrices
 
 A handle is a bodyless `def` with `#[handle("spirv", constructor, operands...)]`.
 
@@ -467,10 +467,55 @@ fun main() {
 - `sampled_image` names the image handle it wraps, and `sampler` takes no operands.
 - Binding: `Sampled 1` images, sampled images, samplers and uniform texel buffers use `gpu.sampler`. A storage image (`Sampled 2`) or storage texel buffer uses `gpu.storage` and takes the same qualifiers, checked against `OpImageRead`/`OpImageWrite`. The wrong binding is `handle.role`.
 - A handle with no binding is `handle.unbound`. Unless it is a bodyless `def`, it is `handle.has_body` or `handle.not_def`. A bad operand count or combination is `handle.arguments`, a wrong type operand is `handle.operand_type`, and an unknown constructor is `handle.unknown_constructor`.
-- A handle may be passed by value or as a pointer to its binding (`*Sampler2D`, one level only), and returned. It may not be a local, field, array element or `**H` (`handle.storage`).
+- A handle may be passed by value or as a pointer to its binding (`*Sampler2D`, one level only), and returned. It may not be a local, field, array element or `**H` (`handle.storage`). A cooperative matrix is the exception, a local and never a binding (below).
 - The result of `OpSampledImage` must feed an image instruction in the same block. Returning it, passing it to a function, or using a later operand with `&&`/`||` is `op.result_flow`. Compute such operands into a binding first.
 - Implicit-lod sampling, `Bias`, and the `InterpolateAt` rows run only in fragment stages. From compute, they are `op.operand_value`. Use the explicit-lod form there.
 - Depth comparison (`OpImageSampleDref*`, `OpImageDrefGather`) needs an image with `Depth` not 0, and takes an `f32` reference after the coordinate.
+
+### Cooperative matrices
+
+A `cooperative_matrix` handle is a value, not a binding: a local, zero in a `var` with no initializer, assigned, passed and returned. The target's `ext` names `"CooperativeMatrixKHR"` and `"SPV_KHR_cooperative_matrix"`, and on `vulkan1.2` also `"VulkanMemoryModel"`.
+
+```mach
+# component type, scope (3 = subgroup), rows, columns, use (0 = left, 1 = right, 2 = accumulator and result)
+#[handle("spirv", "cooperative_matrix", f32, 3, 8, 16, 0)]
+def Left;
+#[handle("spirv", "cooperative_matrix", f32, 3, 16, 8, 1)]
+def Right;
+#[handle("spirv", "cooperative_matrix", f32, 3, 8, 8, 2)]
+def Sum;
+
+# layout 0 = rows one after another, 1 = columns. the stride counts elements between them
+#[intrinsic("spirv", "core", "OpCooperativeMatrixLoadKHR")]
+fun load_left(from: *f32, layout: u32, stride: u32) Left;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixLoadKHR")]
+fun load_right(from: *f32, layout: u32, stride: u32) Right;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixMulAddKHR")]
+fun multiply_add(a: Left, b: Right, sum: Sum) Sum;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixStoreKHR")]
+fun store_sum(to: *f32, sum: Sum, layout: u32, stride: u32);
+
+rec Matrix { data: [4096]f32; }
+#[gpu.storage(0, 0)] var left:  Matrix;
+#[gpu.storage(0, 1)] var right: Matrix;
+#[gpu.storage(0, 2)] var out:   Matrix;
+
+#[gpu.stage("compute")]
+#[gpu.workgroup(32, 1, 1)]
+fun main() {
+    var sum: Sum;
+    var k:   u32 = 0;
+    for (k < 64) {
+        sum = multiply_add(load_left(?left.data[k], 0, 64), load_right(?right.data[k * 64], 0, 64), sum);
+        k   = k + 16;
+    }
+    store_sum(?out.data[0], sum, 0, 64);
+}
+```
+
+- Sizes are constants, one module per size. Matrices whose sizes, uses or scopes do not fit are `op.signature`.
+- Every invocation of the scope must run each load, multiply and store together. A matrix picked under a condition that differs between them has no defined value.
+- No operators, literals, fields or `$size_of`. A module binding, field or array of one is `handle.storage`.
 
 ### Image operands
 
@@ -646,9 +691,9 @@ One function cannot take a whole binding from one call and a member of the same 
 - Have run-time checks (`target.unsupported_op`) or be run by `mach test` (`target.not_runnable`).
 - Use a type or operation whose capability the `env` and `ext` do not hold (`spirv.capability`), such as `u64`, `f64`, a module `[4]u8` without `Int8`, or a subgroup op on `vulkan1.0`.
 - Write outputs from compute, or reach a built-in, `gpu.shared` variable or subpass input outside its stages (`spirv.interface`).
-- Put a handle anywhere but a module binding or a parameter (`handle.storage`).
+- Put an image or sampler handle anywhere but a module binding or a parameter, or a cooperative matrix anywhere but a local, a parameter or a result (`handle.storage`).
 - Use `$size_of` on a pointer or handle under logical addressing only (`spirv.unsupported`).
-- Use matrices as intrinsics. Write the maths over vectors.
+- Use `OpTypeMatrix` instructions as intrinsics. Write the maths over vectors, or over cooperative matrices.
 
 ## Refusal keys
 
