@@ -2828,7 +2828,10 @@ compiles every module into one object no module's key covers, so its builds reus
 no object and compile the artifact again. `obj/` holds one object per module, the latest, and each object is written
 to a sibling temporary and renamed into place, so an interrupted build leaves the
 previous object or the new one, never a torn file, and the digests are stored only
-after the objects they describe are in place. No timestamp decides anything: every
+after the objects they describe are in place. Builds of one target and profile share
+`obj/`, so a build holds each object it reads back to the SHA-256 it wrote or restored:
+where another build that ran beside it replaced one, the build is refused, naming the
+file, and never links the other build's code. No timestamp decides anything: every
 source file is read and hashed on every build, and a file's modification time,
 size and identity are never consulted. The surface digests of a source text are
 remembered in `{project.work}/.cache/digests` under the SHA-256 of the text, so a
