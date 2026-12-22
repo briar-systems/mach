@@ -2808,7 +2808,10 @@ in place of that module's surface: editing a body rebuilds the module and the
 modules that import it directly, and a module imported only through others
 reaches its importers through those modules' keys as before. With
 debug information the surface also covers where each retained declaration sits,
-so an edit that moves one to another line rebuilds its importers. A reused
+so an edit that moves one to another line rebuilds its importers. An object
+whose link claims name an import (see [Libraries linked
+from their claims](#libraries-linked-from-their-claims)) is rebuilt when the `#[library]` pin of that import moves,
+in whichever module it stands. A reused
 module reports again the warnings it reported when it was compiled, so a warm
 build prints what a cold one prints. Each object
 carries its key in a section no link loads: `.mach.cache` on
