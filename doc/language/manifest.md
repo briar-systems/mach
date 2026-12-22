@@ -175,6 +175,7 @@ expanded `work`, in one layout:
 | `ir/`, `ir-opt/`, `asm/` | the human-readable views `--emit ir`, `--emit ir-opt` and `--emit asm` write, a subtree per artifact |
 | `.cache/` | compiler-only state, read and written by nothing but the compiler |
 | `.cache/steps/` | one fingerprint stamp per [build step](#stepname--build-steps) |
+| `.cache/outputs/` | one claim per artifact output a build of the cell writes, which a failed build and `mach clean` may remove |
 | `.stage/` | build step scratch space, one directory per step, reset before the step runs |
 | `test/<artifact>/dispatch.o` | the test dispatcher object of a tested artifact |
 | `test/<artifact>/<artifact>` | the test dispatcher executable |
@@ -186,7 +187,8 @@ Test objects sit in `obj/` beside the module objects, as
 under the work directory when it is written from `{project.work}`.
 
 `mach clean` removes `obj/`, `ir/`, `ir-opt/`, `asm/`, `.cache/`, `.stage/`, `test/` and
-`dep/` along with every artifact output, for every cell `mach build --all` plans,
+`dep/` along with every artifact output a build has claimed (see
+[build.md](build.md)), for every cell `mach build --all` plans,
 dependency requirement cells included, so the build after it is a cold one that
 reuses nothing. Each path it removed is a `removed` result, or under `--report
 json` or `lines` a `removed` record

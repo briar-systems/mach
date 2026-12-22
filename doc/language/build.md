@@ -213,9 +213,10 @@ An output path is refused with `output.path_invalid` before anything is built wh
 it is a directory, or a file the build reads: a `mach.toml` or a module's source
 of the project or a dependency, the artifact's `icon` or `manifest`, a file the
 link takes, or a file a demanded step names in its `in`. A file a step takes only by
-a glob is not refused. A file a module embeds is refused once the load has read it,
-and stays. A build that fails before then, and `mach clean`, cannot tell it from an
-earlier build's artifact and remove it.
+a glob is not refused. A file a module embeds is refused once the load has read it.
+A build claims its output path once its load has found nothing the build reads there,
+and a build that fails, like `mach clean`, removes only a file at a claimed path, so
+a file mach did not write stays.
 
 Artifacts cannot share an output path: a manifest whose expanded `out` templates
 collide is rejected before the build starts, and so is a selection spanning
