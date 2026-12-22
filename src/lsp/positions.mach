@@ -14,8 +14,11 @@
 # inbound, a column walks the line's UTF-8 to a byte offset; outbound, a byte
 # offset's line prefix is measured in the client's units.
 #
-# which units those are is negotiated at `initialize` and set through
-# `use_encoding`. UTF-16 is the default and what 1.0 promised: a client that
+# which units those are is negotiated at `initialize` from what the client
+# offers (`negotiate`). conversions between a source file and a range read the
+# encoding the process adopted with `use_encoding`. conversions over raw text
+# take it as an argument, because the supervisor splices edits without ever
+# adopting one. UTF-16 is the default and what 1.0 promised: a client that
 # advertises no `positionEncoding` still gets it. A client that offers UTF-8
 # gets UTF-8, where the column is the byte offset and no conversion is needed
 # against the compiler's own offsets; UTF-32 counts codepoints. Every column
@@ -28,6 +31,7 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_equals;
 use std.types.string.str_len;
 
 use std.allocator.Allocator;
@@ -37,6 +41,9 @@ use mem: std.memory;
 
 use src: mach.base.source;
 
+use sj: json.value;
+
+use mach.lsp.json;
 use mach.lsp.textdiff;
 
 # the LSP position encoding in force: which code units the `character` column
@@ -47,15 +54,67 @@ pub val ENC_UTF16: Encoding = 0;
 pub val ENC_UTF8:  Encoding = 1;
 pub val ENC_UTF32: Encoding = 2;
 
-# negotiated once at `initialize`; the worker re-runs `initialize` on a respawn,
-# so this is re-established with it. requests only convert positions after
-# `initialize`, so the UTF-16 default covers the gap.
+# adopted once at `initialize`. a replacement worker is replayed the same
+# `initialize`, so it adopts the same one. requests only convert positions after
+# it, so the UTF-16 default covers the gap
 var g_encoding: Encoding = ENC_UTF16;
 
-# set the negotiated encoding. the single point that changes what a `character`
-# column means across every conversion below.
+# adopt `e` as what a `character` column means to this process
+# ---
+# e: the negotiated encoding
 pub fun use_encoding(e: Encoding) {
     g_encoding = e;
+}
+
+# the encoding this process adopted
+# ---
+# ret: the adopted encoding, UTF-16 before `initialize`
+pub fun encoding() Encoding {
+    ret g_encoding;
+}
+
+# the encoding an `initialize` request settles on
+#
+# A client lists what it accepts in `capabilities.general.positionEncodings`.
+# UTF-8 is preferred because it matches mach's byte offsets, then UTF-32. UTF-16
+# is the protocol's guarantee, so it is what a client offering nothing gets. Both
+# processes ask this of the same request, so they read every column alike.
+# ---
+# params: the `initialize` params
+# alloc:  allocator for the decoded names, released before returning
+# ret:    the encoding to answer with
+pub fun negotiate(params: *sj.Value, alloc: *Allocator) Encoding {
+    val general: *sj.Value = json.member2(params, "capabilities", "general");
+    val encs:    *sj.Value = json.member(general, "positionEncodings");
+    if (encs == nil) { ret ENC_UTF16; }
+
+    val n:         usize = json.count(encs);
+    var has_utf8:  bool  = false;
+    var has_utf32: bool  = false;
+    var i:         usize = 0;
+    for (i < n) {
+        val e: str = json.text(json.element(encs, i), alloc);
+        if (e != nil) {
+            if (str_equals(e, "utf-8"))  { has_utf8 = true; }
+            if (str_equals(e, "utf-32")) { has_utf32 = true; }
+            json.free_str(alloc, e);
+        }
+        i = i + 1;
+    }
+
+    if (has_utf8)  { ret ENC_UTF8; }
+    if (has_utf32) { ret ENC_UTF32; }
+    ret ENC_UTF16;
+}
+
+# the protocol's name for an encoding
+# ---
+# e:   the encoding
+# ret: the name `ServerCapabilities.positionEncoding` carries
+pub fun encoding_name(e: Encoding) str {
+    if (e == ENC_UTF8)  { ret "utf-8"; }
+    if (e == ENC_UTF32) { ret "utf-32"; }
+    ret "utf-16";
 }
 
 # a 0-based LSP range, the form a `Location` / hover range needs
@@ -345,7 +404,7 @@ fun client_offset(t: Text, line: usize, ch: usize) opt[usize] {
     var le_off: usize = client_len(t);
     if (line + 1 < file.lines.len) { le_off = file.lines.starts[line + 1]; }
 
-    ret opt[usize].some{byte_of_col(file, ls_off, le_off, ch)};
+    ret opt[usize].some{byte_of_col(file.text, ls_off, le_off, ch, g_encoding)};
 }
 
 # the client's LSP range for a span of the analyzed text, or none when the span
@@ -443,27 +502,28 @@ fun col_of(file: *src.SourceFile, line: usize, offset: usize) usize {
     var units: usize = 0;
     for (o < offset) {
         val b: u8 = file.text[o];
-        units = units + col_units(b);
+        units = units + col_units(b, g_encoding);
         o     = o + u8_seq_len(b);
     }
     ret units;
 }
 
-# the byte offset of a 0-based `character` column (in the negotiated encoding)
-# on the line spanning [start, end), or `end` when the column runs past the
-# line. a column landing inside a codepoint snaps to that codepoint's start
+# the byte offset of a 0-based `character` column on the line spanning
+# [start, end), or `end` when the column runs past the line. a column landing
+# inside a codepoint snaps to that codepoint's start
 # ---
-# file:  the source file
+# text:  the text holding the line
 # start: byte offset of the line's first byte
-# end:   byte offset just past the line (exclusive walk bound)
-# col:   0-based column, in the negotiated encoding, to locate
+# end:   byte offset just past the line's last byte
+# col:   0-based column to locate
+# enc:   the units `col` counts
 # ret:   the byte offset at that column, clamped to `end`
-fun byte_of_col(file: *src.SourceFile, start: usize, end: usize, col: usize) usize {
+fun byte_of_col(text: str, start: usize, end: usize, col: usize, enc: Encoding) usize {
     var o:     usize = start;
     var units: usize = 0;
     for (o < end) {
-        val b: u8    = file.text[o];
-        val u: usize = col_units(b);
+        val b: u8    = text[o];
+        val u: usize = col_units(b, enc);
         if (units + u > col) { brk; }
         units = units + u;
         o     = o + u8_seq_len(b);
@@ -478,7 +538,7 @@ pub fun units_between(text: str, from: usize, to: usize) usize {
     var units: usize = 0;
     for (o < to) {
         val b: u8 = text[o];
-        units = units + col_units(b);
+        units = units + col_units(b, g_encoding);
         o     = o + u8_seq_len(b);
     }
     ret units;
@@ -493,14 +553,14 @@ fun u8_seq_len(b: u8) usize {
     ret 4;
 }
 
-# the LSP `character` units the codepoint led by `b` contributes, in the
-# negotiated encoding. this is the whole of the encoding difference: UTF-8
-# counts the sequence's bytes, UTF-32 one per codepoint, and UTF-16 a surrogate
-# pair (2) for a 4-byte sequence and 1 otherwise.
-fun col_units(b: u8) usize {
-    if (g_encoding == ENC_UTF8)  { ret u8_seq_len(b); }
-    if (g_encoding == ENC_UTF32) { ret 1; }
-    if (b >= 0xF0)               { ret 2; }
+# the `character` units the codepoint led by `b` contributes in `enc`. this is
+# the whole of the encoding difference: UTF-8 counts the sequence's bytes,
+# UTF-32 one per codepoint, and UTF-16 a surrogate pair (2) for a 4-byte
+# sequence and 1 otherwise
+fun col_units(b: u8, enc: Encoding) usize {
+    if (enc == ENC_UTF8)  { ret u8_seq_len(b); }
+    if (enc == ENC_UTF32) { ret 1; }
+    if (b >= 0xF0)        { ret 2; }
     ret 1;
 }
 
@@ -515,15 +575,16 @@ fun attr(n: usize) usize {
 # The file-based `offset_at` needs a `SourceFile` and its line index, which an
 # open document does not carry: it owns text. Incremental sync applies edits to
 # that text before any of it reaches the compiler, so the conversion has to work
-# from the bytes alone. Same column rule, same clamping - a character
-# past the end of its line lands at the line's end rather than failing, which is
-# what a client sends when it means "end of line".
+# from the bytes alone. A character past the end of its line lands at the line's
+# end rather than failing, which is what a client sends when it means "end of
+# line".
 # ---
 # text: the buffer to index
 # line: 0-based LSP line
-# ch:   0-based LSP character, in the negotiated encoding
+# ch:   0-based LSP character, in `enc` units
+# enc:  the units `ch` counts
 # ret:  some(offset), or none when the line is past the end of the text
-pub fun offset_in_text(text: str, line: usize, ch: usize) opt[usize] {
+pub fun offset_in_text(text: str, line: usize, ch: usize, enc: Encoding) opt[usize] {
     if (text == nil) { ret opt[usize].none{}; }
     val n: usize = str_len(text);
 
@@ -533,8 +594,9 @@ pub fun offset_in_text(text: str, line: usize, ch: usize) opt[usize] {
         if (text[start] == '\n') { seen = seen + 1; }
         start = start + 1;
     }
+
     # a client may address the position one past the last line, which is where
-    # an append lands; anything beyond that is out of range
+    # an append lands. anything beyond that is out of range
     if (seen < line) {
         if (seen + 1 == line && start == n) { ret opt[usize].some{n}; }
         ret opt[usize].none{};
@@ -542,21 +604,10 @@ pub fun offset_in_text(text: str, line: usize, ch: usize) opt[usize] {
 
     var end: usize = start;
     for (end < n && text[end] != '\n') { end = end + 1; }
-
-    var o:     usize = start;
-    var units: usize = 0;
-    for (o < end) {
-        val b: u8    = text[o];
-        val u: usize = col_units(b);
-        if (units + u > ch) { brk; }
-        units = units + u;
-        o     = o + u8_seq_len(b);
-    }
-    ret opt[usize].some{o};
+    ret opt[usize].some{byte_of_col(text, start, end, ch, enc)};
 }
 
 use std.allocator.page;
-use std.types.string.str_equals;
 
 use std.allocator;
 
@@ -575,15 +626,15 @@ fun some_present(o: opt[usize]) bool {
 test a_text_offset_resolves_line_and_utf_16_column {
     var fail: bool = false;
     val t:    str  = "ab\ncdef\n";
-    if (!some_is(offset_in_text(t, 0, 0), 0)) { fail = true; }
-    if (!some_is(offset_in_text(t, 0, 2), 2)) { fail = true; }
-    if (!some_is(offset_in_text(t, 1, 0), 3)) { fail = true; }
-    if (!some_is(offset_in_text(t, 1, 3), 6)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 0, ENC_UTF16), 0)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 2, ENC_UTF16), 2)) { fail = true; }
+    if (!some_is(offset_in_text(t, 1, 0, ENC_UTF16), 3)) { fail = true; }
+    if (!some_is(offset_in_text(t, 1, 3, ENC_UTF16), 6)) { fail = true; }
     # a column past the end of its line clamps to the line's end
-    if (!some_is(offset_in_text(t, 0, 99), 2)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 99, ENC_UTF16), 2)) { fail = true; }
     # the position one past the final newline is where an append lands
-    if (!some_is(offset_in_text(t, 2, 0), 8))  { fail = true; }
-    if (some_present(offset_in_text(t, 9, 0))) { fail = true; }
+    if (!some_is(offset_in_text(t, 2, 0, ENC_UTF16), 8))  { fail = true; }
+    if (some_present(offset_in_text(t, 9, 0, ENC_UTF16))) { fail = true; }
     if (fail)                                  { ret 1; }
     ret 0;
 }
@@ -597,23 +648,15 @@ test the_negotiated_encoding_decides_the_column_units {
     # "a" + U+1F600 (4 bytes) + "b"
     val t: str = "a\xF0\x9F\x98\x80b";
 
-    use_encoding(ENC_UTF16);
-    if (!some_is(offset_in_text(t, 0, 3), 5)) { fail = true; }
-    use_encoding(ENC_UTF8);
-    if (!some_is(offset_in_text(t, 0, 5), 5)) { fail = true; }
-    use_encoding(ENC_UTF32);
-    if (!some_is(offset_in_text(t, 0, 2), 5)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 3, ENC_UTF16), 5)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 5, ENC_UTF8), 5))  { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 2, ENC_UTF32), 5)) { fail = true; }
 
     # the astral codepoint's own start is byte 1 in every encoding
-    use_encoding(ENC_UTF16);
-    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
-    use_encoding(ENC_UTF8);
-    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
-    use_encoding(ENC_UTF32);
-    if (!some_is(offset_in_text(t, 0, 1), 1)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 1, ENC_UTF16), 1)) { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 1, ENC_UTF8), 1))  { fail = true; }
+    if (!some_is(offset_in_text(t, 0, 1, ENC_UTF32), 1)) { fail = true; }
 
-    # restore the default so tests that assume utf-16 are unaffected by order
-    use_encoding(ENC_UTF16);
     if (fail) { ret 1; }
     ret 0;
 }
