@@ -105,13 +105,14 @@ names a constant `val` (this module's or an imported one, bare or through a fiel
 an element or a window `A[start, n]` of one), and each member is built the same
 way, down to leaves that are compile-time scalars, strings, `nil`, a function
 named bare, an instance of a generic one as `f[i64]`, or the address `?place` of a
-module-level function, `val` or `var` or of a field or element of one. An address leaf keeps its symbol, so it crosses
-modules like any other member. An initializer, or a leaf of one, that has no
-compile-time value, such as a call or the address of a place behind a pointer,
-is rejected at that leaf with `global.init_not_constant`, noting the reason it
-has none. An operator over vectors is no such form: `val SUM: f32x4 = A + B;` is
-refused with `comptime.operand_type`, saying that a vector operator is not
-evaluated at compile time.
+module-level function, `val` or `var` or of a field or element of one. An address
+leaf keeps its symbol, so it crosses modules like any other member. An
+initializer, or a leaf of one, that has no compile-time value, such as a call or
+the address of a place behind a pointer, is rejected at that leaf with
+`global.init_not_constant`, noting the reason it has none. An operator over
+vectors is no such form: `val SUM: f32x4 = A + B;` is refused with
+`comptime.operand_type`, saying that a vector operator is not evaluated at
+compile time.
 
 A scalar read through such a constant is a compile-time constant too: a field, a
 nested member, or an element of a record or array `val`, this module's or an
