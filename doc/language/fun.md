@@ -306,7 +306,14 @@ argument, never truncated: `narrow(300)` against `fun narrow($n: u8)` reports
 `comptime argument 300 is out of range for u8 (0..255)`. An argument that names
 an enclosing comptime parameter, as `narrow(m + 200)` inside `fun wide($m: u8)`,
 is held to the type at each instance of the enclosing function, where `m` has a
-value.
+value. A value of another class, as a string for a `u8`, is refused as
+`type.mismatch`.
+
+A comptime parameter holds an integer, a float, a string or a function. A call
+whose parameter is a record, a union, a tag, an array or a vector is refused with
+`comptime.parameter_type`, whether the argument is a literal or names a constant.
+Pass each part the function reads as a parameter of its own, or the whole at run
+time.
 
 ### A function as a comptime argument
 
