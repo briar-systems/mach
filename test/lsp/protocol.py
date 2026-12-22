@@ -7461,6 +7461,46 @@ def run_crash_containment(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_crash_loop_on_replay(server: Path, timeout: float) -> None:
+    """A replacement that only publishes, and answers no request, counts toward the loop guard."""
+    if os.name != "posix":
+        print("  crash loop on replay: skipped (needs pgrep and SIGKILL)")
+        return
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-replayloop-") as directory:
+        root = Path(directory).resolve()
+        main, _, text = write_project(root, "replay", 6)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+
+            # the first worker answered `initialize`; the two after it are sent a
+            # change each, which replays the session, and are asked nothing
+            for version in (2, 3):
+                os.kill(worker_pid(session), signal.SIGKILL)
+                session.wait_for(lambda item: item.get("method") == "window/showMessage",
+                                 "a message explaining the crash")
+                session.notify("textDocument/didChange",
+                               {"textDocument": {"uri": main.as_uri(), "version": version},
+                                "contentChanges": [{"text": text}]})
+                session.diagnostics(main.as_uri(), version)
+            os.kill(worker_pid(session), signal.SIGKILL)
+
+            code = session.proc.wait(timeout=timeout)
+            require(code == 3, f"a crash loop on replay exited {code}, want 3")
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_hung_worker(server: Path, timeout: float) -> None:
     """Analysis that cannot be interrupted must not hold the session forever.
 
@@ -8061,6 +8101,7 @@ def main() -> int:
         run_clean_eof(server, args.timeout)
         run_exit_paths(server, args.timeout)
         run_crash_containment(server, args.timeout)
+        run_crash_loop_on_replay(server, args.timeout)
         run_hung_worker(server, args.timeout)
         run_progress_reporting(server, args.timeout)
         run_trace_policy(server, args.timeout)
