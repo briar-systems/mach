@@ -244,6 +244,17 @@ its tests reach. No object is made for instances alone.
   generic's module, is reached from another module's object as a hidden symbol
   of the same image. On a target whose objects hold no merged definitions
   (SPIR-V), an instance is a weak definition instead.
+- **Build facts.** Two builds of one source can read a comptime path
+  differently and still link together, as two static libraries do `$bin.name`.
+  When the templates or module-level declarations of a module an instance reads,
+  or of one it imports, name such a path, the instance's symbol ends in `$0x` and
+  a digest of the values, so each library keeps its own copy and builds that
+  agree still share one. The paths are `$bin.name`, `$bin.kind`,
+  `$project.id`, the `$project` and `$mach` versions, the compiler's name and
+  version, `$mach.build.mode`, `$mach.build.simd`, `$mach.build.pie`,
+  `$mach.build.platform` and `$mach.source.line`. Only instances are told apart:
+  a plain function or a `val` such an instance reaches is one definition in the
+  image, the one the link takes.
 - **What the identity does not catch.** It is no authentication. An object made
   by hand with another toolchain that copies a real identity onto other code
   merges silently with the copies it imitates when it comes first in link order.
