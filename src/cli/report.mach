@@ -1,0 +1,838 @@
+# how a command reports: the console its writes to both streams go through
+#
+# a command's `Report` writes to stderr as human text or, under `--report json` or `--report lines`,
+# one record a line closed by a summary record. it counts what it reported, keeps the first refusal
+# it met, and shares the terminal with the live line, which every write erases before it.
+
+use A: std.allocator;
+use std.allocator.arena;
+use std.allocator.page;
+use chrono_duration:    std.chrono.duration;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std_format: std.format;
+use io_stream:  std.io.stream;
+use io_writer:  std.io.writer;
+use std.process.env;
+use std.sync.mutex;
+use std.text.string.str_dup;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_is_empty;
+use std.types.string.str_len;
+use std.types.string.str_starts_with;
+
+use mach.base.diagnostic;
+use mach.base.diagnostic.annotation;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use mach.base.intern;
+use base_source:    mach.base.source;
+use build_plan:     mach.build.plan;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.exit;
+use mach.cli.report.column;
+use report_path: mach.cli.report.path;
+use mach.cli.ticker;
+use mach.host.interrupt;
+use host_terminal: mach.host.terminal;
+use mach.report.layout;
+use readout_page: mach.report.page;
+use mach.report.readout;
+use mach.report.record;
+
+# how a command reports to stderr: `--report human`, the default, or the records in one of
+# their two encodings, `--report json` or `--report lines`
+pub def Format: u8;
+
+pub val FORMAT_HUMAN: Format = 0;
+val     FORMAT_JSON:  Format = 1;
+val     FORMAT_LINES: Format = 2;
+
+# the format a `--report` value names
+# ---
+# name: the value
+# ret:  the format, or none for a name outside `human`, `json` and `lines`
+pub fun format_named(name: str) opt[Format] {
+    if (str_equals(name, "human")) { ret opt[Format].some{FORMAT_HUMAN}; }
+    if (str_equals(name, "json"))  { ret opt[Format].some{FORMAT_JSON}; }
+    if (str_equals(name, "lines")) { ret opt[Format].some{FORMAT_LINES}; }
+    ret opt[Format].none{};
+}
+
+# the live line's period: how often the drawer redraws it, which is also how long a stage runs
+# before it shows
+val LIVE_PERIOD: chrono_duration.Duration = 50000000;
+
+# the most bytes of the live line kept
+val LIVE_LINE: usize = 320;
+
+# the width a terminal is taken to have when COLUMNS names none
+val LIVE_COLUMNS: usize = 80;
+
+# what a refused write to stdout is reported as
+val STDOUT_OP: fail.Op = fail.Op{verb: "write", role: "standard output"};
+
+# how a build-shaped command reports to stderr, and what it has reported. under
+# json every line it writes is a record and `report_dnit` ends the run with the
+# summary record, whose counts are the severities of the records before it
+# ---
+# format:   human text or json records
+# w:        where the report is written, stderr
+# errors:   the error records written
+# warnings: the warning records written
+# made:     whether the arena record paths are built in, and the base they are
+#           measured from, have been made; they are on first use
+# built:    under json, each unit's `built` line, which the summary record carries
+# out:      stdout as the command writes it, its first refused write kept as the
+#           report's refusal
+pub rec Report {
+    format:   Format;
+    w:        io_writer.Writer;
+    errors:   usize;
+    warnings: usize;
+    notes:    usize;
+    made:     bool;
+    backing:  A.Allocator;
+    ar:       arena.Arena;
+    a:        A.Allocator;
+    pb:       report_path.PathBase;
+    built:    Vector[Built];
+    # the texts a failure's locations name, nil while the command holds none
+    sources: *base_source.SourceMap;
+    # the first refusal met while writing, which fails the report at its close
+    refusal: opt[fail.Fail];
+    out:     io_writer.Writer;
+    # when the command began, which a log line's stamp and a run's time count from
+    origin: readout.Instant;
+    # the readout level `-v` and `-vv` set, and `--quiet`, which leaves out the results
+    level: u8;
+    quiet: bool;
+    # the console both streams share with the live line: `lock` serialises their writes and the
+    # drawer, `err_bare` and `out_bare` say the last byte written to stderr, and to stdout where
+    # it is the terminal, ended a line, and `owed` that a blank line is owed before the next write
+    lock:     mutex.Mutex;
+    err_bare: bool;
+    out_bare: bool;
+    out_tty:  bool;
+    owed:     bool;
+    # the live line: the slot the engine writes, whether the drawer runs, the ticker it runs on,
+    # the terminal's width and the line on screen, none when shown_len is 0
+    live:      readout.Live;
+    drawing:   bool;
+    ticker:    ticker.Ticker;
+    width:     usize;
+    shown:     [LIVE_LINE]u8;
+    shown_len: usize;
+}
+
+# a unit's `built` line as the summary record keeps it: its artifact, the artifact's kind, a static
+# spelling, the output, nil when it wrote none, its modules, its size when it is one file, and the
+# unit's wall time
+rec Built {
+    artifact: str;
+    kind:     str;
+    out:      str;
+    modules:  u32;
+    rebuilt:  u32;
+    bytes:    usize;
+    has_size: bool;
+    total:    chrono_duration.Duration;
+}
+
+# start a report in place; it holds its own arena, so it stays where it was made
+# until `report_dnit`
+# ---
+# r:      the report
+# format: the format the command writes
+pub fun report_init(r: *Report, format: Format) {
+    r.format    = format;
+    r.w         = io_writer.Writer{ctx: r::ptr, fn_write: stderr_write};
+    r.errors    = 0;
+    r.warnings  = 0;
+    r.notes     = 0;
+    r.made      = false;
+    r.built     = collections_vector.init[Built](nil);
+    r.refusal   = opt[fail.Fail].none{};
+    r.sources   = nil;
+    r.out       = io_writer.Writer{ctx: r::ptr, fn_write: stdout_write};
+    r.origin    = readout.sample();
+    r.level     = readout.LEVEL_RESULTS;
+    r.quiet     = false;
+    r.lock      = mutex.make();
+    r.err_bare  = true;
+    r.out_bare  = true;
+    r.out_tty   = false;
+    r.owed      = false;
+    r.drawing   = false;
+    r.width     = LIVE_COLUMNS;
+    r.shown_len = 0;
+    readout.live_init(?r.live);
+}
+
+# the readout level and quietness the command line asked for
+# ---
+# r:     the command's report
+# level: LEVEL_RESULTS to LEVEL_ITEMS, as `-v` and `-vv` set it
+# quiet: `--quiet`
+pub fun report_level(r: *Report, level: u8, quiet: bool) {
+    r.level = level;
+    r.quiet = quiet;
+}
+
+# measure record paths from the project root `root`, as resolving a command's project does.
+# the base keeps its own copy
+# ---
+# r:    the command's report
+# root: the project directory
+pub fun report_rooted(r: *Report, root: str) {
+    val pb: *report_path.PathBase = report_paths(r);
+    if (pb == nil) { ret; }
+    pb.root = report_path.absolute(pb, root);
+}
+
+# end the run: a refusal kept while it ran, such as a refused write to stdout,
+# reported, then under json the summary record, the last line the command
+# writes; the report's arena is released either way. a command an interrupt
+# stopped ends with the one line report_interrupted writes instead
+# ---
+# r:    the command's report
+# code: the exit code the command returns
+# ret:  the worse of code and the kept refusal's
+pub fun report_dnit(r: *Report, code: i64) i64 {
+    live_stop(r);
+    val opt_event: opt[str] = interrupt.name();
+    if (sel opt_event.some) {
+        report_interrupted(r, code, opt_event.some);
+        report_release(r);
+        ret code;
+    }
+    var closing: i64 = code;
+    if (r.made) {
+        if (sel r.pb.refusal.some) { refused(r, r.pb.refusal.some); }
+    }
+    if (sel r.refusal.some) { closing = exit.worst(closing, report_fail(r, r.refusal.some, diagnostic.ORIGIN_NONE)); }
+    if (r.format != FORMAT_HUMAN) {
+        var o: record.Record;
+        record.begin(?r.w, enc(r), ?o, "summary");
+        record.int(?o, "errors", r.errors::i64);
+        record.int(?o, "warnings", r.warnings::i64);
+        record.int(?o, "notes", r.notes::i64);
+        if (closing == exit.OK) { record.text(?o, "outcome", "success"); }
+        or                      { record.text(?o, "outcome", "failure"); }
+        record.int(?o, "exit_code", closing);
+        if (r.built.len > 0) { summary_built(?o, r); }
+        record.end(?o);
+    }
+    report_release(r);
+    ret closing;
+}
+
+# the one line a command an interrupt stopped ends with, past the silence the interrupt set:
+# `interrupted by <event>`, or under json the summary record with the outcome `interrupted`
+fun report_interrupted(r: *Report, code: i64, event: str) {
+    var w: io_writer.Writer = stderr_writer();
+    if (r.format == FORMAT_HUMAN) {
+        std_format.format(?w, "interrupted by {}\n", event);
+        ret;
+    }
+    var o: record.Record;
+    record.begin(?w, enc(r), ?o, "summary");
+    record.int(?o, "errors", r.errors::i64);
+    record.int(?o, "warnings", r.warnings::i64);
+    record.int(?o, "notes", r.notes::i64);
+    record.text(?o, "outcome", "interrupted");
+    record.text(?o, "event", event);
+    record.int(?o, "exit_code", code);
+    record.end(?o);
+}
+
+# release the report's arena
+fun report_release(r: *Report) {
+    if (!r.made) { ret; }
+    arena.dnit(?r.ar);
+    r.made  = false;
+    r.built = collections_vector.init[Built](nil);
+}
+
+# whether the report writes records rather than human text
+pub fun is_records(r: *Report) bool {
+    ret r.format != FORMAT_HUMAN;
+}
+
+# the encoding a records report writes
+pub fun enc(r: *Report) record.Encoding {
+    if (r.format == FORMAT_LINES) { ret record.LINES; }
+    ret record.JSON;
+}
+
+# whether a command's results are written: human text without `--quiet`
+pub fun results_shown(r: *Report) bool {
+    ret r.format == FORMAT_HUMAN && !r.quiet;
+}
+
+# where a command writes its output, stdout through the report, so a refused write fails the
+# command as the system's
+pub fun out(r: *Report) *io_writer.Writer {
+    ret ?r.out;
+}
+
+# keeps the first refusal the report meets while writing
+pub fun refused(r: *Report, f: fail.Fail) {
+    val first: bool = sel r.refusal.none;
+    if (first) { r.refusal = opt[fail.Fail].some{f}; }
+}
+
+# the base record paths are measured from, over the report's arena; nil, with the
+# refusal kept, when the arena cannot be made, and a record then names each file
+# as it was given
+pub fun report_paths(r: *Report) *report_path.PathBase {
+    if (r.made) { ret ?r.pb; }
+    val err_made: err[A.Error] = page.make(?r.backing);
+    if (sel err_made.err) {
+        refused(r, fail.refused(err_made.err));
+        ret nil;
+    }
+    val err_opened: err[A.Error] = arena.init(?r.ar, ?r.backing, 0);
+    if (sel err_opened.err) {
+        refused(r, fail.refused(err_opened.err));
+        ret nil;
+    }
+    val err_armed: err[A.Error] = arena.allocator(?r.a, ?r.ar);
+    if (sel err_armed.err) {
+        arena.dnit(?r.ar);
+        refused(r, fail.refused(err_armed.err));
+        ret nil;
+    }
+    r.made = true;
+    # a command that resolves no project measures from the working directory
+    r.pb = report_path.path_base(?r.a, ".");
+    ret ?r.pb;
+}
+
+# the path a record names the source file `p` by, as every record of the report names one
+pub fun record_file(r: *Report, p: str) str {
+    ret report_path.record_path(report_paths(r), p);
+}
+
+# open a record of `kind` on a records report, for a command whose record is its own to lay
+# out: it writes the fields through mach.report.record and closes it with `record.end`
+# ---
+# r:    the command's report, one `is_records` holds of
+# o:    the record, opened in place
+# kind: the record type
+pub fun record_open(r: *Report, o: *record.Record, kind: str) {
+    record.begin(?r.w, enc(r), o, kind);
+}
+
+# a duration as the integer microseconds a record carries
+pub fun micros(d: chrono_duration.Duration) i64 {
+    ret chrono_duration.duration_nsec(d) / 1000;
+}
+
+# render every diagnostic of a store through a command's report: as text, counted into the
+# report's errors and warnings, or a record each under json
+# ---
+# r:       the command's report
+# sources: the SourceMap that locates each diagnostic
+# list:    the diagnostics, in order
+pub fun report_store(r: *Report, sources: *base_source.SourceMap, list: *diagnostic.DiagnosticStore) {
+    if (r.format == FORMAT_HUMAN) {
+        render_store(r, sources, list);
+        ret;
+    }
+    render_store_records(r, sources, list, report_paths(r));
+}
+
+# render every diagnostic of a store as text on the report's stream, a blank line owed after
+# each, counting each into the report's errors and warnings
+fun render_store(r: *Report, sources: *base_source.SourceMap, list: *diagnostic.DiagnosticStore) {
+    val total: usize = diagnostic.len(list);
+    var i:     usize = 0;
+    for (i < total) {
+        val d: *diagnostic.Diagnostic = ?list.items.data[i];
+        cli_diagnostic.render(?r.w, sources, d);
+        count_record(r, d);
+        owe_blank(r);
+        i = i + 1;
+    }
+}
+
+fun render_store_records(r: *Report, sources: *base_source.SourceMap, list: *diagnostic.DiagnosticStore, pb: *report_path.PathBase) {
+    var i: usize = 0;
+    for (i < diagnostic.len(list)) {
+        val d: *diagnostic.Diagnostic = ?list.items.data[i];
+        cli_diagnostic.render_record(?r.w, enc(r), sources, pb, d);
+        count_record(r, d);
+        i = i + 1;
+    }
+}
+
+# a record the interrupt silenced was not written, so it is not counted
+pub fun count_record(r: *Report, d: *diagnostic.Diagnostic) {
+    if (interrupt.taken())               { ret; }
+    if (diagnostic.is_error(d))          { r.errors = r.errors + 1; }
+    or (diagnostic_kind.is_note(d.kind)) { r.notes = r.notes + 1; }
+    or                                   { r.warnings = r.warnings + 1; }
+}
+
+# report a carried failure as the diagnostic it reads as, in text or as a diagnostic record
+# under json. a reported failure writes nothing, its diagnostics having been rendered already
+# ---
+# r:      the command's report
+# f:      the failure
+# origin: the phase it is reported under; ORIGIN_NONE for the command line itself
+# ret:    the exit code `exit.of` maps the failure to
+pub fun report_fail(r: *Report, f: fail.Fail, origin: diagnostic.Origin) i64 {
+    var fv: fail.Fail = f;
+    ret report_failure(r, ?fv, origin);
+}
+
+pub fun report_failure(r: *Report, f: *fail.Fail, origin: diagnostic.Origin) i64 {
+    if (r.format == FORMAT_HUMAN) {
+        if (!sel f.reported && !interrupt.taken()) { r.errors = r.errors + 1; }
+        ret cli_diagnostic.render_fail_w(?r.w, r.sources, f);
+    }
+    if (!sel f.reported) {
+        var fx: annotation.Fix;
+        var d:  diagnostic.Diagnostic = cli_diagnostic.failure_view(f, origin, ?fx);
+        cli_diagnostic.render_record(?r.w, enc(r), r.sources, report_paths(r), ?d);
+        count_record(r, ?d);
+    }
+    ret exit.of(@f);
+}
+
+# report a note of kind `k`, which points at nothing: `note text` in human text, or a
+# diagnostic record of note severity under json
+# ---
+# r:    the command's report
+# k:    the note's kind, a row of note level
+# text: what the note says
+pub fun report_note(r: *Report, k: diagnostic_kind.Kind, text: str) {
+    if (r.format == FORMAT_HUMAN) {
+        std_format.write_str(?r.w, "note ");
+        std_format.write_str(?r.w, text);
+        std_format.write_newline(?r.w);
+        ret;
+    }
+    note_record(r, k, text);
+}
+
+# report what a command did as a result in human text, and as the note record of kind `k`
+# saying `text` under the records modes
+# ---
+# r:       the command's report
+# k:       the note's kind, a row of note level
+# v:       the result's verb
+# subject: what it acted on
+# fields:  the result's fields, `n` of them
+# detail:  a note after it, nil for none
+# text:    the note record's message
+pub fun report_said(r: *Report, k: diagnostic_kind.Kind, v: layout.Verb, subject: str, fields: *layout.Field, n: usize, detail: str, text: str) {
+    if (r.format == FORMAT_HUMAN) {
+        if (!r.quiet)      { layout.result(out(r), v, subject, fields, n); }
+        if (detail != nil) { report_note(r, k, detail); }
+        ret;
+    }
+    note_record(r, k, text);
+}
+
+fun note_record(r: *Report, k: diagnostic_kind.Kind, text: str) {
+    var d: diagnostic.Diagnostic;
+    d.kind    = k;
+    d.loc     = base_source.location_nil();
+    d.message = text;
+    cli_diagnostic.render_record(?r.w, enc(r), r.sources, report_paths(r), ?d);
+    count_record(r, ?d);
+}
+
+# report a path a command removed: a `removed` record under the records modes, nothing in human
+# text, where the command's result names it
+# ---
+# r:    the command's report
+# path: the path, as the command spells it
+pub fun report_removed(r: *Report, path: str) {
+    if (r.format == FORMAT_HUMAN) { ret; }
+    removed_record(r, path, nil);
+}
+
+# a `removed` record: a path a command removed, and for a unit's removal the artifact, target
+# and profile whose output it was
+# ---
+# r:    the command's report, one `is_records` holds of
+# path: the path, as the command spells it
+# unit: the summary of the unit that removed it, nil for a removal of no unit
+pub fun removed_record(r: *Report, path: str, unit: *readout.Summary) {
+    var o: record.Record;
+    record.begin(?r.w, enc(r), ?o, "removed");
+    record.text(?o, "path", path);
+    if (unit != nil) {
+        record.text(?o, "artifact", unit.artifact);
+        if (!str_is_empty(unit.target))  { record.text(?o, "target", unit.target); }
+        if (!str_is_empty(unit.profile)) { record.text(?o, "profile", unit.profile); }
+    }
+    record.end(?o);
+}
+
+# keep a unit's `built` line for the summary record; the artifact and the output path, nil when
+# the unit wrote none, are copied into the report's arena, and a line the arena refuses is kept as
+# the report's refusal, which fails it at its close
+pub fun report_built(r: *Report, ev: *readout.Summary) {
+    if (report_paths(r) == nil) { ret; }
+    if (r.built.a == nil)       { r.built = collections_vector.init[Built](?r.a); }
+    val res_artifact: res[str, A.Error] = str_dup(?r.a, ev.artifact);
+    if (sel res_artifact.err) {
+        refused(r, fail.refused(res_artifact.err));
+        ret;
+    }
+    var out: str = nil;
+    if (ev.out != nil) {
+        val res_out: res[str, A.Error] = str_dup(?r.a, ev.out);
+        if (sel res_out.err) {
+            refused(r, fail.refused(res_out.err));
+            ret;
+        }
+        out = res_out.ok;
+    }
+    val res_kept: res[usize, A.Error] = collections_vector.push[Built](?r.built, Built{artifact: res_artifact.ok, kind: ev.kind, out: out, modules: ev.modules, rebuilt: ev.compiled, bytes: ev.bytes, has_size: ev.has_size, total: ev.total});
+    if (sel res_kept.err) { refused(r, fail.refused(res_kept.err)); }
+}
+
+# the summary record's `built` lines: `time_us`, every unit's wall time added,
+# and `built`, one object per line with its `artifact`, `kind`, `out`, `modules`,
+# `rebuilt`, `bytes` when the line shows a size, and `time_us`
+fun summary_built(o: *record.Record, r: *Report) {
+    var total: chrono_duration.Duration = 0;
+    var i:     usize                    = 0;
+    for (i < r.built.len) {
+        total = total + r.built.data[i].total;
+        i     = i + 1;
+    }
+    record.int(o, "time_us", micros(total));
+    var arr: record.List;
+    record.list_begin(o, "built", ?arr);
+    i = 0;
+    for (i < r.built.len) {
+        val b:  *Built = ?r.built.data[i];
+        var bo: record.Record;
+        record.list_record_begin(?arr, ?bo);
+        record.text(?bo, "artifact", b.artifact);
+        record.text(?bo, "kind", b.kind);
+        if (b.out != nil) { record.text(?bo, "out", b.out); }
+        record.int(?bo, "modules", b.modules::i64);
+        record.int(?bo, "rebuilt", b.rebuilt::i64);
+        if (b.has_size) { record.int(?bo, "bytes", b.bytes::i64); }
+        record.int(?bo, "time_us", micros(b.total));
+        record.nested_end(?bo);
+        i = i + 1;
+    }
+    record.list_end(?arr);
+}
+
+# write a page: for a person on stdout, or as its records on stderr
+# ---
+# r:   the command's report
+# p:   the page
+# ret: the refusal of storage the page met while it was built, when it was, and then nothing
+#      of it is written
+pub fun report_page(r: *Report, p: *readout_page.Page) err[fail.Fail] {
+    val opt_failed: opt[A.Error] = readout_page.failed(p);
+    if (sel opt_failed.some) { ret err[fail.Fail].err{fail.refused(opt_failed.some)}; }
+    if (is_records(r)) {
+        readout_page.write_records(?r.w, enc(r), p);
+        ret err[fail.Fail].ok{};
+    }
+    readout_page.write_text(?r.out, p);
+    ret err[fail.Fail].ok{};
+}
+
+# write a build plan: for a person on stdout, or as its records on stderr
+pub fun report_plan(r: *Report, a: *A.Allocator, p: *build_plan.BuildPlan, itn: *intern.Interner) err[fail.Fail] {
+    if (is_records(r)) { ret build_plan.records(a, ?r.w, enc(r), p, itn); }
+    ret build_plan.render(a, ?r.out, p, itn);
+}
+
+# a path as a result shows it, without a leading `./`
+pub fun shown_path(p: str) str {
+    if (str_starts_with(p, "./")) { ret (p::usize + 2)::str; }
+    ret p;
+}
+
+# a stage of a command that is not a build closed: under -v its log line, `[t] label  time  detail`
+# ---
+# r:      the command's report
+# label:  the stage, a word of at most LABEL_W bytes
+# d:      the time it took
+# detail: what it did, as `2 files`
+pub fun log_stage(r: *Report, label: str, d: chrono_duration.Duration, detail: str) {
+    if (r.format != FORMAT_HUMAN || r.level < readout.LEVEL_PHASES) { ret; }
+    var dt: layout.Text;
+    log_lead(r, false, label, layout.duration(?dt, d));
+    if (detail != nil) { std_format.format(?r.w, "  {}", detail); }
+    std_format.write_newline(?r.w);
+}
+
+# one item of a stage finished: under -vv its line, `[t]   label  time  name`
+# ---
+# r:     the command's report
+# label: the stage it belongs to
+# d:     the time it took
+# name:  what it was
+pub fun log_item(r: *Report, label: str, d: chrono_duration.Duration, name: str) {
+    if (r.format != FORMAT_HUMAN || r.level < readout.LEVEL_ITEMS) { ret; }
+    var dt: layout.Text;
+    log_lead(r, true, label, layout.duration(?dt, d));
+    if (name != nil) { std_format.format(?r.w, "  {}", name); }
+    std_format.write_newline(?r.w);
+}
+
+# a log line's lead on the report's stream: the time since the command began, the label, under an
+# item indented, and the time, each in its column
+pub fun log_lead(r: *Report, item: bool, label: str, time: str) {
+    val w: *io_writer.Writer = ?r.w;
+    column.stamp_w(w, readout.elapsed(r.origin));
+    var used: usize = str_len(label);
+    if (item) {
+        std_format.write_str(w, "  ");
+        used = used + 2;
+    }
+    std_format.write_str(w, label);
+    if (used < column.LABEL_W) { layout.spaces(w, column.LABEL_W - used); }
+    column.right_w(w, time, column.TIME_W);
+}
+
+fun stderr_writer() io_writer.Writer {
+    ret io_stream.writer(io_stream.STDERR);
+}
+
+# a command's write to stderr, which carries its diagnostics. a command an interrupt stopped
+# reports that and nothing else: what its operations make of being stopped is not written
+fun stderr_write(ctx: ptr, buf: *u8, len: usize) res[usize, io_writer.WriteError] {
+    if (interrupt.taken()) { ret res[usize, io_writer.WriteError].ok{len}; }
+    val r: *Report = ctx::*Report;
+    mutex.lock(?r.lock);
+    make_way(r);
+    var host:        io_writer.Writer                 = stderr_writer();
+    val res_written: res[usize, io_writer.WriteError] = io_writer.write(?host, buf, len);
+    if (len > 0) { r.err_bare = buf[len - 1] == '\n'; }
+    mutex.unlock(?r.lock);
+    ret res_written;
+}
+
+# a command's write to stdout: a refusal is kept as the report's, which fails it at its close.
+# nothing more is written once an interrupt stopped the command
+fun stdout_write(ctx: ptr, buf: *u8, len: usize) res[usize, io_writer.WriteError] {
+    if (interrupt.taken()) { ret res[usize, io_writer.WriteError].ok{len}; }
+    val r: *Report = ctx::*Report;
+    mutex.lock(?r.lock);
+    make_way(r);
+    var host:        io_writer.Writer                 = io_stream.writer(io_stream.STDOUT);
+    val res_written: res[usize, io_writer.WriteError] = io_writer.write(?host, buf, len);
+    if (len > 0) { r.out_bare = buf[len - 1] == '\n'; }
+    mutex.unlock(?r.lock);
+    if (sel res_written.err) {
+        if (sel r.refusal.none && report_paths(r) != nil) { refused(r, fail.refusal(?r.a, diagnostic_kind.OUTPUT_WRITE, STDOUT_OP, fail.Cause.write{res_written.err})); }
+    }
+    ret res_written;
+}
+
+# a blank line is owed after a block: written before whatever is written next on either stream,
+# dropped when nothing is
+pub fun owe_blank(r: *Report) {
+    mutex.lock(?r.lock);
+    r.owed = true;
+    mutex.unlock(?r.lock);
+}
+
+# make way for a write, the report's lock held: the live line erased, then a blank line owed
+# written
+fun make_way(r: *Report) {
+    live_erase(r);
+    if (!r.owed) { ret; }
+    r.owed = false;
+    var host: io_writer.Writer = stderr_writer();
+    std_format.write_str(?host, "\n");
+    r.err_bare = true;
+}
+
+# the live line shows the stage `label` running from now, on a terminal and without `--quiet`
+# ---
+# r:     the command's report
+# label: the stage, which must outlive it
+pub fun live_begin(r: *Report, label: str) {
+    if (r.format != FORMAT_HUMAN || r.quiet || !live_start(r)) { ret; }
+    readout.live_stage(?r.live, label, readout.sample());
+}
+
+# the running stage has done `done` of `total` and reached `name`, 0 of 0 for a stage that
+# counts nothing
+pub fun live_reached(r: *Report, done: u32, total: u32, name: str) {
+    if (!r.drawing) { ret; }
+    readout.live_reach(?r.live, done, total, name);
+}
+
+# nothing runs now, and the live line goes
+pub fun live_end(r: *Report) {
+    if (!r.drawing) { ret; }
+    readout.live_close(?r.live);
+    mutex.lock(?r.lock);
+    live_erase(r);
+    mutex.unlock(?r.lock);
+}
+
+# start drawing the live line from the report's slot, on a thread of its own; a report already
+# drawing goes on
+# ---
+# r:   the command's report
+# ret: whether the live line is drawn, false where stderr is no terminal or the thread is refused
+pub fun live_start(r: *Report) bool {
+    if (r.drawing)       { ret true; }
+    if (!live_capable()) { ret false; }
+    readout.live_init(?r.live);
+    r.width     = live_width();
+    r.out_tty   = host_terminal.is_terminal(1);
+    r.shown_len = 0;
+    if (!ticker.start(?r.ticker, ?r.lock, LIVE_PERIOD, drawer_tick, r::ptr)) { ret false; }
+    r.drawing = true;
+    ret true;
+}
+
+# stop drawing the live line and erase it
+pub fun live_stop(r: *Report) {
+    if (!r.drawing) { ret; }
+    ticker.stop(?r.ticker);
+    mutex.lock(?r.lock);
+    live_erase(r);
+    mutex.unlock(?r.lock);
+    readout.live_close(?r.live);
+    r.drawing = false;
+}
+
+# whether stderr is a terminal the live line can be drawn on, one whose TERM is set and not `dumb`
+fun live_capable() bool {
+    if (!host_terminal.is_terminal(2)) { ret false; }
+    var buf:     [64]u8;
+    val res_get: res[opt[usize], env.EnvError] = env.get("TERM", ?buf[0], 64);
+    if (sel res_get.err) { ret false; }
+    val opt_len: opt[usize] = res_get.ok;
+    if (sel opt_len.none)   { ret false; }
+    if (opt_len.some >= 64) { ret true; }
+    ret opt_len.some > 0 && !str_equals((?buf[0])::str, "dumb");
+}
+
+# the terminal's width as COLUMNS gives it, LIVE_COLUMNS when it gives none
+fun live_width() usize {
+    var buf:     [16]u8;
+    val res_get: res[opt[usize], env.EnvError] = env.get("COLUMNS", ?buf[0], 16);
+    if (sel res_get.err) { ret LIVE_COLUMNS; }
+    val opt_len: opt[usize] = res_get.ok;
+    if (sel opt_len.none)                        { ret LIVE_COLUMNS; }
+    if (opt_len.some == 0 || opt_len.some >= 16) { ret LIVE_COLUMNS; }
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < opt_len.some) {
+        if (buf[i] < '0' || buf[i] > '9') { ret LIVE_COLUMNS; }
+        n = n * 10 + (buf[i] - '0')::usize;
+        i = i + 1;
+    }
+    if (n < 2) { ret LIVE_COLUMNS; }
+    ret n;
+}
+
+# the drawer's tick: the live line as the slot stands, the report's lock held
+fun drawer_tick(ctx: ptr) {
+    live_draw(ctx::*Report);
+}
+
+# draw the live line where the cursor stands at the start of a line, the report's lock held: the
+# stage, its time so far, its count and what it reached last, in a log line's columns with the
+# stamp left blank, cut to the terminal's width
+fun live_draw(r: *Report) {
+    if (interrupt.taken()) {
+        live_erase(r);
+        ret;
+    }
+    if (!r.err_bare || (r.out_tty && !r.out_bare)) { ret; }
+    var v: readout.LiveView;
+    if (!readout.live_view(?r.live, ?v)) {
+        live_erase(r);
+        ret;
+    }
+    var l:  Line;
+    var lw: io_writer.Writer = line_writer(?l);
+    layout.spaces(?lw, column.STAMP_W);
+    column.left_w(?lw, v.label, column.LABEL_W);
+    var dt: layout.Text;
+    column.right_w(?lw, layout.duration(?dt, v.elapsed), column.TIME_W);
+    if (v.total > 0) { std_format.format(?lw, "  {}/{}", v.done::u64, v.total::u64); }
+    # a path drops its leading `./`, as a result's does
+    var from: usize = 0;
+    if (v.name_len > 2 && v.name[0] == '.' && v.name[1] == '/') { from = 2; }
+    if (v.name_len > from) {
+        std_format.write_str(?lw, "  ");
+        std_format.write_bytes(?lw, ?v.name[from], v.name_len - from);
+    }
+    var n: usize = l.len;
+    if (n > r.width - 1)                                             { n = r.width - 1; }
+    if (n == r.shown_len && bytes_same(?r.shown[0], ?l.bytes[0], n)) { ret; }
+    var host: io_writer.Writer = stderr_writer();
+    std_format.write_str(?host, "\r");
+    std_format.write_bytes(?host, ?l.bytes[0], n);
+    if (r.shown_len > n) { layout.spaces(?host, r.shown_len - n); }
+    std_format.write_str(?host, "\r");
+    var i: usize = 0;
+    for (i < n) {
+        r.shown[i] = l.bytes[i];
+        i          = i + 1;
+    }
+    r.shown_len = n;
+}
+
+# erase the live line where one is drawn, the report's lock held
+fun live_erase(r: *Report) {
+    if (r.shown_len == 0) { ret; }
+    var host: io_writer.Writer = stderr_writer();
+    std_format.write_str(?host, "\r");
+    layout.spaces(?host, r.shown_len);
+    std_format.write_str(?host, "\r");
+    r.shown_len = 0;
+}
+
+fun bytes_same(a: *u8, b: *u8, n: usize) bool {
+    var i: usize = 0;
+    for (i < n) {
+        if (a[i] != b[i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# a line built in place, cut at LIVE_LINE bytes
+rec Line {
+    bytes: [LIVE_LINE]u8;
+    len:   usize;
+}
+
+# a writer appending to l, which starts empty
+fun line_writer(l: *Line) io_writer.Writer {
+    l.len = 0;
+    ret io_writer.Writer{ctx: l::ptr, fn_write: line_write};
+}
+
+fun line_write(ctx: ptr, buf: *u8, len: usize) res[usize, io_writer.WriteError] {
+    val l: *Line = ctx::*Line;
+    var i: usize = 0;
+    for (i < len && l.len < LIVE_LINE) {
+        l.bytes[l.len] = buf[i];
+        l.len          = l.len + 1;
+        i              = i + 1;
+    }
+    ret res[usize, io_writer.WriteError].ok{len};
+}
