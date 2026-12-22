@@ -2921,6 +2921,25 @@ def worker_pid(session: "LspSession") -> int:
     raise AssertionError("no analysis worker: the supervisor exited")
 
 
+def freeze(pid: int) -> None:
+    """Stop a process and wait until all of it is stopped.
+
+    A stop is delivered to one thread, which stops the others when it next runs, so on a
+    loaded host the process can answer a request sent right after the signal.
+    """
+    os.kill(pid, signal.SIGSTOP)
+    tasks = Path(f"/proc/{pid}/task")
+    while True:
+        if tasks.is_dir():
+            states = [(task / "stat").read_text().rpartition(")")[2].split()[0] for task in tasks.iterdir()]
+        else:
+            states = [subprocess.run(["ps", "-o", "state=", "-p", str(pid)],
+                                     capture_output=True, text=True, check=False).stdout.strip()[:1]]
+        if all(state in ("T", "") for state in states):
+            return
+        time.sleep(0.002)
+
+
 class SlowProject(NamedTuple):
     main: Path
     text: str
@@ -2982,7 +3001,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                 lambda item: (item.get("method") == "$/progress"
                               and item["params"]["value"]["kind"] == "begin"),
                 "the cold load's progress report")
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             token = begin["params"]["token"]
 
@@ -3010,7 +3029,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                                            and item["params"].get("token") == token
                                            and item["params"]["value"]["kind"] == "end"),
                              "the load's own progress end")
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             time.sleep(0.6)
             os.kill(worker, signal.SIGCONT)
@@ -3040,7 +3059,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                                           settle=0.02)
             # the hold's sideband is written before its trace line; let the supervisor read it
             time.sleep(0.2)
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             time.sleep(1.8)
             stopped = None
@@ -3054,7 +3073,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
             require(worker_pid(session) == worker, "the worker was replaced while a request was held")
 
             # a request that wedges is still ended, and the reloading replacement serves
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             # a string id, which the crash answer must echo as sent
             wedged = "wedge-1"
@@ -3166,7 +3185,7 @@ def run_option_deadline(server: Path, timeout: float) -> None:
                 "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
             session.diagnostics(main.as_uri(), 1)
             wedged = worker_pid(session)
-            os.kill(wedged, signal.SIGSTOP)
+            freeze(wedged)
             pending = session.next_id
             session.next_id += 1
             session._send({"jsonrpc": "2.0", "id": pending, "method": "textDocument/documentSymbol",
@@ -7491,7 +7510,7 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                 session.diagnostics(main.as_uri(), 2)
 
                 wedged = worker_pid(session)
-                os.kill(wedged, signal.SIGSTOP)
+                freeze(wedged)
 
                 pending = session.next_id
                 session.next_id += 1
@@ -7551,7 +7570,7 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                     session.diagnostics(main.as_uri(), 1)
 
                     wedged = worker_pid(session)
-                    os.kill(wedged, signal.SIGSTOP)
+                    freeze(wedged)
                     if send_shutdown:
                         session._send({"jsonrpc": "2.0", "id": session.next_id,
                                        "method": "shutdown"})
