@@ -7896,6 +7896,92 @@ def probe_closed_stdout(server: Path, timeout: float, restore_signals: bool) -> 
             raise ProtocolError("closed stdout reader: server did not terminate") from error
 
 
+def run_load_failure_announced_once(server: Path, timeout: float) -> None:
+    """A project that keeps failing to load warns once, not once per edit."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-load-warning-") as directory:
+        root = Path(directory).resolve()
+        main, _, text = write_project(root, "once", 5)
+        session = LspSession(server, root, timeout)
+        finished = False
+
+        def warning(item: dict[str, Any]) -> bool:
+            return item.get("method") == "window/showMessage"
+
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+            assert_definition(session, main, main.parent / "defs.mach", text)
+
+            manifest = main.parents[1] / "mach.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[broken\n", encoding="utf-8")
+            session.notify("workspace/didChangeWatchedFiles",
+                           {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+            session.wait_for(warning, "the first load warning")
+            for version in range(2, 7):
+                session.notify(
+                    "textDocument/didChange",
+                    {"textDocument": {"uri": main.as_uri(), "version": version},
+                     "contentChanges": [{"text": text + f"# {version}\n"}]},
+                )
+                session.diagnostics(main.as_uri(), version)
+                time.sleep(0.3)
+            session.assert_no_message(warning, "repeated load warning", settle=1.0)
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_rename_after_disk_change(server: Path, timeout: float) -> None:
+    """A rename sees a file changed on disk, whether or not the client says so."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-disk-rename-") as directory:
+        root = Path(directory).resolve()
+        main, defs, text = write_project(root, "moved", 3)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+            assert_definition(session, main, defs, text)
+
+            lines = text.splitlines()
+            line = next(i for i, value in enumerate(lines) if " + watched;" in value)
+            params = {"textDocument": {"uri": main.as_uri()},
+                      "position": {"line": line, "character": lines[line].index("watched") + 1},
+                      "newName": "renamed"}
+            original = defs.read_text(encoding="utf-8")
+            declared = next(i for i, value in enumerate(original.splitlines()) if "watched" in value)
+
+            for shift, reported in ((3, True), (5, False)):
+                defs.write_text("# moved\n" * shift + original, encoding="utf-8")
+                if reported:
+                    session.notify("workspace/didChangeWatchedFiles",
+                                   {"changes": [{"uri": defs.as_uri(), "type": 2}]})
+                result = session.request("textDocument/rename", params).get("result")
+                edits = [e for uri, list_ in (result or {}).get("changes", {}).items()
+                         if uri_file(uri) == uri_file(defs.as_uri()) for e in list_]
+                require([e["range"]["start"]["line"] for e in edits] == [declared + shift],
+                        f"rename edited the snapshot's offsets (reported={reported}): {result!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def main() -> int:
     """Run the suite and print what it covered."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -7938,6 +8024,8 @@ def main() -> int:
         run_disk_change_during_build(server, args.timeout)
         run_failed_rebuild_keeps_serving(server, args.timeout)
         run_active_watcher_fallback(server, args.timeout)
+        run_load_failure_announced_once(server, args.timeout)
+        run_rename_after_disk_change(server, args.timeout)
         run_response_envelopes(server, args.timeout)
         run_import_navigation(server, args.timeout)
         run_document_symbol_hierarchy(server, args.timeout)
@@ -7994,6 +8082,8 @@ def main() -> int:
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")
     print("  a failed rebuild leaves the previous snapshot answering")
+    print("  a project that keeps failing to load warns once")
+    print("  a rename sees a file changed on disk, reported or not")
     print("  use / fwd import paths navigate to their declarations")
     print("  documentSymbol nests members, and reflects edits through its cached parse")
     print("  one SymbolKind table: every feature that names a declaration agrees")
