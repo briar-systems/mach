@@ -1,8 +1,8 @@
 # Documentation
 
 Mach source-level documentation uses `#` comments immediately above
-declarations, or for a `val`, `var`, `def` or `fwd` on one line, the comment
-trailing that line. Each docstring is one summary followed by an optional
+declarations, or for a `val`, `var`, `def` or `fwd`, the comment
+trailing it. Each docstring is one summary followed by an optional
 component block. `mach doc` renders them, and the compiler's docstring lint
 checks the component block of every `pub fun` (an `ext fun` included), `pub rec`,
 `pub uni`, and `pub tag` against the declaration it documents.
@@ -34,12 +34,11 @@ changes generated code.
   head has zero or one space between `#` and the name, and a line with two or
   more spaces after `#` is a continuation of the previous description, which
   is how a long description wraps.
-- **Trailing form.** A `val`, `var`, `def` or `fwd` written on one line, with
-  no comment directly above it, takes the comment after it on that line as
-  its docstring: `pub val LIMIT: u32 = 64;  # the most a batch holds`. A comment
+- **Trailing form.** A `val`, `var`, `def` or `fwd` with no comment directly
+  above it takes the comment after it, on the line it ends on, as its
+  docstring: `pub val LIMIT: u32 = 64;  # the most a batch holds`. A comment
   above wins over a trailing one, and a comment on its own line never documents
-  the declaration before it. Only these summary-only forms take one, since the
-  formatter may spread any other declaration over several lines.
+  the declaration before it. Only these summary-only forms take one.
 - Prose is lowercase except for proper nouns and type names.
 
 ## Component identifiers
