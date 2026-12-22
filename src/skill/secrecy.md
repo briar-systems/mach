@@ -493,7 +493,8 @@ fun main(argc: i64, argv: **u8) i64 {
 |---|---|---|
 | `secret.branch` | check | secret condition or `&&`/`\|\|` left operand |
 | `secret.index` | check | secret index |
-| `secret.address` | check | access through a `^*T` |
+| `secret.address` | check (build for an `#[intrinsic]` declaration) | access through a `^*T` |
+| `op.signature` | build | an `#[intrinsic]` declaration that takes a `^` value, or reads memory holding one, and returns a public type or writes public memory: return `^T`, take `*^T` |
 | `secret.variable_latency` | check (build for a float `#[intrinsic]` declaration) | `/`, `%`, float op, secret `$zeroize` count |
 | `secret.tag_case` | check | `sel` on a `^Tag` |
 | `secret.variadic` | check | secret into a C variadic |

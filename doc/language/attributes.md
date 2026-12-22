@@ -1745,10 +1745,27 @@ the same type, and for `bswap` the integer's width is a whole number of bytes. F
 the float operations it is one float parameter, two for `fcopysign` and the four
 bounds and three for `fma`, all of one type, scalar or vector, and a return type
 of that type. For an atomic operation the address is a pointer and its integers
-are one type, which a load's and an update's return type is too. A secret
-parameter of an integer operation gives a secret result. A
-secret float parameter is refused with `secret.variable_latency`, as a secret
-operand of any floating-point operation is. These checks are part of building the
+are one type, which a load's and an update's return type is too.
+
+The declaration also states what is secret, and it may give no secret back
+public, since [`:>`](secrecy.md) is the only way to a public value. A secret an
+operation takes, by value or by reading memory that holds one through its address,
+makes its result secret, so the return type is `^T`, and it may be written only to
+secret memory, so the address is a `*^T`. That holds for the integer an exchange
+expects too, since the memory changes only where it matches. A declaration that
+states otherwise is refused with `op.signature`, and a secret address with
+`secret.address`. A secret float parameter is refused with
+`secret.variable_latency`, as a secret operand of any floating-point operation is.
+
+```mach
+#[intrinsic("mirl", "ir", "popcnt")]
+pub fun weight(v: ^u64) ^u64;
+
+#[intrinsic("mirl", "ir", "atomic.add", "seq_cst")]
+pub fun add_secret(ptr: *^u64, v: ^u64) ^u64;
+```
+
+These checks are part of building the
 module, so `mach check` does not make them.
 
 ### GPU attributes

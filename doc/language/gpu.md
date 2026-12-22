@@ -1262,6 +1262,12 @@ declaration that breaks a relation is refused with `op.signature`, naming both t
 parameter (or the return type) and the operand it relates to, so a mismatch is caught
 at the declaration rather than as an invalid module, whether or not anything calls it.
 
+A declaration may give no [secret](secrecy.md) it takes back public, which is refused
+with `op.signature` too: an instruction that takes a `^` value, or reads memory holding
+one, returns a `^` type and writes only memory a `*^T` points to. A pointer
+`OpInBoundsAccessChain` or `OpAccessChain` returns points to a `^` type exactly where
+its indexes reach a secret.
+
 A row holds a declaration's signedness only where the instruction reads its operands or
 result as signed or as unsigned, so that the other signedness would compute another
 value than the declaration says: the signed and unsigned minimum, maximum, clamp,
