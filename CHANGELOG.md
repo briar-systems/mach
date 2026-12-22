@@ -9,6 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.20.4] - 2026-12-22
+
+mach takes mirl 0.34.8.
+
+### Changed
+
+- mirl 0.34.8: a loop that dispatches on a value, as an interpreter's `if (op == A) { } or (op == B) { }` in a `for` does, ends each arm in a jump of its own through the one jump table, so the processor predicts what follows each arm apart. With the next entry, mevl runs a recursive `fib` in 0.27 billion cycles where it took 0.36, and a loop over `int` in 1.17 where it took 2.18, with no change to its source (#5495).
+- mirl 0.34.8: a branch that chooses where such a loop loads its next instruction from stays a branch with no `#[ifconvert("never")]` on the function (#5495).
+- mirl 0.34.8: an arm of a few adjacent values, as `or (op == A || op == B)`, stays in the one jump table instead of splitting it in two (#5495).
+- mirl 0.34.8: on x86-64 with AVX, spreading a loaded value over every lane of a vector reads it straight from memory. A matrix multiply in SMLL went from 60 to 89 GFLOP/s at `f32` and from 29 to 43 at `f64`, on one thread.
+
 ## [8.20.3] - 2026-12-22
 
 mach takes mirl 0.34.7.
