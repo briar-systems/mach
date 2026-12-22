@@ -12,12 +12,14 @@ use mach.base.fail;
 use report_phase: mach.report.phase;
 use mach.session;
 use mach.type;
+use type_field: mach.type.field;
 use type_kind:  mach.type.kind;
 use type_query: mach.type.query;
 use mach.type.query.deep;
 use mach.type.query.expansive;
 use mach.type.query.extent;
 use mach.type.query.placement;
+use mach.type.query.subst;
 use type_scan: mach.type.scan;
 
 # one run of bytes of the same secrecy class, as offsets into the type's storage;
@@ -47,6 +49,11 @@ rec Comparison {
     # the walk stands at the two types compared, above every pointer, where an instance
     # that grows is entered byte by byte; below a pointer it never is, which bounds the walk
     open: bool;
+    # the tag whose cases are being placed, TYPE_NIL outside a placing. a pointee that
+    # reaches it has no layout until the placing is done, so it is compared by structure
+    placing: type_kind.TypeId;
+    # a pointee could not be measured, as its fields are still being decided
+    pending: bool;
     # the parameter places of the generics compared by their arguments, opened on first use
     places: placement.Places;
     placed: bool;
@@ -89,6 +96,8 @@ fun comparison(mz: *extent.Measure, scan: *type_scan.Pair) Comparison {
     w.scan      = scan;
     w.unbounded = false;
     w.open      = true;
+    w.placing   = type_kind.TYPE_NIL;
+    w.pending   = false;
     w.placed    = false;
     w.owner     = type_kind.TYPE_NIL;
     w.field     = NO_FIELD;
@@ -352,6 +361,11 @@ fun storage_equal(w: *Comparison, a: type_kind.TypeId, b: type_kind.TypeId) bool
     if (type_kind.same(a, b))                               { ret true; }
     if (!deep.secret(w.mz.q, a) && !deep.secret(w.mz.q, b)) { ret true; }
 
+    # decided by the two pointees and the tag alone, so no order of placing changes it
+    if (!type_kind.is_nil(w.placing) && (reaches(w, a, w.placing) || reaches(w, b, w.placing))) {
+        ret structure_equal(w, a, b);
+    }
+
     val res_mark: res[type_scan.Mark, fail.Fail] = type.pair_scan_mark(w.mz.q.types, w.scan, a, b);
     if (sel res_mark.err) {
         type_query.failed(w.mz.q, res_mark.err);
@@ -361,12 +375,192 @@ fun storage_equal(w: *Comparison, a: type_kind.TypeId, b: type_kind.TypeId) bool
 
     val ea: extent.Extent = extent.size(w.mz, type.strip_secret(w.mz.q.types, a));
     val eb: extent.Extent = extent.size(w.mz, type.strip_secret(w.mz.q.types, b));
+    if (!ea.ok)                                 { unmeasured(w, a, ea.cause); }
+    if (!eb.ok)                                 { unmeasured(w, b, eb.cause); }
     if (!ea.ok || !eb.ok || ea.size != eb.size) { ret false; }
     val open: bool = w.open;
     w.open = false;
     val agree: bool = agree_below(w, a, b, ea.size, false, false);
     w.open = open;
     ret agree;
+}
+
+# notes why a pointee has no extent, where that must not read as a disagreement: the stack
+# ran out, or its fields are still being decided
+fun unmeasured(w: *Comparison, tid: type_kind.TypeId, cause: extent.Cause) {
+    if (cause == extent.CAUSE_DEPTH)                             { w.mz.q.nested = true; }
+    or (cause == extent.CAUSE_UNKNOWN && fields_pending(w, tid)) { w.pending = true; }
+}
+
+# whether `tid` is a record, union or tag with no field table yet
+fun fields_pending(w: *Comparison, tid: type_kind.TypeId) bool {
+    val base: type_kind.TypeId = type.strip_secret(w.mz.q.types, tid);
+    val nom:  type_kind.TypeId = type.aggregate_nominal(w.mz.q.types, base);
+    if (type_kind.is_error(nom)) { ret false; }
+    val opt_table: opt[*type_field.Table] = type.field_table_for(w.mz.q.types, nom);
+    ret sel opt_table.none;
+}
+
+# whether `from` reaches `target`, by value or through a pointer. an instance of a generic
+# that grows has no finite closure, and is taken to reach it
+fun reaches(w: *Comparison, from: type_kind.TypeId, target: type_kind.TypeId) bool {
+    var scan:       type_scan.Scan;
+    val err_opened: err[fail.Fail] = type.type_scan_begin(w.mz.q.types, ?scan);
+    if (sel err_opened.err) {
+        type_query.failed(w.mz.q, err_opened.err);
+        ret true;
+    }
+    val found: bool = reaches_walk(w, ?scan, from, target);
+    type.type_scan_end(w.mz.q.types, ?scan);
+    ret found;
+}
+
+# one step of `reaches`, `scan` holding the types already entered
+fun reaches_walk(w: *Comparison, scan: *type_scan.Scan, from: type_kind.TypeId, target: type_kind.TypeId) bool {
+    if (type_kind.is_nil(from) || type_kind.is_error(from)) { ret false; }
+    if (!type_query.descend(w.mz.q))                        { ret true; }
+
+    val base: type_kind.TypeId = type.strip_secret(w.mz.q.types, from);
+    if (type_kind.same(base, target)) { ret true; }
+    val res_mark: res[type_scan.Mark, fail.Fail] = type.type_scan_mark(w.mz.q.types, scan, base);
+    if (sel res_mark.err) {
+        type_query.failed(w.mz.q, res_mark.err);
+        ret true;
+    }
+    if (res_mark.ok == type_scan.VISIT_SEEN) { ret false; }
+
+    val opt_type: opt[*type.Type] = type.get(w.mz.q.types, base);
+    if (!sel opt_type.some) { ret false; }
+    val t: *type.Type = opt_type.some;
+
+    if (t.kind == type_kind.TYPE_POINTER)       { ret reaches_walk(w, scan, t.data.pointer.base, target); }
+    if (t.kind == type_kind.TYPE_ARRAY)         { ret reaches_walk(w, scan, t.data.array.base, target); }
+    if (t.kind == type_kind.TYPE_RUNTIME_ARRAY) { ret reaches_walk(w, scan, t.data.runtime.base, target); }
+    if (t.kind == type_kind.TYPE_FUN) {
+        if (reaches_walk(w, scan, t.data.fn.ret_type, target)) { ret true; }
+        var pi: u32 = 0;
+        for (pi < t.data.fn.params_len) {
+            val opt_param: opt[type_kind.TypeId] = type.get_param(w.mz.q.types, t.data.fn.params_start + pi);
+            if (sel opt_param.some && reaches_walk(w, scan, opt_param.some, target)) { ret true; }
+            pi = pi + 1;
+        }
+        ret false;
+    }
+    if (t.kind == type_kind.TYPE_INSTANCE) {
+        if (grows(w, base)) { ret true; }
+        subst.ensure(w.mz.q, base);
+    }
+
+    # a type with no fields has none to count
+    val count: u32 = type.field_count(w.mz.q.types, base);
+    var i:     u32 = 0;
+    for (i < count) {
+        val opt_entry: opt[*type_field.Entry] = type.field_at(w.mz.q.types, base, i);
+        if (sel opt_entry.some && reaches_walk(w, scan, opt_entry.some.ty, target)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether two types are one storage by their declarations alone, asking no layout: the
+# same shape member for member with the same class on each, a record of one member being
+# that member, and pointees compared the same way. types this calls equal are laid out
+# alike wherever their cases go
+fun structure_equal(w: *Comparison, a: type_kind.TypeId, b: type_kind.TypeId) bool {
+    var scan:       type_scan.Pair;
+    val err_opened: err[fail.Fail] = type.pair_scan_begin(w.mz.q.types, ?scan);
+    if (sel err_opened.err) {
+        type_query.failed(w.mz.q, err_opened.err);
+        ret false;
+    }
+    val equal: bool = structure_walk(w, ?scan, a, b);
+    type.pair_scan_end(w.mz.q.types, ?scan);
+    ret equal;
+}
+
+# one step of `structure_equal`, `scan` holding the pairs assumed equal
+fun structure_walk(w: *Comparison, scan: *type_scan.Pair, a: type_kind.TypeId, b: type_kind.TypeId) bool {
+    if (type_kind.same(a, b))        { ret true; }
+    if (!type_query.descend(w.mz.q)) { ret false; }
+
+    val x: type_kind.TypeId = sole_member(w, a);
+    val y: type_kind.TypeId = sole_member(w, b);
+    if (type_kind.same(x, y))                                               { ret true; }
+    if (type.is_secret(w.mz.q.types, x) != type.is_secret(w.mz.q.types, y)) { ret false; }
+
+    val res_mark: res[type_scan.Mark, fail.Fail] = type.pair_scan_mark(w.mz.q.types, scan, x, y);
+    if (sel res_mark.err) {
+        type_query.failed(w.mz.q, res_mark.err);
+        ret false;
+    }
+    if (res_mark.ok == type_scan.VISIT_SEEN) { ret true; }
+
+    val sx: type_kind.TypeId = type.strip_secret(w.mz.q.types, x);
+    val sy: type_kind.TypeId = type.strip_secret(w.mz.q.types, y);
+    if (grows(w, sx) || grows(w, sy)) { ret false; }
+    val n: extent.Node = extent.describe(w.mz, sx::u32);
+    val m: extent.Node = extent.describe(w.mz, sy::u32);
+    if (n.kind == extent.NODE_UNKNOWN)                                              { unmeasured(w, sx, extent.CAUSE_UNKNOWN); }
+    if (m.kind == extent.NODE_UNKNOWN)                                              { unmeasured(w, sy, extent.CAUSE_UNKNOWN); }
+    if (n.kind == extent.NODE_UNKNOWN || n.kind != m.kind)                          { ret false; }
+    if (n.bytes != m.bytes || n.count != m.count || n.field_count != m.field_count) { ret false; }
+    if (n.align != m.align || n.overlays != m.overlays || n.packed != m.packed)     { ret false; }
+
+    if (n.kind == extent.NODE_POINTER) { ret pointees_structure_equal(w, scan, sx, sy); }
+    if (n.kind == extent.NODE_ARRAY) {
+        ret structure_walk(w, scan, n.child::type_kind.TypeId, m.child::type_kind.TypeId);
+    }
+
+    # only an aggregate and a tag have members
+    var i: u32 = 0;
+    for (i < n.field_count) {
+        val fx: type_kind.TypeId = extent.field(w.mz, sx::u32, i)::type_kind.TypeId;
+        val fy: type_kind.TypeId = extent.field(w.mz, sy::u32, i)::type_kind.TypeId;
+        if (!structure_walk(w, scan, fx, fy)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# the type a record or union of one member stands for in storage, and `tid` itself for any
+# other type, one with a stated alignment or packing included
+fun sole_member(w: *Comparison, tid: type_kind.TypeId) type_kind.TypeId {
+    if (type.is_secret(w.mz.q.types, tid) || !type_query.descend(w.mz.q)) { ret tid; }
+    val n: extent.Node = extent.describe(w.mz, tid::u32);
+    if (n.kind != extent.NODE_AGGREGATE || n.field_count != 1 || n.align != 0 || n.packed) { ret tid; }
+    ret sole_member(w, extent.field(w.mz, tid::u32, 0)::type_kind.TypeId);
+}
+
+# `structure_walk` over what two pointer values reach: nothing to match when neither
+# reaches a secret, else both pointees, or both signatures member for member
+fun pointees_structure_equal(w: *Comparison, scan: *type_scan.Pair, a: type_kind.TypeId, b: type_kind.TypeId) bool {
+    if (!deep.secret(w.mz.q, a) && !deep.secret(w.mz.q, b)) { ret true; }
+
+    val opt_a: opt[*type.Type] = type.get(w.mz.q.types, a);
+    val opt_b: opt[*type.Type] = type.get(w.mz.q.types, b);
+    if (!sel opt_a.some) { ret false; }
+    if (!sel opt_b.some) { ret false; }
+    val ta: *type.Type = opt_a.some;
+    val tb: *type.Type = opt_b.some;
+
+    if (ta.kind == type_kind.TYPE_POINTER && tb.kind == type_kind.TYPE_POINTER) {
+        ret structure_walk(w, scan, ta.data.pointer.base, tb.data.pointer.base);
+    }
+    if (ta.kind == type_kind.TYPE_FUN && tb.kind == type_kind.TYPE_FUN) {
+        if (ta.data.fn.params_len != tb.data.fn.params_len)                     { ret false; }
+        if (!structure_walk(w, scan, ta.data.fn.ret_type, tb.data.fn.ret_type)) { ret false; }
+        var pi: u32 = 0;
+        for (pi < ta.data.fn.params_len) {
+            val opt_pa: opt[type_kind.TypeId] = type.get_param(w.mz.q.types, ta.data.fn.params_start + pi);
+            val opt_pb: opt[type_kind.TypeId] = type.get_param(w.mz.q.types, tb.data.fn.params_start + pi);
+            if (!sel opt_pa.some)                                   { ret false; }
+            if (!sel opt_pb.some)                                   { ret false; }
+            if (!structure_walk(w, scan, opt_pa.some, opt_pb.some)) { ret false; }
+            pi = pi + 1;
+        }
+        ret true;
+    }
+    ret false;
 }
 
 # two runs of instances of one generic that grows, at one span with one class
@@ -614,6 +808,30 @@ pub fun overlay_walk(mz: *extent.Measure, a: type_kind.TypeId, b: type_kind.Type
     comparison_end(?w);
     type.pair_scan_end(mz.q.types, ?scan);
     ret out;
+}
+
+# whether two case payloads of the tag `placing` may share an area: every byte both cover
+# has one class on both sides
+# ---
+# mz:      the layout walk
+# placing: the tag being placed, whose layout the comparison does not ask
+# a:       one payload
+# b:       the other
+# ret:     the answer, or the refusal when a pointee's fields are still being decided
+pub fun area_agrees(mz: *extent.Measure, placing: type_kind.TypeId, a: type_kind.TypeId, b: type_kind.TypeId) res[bool, fail.Fail] {
+    if (!deep.secret(mz.q, a) && !deep.secret(mz.q, b)) { ret res[bool, fail.Fail].ok{true}; }
+
+    var scan:       type_scan.Pair;
+    val err_opened: err[fail.Fail] = type.pair_scan_begin(mz.q.types, ?scan);
+    if (sel err_opened.err) { ret res[bool, fail.Fail].err{err_opened.err}; }
+    var w: Comparison = comparison(mz, ?scan);
+    w.placing = type.strip_secret(mz.q.types, placing);
+    val agree: bool = overlay_agrees_walk(?w, a, b, false);
+    comparison_end(?w);
+    type.pair_scan_end(mz.q.types, ?scan);
+
+    if (w.pending) { ret res[bool, fail.Fail].err{type_query.pending_fields()}; }
+    ret res[bool, fail.Fail].ok{agree};
 }
 
 pub val UNBOUNDED_VARIANTS_MSG: str = "cannot prove that overlapping union fields agree on secrecy";
