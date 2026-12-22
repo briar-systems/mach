@@ -406,7 +406,8 @@ def reports(cfg, path, target, host):
         return [fail(rel, target, f'does not build with --passes in {BUILD_TIMEOUT}s')]
     if p.returncode != 0:
         return [fail(rel, target, f'does not build with --passes: exit {p.returncode}')]
-    got = {line.strip() for line in p.stdout.splitlines()}
+    # a host names a file with its own separator
+    got = {line.strip().replace(os.sep, '/') for line in p.stdout.splitlines()}
     return [fail(rel, target, f'its pass report lacks `{w}`') for w in want if w not in got]
 
 
