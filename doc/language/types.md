@@ -351,6 +351,31 @@ for one narrower than 16 bytes, matching the psABI alignment of `__m256` and
 The first rung is what makes `[N]f32x3` a usable packed vertex buffer: padding
 `f32x3` to 16 bytes would make it indistinguishable from `f32x4` in memory.
 
+A record holding a vector keeps that layout, so it is not always the record C
+lays out: C aligns a vector type to its whole size. A `u8` followed by one of
+these has this size and alignment:
+
+| member after the `u8` | Mach | C |
+|---|---|---|
+| `f32x2` | 12, 4 | 16, 8 |
+| `u16x4` | 10, 2 | 16, 8 |
+| `u8x32`, 16-byte vector register | 48, 16 | 64, 32 |
+
+A record shared with C states the alignment on a record around the vector, since
+`#[align]` applies to a type and not to a field:
+
+```mach
+#[align(8)]
+rec Float2 {
+    v: f32x2;
+}
+
+rec Vertex {
+    kind: u8;
+    uv:   Float2;  # at offset 8, as a C two-float vector member is
+}
+```
+
 Arrays of vectors (`[4]f32x4`) and pointers to vectors (`*f32x4`) are ordinary
 composite types over a vector element.
 

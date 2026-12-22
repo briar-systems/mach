@@ -253,7 +253,7 @@ pub fun trace(level: i32, text: *u8, args: VaList) i64 {
 
 ## Records, layout and aggregates
 
-A `rec` lays its fields out in order with natural alignment padding, as a C struct does: `rec R { a: u8; b: i32; c: u8; }` has `b` at 4, `c` at 8, size 12. `#[packed]` removes all padding (a packed field's address is refused), `#[align(N)]` raises alignment. Check a layout against the C header at compile time:
+A `rec` lays its fields out in order with natural alignment padding, as a C struct does: `rec R { a: u8; b: i32; c: u8; }` has `b` at 4, `c` at 8, size 12. `#[packed]` removes all padding (a packed field's address is refused), `#[align(N)]` raises alignment. A vector member is the exception: Mach aligns a vector narrower than the register to one lane and a wider one to the register, and C aligns it to its whole size, so a record shared with C holds it in an `#[align(N)]` record of its own. Check a layout against the C header at compile time:
 
 ```mach
 rec Header {
