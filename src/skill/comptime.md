@@ -494,6 +494,7 @@ fun total() i64 {
 | Refusal | Meaning |
 |---|---|
 | `each.mutable` | the array is a `var` |
+| `fin.each` | a `fin` directly in the body, which is no block. Put it in one: `$each x in ARR { { fin { ... } ... } }` |
 | `each.element_type` | an element that is an array |
 | `comptime.fields_not_record` | `$fields` on a union, a tag, a `^` secret or a scalar |
 | `comptime.cases_not_tag` | `$cases` on anything but a tag |

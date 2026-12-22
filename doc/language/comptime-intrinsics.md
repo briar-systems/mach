@@ -790,7 +790,9 @@ $each x in ARR { ... }           # one iteration per element of a constant array
 `$each` is valid only in statement scope (inside a function body). It is not
 a loop. The body is duplicated at compile time, not iterated at runtime.
 Enclosing runtime variables (e.g. an index or accumulator) are shared across
-all unrolled copies.
+all unrolled copies. A copy is no block, so a `fin` directly in the body is refused
+with `fin.each`, and stands in a block of its own inside it instead (see
+[statements.md](statements.md#fin-deferred-block)).
 
 See [variadics.md](variadics.md) for the pack form (`$each a in va`).
 
