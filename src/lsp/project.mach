@@ -164,10 +164,10 @@ rec SourceFingerprint {
 # spare_snap:        a dead snapshot still held by `spare`, released by that build
 # spare_has_snap:    whether spare_snap is live
 # spare_cold:        the spare has never built and no warm-up of it has started
-# input_revision:    newest covered document revision mirrored into s
-# snapshot_revision: input revision captured by p
+# input_revision:    newest revision of what a build reads: a covered buffer's
+#                    or a change seen on disk
+# snapshot_revision: input revision captured by the serving snapshot
 # attempted_revision:last input revision analyzed, including a failed attempt
-# dirty:             explicit watcher/save invalidation requiring one attempt
 # manifest_notes:    what the client was last shown on this root's mach.toml
 # failure:           owned text of the load failure the client was last told,
 #                    nil once a build has loaded
@@ -205,7 +205,6 @@ pub rec Root {
     input_revision:     u64;
     snapshot_revision:  u64;
     attempted_revision: u64;
-    dirty:              bool;
     manifest_notes:     notes.Notes;
     failure:            str;
     last_disk_scan_ns:  i64;
@@ -915,7 +914,6 @@ fun reset_slot(r: *Root) {
     r.input_revision     = 0;
     r.snapshot_revision  = 0;
     r.attempted_revision = 0;
-    r.dirty              = false;
     r.manifest_notes     = notes.empty();
     r.failure            = nil;
     r.last_disk_scan_ns  = 0;
@@ -1499,7 +1497,6 @@ fun try_load(w: *Workspace, r: *Root) bool {
     fin { progress.finish(w.alloc, token, nil); }
     fin { sideband.loading(w.alloc, false); }
 
-    r.dirty = false;
     val in: *BuildInput = capture_input(w, r);
     if (in == nil) { ret false; }
     val out: ptr = run_build((in)::ptr);
@@ -1515,7 +1512,6 @@ fun try_load(w: *Workspace, r: *Root) bool {
 # warmup: build the input the snapshot already covers, to warm the spare
 fun schedule_build(w: *Workspace, r: *Root, warmup: bool) bool {
     if (build.busy(?w.builder)) { ret false; }
-    r.dirty = false;
     val in: *BuildInput = capture_input(w, r);
     if (in == nil) { ret false; }
     in.warmup = warmup;
@@ -1536,13 +1532,9 @@ fun schedule_build(w: *Workspace, r: *Root, warmup: bool) bool {
 # `attempted_revision` is what stops a failing root from spinning. A build that
 # failed still recorded the input it failed on, and rebuilding that same input
 # would fail identically while holding the one build slot - starving every other
-# root. So a retry waits for the input to actually move, or for `dirty`, which
-# is how a disk change says the same input may now produce a different result.
+# root. So a retry waits for the input to move, in a buffer or on disk.
 fun snapshot_stale(r: *Root) bool {
-    if (r.dirty)                                  { ret true; }
-    if (r.input_revision == r.attempted_revision) { ret false; }
-    if (!r.loaded)                                { ret true; }
-    ret r.input_revision != r.snapshot_revision;
+    ret r.input_revision != r.attempted_revision;
 }
 
 # what `pump` did, so the caller knows whether diagnostics moved
@@ -1876,38 +1868,63 @@ fun free_mod_paths(w: *Workspace, r: *Root) {
     r.mod_path_count   = 0;
 }
 
-# mark `r` stale when its manifest or lockfile changed on
-# disk since the last load attempt - the conservative fallback for clients that
-# do not deliver `workspace/didChangeWatchedFiles`, and the retry path for a
-# root whose previous load failed. watcher delivery improves latency but does
-# not disable this correctness fallback. a no-op when nothing changed.
-#
-# Marking, not rebuilding: this runs on the analysis thread inside a request,
-# and `refresh_inputs` is what decides whether the rebuild it implies can go
-# off-thread.
+# reconcile `r` with its files on disk, at most once per 250 ms - the fallback
+# for clients that do not deliver `workspace/didChangeWatchedFiles`, and the
+# retry path for a root whose previous load failed. watcher delivery improves
+# latency but does not disable it
 fun maybe_reload(w: *Workspace, r: *Root) {
     val now: i64 = trace.now_ns();
     if (now == 0) { ret; }
 
-    if (!r.dirty && r.last_disk_scan_ns != 0 && now - r.last_disk_scan_ns < 250000000) { ret; }
-    r.last_disk_scan_ns = now;
+    if (r.last_disk_scan_ns != 0 && now - r.last_disk_scan_ns < 250000000) { ret; }
+    reconcile_disk(w, r);
+}
+
+# advance `r`'s input revision when its files have changed on disk
+#
+# Stamping, not rebuilding: this runs on the analysis thread inside a request,
+# and `refresh_inputs` is what decides whether the rebuild it implies can go
+# off-thread.
+fun reconcile_disk(w: *Workspace, r: *Root) {
+    r.last_disk_scan_ns = trace.now_ns();
+    if (observe_disk(w, r)) { r.input_revision = documents.stamp(w.docs); }
+}
+
+# record what `r`'s manifest, lockfile and modules look like on disk, and whether
+# any differs from what was recorded. every one is recorded, so one change is
+# reported once
+fun observe_disk(w: *Workspace, r: *Root) bool {
     var man:  i64 = 0;
     var lock: i64 = 0;
     stat_mtimes(w.alloc, r.path, ?man, ?lock);
     var changed: bool = man != r.man_mtime || lock != r.lock_mtime;
-    var i:       u32  = 0;
-    for (!changed && i < r.mod_path_count) {
+    r.man_mtime  = man;
+    r.lock_mtime = lock;
+
+    var i: u32 = 0;
+    for (i < r.mod_path_count) {
         if (r.mod_paths[i] != nil
             && !fingerprint_matches(r.mod_paths[i], ?r.mod_fingerprints[i])) { changed = true; }
         i = i + 1;
     }
-    if (!changed) { ret; }
-    r.dirty = true;
+    ret changed;
+}
+
+# bring the root of `uri` up to date with disk now, whenever it was last scanned,
+# so a request that needs a current root can tell that it is not one. never
+# builds, so it is safe on any request
+# ---
+# w:   the workspace
+# uri: a document of the root, open or not, or nil
+pub fun reconcile(w: *Workspace, uri: str) {
+    val root: *Root = root_for_loaded(w, uri);
+    if (root == nil) { ret; }
+    reconcile_disk(w, root);
 }
 
 # load every root whose last load failed and whose files have changed since
 #
-# A root with a snapshot is rebuilt by `pump` once a change marks it dirty. A
+# A root with a snapshot is rebuilt by `pump` once its input moves. A
 # root without one is otherwise retried only when a request reaches it, so a
 # manifest fixed outside the editor would keep showing its refusal until then.
 # A retry that is refused again counts too: the reason its buffers show can move.
@@ -1918,7 +1935,7 @@ pub fun retry_failed(w: *Workspace) bool {
     var i:   u32  = 0;
     for (i < w.root_cap) {
         val r: *Root = w.roots[i];
-        if (r.path != nil && r.s != nil && !r.loaded && r.dirty) {
+        if (r.path != nil && r.s != nil && !r.loaded && snapshot_stale(r)) {
             try_load(w, r);
             any = true;
         }
@@ -1975,11 +1992,10 @@ pub fun document_closed(w: *Workspace, d: *documents.Document) {
     }
 }
 
-# drop every loaded root whose tree contains the changed file, so
-# the next request rebuilds it from disk. the LSP trigger is
-# `workspace/didChangeWatchedFiles`. a changed `mach.toml` / `mach.lock` or any
-# source under a root (including a vendored dependency under `dep/`) invalidates
-# that root. each dropped root's cached results are evicted per-root by free_root
+# advance the input revision of every root whose tree or graph holds the changed
+# file: the LSP triggers are `workspace/didChangeWatchedFiles` and a save. the
+# serving snapshot is kept, and answers until the rebuild this schedules has
+# produced a replacement
 # ---
 # w:   the workspace
 # uri: the URI of the changed file
@@ -1993,12 +2009,10 @@ pub fun invalidate_uri(w: *Workspace, uri: str) {
         val r: *Root = w.roots[i];
         if (r.path != nil && (root_covers(w, norm, r.path)
             || has_module_for_norm(module_for_norm(r, norm)))) {
-            # the snapshot is kept, not dropped: it is what answers requests
-            # until the rebuild this schedules has actually produced a
-            # replacement, and a root left with nothing serves nothing
-            r.man_mtime  = 0 - 1;
-            r.lock_mtime = 0 - 1;
-            r.dirty      = true;
+            # the client's word is enough, whatever a stat says. what is on disk
+            # is recorded too, so the next scan does not report it again
+            observe_disk(w, r);
+            r.input_revision = documents.stamp(w.docs);
         }
         i = i + 1;
     }
@@ -2081,12 +2095,6 @@ fun free_root_graph(w: *Workspace, r: *Root) {
         release_snapshot(?r.snap);
         r.loaded = false;
     }
-}
-
-# snapshot the root's manifest / lockfile mtimes for the
-# conservative reload check
-fun record_mtimes(w: *Workspace, r: *Root) {
-    stat_mtimes(w.alloc, r.path, ?r.man_mtime, ?r.lock_mtime);
 }
 
 # write the mtimes of `<root_path>/mach.toml` and
