@@ -5,7 +5,10 @@
 # the layout is `"MCRC"`, the 32-byte key, the 32-byte digest of the sources
 # outside the module its warnings are placed in, zero when they place nothing
 # there, the 32-byte digest of the import pins its link claims are stated from
-# (compile/claims, pins_digest), the test count, then per test its qualified name and its line, then the
+# (compile/claims, pins_digest), the count of the names it refers to and the
+# hash of each, a little-endian u64 (compile/claims, references), the count of
+# the modules whose offers it read and per module its name and its 32-byte
+# offer key, the test count, then per test its qualified name and its line, then the
 # length and bytes of the module's warnings (compile/cache encodes them), then
 # the count of the symbols the module defines for its test object to declare
 # and per symbol its name, then the count of the instances the object holds a
@@ -33,7 +36,8 @@ use std.types.string.str;
 use std.types.string.str_len;
 
 val MAGIC: u32 = 0x4352434D;
-val FIXED: u32 = 108;
+# the bytes before the names a record's object refers to: its magic, its key and two digests
+val FIXED: u32 = 100;
 
 # a test the module declares, as its object's record keeps it
 # ---
@@ -57,9 +61,18 @@ pub rec Facts {
     source: [32]u8;
     # the digest of the pins the object's link claims are stated from, all zero when it states
     # none: a pin may stand in a module this one never imports, which its key does not cover
-    pins:       [32]u8;
-    tests:      *TestFact;
-    test_count: u32;
+    pins: [32]u8;
+    # the hash of every name the object refers to outside itself, ascending, which its claims depend on, so a
+    # restore finds the pins it depends on without the object: none where the unit has no link entry
+    # (compile/claims, references)
+    refs:      *u64;
+    ref_count: u32;
+    # every module whose offer the object's unit read, under the key the offer had when the object was built: which
+    # bodies it bound follows from these alone, so the object stands only while each keys the same
+    bound:       *Bound;
+    bound_count: u32;
+    tests:       *TestFact;
+    test_count:  u32;
     # the diagnostics short of errors building the module reported, which a
     # build that reuses the object reports again
     warnings:     *u8;
@@ -87,6 +100,16 @@ pub rec Facts {
     always: bool;
 }
 
+# a module whose offer the object's unit read
+# ---
+# name: the module's qualified name
+# key:  its offer's key when the object was built (compile/cache, key_module), all zero, which never stands, for a
+#       module that had none
+pub rec Bound {
+    name: intern.StrId;
+    key:  [32]u8;
+}
+
 # an instance the object holds a copy of: its symbol, its key (compile/cache, instance_key) and the
 # modules it reads, the `count` names of `copy_reads` from `first`, its declaring module first
 pub rec Copy {
@@ -108,6 +131,8 @@ pub rec Record {
 # release recorded facts; nil facts hold nothing
 pub fun facts_dnit(alloc: *A.Allocator, f: *Facts) {
     if (f == nil)                                                   { ret; }
+    if (f.refs != nil && f.ref_count != 0 && alloc != nil)          { A.deallocate[u64](alloc, f.refs, f.ref_count::usize); }
+    if (f.bound != nil && f.bound_count != 0 && alloc != nil)       { A.deallocate[Bound](alloc, f.bound, f.bound_count::usize); }
     if (f.tests != nil && f.test_count != 0 && alloc != nil)        { A.deallocate[TestFact](alloc, f.tests, f.test_count::usize); }
     if (f.warnings != nil && f.warnings_len != 0 && alloc != nil)   { A.deallocate[u8](alloc, f.warnings, f.warnings_len::usize); }
     if (f.defined != nil && f.defined_count != 0 && alloc != nil)   { A.deallocate[intern.StrId](alloc, f.defined, f.defined_count::usize); }
@@ -116,6 +141,10 @@ pub fun facts_dnit(alloc: *A.Allocator, f: *Facts) {
     if (f.offer != nil && f.offer_len != 0 && alloc != nil)         { A.deallocate[u8](alloc, f.offer, f.offer_len::usize); }
     if (f.offered != nil && f.offered_len != 0 && alloc != nil)     { A.deallocate[u8](alloc, f.offered, f.offered_len::usize); }
     if (f.referred != nil && f.referred_count != 0 && alloc != nil) { A.deallocate[intern.StrId](alloc, f.referred, f.referred_count::usize); }
+    f.refs           = nil;
+    f.ref_count      = 0;
+    f.bound          = nil;
+    f.bound_count    = 0;
     f.warnings       = nil;
     f.warnings_len   = 0;
     f.tests          = nil;
@@ -152,8 +181,26 @@ fun put_record(w: *wire.Sink, itn: *intern.Interner, key: *[32]u8, facts: *Facts
     wire.put_bytes(w, ?(@key)[0], 32);
     wire.put_bytes(w, ?facts.source[0], 32);
     wire.put_bytes(w, ?facts.pins[0], 32);
-    wire.put_u32(w, facts.test_count);
     var i: u32 = 0;
+    wire.put_u32(w, facts.ref_count);
+    for (i < facts.ref_count) {
+        wire.put_u64(w, facts.refs[i]);
+        i = i + 1;
+    }
+    wire.put_u32(w, facts.bound_count);
+    i = 0;
+    for (i < facts.bound_count) {
+        val opt_text: opt[str] = name_text(itn, facts.bound[i].name);
+        if (sel opt_text.none) {
+            wire.refuse(w, fail.message("cache record read the offer of a module with no name"));
+            ret;
+        }
+        wire.put_sized(w, opt_text.some::*u8, str_len(opt_text.some));
+        wire.put_bytes(w, ?facts.bound[i].key[0], 32);
+        i = i + 1;
+    }
+    wire.put_u32(w, facts.test_count);
+    i = 0;
     for (i < facts.test_count) {
         val t:        *TestFact = ?facts.tests[i];
         val opt_text: opt[str]  = name_text(itn, t.name);
@@ -277,21 +324,24 @@ pub fun decode(alloc: *A.Allocator, itn: *intern.Interner, bytes: *u8, len: usiz
     wire.take_into(?r, ?out.key[0], 32);
     wire.take_into(?r, ?out.facts.source[0], 32);
     wire.take_into(?r, ?out.facts.pins[0], 32);
+    var handed: bool = false;
+    fin {
+        if (!handed) { facts_dnit(alloc, ?out.facts); }
+    }
+    var oom:      bool         = false;
+    val err_refs: err[A.Error] = take_refs(?r, alloc, ?out.facts);
+    if (sel err_refs.err) { ret res[opt[Record], fail.Fail].err{fail.refused(err_refs.err)}; }
+    val err_bound: err[A.Error] = take_bound(?r, alloc, itn, ?out.facts, ?oom);
+    if (sel err_bound.err) { ret res[opt[Record], fail.Fail].err{fail.refused(err_bound.err)}; }
     # every test takes at least its name length and its line
     val tests: u32 = wire.take_count(?r, 8);
-    if (r.bad) { ret res[opt[Record], fail.Fail].ok{opt[Record].none{}}; }
-    if (tests > 0) {
+    if (!r.bad && tests > 0) {
         val res_allocated: res[*TestFact, A.Error] = A.allocate[TestFact](alloc, tests::usize);
         if (sel res_allocated.err) { ret res[opt[Record], fail.Fail].err{fail.refused(res_allocated.err)}; }
         out.facts.tests      = res_allocated.ok;
         out.facts.test_count = tests;
     }
-    var handed: bool = false;
-    fin {
-        if (!handed) { facts_dnit(alloc, ?out.facts); }
-    }
-    var oom: bool = false;
-    var i:   u32  = 0;
+    var i: u32 = 0;
     for (i < tests && !r.bad) {
         val nm:   intern.StrId = take_name(?r, itn, ?oom);
         val line: u32          = wire.take_u32(?r);
@@ -347,6 +397,40 @@ pub fun decode(alloc: *A.Allocator, itn: *intern.Interner, bytes: *u8, len: usiz
     }
     handed = true;
     ret res[opt[Record], fail.Fail].ok{opt[Record].some{out}};
+}
+
+# the hashes of the names a record's object refers to, into `facts`
+fun take_refs(r: *wire.Source, alloc: *A.Allocator, facts: *Facts) err[A.Error] {
+    val count: u32 = wire.take_count(r, 8);
+    if (r.bad || count == 0) { ret err[A.Error].ok{}; }
+    val res_allocated: res[*u64, A.Error] = A.allocate[u64](alloc, count::usize);
+    if (sel res_allocated.err) { ret err[A.Error].err{res_allocated.err}; }
+    facts.refs      = res_allocated.ok;
+    facts.ref_count = count;
+    var i: u32 = 0;
+    for (i < count) {
+        facts.refs[i] = wire.take_u64(r);
+        i             = i + 1;
+    }
+    ret err[A.Error].ok{};
+}
+
+# the modules whose offers a record's object read, into `facts`. each takes at least its name length, one name byte
+# and its key
+fun take_bound(r: *wire.Source, alloc: *A.Allocator, itn: *intern.Interner, facts: *Facts, oom: *bool) err[A.Error] {
+    val count: u32 = wire.take_count(r, 37);
+    if (r.bad || count == 0) { ret err[A.Error].ok{}; }
+    val res_allocated: res[*Bound, A.Error] = A.allocate[Bound](alloc, count::usize);
+    if (sel res_allocated.err) { ret err[A.Error].err{res_allocated.err}; }
+    facts.bound       = res_allocated.ok;
+    facts.bound_count = count;
+    var i: u32 = 0;
+    for (i < count) {
+        facts.bound[i] = Bound{name: take_name(r, itn, oom)};
+        wire.take_into(r, ?facts.bound[i].key[0], 32);
+        i = i + 1;
+    }
+    ret err[A.Error].ok{};
 }
 
 # the copies a record lists, into `facts`. every copy takes at least its name length, one name

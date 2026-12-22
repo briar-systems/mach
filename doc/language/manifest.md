@@ -2751,16 +2751,16 @@ compiler identity, the build configuration, the module's own source and embedded
 files, and the surface of every module it imports, directly or not. A module's
 surface is its source without the bodies of its tests and of its functions that
 are neither generic nor take a comptime parameter, since no importer compiles
-those. Editing such a body rebuilds that module alone, and editing a declaration
-rebuilds the module and the modules that import it. A build that runs the
-`inline` pass expands small function bodies of a module's direct imports into
-it (see [attributes.md](attributes.md#inlinemode--force-or-forbid-inlining)),
-so there a module's key takes the whole key of each module it imports directly
-in place of that module's surface: editing a body rebuilds the module and the
-modules that import it directly, and a module imported only through others
-reaches its importers through those modules' keys as before. With
-debug information the surface also covers where each retained declaration sits,
-so an edit that moves one to another line rebuilds its importers. An object
+those, and without its comments and layout, which nothing compiled depends on.
+Editing such a body rebuilds that module, editing a comment rebuilds that module
+alone, and editing a declaration rebuilds the module and the modules that import
+it. A build that runs the `inline` pass expands small function bodies of other
+modules into a module (see
+[attributes.md](attributes.md#inlinemode--force-or-forbid-inlining)), so there an
+object also records every module whose bodies it chose from, and editing a body
+rebuilds the module and those whose objects chose from it. With debug information
+a line moved in a module also rebuilds the modules whose objects hold code of it,
+a copy of a generic or an expanded body, since their line tables name its places. An object
 whose link claims name an import (see
 [Libraries linked from their claims](#libraries-linked-from-their-claims)) is
 rebuilt when the `#[library]` pin of that import moves, in whichever module it
@@ -2774,7 +2774,9 @@ the compiler generated for the module, and a reused module links that image
 rather than what the object format spells, since COFF and Mach-O cannot spell
 everything a link reads, such as symbol sizes. A warm build therefore links the
 binary a cold one links, byte for byte. Each object's SHA-256 as written is kept
-in `{project.work}/.cache/objects` under its path in `obj/`, and a build reuses an
+in `{project.work}/.cache/objects` under its path in `obj/`, with where its key's
+section lies, so a reused object is read back whole only when something links it.
+A build reuses an
 object only when the bytes it reads hash to that digest: an object that is missing,
 has no recorded digest, holds other bytes than were written (one flipped bit
 included), has no key, a damaged one or another key is rebuilt, never linked

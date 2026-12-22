@@ -47,7 +47,10 @@ neighbours out. a function under an explicit `#[symbol]` is offered like any oth
 one strong definition the link keeps; only such a name can meet another module's, so a program that does not reuse a
 name across modules loses no offer by this. a malformed offer, one mirl's bind refuses, is a defect.
 
-an importer's object key takes each direct import's object key in place of its surface where the build makes offers
-(compile/cache, key_module), which takes that import's own in turn, so the keyed set holds every offer a unit may
-bind and a body edited in any module it imports, directly or not, rebuilds it. an artifact taken whole is one mirl module, whose inliner reads every body already, and
-makes none.
+an object's record lists every module whose offer its unit read while it chose, those nothing was chosen from among
+them, each under its offer's key (compile/cache, `bound_stand`): the configuration, the module's source without its
+tests, comments and layout, and the surfaces and templates of its imports, with where all of it stands in a build with
+debug information. an offer is made of the module's lowered code before its own unit binds any, so it follows from
+those, and the choice follows from the offers read and the unit alone. a body edited in any module an object's unit
+chose from, imported directly or not, so rebuilds the object, and one in a module it did not reach does not. an artifact
+taken whole is one mirl module, whose inliner reads every body already, and makes none.

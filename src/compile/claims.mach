@@ -26,8 +26,11 @@ use std.types.string.str_len;
 use std.types.view.View;
 
 use A: std.allocator;
+use std.collections.sort;
 use std.collections.vector;
 use std.collections.vector.Vector;
+use std.crypto.hash.fnv1a;
+use std.memory;
 use std.process.env;
 
 use diagnostic_kind: mach.base.diagnostic.kind;
@@ -86,6 +89,11 @@ pub fun state(p: *project.Project, o: *Object) err[fail.Fail] {
     ret err[fail.Fail].ok{};
 }
 
+# whether the symbol `sym` refers to a definition outside its object
+fun refers(sym: *object.Symbol) bool {
+    ret sel sym.def.undefined && mink_symbol.binds(sym.binding, mink_symbol.EXTERNAL);
+}
+
 # mark each name of `o` a symbol refers to undefined
 fun mark_referenced(p: *project.Project, o: *Object, st: *Stating) err[fail.Fail] {
     val names: usize = mink_intern.count(?o.names);
@@ -99,7 +107,7 @@ fun mark_referenced(p: *project.Project, o: *Object, st: *Stating) err[fail.Fail
     for (i < mink_table.count[object.Symbol](?o.symbols)) {
         val sym: *object.Symbol = object.symbol_at(o, mink_table.nth[object.Symbol](i));
         i = i + 1;
-        if (!sel sym.def.undefined || !mink_symbol.binds(sym.binding, mink_symbol.EXTERNAL)) { cnt; }
+        if (!refers(sym)) { cnt; }
         st.referenced.data[sym.name.index::usize] = true;
     }
     ret err[fail.Fail].ok{};
@@ -211,29 +219,88 @@ fun claimed(st: *Stating, im: *linkage.Import, v: View) bool {
     ret im.listed || referenced(st, v);
 }
 
-# the digest of every pin the claims of `o` are stated from, in the order they were first pinned: a
-# declaration may pin a name in a module `o`'s own does not import, so no key of the module covers
+# the hash of every name `o` refers to undefined, ascending and each once, which the pins its claims are stated from are
+# found by. a pin whose name's hash another name shares counts as referred to, both when the object is made and when its
+# record is read, which costs a rebuild and never keeps a stale object. none when `p`'s unit has no link entry, whose
+# objects claim nothing
+# ---
+# p:     the project
+# o:     the object
+# a:     the allocator the hashes are held in
+# refs:  receives them, nil for none
+# count: receives how many
+# ret:   ok, or the allocator's refusal
+pub fun references(p: *project.Project, o: *Object, a: *A.Allocator, refs: **u64, count: *u32) err[fail.Fail] {
+    @refs  = nil;
+    @count = 0;
+    if (project.link_entry_count(p) == 0) { ret err[fail.Fail].ok{}; }
+    var hashes: Vector[u64] = vector.init[u64](p.alloc);
+    fin { vector.dnit[u64](?hashes); }
+    var i: usize = 0;
+    for (i < mink_table.count[object.Symbol](?o.symbols)) {
+        val sym: *object.Symbol = object.symbol_at(o, mink_table.nth[object.Symbol](i));
+        i = i + 1;
+        if (!refers(sym)) { cnt; }
+        val res_pushed: res[usize, A.Error] = vector.push[u64](?hashes, name_hash(object.name_of(o, sym.name)));
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+    if (hashes.len == 0) { ret err[fail.Fail].ok{}; }
+
+    sort.sort[u64](hashes.data, hashes.len);
+    var kept: usize = 1;
+    i = 1;
+    for (i < hashes.len) {
+        if (hashes.data[i] != hashes.data[kept - 1]) {
+            hashes.data[kept] = hashes.data[i];
+            kept              = kept + 1;
+        }
+        i = i + 1;
+    }
+    val res_held: res[*u64, A.Error] = A.allocate[u64](a, kept);
+    if (sel res_held.err) { ret err[fail.Fail].err{fail.refused(res_held.err)}; }
+    memory.raw_copy(res_held.ok::ptr, hashes.data::ptr, kept * $size_of(u64));
+    @refs  = res_held.ok;
+    @count = kept::u32;
+    ret err[fail.Fail].ok{};
+}
+
+fun name_hash(v: View) u64 {
+    ret fnv1a.step_bytes(fnv1a.FNV_INIT, v.data, v.len);
+}
+
+# whether `hash` is among the `count` ascending ones at `refs`
+fun among(refs: *u64, count: u32, hash: u64) bool {
+    var low:  u32 = 0;
+    var high: u32 = count;
+    for (low < high) {
+        val at: u32 = low + (high - low) / 2;
+        if (refs[at] == hash) { ret true; }
+        if (refs[at] < hash)  { low = at + 1; }
+        or                    { high = at; }
+    }
+    ret false;
+}
+
+# the digest of every pin the claims of an object are stated from, in the order they were first pinned: a
+# declaration may pin a name in a module the object's own does not import, so no key of the module covers
 # them, and an object stands only while the pins of the names it refers to are those it was built
 # under. all zero when `p`'s unit has no link entry, whose objects claim nothing
 # ---
-# p:   the project, its imports pinned
-# o:   the object, as its unit made it or as its file holds it
-# out: receives the digest
-# ret: ok, or the allocator's refusal
-pub fun pins_digest(p: *project.Project, o: *Object, out: *[32]u8) err[fail.Fail] {
+# p:     the project, its imports pinned
+# refs:  the names the object refers to (references)
+# count: how many
+# out:   receives the digest
+# ret:   ok, or the key's refusal
+pub fun pins_digest(p: *project.Project, refs: *u64, count: u32, out: *[32]u8) err[fail.Fail] {
     var none: [32]u8;
     @out = none;
     if (project.link_entry_count(p) == 0) { ret err[fail.Fail].ok{}; }
-    var st: Stating = Stating{o: o, describes: false, referenced: vector.init[bool](p.alloc)};
-    fin { vector.dnit[bool](?st.referenced); }
-    val err_marked: err[fail.Fail] = mark_referenced(p, o, ?st);
-    if (sel err_marked.err) { ret err_marked; }
     var b: cache_key.Builder = cache_key.begin("mach.object-pins");
     var k: usize             = 0;
     for (k < p.linkage.imports.len) {
         val im: *linkage.Import = ?p.linkage.imports.data[k];
         k = k + 1;
-        if (!claimed(?st, im, linked_as(p, im))) { cnt; }
+        if (!im.listed && !among(refs, count, name_hash(linked_as(p, im)))) { cnt; }
         cache_key.name(?b, p.s.stores.interner, im.name);
         cache_key.name(?b, p.s.stores.interner, im.lib);
         cache_key.number(?b, im.sort::u64);
