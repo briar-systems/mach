@@ -21,8 +21,6 @@ use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_len;
-use std.types.view.view;
-use std.types.view.view_eq_str;
 
 use A: std.allocator;
 
@@ -49,6 +47,8 @@ use comptime_failure:    mach.front.comptime.failure;
 use comptime_gate:       mach.front.comptime.gate;
 use comptime_scope:      mach.front.comptime.scope;
 use comptime_value:      mach.front.comptime.value;
+use load_binder:         mach.front.load.binder;
+use load_declared:       mach.front.load.declared;
 use mach.front.parser.state;
 use front_path:   mach.front.path;
 use report_phase: mach.report.phase;
@@ -165,8 +165,7 @@ pub rec Tuple {
 #               checked and emitted only in a test build
 # consts:       the public constants it exports to its importers' gates, per frame
 # bindings:     one record per import declaration the walk reached
-# binders:      where a demand finds each name a declaration list binds, built once per syntax
-#               (see demand_index)
+# binders:      what binds each name at its scope, built once per syntax when a lookup first asks
 pub rec Module {
     status:       report_phase.PhaseStatus;
     home:         provider.Home;
@@ -186,24 +185,7 @@ pub rec Module {
     lowers:       collections_vector.Vector[module.StableModuleId];
     consts:       collections_vector.Vector[Const];
     bindings:     collections_vector.Vector[Binding];
-    binders:      DemandIndex;
-}
-
-# the declarations a demand for a name reaches in one module's syntax, so a demand costs one
-# lookup rather than a pass over its list
-# ---
-# names:   the first `val`, `use` or `fwd` that binds a name in a declaration list, by demand_key
-#          of the list's first pool position and the name, as its position in the declaration pool
-# uses:    the first `use` or `fwd` that binds a name in a declaration list, keyed and placed as
-#          `names`
-# chains:  the pool position of every `$if` chain in the module, ascending; a chain before the
-#          binder may bind the name first in the arm it selects
-# indexed: the maps and chains above describe the current syntax
-rec DemandIndex {
-    names:   map.Map[u64, u32];
-    uses:    map.Map[u64, u32];
-    chains:  collections_vector.Vector[u32];
-    indexed: bool;
+    binders:      load_binder.Index;
 }
 
 # a module as the load's host holds it: its identity and its load record
@@ -370,7 +352,7 @@ pub fun tuples_set(l: *Loader, tuples: *Tuple, count: u32, cap: u32) {
     l.union       = true;
 }
 
-# release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index
+# release what a module's load record owns: its contexts, walk marks, union frames, lists and binder index
 # ---
 # a: the allocator the record's storage came from, the loader's
 # m: the record to release
@@ -394,9 +376,7 @@ pub fun module_dnit(a: *A.Allocator, m: *Module) {
     collections_vector.dnit[module.StableModuleId](?m.lowers);
     collections_vector.dnit[Const](?m.consts);
     collections_vector.dnit[Binding](?m.bindings);
-    map.dnit[u64, u32](?m.binders.names);
-    map.dnit[u64, u32](?m.binders.uses);
-    collections_vector.dnit[u32](?m.binders.chains);
+    load_binder.dnit(?m.binders);
 }
 
 # the id of the module named `fqn`, none when the load has not reached it
@@ -566,7 +546,7 @@ fun module_add(l: *Loader, fqn: intern.StrId) res[module.ModuleId, fail.Fail] {
         deps:     collections_vector.init[module.StableModuleId](l.alloc), lowers: collections_vector.init[module.StableModuleId](l.alloc),
         consts:   collections_vector.init[Const](l.alloc),
         bindings: collections_vector.init[Binding](l.alloc),
-        binders:  DemandIndex{names: map.init[u64, u32](l.alloc), uses: map.init[u64, u32](l.alloc), chains: collections_vector.init[u32](l.alloc), indexed: false}
+        binders:  load_binder.init(l.alloc)
     };
     val res_pushed: res[usize, A.Error] = collections_vector.push[State](?l.states, STATE_LOADING);
     if (sel res_pushed.err) { ret res[module.ModuleId, fail.Fail].err{fail.refused(res_pushed.err)}; }
@@ -1515,15 +1495,63 @@ fun demand_names(l: *Loader, mid: module.ModuleId, eid: ast_id.ExprId, walk: boo
     ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)};
 }
 
-# find what binds `name` at module scope in the module's current frame and bring it in: a `val`
-# is walked, a `use` loads its module and binds the import, and a chain with an arm that binds it
-# is decided first so the demand goes on in the arm it selects
+# what a lookup of a name in a module's frame finds
+# ---
+# none:     nothing in the frame binds it
+# refused:  the gate of a chain that may bind it, whose refusal passes to the demand that owns it
+# declared: the declaration that binds it
+tag InFrame: u8 {
+    none;
+    refused:  Verdict;
+    declared: ast_id.DeclId;
+}
+
+# the first declaration of one of `kinds` that binds `name` at module scope in the module's
+# current frame. each chain before it that may bind the name is decided first, and the lookup goes
+# on in the arm it selects: decided now in a module still loading (`walk`), or read from the
+# states its walk left in a loaded one, where an undecided chain binds nothing
+fun find_in_frame(l: *Loader, mid: module.ModuleId, name: intern.StrId, kinds: load_binder.Kinds, walk: bool) res[InFrame, fail.Fail] {
+    val res_source: res[str, fail.Fail] = module_source(l, mid);
+    if (sel res_source.err) { ret res[InFrame, fail.Fail].err{res_source.err}; }
+    val a:         *ast.Ast           = syntax_of(l, mid);
+    val ix:        *load_binder.Index = ?module_at(l, mid).binders;
+    val err_built: err[fail.Fail]     = load_binder.build(ix, l.s.stores.interner, a, res_source.ok);
+    if (sel err_built.err) { ret res[InFrame, fail.Fail].err{err_built.err}; }
+    var at: u32 = load_binder.find(ix, name, kinds);
+    for (at != load_binder.NONE) {
+        val b:        load_binder.Binder  = ix.binders.data[at];
+        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, b.decl);
+        if (sel opt_decl.none) { ret res[InFrame, fail.Fail].err{fail.message("DeclId out of range during a lookup")}; }
+        # what a demand does with the binder, or decides of a chain, can lead back here
+        if (stack.exhausted()) { ret res[InFrame, fail.Fail].err{refuse_nesting(l, mid, opt_decl.some.span)}; }
+        if (!b.chain)          { ret res[InFrame, fail.Fail].ok{InFrame.declared{b.decl}}; }
+        var ci:      ast_decl.DeclComptimeIf     = opt_decl.some.data.comptime_if;
+        val res_arm: res[ChainChoice, fail.Fail] = demand_arm(l, mid, ?ci, res_source.ok, walk);
+        if (sel res_arm.err)                            { ret res[InFrame, fail.Fail].err{res_arm.err}; }
+        if (res_arm.ok.verdict.kind == VERDICT_REFUSED) { ret res[InFrame, fail.Fail].ok{InFrame.refused{res_arm.ok.verdict}}; }
+        if (res_arm.ok.branch < ci.branches_len) {
+            at = load_binder.inside(ix, at, ?a.comptime_branches.data[ci.branches_start + res_arm.ok.branch], name, kinds);
+        }
+        or { at = load_binder.past(ix, at, kinds); }
+    }
+    ret res[InFrame, fail.Fail].ok{InFrame.none{}};
+}
+
+# find what binds the constant `name` in the module's current frame and bring it in: a `val` is
+# walked, and a `use` loads its module and binds the import. a loaded module (not `walk`) only
+# says why, and not through a `use`, which exports nothing
 fun demand_name(l: *Loader, mid: module.ModuleId, name: intern.StrId, walk: bool) res[Verdict, fail.Fail] {
-    val m:          *Module                 = module_at(l, mid);
-    val opt_module: opt[*ast_module.Module] = ast.get_module(syntax_of(l, mid), syntax_of(l, mid).root_module);
-    if (sel opt_module.none) { ret res[Verdict, fail.Fail].err{fail.message("module root not set on Ast")}; }
-    val res_demand_in_list: res[Verdict, fail.Fail] = demand_in_list(l, mid, opt_module.some.decls_start, opt_module.some.decls_len, name, walk);
-    ret res_demand_in_list;
+    var kinds: load_binder.Kinds = load_binder.KIND_VAL | load_binder.KIND_FWD;
+    if (walk) { kinds = kinds | load_binder.KIND_USE; }
+    val res_found: res[InFrame, fail.Fail] = find_in_frame(l, mid, name, kinds, walk);
+    if (sel res_found.err)          { ret res[Verdict, fail.Fail].err{res_found.err}; }
+    if (sel res_found.ok.refused)   { ret res[Verdict, fail.Fail].ok{res_found.ok.refused}; }
+    if (!sel res_found.ok.declared) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
+    val did:      ast_id.DeclId       = res_found.ok.declared;
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(syntax_of(l, mid), did);
+    if (sel opt_decl.none)                            { ret res[Verdict, fail.Fail].err{fail.message("DeclId out of range during a demand")}; }
+    if (opt_decl.some.kind == ast_decl.DECL_KIND_VAL) { ret demand_val(l, mid, did, walk); }
+    ret demand_import(l, mid, did, name, walk);
 }
 
 # bring in the public constant `name` of a loaded module for an importer's gate in `frame`, or say
@@ -1564,133 +1592,6 @@ fun tuple_filter(l: *Loader, frame: u32) res[*bool, fail.Fail] {
     ret res[*bool, fail.Fail].ok{res_allocate.ok};
 }
 
-# demand `name` in one declaration list: each chain before its binder whose selected arm may bind it first, then the binder itself
-fun demand_in_list(l: *Loader, mid: module.ModuleId, start: u32, len: u32, name: intern.StrId, walk: bool) res[Verdict, fail.Fail] {
-    val res_source: res[str, fail.Fail] = module_source(l, mid);
-    if (sel res_source.err) { ret res[Verdict, fail.Fail].err{res_source.err}; }
-    val source:   str      = res_source.ok;
-    val opt_text: opt[str] = intern.get(l.s.stores.interner, name);
-    if (sel opt_text.none) { ret res[Verdict, fail.Fail].err{fail.message("demanded constant name is not interned")}; }
-    val err_indexed: err[fail.Fail] = demand_index(l, mid, source);
-    if (sel err_indexed.err) { ret res[Verdict, fail.Fail].err{err_indexed.err}; }
-    val end:       u32       = start + len;
-    var binder:    u32       = end;
-    val key:       u64       = demand_key(start, name);
-    val opt_found: opt[*u32] = map.get[u64, u32](?module_at(l, mid).binders.names, ?key);
-    if (sel opt_found.some) { binder = @opt_found.some; }
-    # the chains before the binder, in order, each of which may bind the name in its arm first
-    var ci: usize = chain_from(?module_at(l, mid).binders.chains, start);
-    for (ci < module_at(l, mid).binders.chains.len) {
-        val at: u32 = module_at(l, mid).binders.chains.data[ci];
-        ci = ci + 1;
-        if (at >= binder) { brk; }
-        val a:        *ast.Ast            = syntax_of(l, mid);
-        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[at]);
-        if (sel opt_decl.none) { ret res[Verdict, fail.Fail].err{fail.message("DeclId out of range during a demand")}; }
-        var copied: ast_decl.Decl = @opt_decl.some;
-        if (stack.exhausted()) { ret res[Verdict, fail.Fail].err{refuse_nesting(l, mid, copied.span)}; }
-        val res_binds: res[bool, fail.Fail] = chain_may_bind(l, mid, ?copied, source, opt_text.some, false, false);
-        if (sel res_binds.err) { ret res[Verdict, fail.Fail].err{res_binds.err}; }
-        if (res_binds.ok) {
-            val res_arm: res[ChainChoice, fail.Fail] = demand_arm(l, mid, ?copied.data.comptime_if, source, walk);
-            if (sel res_arm.err) { ret res[Verdict, fail.Fail].err{res_arm.err}; }
-            val arm: ChainChoice = res_arm.ok;
-            if (arm.verdict.kind == VERDICT_REFUSED) { ret res[Verdict, fail.Fail].ok{arm.verdict}; }
-            if (arm.branch < copied.data.comptime_if.branches_len) {
-                val br:        ast_decl.ComptimeBranch = syntax_of(l, mid).comptime_branches.data[copied.data.comptime_if.branches_start + arm.branch];
-                val res_inner: res[Verdict, fail.Fail] = demand_in_list(l, mid, br.body_start, br.body_len, name, walk);
-                if (sel res_inner.err)                   { ret res_inner; }
-                if (res_inner.ok.kind != VERDICT_ABSENT) { ret res_inner; }
-            }
-        }
-    }
-    if (binder >= end) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
-    val a:        *ast.Ast            = syntax_of(l, mid);
-    val did:      ast_id.DeclId       = a.decl_ids.data[binder];
-    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, did);
-    if (sel opt_decl.none) { ret res[Verdict, fail.Fail].err{fail.message("DeclId out of range during a demand")}; }
-    var copied: ast_decl.Decl = @opt_decl.some;
-    if (stack.exhausted())                     { ret res[Verdict, fail.Fail].err{refuse_nesting(l, mid, copied.span)}; }
-    if (copied.kind == ast_decl.DECL_KIND_VAL) { ret demand_val(l, mid, did, walk); }
-    ret demand_import(l, mid, did, name, walk);
-}
-
-# the key a declaration list starting at pool position `start` files `name` under
-fun demand_key(start: u32, name: intern.StrId) u64 {
-    ret (start::u64 << 32) | intern.str_index(name)::u64;
-}
-
-# the first of `chains` at or after pool position `start`
-fun chain_from(chains: *collections_vector.Vector[u32], start: u32) usize {
-    var lo: usize = 0;
-    var hi: usize = chains.len;
-    for (lo < hi) {
-        val mid: usize = lo + (hi - lo) / 2;
-        if (chains.data[mid] < start) { lo = mid + 1; }
-        or                            { hi = mid; }
-    }
-    ret lo;
-}
-
-# index every declaration list of a module's syntax for demands, once per syntax
-fun demand_index(l: *Loader, mid: module.ModuleId, source: str) err[fail.Fail] {
-    val m: *Module = module_at(l, mid);
-    if (m.binders.indexed) { ret err[fail.Fail].ok{}; }
-    val a:          *ast.Ast                = syntax_of(l, mid);
-    val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
-    if (sel opt_module.none) { ret err[fail.Fail].err{fail.message("module root not set on Ast")}; }
-    val err_listed: err[fail.Fail] = demand_index_list(l, ?m.binders, a, source, opt_module.some.decls_start, opt_module.some.decls_len);
-    if (sel err_listed.err) {
-        map.clear[u64, u32](?m.binders.names);
-        map.clear[u64, u32](?m.binders.uses);
-        collections_vector.clear[u32](?m.binders.chains);
-        ret err_listed;
-    }
-    sort.sort[u32](m.binders.chains.data, m.binders.chains.len);
-    m.binders.indexed = true;
-    ret err[fail.Fail].ok{};
-}
-
-fun demand_index_list(l: *Loader, ix: *DemandIndex, a: *ast.Ast, source: str, start: u32, len: u32) err[fail.Fail] {
-    if (stack.exhausted()) { ret err[fail.Fail].err{nesting()}; }
-    var i: u32 = 0;
-    for (i < len) {
-        val at:       u32                 = start + i;
-        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[at]);
-        i = i + 1;
-        if (sel opt_decl.none) { ret err[fail.Fail].err{fail.message("DeclId out of range during a demand")}; }
-        val d:     *ast_decl.Decl   = opt_decl.some;
-        var bound: base_source.Span = import_name(source, d);
-        if (d.kind == ast_decl.DECL_KIND_VAL) { bound = d.data.bind.name; }
-        if (bound.len != 0) {
-            val res_named: res[intern.StrId, A.Error] = intern.range_add(l.s.stores.interner, source, bound.offset, bound.len);
-            if (sel res_named.err) { ret err[fail.Fail].err{fail.refused(res_named.err)}; }
-            val key: u64 = demand_key(start, res_named.ok);
-            if (!map.contains[u64, u32](?ix.names, ?key)) {
-                val res_added: res[bool, A.Error] = map.insert[u64, u32](?ix.names, key, at);
-                if (sel res_added.err) { ret err[fail.Fail].err{fail.refused(res_added.err)}; }
-            }
-            if (d.kind != ast_decl.DECL_KIND_VAL && !map.contains[u64, u32](?ix.uses, ?key)) {
-                val res_used: res[bool, A.Error] = map.insert[u64, u32](?ix.uses, key, at);
-                if (sel res_used.err) { ret err[fail.Fail].err{fail.refused(res_used.err)}; }
-            }
-        }
-        if (d.kind == ast_decl.DECL_KIND_COMPTIME_IF) {
-            val res_pushed: res[usize, A.Error] = collections_vector.push[u32](?ix.chains, at);
-            if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
-            val ci: ast_decl.DeclComptimeIf = d.data.comptime_if;
-            var bi: u32                     = 0;
-            for (bi < ci.branches_len) {
-                val br:       ast_decl.ComptimeBranch = a.comptime_branches.data[ci.branches_start + bi];
-                val err_body: err[fail.Fail]          = demand_index_list(l, ix, a, source, br.body_start, br.body_len);
-                if (sel err_body.err) { ret err_body; }
-                bi = bi + 1;
-            }
-        }
-    }
-    ret err[fail.Fail].ok{};
-}
-
 # the arm a chain selects for a demand: decided now in a module still loading, or read from the
 # states its walk left in a loaded one
 fun demand_arm(l: *Loader, mid: module.ModuleId, ci: *ast_decl.DeclComptimeIf, source: str, walk: bool) res[ChainChoice, fail.Fail] {
@@ -1707,73 +1608,6 @@ fun demand_arm(l: *Loader, mid: module.ModuleId, ci: *ast_decl.DeclComptimeIf, s
         bi = bi + 1;
     }
     ret res[ChainChoice, fail.Fail].ok{chain_choice(comptime_gate.GATE_INACTIVE, n, verdict(VERDICT_ABSENT))};
-}
-
-# the name a `use` or `fwd` binds, its alias or its path's last segment, empty for any other
-# declaration
-fun import_name(source: str, d: *ast_decl.Decl) base_source.Span {
-    var alias: base_source.Span = base_source.Span{offset: 0, len: 0};
-    var path:  base_source.Span = base_source.Span{offset: 0, len: 0};
-    if (d.kind == ast_decl.DECL_KIND_USE) {
-        alias = d.data.use_.alias;
-        path  = d.data.use_.path;
-    }
-    if (d.kind == ast_decl.DECL_KIND_FWD) {
-        alias = d.data.fwd_.alias;
-        path  = d.data.fwd_.path;
-    }
-    if (path.len != 0 && alias.len == 0) { ret front_path.leaf(source, path); }
-    if (path.len == 0)                   { ret base_source.Span{offset: 0, len: 0}; }
-    ret alias;
-}
-
-# whether any arm of a chain, at any depth, declares `text` as a constant or imports it
-fun chain_binds(a: *ast.Ast, source: str, ci: *ast_decl.DeclComptimeIf, text: str) res[bool, fail.Fail] {
-    if (stack.exhausted()) { ret res[bool, fail.Fail].err{nesting()}; }
-    var bi: u32 = 0;
-    for (bi < ci.branches_len) {
-        val br:        *ast_decl.ComptimeBranch = ?a.comptime_branches.data[ci.branches_start + bi];
-        val res_binds: res[bool, fail.Fail]     = list_binds(a, source, br.body_start, br.body_len, text);
-        if (sel res_binds.err) { ret res_binds; }
-        if (res_binds.ok)      { ret res_binds; }
-        bi = bi + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
-}
-
-fun list_binds(a: *ast.Ast, source: str, start: u32, len: u32, text: str) res[bool, fail.Fail] {
-    var i: u32 = 0;
-    for (i < len) {
-        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[start + i]);
-        if (sel opt_decl.some) {
-            val d: *ast_decl.Decl = opt_decl.some;
-            if (d.kind == ast_decl.DECL_KIND_VAL && spells(source, d.data.bind.name, text)) { ret res[bool, fail.Fail].ok{true}; }
-            if (spells(source, import_name(source, d), text))                               { ret res[bool, fail.Fail].ok{true}; }
-            if (d.kind == ast_decl.DECL_KIND_COMPTIME_IF) {
-                val res_binds: res[bool, fail.Fail] = chain_binds(a, source, ?d.data.comptime_if, text);
-                if (sel res_binds.err) { ret res_binds; }
-                if (res_binds.ok)      { ret res_binds; }
-            }
-        }
-        i = i + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
-}
-
-# whether the chain declaration `d` may bind `text`: it declares something and an arm at any
-# depth binds the name, as a constant or import (chain_binds) or as a def chain reads it
-# (`types`, chain_names_type); a chain nested deeper than the walk can descend is refused at `d`
-fun chain_may_bind(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl, source: str, text: str, types: bool, local: bool) res[bool, fail.Fail] {
-    if (d.kind != ast_decl.DECL_KIND_COMPTIME_IF) { ret res[bool, fail.Fail].ok{false}; }
-    val a:           *ast.Ast             = syntax_of(l, mid);
-    val res_nothing: res[bool, fail.Fail] = comptime_gate.comptime_if_declares_nothing(a, d.data.comptime_if.branches_start, d.data.comptime_if.branches_len);
-    if (sel res_nothing.err) { ret res[bool, fail.Fail].err{refuse(l, mid, d.span, res_nothing.err)}; }
-    if (res_nothing.ok)      { ret res[bool, fail.Fail].ok{false}; }
-    var res_binds: res[bool, fail.Fail] = res[bool, fail.Fail].ok{false};
-    if (types)             { res_binds = chain_names_type(a, source, ?d.data.comptime_if, text, local); }
-    or                     { res_binds = chain_binds(a, source, ?d.data.comptime_if, text); }
-    if (sel res_binds.err) { ret res[bool, fail.Fail].err{refuse(l, mid, d.span, res_binds.err)}; }
-    ret res_binds;
 }
 
 fun demand_val(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, walk: bool) res[Verdict, fail.Fail] {
@@ -1795,13 +1629,9 @@ fun demand_val(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, walk: bool)
 }
 
 # bring in the constant a `use` or `fwd` binds as `name`: walk the import, then follow what it
-# names when the constant is still unbound, to say why. a loaded module (not `walk`) is followed
-# only through a `fwd`, since a `use` exports nothing
+# names when the constant is still unbound, to say why
 fun demand_import(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, name: intern.StrId, walk: bool) res[Verdict, fail.Fail] {
-    val m:        *Module             = module_at(l, mid);
-    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(syntax_of(l, mid), did);
-    if (sel opt_decl.none)                                     { ret res[Verdict, fail.Fail].err{fail.message("DeclId out of range during a demand")}; }
-    if (!walk && opt_decl.some.kind != ast_decl.DECL_KIND_FWD) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
+    val m: *Module = module_at(l, mid);
     if (walk) {
         val res_walked: res[comptime_gate.GateOutcome, fail.Fail] = walk_one_decl_for_load(l, mid, did);
         if (sel res_walked.err) { ret res[Verdict, fail.Fail].err{res_walked.err}; }
@@ -1863,12 +1693,13 @@ fun unbound_reason(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl, name: in
     if (sel res_question.err) { ret res[Verdict, fail.Fail].err{refuse_expr(l, mid, init, res_question.err)}; }
     if (ast_id.expr_is_nil(res_question.ok)) {
         if (ast_id.type_is_nil(d.data.bind.ty)) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
-        var w: DeclaredWalk = declared_walk(l);
-        fin { declared_walk_dnit(?w); }
-        val res_declared: res[DeclaredInt, fail.Fail] = declared_type(?w, mid, d.data.bind.ty);
-        if (sel res_declared.err)                      { ret res[Verdict, fail.Fail].err{res_declared.err}; }
-        if (res_declared.ok.class != DECLARED_NON_INT) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
-        val res_refusal: res[intern.StrId, fail.Fail] = non_integer_message(l, name, ?w.steps);
+        var ms: load_declared.Modules = type_modules(l);
+        var w:  load_declared.Walk    = load_declared.walk(?ms);
+        fin { load_declared.dnit(?w); }
+        val res_end: res[load_declared.End, fail.Fail] = load_declared.type_end(?w, mid, d.data.bind.ty);
+        if (sel res_end.err)                                 { ret res[Verdict, fail.Fail].err{res_end.err}; }
+        if (sel res_end.ok.unread || sel res_end.ok.integer) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
+        val res_refusal: res[intern.StrId, fail.Fail] = load_declared.non_integer_message(?w, name);
         if (sel res_refusal.err) { ret res[Verdict, fail.Fail].err{res_refusal.err}; }
         ret res[Verdict, fail.Fail].ok{Verdict{kind: VERDICT_REFUSED, head: l.demands.len::u32 - 1, diag: diagnostic_kind.GATE_CONST_NOT_INTEGER, message: res_refusal.ok}};
     }
@@ -1920,9 +1751,8 @@ fun bind_val(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl, source: str, n
     # module's syntax, so no importer reads it
     val res_tag: res[bool, fail.Fail] = constant_tag(l, mid, d.data.bind.init, source);
     if (sel res_tag.err) { ret res[Verdict, fail.Fail].err{res_tag.err}; }
-    var entered: set.Set[EnteredName] = set.init[EnteredName](l.alloc);
-    fin { set.dnit[EnteredName](?entered); }
-    val res_secret: res[bool, fail.Fail] = declared_secret(l, ?entered, mid, d.data.bind.ty);
+    var ms:         load_declared.Modules = type_modules(l);
+    val res_secret: res[bool, fail.Fail]  = load_declared.secret(?ms, mid, d.data.bind.ty);
     if (sel res_secret.err) { ret res[Verdict, fail.Fail].err{res_secret.err}; }
     if (res_tag.ok) {
         var elem: comptime_value.CTValue = comptime_value.const_elem_untyped(d.data.bind.init::u32);
@@ -1931,13 +1761,13 @@ fun bind_val(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl, source: str, n
         if (sel err_tagged.err) { ret res[Verdict, fail.Fail].err{err_tagged.err}; }
         ret res[Verdict, fail.Fail].ok{verdict(VERDICT_BOUND)};
     }
-    var w: DeclaredWalk = declared_walk(l);
-    fin { declared_walk_dnit(?w); }
-    val res_declared: res[Declared, fail.Fail] = declared_constant(?w, mid, source, d.data.bind.ty);
-    if (sel res_declared.err) { ret res[Verdict, fail.Fail].err{res_declared.err}; }
-    val res_eval_for_load: res[comptime_value.CTValue, comptime_failure.EvalFail] = eval_for_load(l, mid, source, d.data.bind.init, res_declared.ok.at, res_secret.ok);
+    var w: load_declared.Walk = load_declared.walk(?ms);
+    fin { load_declared.dnit(?w); }
+    val res_reading: res[load_declared.Reading, fail.Fail] = load_declared.reading(?w, mid, d.data.bind.ty);
+    if (sel res_reading.err) { ret res[Verdict, fail.Fail].err{res_reading.err}; }
+    val res_eval_for_load: res[comptime_value.CTValue, comptime_failure.EvalFail] = eval_for_load(l, mid, source, d.data.bind.init, load_declared.expected(res_reading.ok), res_secret.ok);
     if (sel res_eval_for_load.err) { ret unbound_reason(l, mid, d, name, true); }
-    val res_typed: res[comptime_value.CTValue, fail.Fail] = declared_value(?w, name, res_declared.ok, res_eval_for_load.ok);
+    val res_typed: res[comptime_value.CTValue, fail.Fail] = load_declared.value(?w, name, res_reading.ok, res_eval_for_load.ok);
     if (sel res_typed.err) { ret res[Verdict, fail.Fail].err{res_typed.err}; }
     var v: comptime_value.CTValue = res_typed.ok;
     v.secret = res_secret.ok;
@@ -1971,11 +1801,12 @@ fun initializer_is_bytes(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl) re
     val opt_init: opt[*ast_expr.Expr] = ast.get_expr(syntax_of(l, mid), d.data.bind.init);
     if (sel opt_init.none)                                { ret res[bool, fail.Fail].ok{false}; }
     if (opt_init.some.kind != ast_expr.EXPR_KIND_LIT_STR) { ret res[bool, fail.Fail].ok{false}; }
-    var w: DeclaredWalk = declared_walk(l);
-    fin { declared_walk_dnit(?w); }
-    val res_declared: res[DeclaredInt, fail.Fail] = declared_type(?w, mid, d.data.bind.ty);
-    if (sel res_declared.err) { ret res[bool, fail.Fail].err{res_declared.err}; }
-    ret res[bool, fail.Fail].ok{res_declared.ok.array};
+    var ms: load_declared.Modules = type_modules(l);
+    var w:  load_declared.Walk    = load_declared.walk(?ms);
+    fin { load_declared.dnit(?w); }
+    val res_end: res[load_declared.End, fail.Fail] = load_declared.type_end(?w, mid, d.data.bind.ty);
+    if (sel res_end.err) { ret res[bool, fail.Fail].err{res_end.err}; }
+    ret res[bool, fail.Fail].ok{sel res_end.ok.array};
 }
 
 # whether a constant's value is a case literal of a type declared in its own module, `T.c{...}`:
@@ -2007,9 +1838,9 @@ fun constant_head(l: *Loader, mid: module.ModuleId, tid: ast_id.TypeId, source: 
     if (leaf.len == 0) { ret res[opt[ast_type.Type], fail.Fail].ok{opt[ast_type.Type].none{}}; }
     val res_pre: res[intern.StrId, A.Error] = intern.range_add(l.s.stores.interner, source, pre.offset, pre.len);
     if (sel res_pre.err) { ret res[opt[ast_type.Type], fail.Fail].err{fail.refused(res_pre.err)}; }
-    val res_module_meaning: res[Meaning, fail.Fail] = module_meaning(l, mid, res_pre.ok, true);
-    if (sel res_module_meaning.err)                                                                 { ret res[opt[ast_type.Type], fail.Fail].err{res_module_meaning.err}; }
-    if (res_module_meaning.ok.kind != MEANING_NOMINAL && res_module_meaning.ok.kind != MEANING_DEF) { ret res[opt[ast_type.Type], fail.Fail].ok{opt[ast_type.Type].none{}}; }
+    val res_meaning: res[load_declared.Meaning, fail.Fail] = module_meaning(l, mid, res_pre.ok, true);
+    if (sel res_meaning.err)                                           { ret res[opt[ast_type.Type], fail.Fail].err{res_meaning.err}; }
+    if (!sel res_meaning.ok.nominal && !sel res_meaning.ok.definition) { ret res[opt[ast_type.Type], fail.Fail].ok{opt[ast_type.Type].none{}}; }
     val res_split: res[ast_type.Type, fail.Fail] = interpretation.split(t, source);
     if (sel res_split.err) { ret res[opt[ast_type.Type], fail.Fail].err{res_split.err}; }
     ret res[opt[ast_type.Type], fail.Fail].ok{opt[ast_type.Type].some{res_split.ok}};
@@ -2038,12 +1869,13 @@ fun load_cast(lc: *LoadMemberCtx, eid: ast_id.ExprId, value: comptime_value.CTVa
     if (node.kind != ast_expr.EXPR_KIND_CAST) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, "load cast capability requires a cast expression")}; }
     val untyped: comptime_failure.EvalFail = comptime_failure.eval_error(comptime_failure.EVAL_FAIL_NEEDS_TYPES, diagnostic_kind.COMPTIME_CAST_UNTYPED, "a comptime cast requires its resolved source and destination types");
     if (node.data.cast.reinterpret) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{untyped}; }
-    var w: DeclaredWalk = declared_walk(lc.l);
-    fin { declared_walk_dnit(?w); }
-    val res_declared: res[DeclaredInt, fail.Fail] = declared_type(?w, lc.mid, node.data.cast.ty);
-    if (sel res_declared.err)                  { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_declared.err))}; }
-    if (res_declared.ok.class != DECLARED_INT) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{untyped}; }
-    ret comptime_value.cast_to_int(value, res_declared.ok.width, !res_declared.ok.unsigned);
+    var ms: load_declared.Modules = type_modules(lc.l);
+    var w:  load_declared.Walk    = load_declared.walk(?ms);
+    fin { load_declared.dnit(?w); }
+    val res_end: res[load_declared.End, fail.Fail] = load_declared.type_end(?w, lc.mid, node.data.cast.ty);
+    if (sel res_end.err)         { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_end.err))}; }
+    if (!sel res_end.ok.integer) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{untyped}; }
+    ret comptime_value.cast_to_int(value, res_end.ok.integer.width, res_end.ok.integer.signed);
 }
 
 # the context the load walk reads and binds in for a module: its build target's, or the union
@@ -2126,10 +1958,7 @@ fun walked_dnit(a: *A.Allocator, m: *Module) {
     m.walked       = nil;
     m.frame_walked = nil;
     m.decl_count   = 0;
-    map.clear[u64, u32](?m.binders.names);
-    map.clear[u64, u32](?m.binders.uses);
-    collections_vector.clear[u32](?m.binders.chains);
-    m.binders.indexed = false;
+    load_binder.clear(?m.binders);
 }
 
 fun walked_slot(m: *Module, frame: u32, did: ast_id.DeclId) *bool {
@@ -2619,61 +2448,15 @@ pub fun binding_for(m: *Module, decl: ast_id.DeclId) opt[*Binding] {
     ret opt[*Binding].none{};
 }
 
-# the module `name` names in the module's current frame: the one the `use` binding it names, read
-# in the arm each enclosing chain selects there; none when that `use` has not been walked
+# the module `name` names in the module's current frame: the one the import binding it names, read
+# in the arm each chain selects there; none when that import has not been walked
 fun frame_mod_ref(l: *Loader, mid: module.ModuleId, name: intern.StrId) res[opt[module.ModuleId], fail.Fail] {
-    val a:          *ast.Ast                = syntax_of(l, mid);
-    val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
-    if (sel opt_module.none) { ret res[opt[module.ModuleId], fail.Fail].err{fail.message("module root not set on Ast")}; }
-    val res_source: res[str, fail.Fail] = module_source(l, mid);
-    if (sel res_source.err) { ret res[opt[module.ModuleId], fail.Fail].err{res_source.err}; }
-    val opt_text: opt[str] = intern.get(l.s.stores.interner, name);
-    if (sel opt_text.none) { ret res[opt[module.ModuleId], fail.Fail].err{fail.message("module name is not interned")}; }
-    val err_indexed: err[fail.Fail] = demand_index(l, mid, res_source.ok);
-    if (sel err_indexed.err) { ret res[opt[module.ModuleId], fail.Fail].err{err_indexed.err}; }
-    ret mod_ref_in_list(l, mid, opt_module.some.decls_start, opt_module.some.decls_len, res_source.ok, name, opt_text.some);
-}
-
-# the chains of a list before its first `use` of the name, each of which may bind it in its arm
-# first, then that `use`, found through the module's demand index
-fun mod_ref_in_list(l: *Loader, mid: module.ModuleId, start: u32, len: u32, source: str, name: intern.StrId, text: str) res[opt[module.ModuleId], fail.Fail] {
-    val m:         *Module   = module_at(l, mid);
-    val a:         *ast.Ast  = syntax_of(l, mid);
-    val end:       u32       = start + len;
-    var binder:    u32       = end;
-    val key:       u64       = demand_key(start, name);
-    val opt_found: opt[*u32] = map.get[u64, u32](?m.binders.uses, ?key);
-    if (sel opt_found.some) { binder = @opt_found.some; }
-    var ci: usize = chain_from(?m.binders.chains, start);
-    for (ci < m.binders.chains.len) {
-        val at: u32 = m.binders.chains.data[ci];
-        ci = ci + 1;
-        if (at >= binder) { brk; }
-        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[at]);
-        if (sel opt_decl.none) { ret res[opt[module.ModuleId], fail.Fail].err{fail.message("DeclId out of range during a module lookup")}; }
-        var copied: ast_decl.Decl = @opt_decl.some;
-        if (stack.exhausted()) { ret res[opt[module.ModuleId], fail.Fail].err{refuse_nesting(l, mid, copied.span)}; }
-        val res_binds: res[bool, fail.Fail] = chain_may_bind(l, mid, ?copied, source, text, false, false);
-        if (sel res_binds.err) { ret res[opt[module.ModuleId], fail.Fail].err{res_binds.err}; }
-        if (res_binds.ok) {
-            val res_arm: res[ChainChoice, fail.Fail] = demand_arm(l, mid, ?copied.data.comptime_if, source, false);
-            if (sel res_arm.err) { ret res[opt[module.ModuleId], fail.Fail].err{res_arm.err}; }
-            if (res_arm.ok.branch < copied.data.comptime_if.branches_len) {
-                val br:        ast_decl.ComptimeBranch              = a.comptime_branches.data[copied.data.comptime_if.branches_start + res_arm.ok.branch];
-                val res_inner: res[opt[module.ModuleId], fail.Fail] = mod_ref_in_list(l, mid, br.body_start, br.body_len, source, name, text);
-                if (sel res_inner.err)     { ret res_inner; }
-                if (sel res_inner.ok.some) { ret res_inner; }
-            }
-        }
-    }
-    if (binder >= end) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
-    val did:      ast_id.DeclId       = a.decl_ids.data[binder];
-    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, did);
-    if (sel opt_decl.none) { ret res[opt[module.ModuleId], fail.Fail].err{fail.message("DeclId out of range during a module lookup")}; }
-    if (stack.exhausted()) { ret res[opt[module.ModuleId], fail.Fail].err{refuse_nesting(l, mid, opt_decl.some.span)}; }
-    val opt_binding_for: opt[*Binding] = binding_for(m, did);
-    if (sel opt_binding_for.none) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
-    val b: *Binding = opt_binding_for.some;
+    val res_found: res[InFrame, fail.Fail] = find_in_frame(l, mid, name, load_binder.KIND_USE | load_binder.KIND_FWD, false);
+    if (sel res_found.err)          { ret res[opt[module.ModuleId], fail.Fail].err{res_found.err}; }
+    if (!sel res_found.ok.declared) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
+    val opt_binding: opt[*Binding] = binding_for(module_at(l, mid), res_found.ok.declared);
+    if (sel opt_binding.none) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
+    val b: *Binding = opt_binding.some;
     if (b.kind == BINDING_MODULE) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].some{module_of(l, b.module)}}; }
     # a member may be a module the named one forwards
     if (b.kind == BINDING_MEMBER) { ret res[opt[module.ModuleId], fail.Fail].ok{forwarded_module(l, module_of(l, b.module), b.name)}; }
@@ -2839,97 +2622,6 @@ fun eval_for_load(
     ret res[comptime_value.CTValue, comptime_failure.EvalFail].ok{res_evaluate_at.ok};
 }
 
-# what a constant's declared type makes of its integer value: a primitive
-# spelling types it directly, and a name is followed through `def`s across
-# `use` and `fwd` to the primitive the chain ends at, so a gate reading the
-# constant computes with the width and sign the program declared
-def DeclaredClass: u8;
-
-# not readable from syntax (a computed type, or a name the loaded modules do not
-# bind yet): the value stays untyped and type checking decides it
-val DECLARED_UNTYPED: DeclaredClass = 0;
-val DECLARED_INT:     DeclaredClass = 1;
-# the chain ends at a record, pointer, float or other non-integer type
-val DECLARED_NON_INT: DeclaredClass = 2;
-
-# array: the chain ends at an array, which a string literal initializes with its bytes
-rec DeclaredInt {
-    class:    DeclaredClass;
-    unsigned: bool;
-    width:    u32;
-    array:    bool;
-}
-
-fun declared_int(class: DeclaredClass) DeclaredInt {
-    var r: DeclaredInt;
-    r.class    = class;
-    r.unsigned = false;
-    r.width    = 0;
-    r.array    = false;
-    ret r;
-}
-
-# a name a walk over declared types looks up in a module: its own scope when `local`, else its
-# public surface
-rec EnteredName {
-    module: module.ModuleId;
-    name:   intern.StrId;
-    local:  bool;
-}
-
-# every cycle among declared types, through a def, a field, a case or a type argument, passes
-# through a name, so a walk that looks each name up once reads each declaration once. a name
-# met again adds nothing: a cycle binds no type and holds no secret its first visit missed
-fun enter_name(entered: *set.Set[EnteredName], mid: module.ModuleId, name: intern.StrId, local: bool) res[bool, fail.Fail] {
-    val res_new: res[bool, A.Error] = set.insert[EnteredName](entered, EnteredName{module: mid, name: name, local: local});
-    if (sel res_new.err) { ret res[bool, fail.Fail].err{fail.refused(res_new.err)}; }
-    ret res[bool, fail.Fail].ok{res_new.ok};
-}
-
-rec DeclaredWalk {
-    l: *Loader;
-    # the type spellings the chain passes through, for the refusal that names it
-    steps:   collections_vector.Vector[intern.StrId];
-    entered: set.Set[EnteredName];
-}
-
-fun declared_walk(l: *Loader) DeclaredWalk {
-    ret DeclaredWalk{l: l, steps: collections_vector.init[intern.StrId](l.alloc), entered: set.init[EnteredName](l.alloc)};
-}
-
-fun declared_walk_dnit(w: *DeclaredWalk) {
-    collections_vector.dnit[intern.StrId](?w.steps);
-    set.dnit[EnteredName](?w.entered);
-}
-
-def MeaningKind: u8;
-
-val MEANING_NONE:    MeaningKind = 0;
-val MEANING_DEF:     MeaningKind = 1;
-val MEANING_NOMINAL: MeaningKind = 2;
-val MEANING_MODULE:  MeaningKind = 3;
-val MEANING_SYMBOL:  MeaningKind = 4;
-
-# what one module-scope name means, as far as a def chain needs to know
-rec Meaning {
-    kind:   MeaningKind;
-    ty:     ast_id.TypeId;
-    module: module.ModuleId;
-    leaf:   intern.StrId;
-    # the declaration of a nominal type
-    decl: ast_id.DeclId;
-}
-
-fun meaning(kind: MeaningKind) Meaning {
-    var b: Meaning;
-    b.kind   = kind;
-    b.ty     = ast_id.TYPE_NIL;
-    b.module = module.MODULE_NIL;
-    b.leaf   = intern.STR_NIL;
-    b.decl   = ast_id.DECL_NIL;
-    ret b;
-}
-
 # a module's text as the running entry holds it, failing when the session holds no file for it
 fun module_source(l: *Loader, mid: module.ModuleId) res[str, fail.Fail] {
     val h: *Held = held_now(l, mid);
@@ -2937,387 +2629,83 @@ fun module_source(l: *Loader, mid: module.ModuleId) res[str, fail.Fail] {
     ret res[str, fail.Fail].ok{h.source};
 }
 
-# what a constant's declared type is to the loader
-# ---
-# at:    what the type reads the initializer at, none where the loader reads no number type
-# class: how the chain of a type named through a `def` ends, DECLARED_INT for a type spelled itself
-rec Declared {
-    at:    comptime_value.Expected;
-    class: DeclaredClass;
-}
-
-# the declared type `ty` of a constant of module `mid`: a primitive's name as spelled, and any other
-# name followed through its `def` chain, whose steps `w` keeps for `declared_value`
-fun declared_constant(w: *DeclaredWalk, mid: module.ModuleId, source: str, ty: ast_id.TypeId) res[Declared, fail.Fail] {
-    val a: *ast.Ast = syntax_of(w.l, mid);
-    if (!names_def_chain(a, source, ty)) {
-        ret res[Declared, fail.Fail].ok{Declared{at: comptime_value.expected_spelled(a, source, ty), class: DECLARED_INT}};
-    }
-    val res_ended: res[DeclaredInt, fail.Fail] = declared_type(w, mid, ty);
-    if (sel res_ended.err) { ret res[Declared, fail.Fail].err{res_ended.err}; }
-    val end: DeclaredInt = res_ended.ok;
-    var d:   Declared    = Declared{class: end.class};
-    if (end.class == DECLARED_INT) { d.at = comptime_value.Expected.integer{comptime_value.IntShape{width: end.width, signed: !end.unsigned}}; }
-    ret res[Declared, fail.Fail].ok{d};
-}
-
-# the value the constant `name` holds, given the value of its initializer and its declared type `d`
-# as `w` walked it. an integer declared through a chain that ends outside the integers holds the
-# refusal reading it gives, and one through a chain the loader cannot read is left untyped for
-# type checking
-fun declared_value(w: *DeclaredWalk, name: intern.StrId, d: Declared, value: comptime_value.CTValue) res[comptime_value.CTValue, fail.Fail] {
-    if (value.kind != comptime_value.CT_KIND_INT || d.class == DECLARED_INT) { ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.declared_at(value, d.at)}; }
-    if (d.class == DECLARED_UNTYPED)                                         { ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.untyped(value)}; }
-    val res_message: res[intern.StrId, fail.Fail] = non_integer_message(w.l, name, ?w.steps);
-    if (sel res_message.err) { ret res[comptime_value.CTValue, fail.Fail].err{res_message.err}; }
-    ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.non_integer(res_message.ok)};
-}
-
-# a declared type that is a name no primitive spells, so only its def chain types the value
-fun names_def_chain(a: *ast.Ast, source: str, ty: ast_id.TypeId) bool {
-    if (ast_id.type_is_nil(ty)) { ret false; }
-    val opt_found: opt[*ast_type.Type] = ast.get_type(a, ty);
-    if (sel opt_found.none) { ret false; }
-    val t: *ast_type.Type = opt_found.some;
-    if (t.kind == ast_type.TYPE_KIND_SECRET)                              { ret names_def_chain(a, source, t.data.secret.inner); }
-    if (t.kind != ast_type.TYPE_KIND_NAMED || t.data.named.args_len != 0) { ret false; }
-    val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[t.data.named.name.offset], t.data.named.name.len));
-    ret sel opt_prim.none;
-}
-
-# whether a constant's declared type holds a secret as far as its syntax shows: a `^` in its
-# spelling, in a type argument, an element, or a field or case of a type it names, followed
-# through `def`s across `use` and `fwd`. a pointer's pointee is not the value's storage
-fun declared_secret(l: *Loader, entered: *set.Set[EnteredName], mid: module.ModuleId, ty: ast_id.TypeId) res[bool, fail.Fail] {
-    if (ast_id.type_is_nil(ty)) { ret res[bool, fail.Fail].ok{false}; }
-    val a:         *ast.Ast            = syntax_of(l, mid);
-    val opt_found: opt[*ast_type.Type] = ast.get_type(a, ty);
-    if (sel opt_found.none) { ret res[bool, fail.Fail].err{fail.message("declared TypeId out of range")}; }
-    var copied: ast_type.Type  = @opt_found.some;
-    val t:      *ast_type.Type = ?copied;
-    if (stack.exhausted())                          { ret res[bool, fail.Fail].err{refuse_nesting(l, mid, t.span)}; }
-    if (t.kind == ast_type.TYPE_KIND_SECRET)        { ret res[bool, fail.Fail].ok{true}; }
-    if (t.kind == ast_type.TYPE_KIND_ARRAY)         { ret declared_secret(l, entered, mid, t.data.array.element); }
-    if (t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY) { ret declared_secret(l, entered, mid, t.data.runtime.element); }
-    if (t.kind == ast_type.TYPE_KIND_REC)           { ret fields_secret(l, entered, mid, t.data.rec_.fields_start, t.data.rec_.fields_len); }
-    if (t.kind == ast_type.TYPE_KIND_UNI)           { ret fields_secret(l, entered, mid, t.data.uni_.fields_start, t.data.uni_.fields_len); }
-    if (t.kind != ast_type.TYPE_KIND_NAMED)         { ret res[bool, fail.Fail].ok{false}; }
-    var i: u32 = 0;
-    for (i < t.data.named.args_len) {
-        val res_arg: res[bool, fail.Fail] = declared_secret(l, entered, mid, a.type_ids.data[t.data.named.args_start + i]);
-        if (sel res_arg.err) { ret res_arg; }
-        if (res_arg.ok)      { ret res_arg; }
-        i = i + 1;
-    }
-    val res_source: res[str, fail.Fail] = module_source(l, mid);
-    if (sel res_source.err) { ret res[bool, fail.Fail].err{res_source.err}; }
-    val source: str              = res_source.ok;
-    val path:   base_source.Span = t.data.named.name;
-    if (front_path.prefix(source, path).len == 0) {
-        val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[path.offset], path.len));
-        if (sel opt_prim.some) { ret res[bool, fail.Fail].ok{false}; }
-    }
-    val res_owner: res[opt[module.ModuleId], fail.Fail] = qualifier_module(l, mid, source, front_path.prefix(source, path));
-    if (sel res_owner.err)     { ret res[bool, fail.Fail].err{res_owner.err}; }
-    if (sel res_owner.ok.none) { ret res[bool, fail.Fail].ok{false}; }
-    val leaf:     base_source.Span           = front_path.leaf(source, path);
-    val res_leaf: res[intern.StrId, A.Error] = intern.range_add(l.s.stores.interner, source, leaf.offset, leaf.len);
-    if (sel res_leaf.err) { ret res[bool, fail.Fail].err{fail.refused(res_leaf.err)}; }
-    ret name_secret(l, entered, res_owner.ok.some, res_leaf.ok, front_path.prefix(source, path).len == 0);
-}
-
-fun name_secret(l: *Loader, entered: *set.Set[EnteredName], mid: module.ModuleId, name: intern.StrId, local: bool) res[bool, fail.Fail] {
-    val res_new: res[bool, fail.Fail] = enter_name(entered, mid, name, local);
-    if (sel res_new.err) { ret res_new; }
-    if (!res_new.ok)     { ret res[bool, fail.Fail].ok{false}; }
-    val res_module_meaning: res[Meaning, fail.Fail] = module_meaning(l, mid, name, local);
-    if (sel res_module_meaning.err) { ret res[bool, fail.Fail].err{res_module_meaning.err}; }
-    val b: Meaning = res_module_meaning.ok;
-    if (b.kind == MEANING_DEF)                                   { ret declared_secret(l, entered, mid, b.ty); }
-    if (b.kind == MEANING_SYMBOL)                                { ret name_secret(l, entered, b.module, b.leaf, false); }
-    if (b.kind != MEANING_NOMINAL || ast_id.decl_is_nil(b.decl)) { ret res[bool, fail.Fail].ok{false}; }
-    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(syntax_of(l, mid), b.decl);
-    if (sel opt_decl.none) { ret res[bool, fail.Fail].err{fail.message("a nominal's DeclId is out of range")}; }
-    val d: *ast_decl.Decl = opt_decl.some;
-    if (d.kind == ast_decl.DECL_KIND_REC) { ret fields_secret(l, entered, mid, d.data.rec_.fields_start, d.data.rec_.fields_len); }
-    if (d.kind == ast_decl.DECL_KIND_UNI) { ret fields_secret(l, entered, mid, d.data.uni_.fields_start, d.data.uni_.fields_len); }
-    if (d.kind != ast_decl.DECL_KIND_TAG) { ret res[bool, fail.Fail].ok{false}; }
-    val start: u32 = d.data.tag_.cases_start;
-    val len:   u32 = d.data.tag_.cases_len;
-    var i:     u32 = 0;
-    for (i < len) {
-        val payload:  ast_id.TypeId        = syntax_of(l, mid).tag_cases.data[start + i].payload;
-        val res_held: res[bool, fail.Fail] = declared_secret(l, entered, mid, payload);
-        if (sel res_held.err) { ret res_held; }
-        if (res_held.ok)      { ret res_held; }
-        i = i + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
-}
-
-fun fields_secret(l: *Loader, entered: *set.Set[EnteredName], mid: module.ModuleId, start: u32, len: u32) res[bool, fail.Fail] {
-    var i: u32 = 0;
-    for (i < len) {
-        val ty:       ast_id.TypeId        = syntax_of(l, mid).typed_names.data[start + i].ty;
-        val res_held: res[bool, fail.Fail] = declared_secret(l, entered, mid, ty);
-        if (sel res_held.err) { ret res_held; }
-        if (res_held.ok)      { ret res_held; }
-        i = i + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
-}
-
-fun declared_type(w: *DeclaredWalk, mid: module.ModuleId, ty: ast_id.TypeId) res[DeclaredInt, fail.Fail] {
-    if (ast_id.type_is_nil(ty)) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_UNTYPED)}; }
-    val res_source: res[str, fail.Fail] = module_source(w.l, mid);
-    if (sel res_source.err) { ret res[DeclaredInt, fail.Fail].err{res_source.err}; }
-    val source:    str                 = res_source.ok;
-    val opt_found: opt[*ast_type.Type] = ast.get_type(syntax_of(w.l, mid), ty);
-    if (sel opt_found.none) { ret res[DeclaredInt, fail.Fail].err{fail.message("declared TypeId out of range")}; }
-    var copied: ast_type.Type  = @opt_found.some;
-    val t:      *ast_type.Type = ?copied;
-    if (stack.exhausted())                   { ret res[DeclaredInt, fail.Fail].err{refuse_nesting(w.l, mid, t.span)}; }
-    if (t.kind == ast_type.TYPE_KIND_SECRET) { ret declared_type(w, mid, t.data.secret.inner); }
-
-    val res_step: res[intern.StrId, A.Error] = intern.range_add(w.l.s.stores.interner, source, t.span.offset, t.span.len);
-    if (sel res_step.err) { ret res[DeclaredInt, fail.Fail].err{fail.refused(res_step.err)}; }
-    val res_pushed: res[usize, A.Error] = collections_vector.push[intern.StrId](?w.steps, res_step.ok);
-    if (sel res_pushed.err) { ret res[DeclaredInt, fail.Fail].err{fail.refused(res_pushed.err)}; }
-
-    if (t.kind == ast_type.TYPE_KIND_PTR || t.kind == ast_type.TYPE_KIND_ARRAY || t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY
-        || t.kind == ast_type.TYPE_KIND_FUN || t.kind == ast_type.TYPE_KIND_REC || t.kind == ast_type.TYPE_KIND_UNI) {
-        var r: DeclaredInt = declared_int(DECLARED_NON_INT);
-        r.array = t.kind == ast_type.TYPE_KIND_ARRAY;
-        ret res[DeclaredInt, fail.Fail].ok{r};
-    }
-    if (t.kind != ast_type.TYPE_KIND_NAMED) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_UNTYPED)}; }
-    # a def is never generic, so a name taking arguments is a record, union or tag
-    if (t.data.named.args_len != 0) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_NON_INT)}; }
-
-    val path: base_source.Span = t.data.named.name;
-    if (front_path.prefix(source, path).len == 0) {
-        # a vector spelling names a type as a primitive does, and no vector is an integer
-        val opt_spelled: opt[str] = intern.get(w.l.s.stores.interner, res_step.ok);
-        if (sel opt_spelled.some) {
-            if (type_prim.is_vector_spelling(opt_spelled.some)) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_NON_INT)}; }
-        }
-        val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[path.offset], path.len));
-        if (sel opt_prim.some) {
-            val pd: type_prim.PrimDesc = type_prim.prim_desc(opt_prim.some);
-            if (pd.class != type_prim.PRIM_CLASS_INT) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_NON_INT)}; }
-            var r: DeclaredInt = declared_int(DECLARED_INT);
-            r.unsigned = !pd.signed;
-            r.width    = pd.width;
-            ret res[DeclaredInt, fail.Fail].ok{r};
-        }
-    }
-    val res_owner: res[opt[module.ModuleId], fail.Fail] = qualifier_module(w.l, mid, source, front_path.prefix(source, path));
-    if (sel res_owner.err)     { ret res[DeclaredInt, fail.Fail].err{res_owner.err}; }
-    if (sel res_owner.ok.none) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_UNTYPED)}; }
-    val leaf:     base_source.Span           = front_path.leaf(source, path);
-    val res_leaf: res[intern.StrId, A.Error] = intern.range_add(w.l.s.stores.interner, source, leaf.offset, leaf.len);
-    if (sel res_leaf.err) { ret res[DeclaredInt, fail.Fail].err{fail.refused(res_leaf.err)}; }
-    val local: bool = front_path.prefix(source, path).len == 0;
-    ret declared_name(w, res_owner.ok.some, res_leaf.ok, local);
-}
-
-# the type a name binds in a module: its own scope when `local`, else its public surface
-fun declared_name(w: *DeclaredWalk, mid: module.ModuleId, name: intern.StrId, local: bool) res[DeclaredInt, fail.Fail] {
-    # a def chain that comes back to a name is a cycle, which type checking reports
-    val res_new: res[bool, fail.Fail] = enter_name(?w.entered, mid, name, local);
-    if (sel res_new.err) { ret res[DeclaredInt, fail.Fail].err{res_new.err}; }
-    if (!res_new.ok)     { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_UNTYPED)}; }
-    val res_module_meaning: res[Meaning, fail.Fail] = module_meaning(w.l, mid, name, local);
-    if (sel res_module_meaning.err) { ret res[DeclaredInt, fail.Fail].err{res_module_meaning.err}; }
-    val b: Meaning = res_module_meaning.ok;
-    if (b.kind == MEANING_DEF)     { ret declared_type(w, mid, b.ty); }
-    if (b.kind == MEANING_NOMINAL) { ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_NON_INT)}; }
-    if (b.kind == MEANING_SYMBOL)  { ret declared_name(w, b.module, b.leaf, false); }
-    ret res[DeclaredInt, fail.Fail].ok{declared_int(DECLARED_UNTYPED)};
-}
-
-# the module a qualified type's prefix names: its first segment is a module this
-# one imports, and each further segment a module the previous one forwards
-fun qualifier_module(l: *Loader, mid: module.ModuleId, source: str, prefix: base_source.Span) res[opt[module.ModuleId], fail.Fail] {
-    if (prefix.len == 0) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].some{mid}}; }
-    var owner:  module.ModuleId = mid;
-    var local:  bool            = true;
-    var cursor: usize           = prefix.offset;
-    for (cursor < prefix.offset + prefix.len) {
-        val segment: base_source.Span = front_path.next(source, prefix, ?cursor);
-        if (segment.len == 0) { brk; }
-        val res_seg: res[intern.StrId, A.Error] = intern.range_add(l.s.stores.interner, source, segment.offset, segment.len);
-        if (sel res_seg.err) { ret res[opt[module.ModuleId], fail.Fail].err{fail.refused(res_seg.err)}; }
-        val res_module_meaning: res[Meaning, fail.Fail] = module_meaning(l, owner, res_seg.ok, local);
-        if (sel res_module_meaning.err)                   { ret res[opt[module.ModuleId], fail.Fail].err{res_module_meaning.err}; }
-        if (res_module_meaning.ok.kind != MEANING_MODULE) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
-        owner = res_module_meaning.ok.module;
-        local = false;
-    }
-    ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].some{owner}};
-}
-
-# what `name` binds at module scope in `mid`, read from its syntax so the answer does not depend
-# on how far the walk has reached; a `use` binds only locally. a name declared under `$if` is
-# read in the arm its chain selects: decided now in the module being walked (`local`), or from
-# the states its walk left in a module already loaded, where an undecided chain binds nothing
-fun module_meaning(l: *Loader, mid: module.ModuleId, name: intern.StrId, local: bool) res[Meaning, fail.Fail] {
-    val a: *ast.Ast = syntax_of(l, mid);
-    if (a == nil) { ret res[Meaning, fail.Fail].err{fail.message("a def chain reached a module with no syntax")}; }
-    val m:          *Module             = module_at(l, mid);
-    val res_source: res[str, fail.Fail] = module_source(l, mid);
-    if (sel res_source.err) { ret res[Meaning, fail.Fail].err{res_source.err}; }
-    val opt_text: opt[str] = intern.get(l.s.stores.interner, name);
-    if (sel opt_text.none) { ret res[Meaning, fail.Fail].err{fail.message("def chain name is not interned")}; }
-    val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
-    if (sel opt_module.none) { ret res[Meaning, fail.Fail].err{fail.message("module root not set on Ast")}; }
-    val saved_frame: u32 = m.frame;
+# what `name` means at module scope in `mid` to a type, read from its syntax so the answer does not
+# depend on how far the walk has reached; a `use` binds only locally. a name declared under `$if`
+# is read in the module's current frame when `local`, and in the build target's, as its walk left
+# it, in a module already loaded
+fun module_meaning(l: *Loader, mid: module.ModuleId, name: intern.StrId, local: bool) res[load_declared.Meaning, fail.Fail] {
+    if (syntax_of(l, mid) == nil) { ret res[load_declared.Meaning, fail.Fail].err{fail.message("a def chain reached a module with no syntax")}; }
+    val m:           *Module = module_at(l, mid);
+    val saved_frame: u32     = m.frame;
     if (!local) { m.frame = FRAME_BUILD; }
-    val res_meaning_in_list: res[Meaning, fail.Fail] = meaning_in_list(l, mid, opt_module.some.decls_start, opt_module.some.decls_len, res_source.ok, opt_text.some, local);
+    val res_meaning: res[load_declared.Meaning, fail.Fail] = frame_meaning(l, mid, name, local);
     m.frame = saved_frame;
-    ret res_meaning_in_list;
+    ret res_meaning;
 }
 
-fun meaning_in_list(l: *Loader, mid: module.ModuleId, start: u32, len: u32, source: str, text: str, local: bool) res[Meaning, fail.Fail] {
-    var i: u32 = 0;
-    for (i < len) {
-        val a:        *ast.Ast            = syntax_of(l, mid);
-        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[start + i]);
-        if (sel opt_decl.none) { ret res[Meaning, fail.Fail].err{fail.message("DeclId out of range during def chain lookup")}; }
-        var copied: ast_decl.Decl  = @opt_decl.some;
-        val d:      *ast_decl.Decl = ?copied;
-        i = i + 1;
-        if (stack.exhausted()) { ret res[Meaning, fail.Fail].err{refuse_nesting(l, mid, d.span)}; }
-        if (d.kind == ast_decl.DECL_KIND_DEF && spells(source, d.data.def_.name, text)) {
-            var b: Meaning = meaning(MEANING_DEF);
-            b.ty = d.data.def_.ty;
-            ret res[Meaning, fail.Fail].ok{b};
-        }
-        if (declares_nominal(source, d, text)) {
-            var b: Meaning = meaning(MEANING_NOMINAL);
-            b.decl = a.decl_ids.data[start + i - 1];
-            ret res[Meaning, fail.Fail].ok{b};
-        }
-        if ((local || d.kind == ast_decl.DECL_KIND_FWD) && spells(source, import_name(source, d), text)) {
-            var path: base_source.Span = d.data.use_.path;
-            if (d.kind == ast_decl.DECL_KIND_FWD) { path = d.data.fwd_.path; }
-            ret import_meaning(l, mid, a.decl_ids.data[start + i - 1], source, path, d.kind == ast_decl.DECL_KIND_FWD);
-        }
-        val res_names: res[bool, fail.Fail] = chain_may_bind(l, mid, d, source, text, true, local);
-        if (sel res_names.err) { ret res[Meaning, fail.Fail].err{res_names.err}; }
-        if (res_names.ok) {
-            val res_arm: res[ChainChoice, fail.Fail] = demand_arm(l, mid, ?d.data.comptime_if, source, local);
-            if (sel res_arm.err) { ret res[Meaning, fail.Fail].err{res_arm.err}; }
-            if (res_arm.ok.verdict.kind != VERDICT_REFUSED && res_arm.ok.branch < d.data.comptime_if.branches_len) {
-                val br:        ast_decl.ComptimeBranch = a.comptime_branches.data[d.data.comptime_if.branches_start + res_arm.ok.branch];
-                val res_found: res[Meaning, fail.Fail] = meaning_in_list(l, mid, br.body_start, br.body_len, source, text, local);
-                if (sel res_found.err)                 { ret res_found; }
-                if (res_found.ok.kind != MEANING_NONE) { ret res_found; }
-            }
-        }
-    }
-    ret res[Meaning, fail.Fail].ok{meaning(MEANING_NONE)};
+fun frame_meaning(l: *Loader, mid: module.ModuleId, name: intern.StrId, local: bool) res[load_declared.Meaning, fail.Fail] {
+    var kinds: load_binder.Kinds = load_binder.KIND_DEF | load_binder.KIND_NOMINAL | load_binder.KIND_FWD;
+    if (local) { kinds = kinds | load_binder.KIND_USE; }
+    val res_found: res[InFrame, fail.Fail] = find_in_frame(l, mid, name, kinds, local);
+    if (sel res_found.err)          { ret res[load_declared.Meaning, fail.Fail].err{res_found.err}; }
+    if (!sel res_found.ok.declared) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.none{}}; }
+    val did:      ast_id.DeclId       = res_found.ok.declared;
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(syntax_of(l, mid), did);
+    if (sel opt_decl.none) { ret res[load_declared.Meaning, fail.Fail].err{fail.message("DeclId out of range during def chain lookup")}; }
+    val d: *ast_decl.Decl = opt_decl.some;
+    if (d.kind == ast_decl.DECL_KIND_DEF) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.definition{d.data.def_.ty}}; }
+    if (d.kind == ast_decl.DECL_KIND_USE) { ret import_meaning(l, mid, did, d.data.use_.path, false); }
+    if (d.kind == ast_decl.DECL_KIND_FWD) { ret import_meaning(l, mid, did, d.data.fwd_.path, true); }
+    ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.nominal{did}};
 }
 
-# whether `d` is a `rec`, `uni`, `tag` or `fun` named `text`
-fun declares_nominal(source: str, d: *ast_decl.Decl, text: str) bool {
-    ret (d.kind == ast_decl.DECL_KIND_REC && spells(source, d.data.rec_.name, text))
-        || (d.kind == ast_decl.DECL_KIND_UNI && spells(source, d.data.uni_.name, text))
-        || (d.kind == ast_decl.DECL_KIND_TAG && spells(source, d.data.tag_.name, text))
-        || (d.kind == ast_decl.DECL_KIND_FUN && spells(source, d.data.fun_.name, text));
+# the loader as the walks over declared types read it (load_declared.Modules)
+fun type_modules(l: *Loader) load_declared.Modules {
+    ret load_declared.Modules{ctx: l, alloc: l.alloc, interner: l.s.stores.interner, syntax: modules_syntax, source: modules_source, meaning: modules_meaning, nested: modules_nested};
 }
 
-# whether any arm of a chain, at any depth, binds `text` as a def chain can read it
-fun chain_names_type(a: *ast.Ast, source: str, ci: *ast_decl.DeclComptimeIf, text: str, local: bool) res[bool, fail.Fail] {
-    if (stack.exhausted()) { ret res[bool, fail.Fail].err{nesting()}; }
-    var bi: u32 = 0;
-    for (bi < ci.branches_len) {
-        val br: *ast_decl.ComptimeBranch = ?a.comptime_branches.data[ci.branches_start + bi];
-        var i:  u32                      = 0;
-        for (i < br.body_len) {
-            val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, a.decl_ids.data[br.body_start + i]);
-            if (sel opt_decl.some) {
-                val d: *ast_decl.Decl = opt_decl.some;
-                if (d.kind == ast_decl.DECL_KIND_DEF && spells(source, d.data.def_.name, text))                  { ret res[bool, fail.Fail].ok{true}; }
-                if (declares_nominal(source, d, text))                                                           { ret res[bool, fail.Fail].ok{true}; }
-                if ((local || d.kind == ast_decl.DECL_KIND_FWD) && spells(source, import_name(source, d), text)) { ret res[bool, fail.Fail].ok{true}; }
-                if (d.kind == ast_decl.DECL_KIND_COMPTIME_IF) {
-                    val res_names: res[bool, fail.Fail] = chain_names_type(a, source, ?d.data.comptime_if, text, local);
-                    if (sel res_names.err) { ret res_names; }
-                    if (res_names.ok)      { ret res_names; }
-                }
-            }
-            i = i + 1;
-        }
-        bi = bi + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
+fun modules_syntax(ctx: ptr, mid: module.ModuleId) *ast.Ast {
+    ret syntax_of(ctx, mid);
+}
+
+fun modules_source(ctx: ptr, mid: module.ModuleId) res[str, fail.Fail] {
+    ret module_source(ctx, mid);
+}
+
+fun modules_meaning(ctx: ptr, mid: module.ModuleId, name: intern.StrId, local: bool) res[load_declared.Meaning, fail.Fail] {
+    ret module_meaning(ctx, mid, name, local);
+}
+
+fun modules_nested(ctx: ptr, mid: module.ModuleId, at: base_source.Span) fail.Fail {
+    ret refuse_nesting(ctx, mid, at);
 }
 
 # what the `use` or `fwd` declaration `did` gives the name it binds, read as the walk reads its
 # path: a `fwd` path may be rooted at an import of its own module
-fun import_meaning(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, source: str, path: base_source.Span, forwards: bool) res[Meaning, fail.Fail] {
+fun import_meaning(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, path: base_source.Span, forwards: bool) res[load_declared.Meaning, fail.Fail] {
+    val res_source: res[str, fail.Fail] = module_source(l, mid);
+    if (sel res_source.err) { ret res[load_declared.Meaning, fail.Fail].err{res_source.err}; }
+    val source: str = res_source.ok;
     # an unresolvable import is reported where the walk reaches it
     var ut:      UseTarget;
     val res_tgt: res[UseTarget, fail.Fail] = use_target(l, source, path, "use");
     if (sel res_tgt.err) {
         val error: fail.Fail = res_tgt.err;
-        if (!sel error.user)                                       { ret res[Meaning, fail.Fail].err{error}; }
-        if (!forwards || front_path.prefix(source, path).len == 0) { ret res[Meaning, fail.Fail].ok{meaning(MEANING_NONE)}; }
+        if (!sel error.user)                                       { ret res[load_declared.Meaning, fail.Fail].err{error}; }
+        if (!forwards || front_path.prefix(source, path).len == 0) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.none{}}; }
         val res_aliased: res[AliasTarget, fail.Fail] = alias_target(l, mid, did, source, path);
-        if (sel res_aliased.err)       { ret res[Meaning, fail.Fail].err{res_aliased.err}; }
-        if (!sel res_aliased.ok.named) { ret res[Meaning, fail.Fail].ok{meaning(MEANING_NONE)}; }
+        if (sel res_aliased.err)       { ret res[load_declared.Meaning, fail.Fail].err{res_aliased.err}; }
+        if (!sel res_aliased.ok.named) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.none{}}; }
         ut = res_aliased.ok.named;
     }
     or { ut = res_tgt.ok; }
 
     val opt_entry: opt[module.ModuleId] = module_find(l, ut.module_fqn);
-    if (sel opt_entry.none) { ret res[Meaning, fail.Fail].ok{meaning(MEANING_NONE)}; }
+    if (sel opt_entry.none) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.none{}}; }
     val target: module.ModuleId = opt_entry.some;
-    if (l.states.data[module.index(target)::usize] == STATE_NEW) { ret res[Meaning, fail.Fail].ok{meaning(MEANING_NONE)}; }
-    var b: Meaning = meaning(MEANING_SYMBOL);
-    if (ut.binds_module) { b.kind = MEANING_MODULE; }
-    b.module = target;
-    b.leaf   = ut.leaf;
-    ret res[Meaning, fail.Fail].ok{b};
-}
-
-fun spells(source: str, span: base_source.Span, text: str) bool {
-    ret span.len != 0 && view_eq_str(view(?source[span.offset], span.len), text);
-}
-
-fun non_integer_message(l: *Loader, name: intern.StrId, steps: *collections_vector.Vector[intern.StrId]) res[intern.StrId, fail.Fail] {
-    val opt_name_text: opt[str] = intern.get(l.s.stores.interner, name);
-    if (sel opt_name_text.none) { ret res[intern.StrId, fail.Fail].err{fail.message("constant name is not interned")}; }
-    var chain: str = nil;
-    var i:     u32 = 0;
-    for (i::usize < steps.len) {
-        val opt_step: opt[str] = intern.get(l.s.stores.interner, steps.data[i]);
-        if (sel opt_step.none) { ret res[intern.StrId, fail.Fail].err{fail.message("def chain step is not interned")}; }
-        var res_next: res[str, fail.Fail];
-        if (chain == nil)     { res_next = diagnostic.format(l.s.stores.alloc, "`{}`", opt_step.some); }
-        or                    { res_next = diagnostic.format(l.s.stores.alloc, "{} -> `{}`", chain, opt_step.some); }
-        if (chain != nil)     { str_free(l.s.stores.alloc, chain); }
-        if (sel res_next.err) { ret res[intern.StrId, fail.Fail].err{res_next.err}; }
-        chain = res_next.ok;
-        i     = i + 1;
-    }
-    var res_msg: res[str, fail.Fail];
-    if (steps.len == 1) {
-        res_msg = diagnostic.format(l.s.stores.alloc, "`{}` cannot be read by a gate, because its type {} is not an integer primitive",
-            opt_name_text.some, chain);
-    }
-    or {
-        res_msg = diagnostic.format(l.s.stores.alloc,
-            "`{}` cannot be read by a gate, because its type follows the def chain {} to a type that is not an integer primitive",
-            opt_name_text.some, chain);
-    }
-    if (chain != nil)    { str_free(l.s.stores.alloc, chain); }
-    if (sel res_msg.err) { ret res[intern.StrId, fail.Fail].err{res_msg.err}; }
-    val res_interned: res[intern.StrId, A.Error] = intern.add(l.s.stores.interner, res_msg.ok);
-    str_free(l.s.stores.alloc, res_msg.ok);
-    if (sel res_interned.err) { ret res[intern.StrId, fail.Fail].err{fail.refused(res_interned.err)}; }
-    ret res[intern.StrId, fail.Fail].ok{res_interned.ok};
+    if (l.states.data[module.index(target)::usize] == STATE_NEW) { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.none{}}; }
+    if (ut.binds_module)                                         { ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.module{target}}; }
+    ret res[load_declared.Meaning, fail.Fail].ok{load_declared.Meaning.member{load_declared.Member{module: target, name: ut.leaf}}};
 }
 
 # export `value` as `name` in `frame`, once: an import is walked again under each union tuple
