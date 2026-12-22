@@ -1753,11 +1753,11 @@ are one type, which a load's and an update's return type is too.
 The declaration also states what is secret, and it may give no secret back
 public, since [`:>`](secrecy.md) is the only way to a public value. A secret an
 operation takes, by value or by reading memory that holds one through its address,
-makes its result secret, so the return type is `^T`, and it may be written only to
-secret memory, so the address is a `*^T`. That holds for the integer an exchange
-expects too, since the memory changes only where it matches. A declaration that
-states otherwise is refused with `op.signature`, and a secret address with
-`secret.address`. A secret float parameter is refused with
+makes its result secret, so the return type is `^T`, or a record whose every field
+is secret. It may be written only to secret memory, so the address is a `*^T`. That
+holds for the integer an exchange expects too, since the memory changes only where
+it matches. A declaration that states otherwise is refused with `op.signature`, and
+a secret address with `secret.address`. A secret float parameter is refused with
 `secret.variable_latency`, as a secret operand of any floating-point operation is.
 
 ```mach

@@ -1264,7 +1264,9 @@ at the declaration rather than as an invalid module, whether or not anything cal
 
 A declaration may give no [secret](secrecy.md) it takes back public, which is refused
 with `op.signature` too: an instruction that takes a `^` value, or reads memory holding
-one, returns a `^` type and writes only memory a `*^T` points to. A pointer
+one, returns a `^` type, or a record whose every field is one, and writes only memory a
+`*^T` points to. An instruction that writes an output no parameter addresses, as
+`OpWritePackedPrimitiveIndices4x8NV` does, takes no secret at all. A pointer
 `OpInBoundsAccessChain` or `OpAccessChain` returns points to a `^` type exactly where
 its indexes reach a secret.
 

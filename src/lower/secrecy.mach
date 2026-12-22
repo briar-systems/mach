@@ -13,7 +13,10 @@ use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
 
+use A: std.allocator;
+use std.collections.map;
 use std.collections.slice.Slice;
+use std.collections.vector;
 
 use mach.base.diagnostic;
 use diagnostic_kind: mach.base.diagnostic.kind;
@@ -22,7 +25,8 @@ use base_source: mach.base.source;
 use mach.front.sema.typename;
 use lower_context: mach.lower.context;
 use mach.type;
-use type_kind: mach.type.kind;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
 
 # what an operand is to its operation
 # ---
@@ -59,13 +63,15 @@ pub rec Operand {
 # name:     the operation's name
 # operands: the declaration's parameters in order
 # result:   its return type, nil for none
+# unnamed:  whether the operation writes memory no operand addresses, which no type says is secret
 # ret:      ok, or the refusal or internal failure met
-pub fun held(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, operands: Slice[Operand], result: type_kind.TypeId) err[fail.Fail] {
+pub fun held(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, operands: Slice[Operand], result: type_kind.TypeId, unnamed: bool) err[fail.Fail] {
     var i: usize = 0;
     for (i < operands.size) {
         val from: Operand = operands.data[i];
         if ((sel from.role.address) && type.is_secret(ctx.s.types, from.ty)) { ret refused_address(ctx, span, name, i); }
         if (brings(ctx, from)) {
+            if (unnamed) { ret refused_unnamed(ctx, span, name, from, i); }
             val opt_exposed: opt[usize] = exposed(ctx, operands, i);
             if (sel opt_exposed.some)                                     { ret refused_memory(ctx, span, name, operands, i, opt_exposed.some); }
             if (!type_kind.is_nil(result) && !wholly_secret(ctx, result)) { ret refused_result(ctx, span, name, from, i, result); }
@@ -112,17 +118,58 @@ fun pointee(ctx: *lower_context.LowerContext, t: type_kind.TypeId) type_kind.Typ
     ret opt_t.some.data.pointer.base;
 }
 
-# whether every byte of `t` is secret: a `^` type, or an array of one
+# whether everything a value of `t` holds is secret: a `^` type, an array of what is, or a record or union whose every
+# field is. the discriminator of a tag is public. a walk that cannot answer fails the lowering and reads as public
 fun wholly_secret(ctx: *lower_context.LowerContext, t: type_kind.TypeId) bool {
-    var at: type_kind.TypeId = t;
-    for {
-        if (type.is_secret(ctx.s.types, at)) { ret true; }
-        val opt_t: opt[*type.Type] = type.get(ctx.s.types, at);
-        if (sel opt_t.none)                                  { ret false; }
-        if (opt_t.some.kind == type_kind.TYPE_ARRAY)         { at = opt_t.some.data.array.base; }
-        or (opt_t.some.kind == type_kind.TYPE_RUNTIME_ARRAY) { at = opt_t.some.data.runtime.base; }
-        or                                                   { ret false; }
+    val res_walked: res[bool, A.Error] = secret_walk(ctx, t);
+    if (sel res_walked.err) {
+        lower_context.internal(ctx, fail.refused(res_walked.err));
+        ret false;
     }
+    ret res_walked.ok;
+}
+
+# the walk behind `wholly_secret`, over a worklist so a type nested deeper than any stack is answered, each type once
+fun secret_walk(ctx: *lower_context.LowerContext, t: type_kind.TypeId) res[bool, A.Error] {
+    var pending: vector.Vector[type_kind.TypeId] = vector.init[type_kind.TypeId](ctx.s.alloc);
+    fin { vector.dnit[type_kind.TypeId](?pending); }
+    var seen: map.Map[type_kind.TypeId, bool] = map.init[type_kind.TypeId, bool](ctx.s.alloc);
+    fin { map.dnit[type_kind.TypeId, bool](?seen); }
+    val res_first: res[usize, A.Error] = vector.push[type_kind.TypeId](?pending, t);
+    if (sel res_first.err) { ret res[bool, A.Error].err{res_first.err}; }
+
+    for (pending.len > 0) {
+        var at: type_kind.TypeId = pending.data[pending.len - 1];
+        vector.truncate[type_kind.TypeId](?pending, pending.len - 1);
+        if (type.is_secret(ctx.s.types, at) || map.contains[type_kind.TypeId, bool](?seen, ?at)) { cnt; }
+        val res_seen: res[bool, A.Error] = map.insert[type_kind.TypeId, bool](?seen, at, true);
+        if (sel res_seen.err) { ret res[bool, A.Error].err{res_seen.err}; }
+
+        val opt_t: opt[*type.Type] = type.get(ctx.s.types, at);
+        if (sel opt_t.none) { ret res[bool, A.Error].ok{false}; }
+        val k:       type_kind.TypeKind = opt_t.some.kind;
+        var element: type_kind.TypeId   = type_kind.TYPE_NIL;
+        if (k == type_kind.TYPE_ARRAY)         { element = opt_t.some.data.array.base; }
+        or (k == type_kind.TYPE_RUNTIME_ARRAY) { element = opt_t.some.data.runtime.base; }
+        if (!type_kind.is_nil(element)) {
+            val res_element: res[usize, A.Error] = vector.push[type_kind.TypeId](?pending, element);
+            if (sel res_element.err) { ret res[bool, A.Error].err{res_element.err}; }
+            cnt;
+        }
+
+        # an aggregate is its fields. any other type, a tag and an aggregate with no table yet hold something public
+        if (type.shape_kind(ctx.s.types, at) == type_kind.TYPE_TAG) { ret res[bool, A.Error].ok{false}; }
+        val opt_table: opt[*type_field.Table] = type.field_table_for(ctx.s.types, at);
+        if (sel opt_table.none) { ret res[bool, A.Error].ok{false}; }
+        var i: u32 = 0;
+        for (i < opt_table.some.fields_len) {
+            val field:     type_kind.TypeId    = type.field_entry_at(ctx.s.types, opt_table.some, i).ty;
+            val res_field: res[usize, A.Error] = vector.push[type_kind.TypeId](?pending, field);
+            if (sel res_field.err) { ret res[bool, A.Error].err{res_field.err}; }
+            i = i + 1;
+        }
+    }
+    ret res[bool, A.Error].ok{true};
 }
 
 # parameter `i` refused, a secret pointer the operation accesses memory through
@@ -141,6 +188,15 @@ fun refused_memory(ctx: *lower_context.LowerContext, span: base_source.Span, nam
     fin { typename.type_str_free(ctx.s, res_to.ok); }
     ret refused(ctx, diagnostic_kind.OP_SIGNATURE, span, diagnostic.format(ctx.s.alloc,
         "parameter {} of the declaration of `{}` is `{}`, which brings a secret, but parameter {} is `{}`, public memory the operation writes. take a pointer to secret memory, as `*^T` is", from + 1, name, res_from.ok, to + 1, res_to.ok));
+}
+
+# parameter `i`, `from`, refused, a secret the operation writes to memory no operand addresses
+fun refused_unnamed(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, from: Operand, i: usize) err[fail.Fail] {
+    val res_from: res[str, fail.Fail] = typename.type_to_str(ctx.s, from.ty);
+    if (sel res_from.err) { ret err[fail.Fail].err{res_from.err}; }
+    fin { typename.type_str_free(ctx.s, res_from.ok); }
+    ret refused(ctx, diagnostic_kind.OP_SIGNATURE, span, diagnostic.format(ctx.s.alloc,
+        "parameter {} of the declaration of `{}` is `{}`, which brings a secret, but the operation writes public memory no parameter addresses. take a public type, and declassify the value passed with `:>` when disclosure is intended", i + 1, name, res_from.ok));
 }
 
 # the return type `result` refused, a public value made from the secret of `from`, parameter `i`
