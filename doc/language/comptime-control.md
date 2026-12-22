@@ -65,11 +65,16 @@ unsigned magnitude, so `$if (0xFFFFFFFFFFFFFFFFu64 > 0)` is taken and a cross-si
 comparison agrees with the runtime `if`: `$if (X < Y)` never selects a branch
 that `if (X < Y)` would not. A gate's literal is typed as any literal is (see
 [literals.md](literals.md)): an unsuffixed literal with no typed context is
-`i64`, so the magnitude above needs its suffix. Comptime arithmetic computes the
-exact result and never wraps to an operand's width: with `val Z: u8 = 255`,
-`$if (Z + 1 > 255)` is taken. A result outside the 128-bit range the
-evaluator works in (`i128`, or `u128` when an operand is unsigned) is refused
-with `comptime.overflow` rather than wrapped.
+`i64`, so the magnitude above needs its suffix.
+
+Comptime arithmetic wraps at the type of its operands, as it does at run time:
+with `val Z: u8 = 255`, `Z + 1` is the `u8` 0, so `$if (Z + 1 > 255)` is not taken.
+Widen an operand before a sum that may pass its type: `$if (Z::u32 + 1 > 255)` is
+taken. A literal takes the type of the operand beside it or of the place that
+expects the value, so `val C: u8 = 255 + 1;` is 0 too. Only arithmetic over
+literals alone with no type expected, and over a type wider than 128 bits, is
+exact. A result of it outside the 128-bit range the evaluator works in (`i128`, or
+`u128` when an operand is unsigned) is refused with `comptime.overflow`.
 
 ## Examples
 
