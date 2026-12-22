@@ -287,7 +287,9 @@ reads `*std.allocator.Allocator`), and a name the source writes bare stays
 bare. The source's line breaks and alignment are kept. An alias is what the
 file's `use` lines bind, a `use` inside a `$if` arm binding under that arm's
 condition. Every `$if` arm is read: a name several arms declare is one entry
-with a code block per arm. Then comes its whole docstring.
+with a code block per arm. An arm that forwards the name instead of declaring it
+shows its `fwd` and links what it forwards, under its condition like the others.
+Then comes the entry's whole docstring.
 
 A `$if` chain is tried in order and the first arm whose condition holds is
 taken, and the pages say so once rather than repeat it per arm. Arms that
@@ -307,7 +309,7 @@ written, but an aggregate literal (an array, record, tag or vector) shows only
 its type and `{...}`, as `Op{...}`: its body is source the page points at
 rather than repeats.
 
-A `fwd` is a row of the Forwards table under the name it exports: the kind of
+A name that only `fwd` lines export is a row of the Forwards table: the kind of
 what it forwards, the declaration or module it comes from, linked, and its
 summary. Its alias and name are read the same way, and the declaration it
 forwards is found by name in that module's own file when the module is in the
