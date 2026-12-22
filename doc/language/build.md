@@ -341,7 +341,8 @@ records with the closing summary. It exits `0` when the text parses with no erro
 and `1` when it reports one.
 
 The operand `-` reads stdin to its end, as `mach fmt -` does, and diagnostics name
-it `<stdin>`. A nul byte in it is refused with `source.nul_byte`. Only `--syntax`
+it `<stdin>`. A nul byte in a file or in stdin is refused with `source.nul_byte`, as a
+build refuses one in a module. Only `--syntax`
 reads stdin: a full check names its entry's module from the entry's path, which
 stdin has none of, so `mach check -` is refused with `cli.operand`. `--syntax` takes
 `--report`, `-v` and `-q`, and every selection or entry flag beside it is refused
