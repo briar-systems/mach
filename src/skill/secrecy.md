@@ -1,6 +1,6 @@
 # Mach secrecy and constant-time code
 
-`^T` marks a value whose bits must not show in timing. The compiler keeps a `^` value away from every branch, address and variable-latency instruction, in every function. `#[constant_time("soft"|"hard")]` also proves that on the machine code it emits. `^` is not confidentiality: nothing encrypts a secret, and nothing wipes it unless you call `$zeroize`.
+`^T` marks a value whose bits must not show in timing. In every function the checker refuses source that branches on a `^` value, indexes or loads through it, or gives it to a variable-latency operation. That promises nothing about the emitted code: only `#[constant_time("soft"|"hard")]` proves the same of a function's machine code. `^` is not confidentiality: nothing encrypts a secret, and nothing wipes it unless you call `$zeroize`.
 
 ## Rules where other habits go wrong
 
