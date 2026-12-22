@@ -112,12 +112,12 @@ rec Bound {
 # binding lives here rather than in a caller frame. One server runs one queue.
 var BOUND: Bound;
 
-# how many messages may wait before a push is refused
+# how many slots the ring starts with. it doubles when they are all taken
 #
-# The queue holds whole message bodies, and `didChange` carries a document's
-# full text, so this bounds memory as well as latency. A client that outruns
-# the worker by more than this is answered rather than buffered without limit.
-pub val CAPACITY: usize = 256;
+# A queued message is never refused. A dropped `didChange` would leave the
+# document's text behind the client's for good under incremental sync, and a
+# dropped request would never be answered.
+val INITIAL_CAPACITY: usize = 64;
 
 # construct an empty queue over `alloc`
 # ---
@@ -136,16 +136,33 @@ pub fun init(q: *Queue, alloc: *Allocator) bool {
     q.woken  = false;
     q.live   = false;
 
-    val res_allocate: res[*Job, allocator.Error] = allocate[Job](alloc, CAPACITY);
+    ret grow(q, INITIAL_CAPACITY);
+}
+
+# move the ring into `cap` slots, the queued jobs first and in order
+#
+# The caller holds the lock, or is the only one that can reach the queue.
+# ---
+# q:   the queue
+# cap: the new ring length, more than the jobs queued
+# ret: false when out of memory, with the ring unchanged
+fun grow(q: *Queue, cap: usize) bool {
+    val res_allocate: res[*Job, allocator.Error] = allocate[Job](q.alloc, cap);
     if (sel res_allocate.err) { ret false; }
-    q.jobs = res_allocate.ok;
-    q.cap  = CAPACITY;
+    val jobs: *Job = res_allocate.ok;
+
     var i: usize = 0;
-    for (i < q.cap) {
-        q.jobs[i].body = nil;
-        q.jobs[i].len  = 0;
-        i              = i + 1;
+    for (i < cap) {
+        jobs[i].body = nil;
+        jobs[i].len  = 0;
+        if (i < q.count) { jobs[i] = q.jobs[(q.head + i) % q.cap]; }
+        i = i + 1;
     }
+
+    if (q.jobs != nil) { deallocate[Job](q.alloc, q.jobs, q.cap); }
+    q.jobs = jobs;
+    q.cap  = cap;
+    q.head = 0;
     ret true;
 }
 
@@ -181,7 +198,7 @@ pub fun start(q: *Queue, f: JobFn, sf: SignalFn, fx: ptr) bool {
 # q:    the queue
 # body: nul-terminated message body
 # len:  body length in bytes
-# ret:  true when queued; false when closed, full, or out of memory
+# ret:  true when queued, false when closed or out of memory
 pub fun push(q: *Queue, body: str, len: usize) bool {
     if (body == nil) { ret false; }
 
@@ -192,7 +209,7 @@ pub fun push(q: *Queue, body: str, len: usize) bool {
     copy[len] = 0;
 
     mutex.lock(?q.lock);
-    if (q.closed || q.count == q.cap) {
+    if (q.closed || (q.count == q.cap && !grow(q, q.cap * 2))) {
         mutex.unlock(?q.lock);
         deallocate[u8](q.alloc, copy, len + 1);
         ret false;
@@ -424,25 +441,41 @@ test every_pushed_body_reaches_the_worker_once_in_order {
     ret 0;
 }
 
-# the bound is what stops a client from buying unbounded memory with didChange
-test a_full_queue_refuses_a_push_instead_of_growing {
+# no message is refused however far the reader runs ahead, and growing the ring
+# keeps the push order, across the wrap of a ring that has been popped from
+test a_queue_past_its_ring_keeps_every_body_in_order {
     var pa: Allocator;
     page.make(?pa);
     var q: Queue;
     if (!init(?q, ?pa)) { ret 1; }
+    fin { dnit(?q); }
 
-    var fail: bool  = false;
-    var i:    usize = 0;
-    for (i < CAPACITY) {
-        if (!push(?q, "j", 1)) { fail = true; }
+    # move the head off the first slot so the jobs wrap
+    if (!push(?q, "x", 1)) { ret 2; }
+    var first: Job;
+    if (pop_blocking(?q, ?first) != TAKE_JOB) { ret 3; }
+    free_job(?q, ?first);
+
+    val n: usize = INITIAL_CAPACITY * 4;
+    var i: usize = 0;
+    for (i < n) {
+        var body: [2]u8;
+        body[0] = (i % 26)::u8 + 'a';
+        body[1] = 0;
+        if (!push(?q, (?body[0])::str, 1)) { ret 4; }
         i = i + 1;
     }
-    if (push(?q, "overflow", 8)) { fail = true; }
-    if (depth(?q) != CAPACITY)   { fail = true; }
+    if (depth(?q) != n) { ret 5; }
 
-    dnit(?q);
-    if (fail) { ret 1; }
-    ret 0;
+    i = 0;
+    for (i < n) {
+        var j: Job;
+        if (pop_blocking(?q, ?j) != TAKE_JOB) { ret 6; }
+        val got: u8 = j.body[0];
+        free_job(?q, ?j);
+        if (got != (i % 26)::u8 + 'a') { ret 7; }
+        i = i + 1;
+    }
 }
 
 # a signal carries no payload, so signals that land before the worker looks are
