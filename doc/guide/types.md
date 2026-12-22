@@ -9,7 +9,7 @@ Every value has a written type, and nothing converts without a cast. Pointers, a
 | Truth value | `u1` |
 | Unsigned integers | `u8` `u16` `u32` `u64` `u128` `u256` `u512` |
 | Signed integers | `i8` `i16` `i32` `i64` `i128` `i256` `i512` |
-| Floats | `f16` `f32` `f64` |
+| Floats | `f16` `bf16` `f32` `f64` |
 | Pointers | `*T` and the untyped `ptr` |
 | Arrays | `[N]T` |
 | SIMD vectors | `f32x4`, `u8x16`, any element, `x` and a lane count |

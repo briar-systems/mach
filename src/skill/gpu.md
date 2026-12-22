@@ -132,6 +132,7 @@ Optional device features go in `ext`, each named by its SPIR-V capability:
 | Feature | `ext` name |
 |---|---|
 | `u64`/`i64`, `f64`, `f16`, 8- and 16-bit arithmetic | `Int64`, `Float64`, `Float16`, `Int8`, `Int16` |
+| a cooperative matrix of `bf16` | `BFloat16CooperativeMatrixKHR` and `SPV_KHR_bfloat16` |
 | 8- and 16-bit scalars in a storage buffer | `StorageBuffer8BitAccess`, `StorageBuffer16BitAccess` |
 | 8- and 16-bit scalars in a uniform block | `UniformAndStorageBuffer8BitAccess`, `UniformAndStorageBuffer16BitAccess` |
 | 8- and 16-bit scalars in a push block | `StoragePushConstant8`, `StoragePushConstant16` |

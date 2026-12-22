@@ -166,7 +166,7 @@ LIT_FLOAT ::= digit { digit | "_" }
 
 frac        ::= "." digit { digit | "_" }
 exponent    ::= ( "e" | "E" ) [ "+" | "-" ] digit { digit | "_" }
-float-suffix ::= "f16" | "f32" | "f64"
+float-suffix ::= "f16" | "bf16" | "f32" | "f64"
 ```
 
 A token is a float when it has a fractional part (`.` followed by a digit)

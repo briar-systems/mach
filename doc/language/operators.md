@@ -139,6 +139,33 @@ target's rule, and so is the same operation widened to binary32 by hand and
 narrowed once. binary32 is enough for all four operators, and none needs binary64
 for its rounding.
 
+### bfloat16 arithmetic
+
+`+ - * / %`, unary `-` and the comparisons on `bf16` follow the rules of `f16`
+above, with the result correctly rounded to bfloat16, to nearest with ties to
+even, on every target. The operands widen exactly to binary32, the operation runs
+there once and the result is narrowed once. binary32's 24 significand bits are
+more than twice bfloat16's 8 plus two, and its exponent range is the same, so that
+one rounding is the correct one, subnormal results included. `%` is exact, as it
+is at every float type. Unary `-` flips the sign bit and converts nothing.
+
+```mach
+use std.runtime;
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    val third: bf16 = 1.0bf16 / 3.0;                 # 0.333984375, the nearest bf16
+    val r:     bf16 = 5.5bf16 % 3.0;                 # 2.5, exact
+    val gt:    u1   = third > 0.3333333333333333f64; # 1: compared exactly
+    if (third:~u16 != 0x3EAB || r != 2.5 || gt != 1) { ret 1; }
+    ret 0;
+}
+```
+
+An instruction that computes in bfloat16 and flushes subnormals or accumulates
+without rounding, such as a dot product, is not what an operator means, so no
+operator emits one.
+
 ## Bitwise
 
 `&` `|` `^` `~` `<<` `>>` — work on integer scalars. On integer-lane vectors
@@ -184,8 +211,9 @@ values**, so the result is identical in either operand order:
 - **integer vs integer** — any signedness and width mix is legal and compares
   the true values (e.g. a negative `i64` is never equal to, and always less
   than, any `u64`). Width aliases (`usize`, `isize`) follow their backing type.
-- **float vs float** — any width mix is legal; the narrower operand widens
-  exactly (`f16` -> `f32` -> `f64`).
+- **float vs float** — any mix is legal; both operands widen exactly to the
+  narrowest type that holds the values of both. That is the wider operand's type,
+  except for `f16` against `bf16`, which meet in `f32`.
 - **integer vs float** — a compile error; cast one operand explicitly with
   `::`. An implicit widening would hide `f64` rounding above `2^53`.
 
@@ -539,13 +567,47 @@ Every other conversion is inline integer code on the binary16 encoding, joined t
 the target's binary64 conversion for an integer, never a call. Vectors convert lane by lane with the
 same rule ([types.md](types.md#simd-vectors)).
 
+### `bf16` conversions
+
+`::` to and from `bf16` follows the same rule:
+
+- **`bf16` to `f32` or `f64`** is exact.
+- **`f32` or `f64` to `bf16`** rounds once, to nearest with ties to even, straight
+  from the source, so an `f64` never rounds through `f32` on the way. A value that
+  rounds past the largest finite `bf16` becomes infinity of its sign, and a nonzero
+  value of at most half the smallest subnormal, 2^-134, zero of its sign.
+- **`f16` to `bf16` and back** each round once, since neither type holds every
+  value of the other. `bf16` has 3 significand bits less than `f16`, and `f16` has
+  far less range than `bf16`, so a `bf16` past 65504 may become infinity and a small
+  one zero.
+- **An integer to `bf16`** rounds once, straight from the integer, at every width.
+- **`bf16` to an integer** truncates toward zero, under the rule of every float type
+  ([Float to integer](#float-to-integer)).
+- **`:~`** reads a `bf16`'s bits as a `u16`, an `i16` or an `f16` and back, exactly.
+
+```mach
+use std.runtime;
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    val b:    bf16 = 0.1f64::bf16;    # 0.10009765625, rounded once
+    val n:    bf16 = 100000::bf16;    # 99840, the nearest bf16
+    val h:    f16  = b::f16;          # 0.10009765625, which f16 holds
+    val over: f16  = n::f16;          # past 65504: infinity
+    val one:  bf16 = 1.0009765625f16::bf16; # 1.0
+    if (b:~u16 != 0x3DCD || n:~u16 != 0x47C3 || h != 0.10009765625) { ret 1; }
+    if (over:~u16 != 0x7C00 || one != 1.0) { ret 2; }
+    ret 0;
+}
+```
+
 ### A NaN between float widths
 
-`::` between two float widths (`f16`, `f32`, `f64`) rounds a number once, to nearest
+`::` between two float types (`f16`, `bf16`, `f32`, `f64`) rounds a number once, to nearest
 with ties to even, the same on every target. What it makes of a NaN is the target's,
 because it is what the target's own conversion instruction does:
 
-| target | a NaN converted to another float width |
+| target | a NaN converted to another float type |
 |---|---|
 | x86-64, aarch64 | keeps its sign and the top of its payload, with the quiet bit set |
 | riscv32, riscv64 | the canonical NaN, positive and quiet with an empty payload |
@@ -557,7 +619,8 @@ A conversion folded at compile time follows the build target's rule, so a folded
 toolchain's target model gives no defined NaN for the format converted to, the
 NaN has no rule to follow, so a constant that converts one is refused
 ([A NaN in a constant on a target that leaves it unspecified](#a-nan-in-a-constant-on-a-target-that-leaves-it-unspecified)). An `f16`
-conversion the target has no instruction for follows the same rule. `:~` never
+or `bf16` conversion the target has no instruction for follows the same rule, and
+one between `f16` and `bf16` is a conversion to `f32` and one from it. `:~` never
 converts, so it reads and writes a NaN's bits exactly on every target.
 
 `::` and `:~` may add the `^` secret qualifier to a value, a by-value aggregate
@@ -579,7 +642,7 @@ the two differ only in how they are realized.
 
 | Lane family | `+` `-` | `*` | `/` | `%` | `& \| ^ ~` | `<< >>` | `== != < > <= >=` |
 |---|---|---|---|---|---|---|---|
-| float — `f16x8`, `f32x4`, `f64x2` | yes | yes | yes | no | — | no | → same-shape unsigned mask |
+| float — `f16x8`, `bf16x8`, `f32x4`, `f64x2` | yes | yes | yes | no | — | no | → same-shape unsigned mask |
 | integer — `i8x16` `i16x8` `i32x4` `i64x2` (+ unsigned) | yes | yes | yes | no | yes | yes, by a same-shape or a scalar count | → same-shape unsigned mask |
 
 Both operands of a binary operator must be the **same** vector shape: there is no
@@ -771,7 +834,7 @@ extend-then-multiply path where the vector register is 128 bits. x86-64 under
 `pmullw` beside `pmulhw` over the operands, interleaved by `vpunpcklwd` into the
 32-byte product. Either path gives the same lanes.
 
-`f16` lanes realize per target as [types.md](types.md#simd-vectors) lists: packed
+`bf16` lanes compute as `f32` lanes on every target and are narrowed back. `f16` lanes realize per target as [types.md](types.md#simd-vectors) lists: packed
 on spirv with `Float16`, as `f32` lanes of
 integer code on the lanes' encodings at the vector's width on spirv without `Float16`, and
 otherwise each lane's scalar `f16` operation
@@ -786,7 +849,7 @@ A comparison produces the same-shape **unsigned mask** vector — one lane per i
 lane, all-ones bits (`0xFF…`) for true and all-zeros for false, exactly what the
 hardware compare yields. There is no vector-bool type. The mask element is the
 unsigned integer of the input's lane width: `f32x4` / `i32x4` / `u32x4` → `u32x4`;
-`f64x2` / `i64x2` → `u64x2`; `f16x8` / `i16x8` → `u16x8`; `i8x16` → `u8x16`. Select/blend is
+`f64x2` / `i64x2` → `u64x2`; `f16x8` / `bf16x8` / `i16x8` → `u16x8`; `i8x16` → `u8x16`. Select/blend is
 not an operator; it is the library idiom `(mask & a) | (~mask & b)` over matching
 integer lanes (the tier-3 simd library).
 

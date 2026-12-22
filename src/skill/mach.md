@@ -317,7 +317,7 @@ pub fun add(a: i64, b: i64) i64 {
 |---|---|
 | truth | `u1` (one byte, 0 or 1, no arithmetic) |
 | integers | `u8` `u16` `u32` `u64` `u128` `u256` `u512`, `i8` through `i512` |
-| floats | `f16` `f32` `f64` |
+| floats | `f16` `bf16` `f32` `f64` |
 | pointers | `ptr` (untyped), `*T`, `nil` for any pointer or function value |
 | arrays | `[N]T`, `[_]T` only where an initializing literal gives the length |
 | vectors | element, `x`, lane count: `f32x4`, `i32x8`, `u8x16`. Literal `f32x4{1.0, 2.0, 3.0, 4.0}`, lane `v[0]` by constant index |

@@ -261,7 +261,7 @@ and the result of an `ext fun` is a type C has:
 - an integer of up to 64 bits, and `u128` or `i128` where the target's C
   convention states `__int128` (see
   [128-bit integers](#128-bit-integers-and-__int128)),
-- a float, `f16` included,
+- a float, `f16` and `bf16` included,
 - a pointer or a function,
 - a vector, or an `#[abi_type]` such as `va_list`,
 - a record or union of those, whose fields may also be arrays of them, as a C
@@ -409,6 +409,26 @@ A vector of `f16` lanes is a vector like any other at the boundary and follows
 [Vector arguments and the C ABI](#vector-arguments-and-the-c-abi) for its size:
 on AAPCS64 an `f16x8` is arm_neon.h's `float16x8_t` and an `f16x4` its
 `float16x4_t`, each in the next `v` register.
+
+## `bf16` and `__bf16`
+
+`bf16` is C's `__bf16`, and every row and rule of
+[`f16`](#f16-and-_float16) above holds for it with `__bf16` in place of
+`_Float16`, since each convention gives the two types one treatment:
+
+- the System V x86-64 psABI gives `__bf16` "the same size, alignment, parameter
+  passing and return rules as `_Float16`",
+- the RISC-V psABI gives it "the same parameter passing and return rules as for
+  `_Float16`",
+- AAPCS64 makes both the half-precision fundamental type,
+- on Win64 clang places both alike, under the MSVC and the MinGW triple.
+
+AAPCS64 does not distinguish the two formats in a homogeneous float aggregate, so a
+record of an `f16` and a `bf16` is one and rides two `h` registers.
+
+In a C-variadic tail a `bf16` is refused with the cast to write, `::f64`, as an
+`f16` is. A `bf16x8` is arm_neon.h's `bfloat16x8_t`, and a `bf16x4` its
+`bfloat16x4_t`.
 
 ## Symbol name
 
