@@ -459,8 +459,8 @@ fun rule_atomic_sub(w: *Walk, i: usize) err[fail.Fail] {
 }
 
 # `asm <head> { ... }` that x86's masc reads: each statement's mnemonic and operand words the
-# transition table renames. the previous major's masc took a width suffix and a far pair only at
-# the width they encode for, so the rename encodes the same bytes without tracking the width
+# transition table renames. only a far pointer through memory encodes by the code width, which
+# the block's own directives set and every block starts at 64 bits
 fun rule_asm_x86(w: *Walk, i: usize) err[fail.Fail] {
     if (!word_at(w, i, lexis.KW_ASM) || !kind_at(w, i + 1, token.KIND_ASM_HEAD) || !kind_at(w, i + 3, token.KIND_ASM_BODY)) { ret err[fail.Fail].ok{}; }
     val res_dialect: res[masc_isa.Reader, A.Error] = front_asm.dialect(w.a, w.text, token_at(w, i + 1).span);
@@ -472,23 +472,39 @@ fun rule_asm_x86(w: *Walk, i: usize) err[fail.Fail] {
     val x86: masc_isa.Reader = res_x86.ok;
     if (!sel x86.one)          { ret err[fail.Fail].ok{}; }
     if (x86.one != reader.one) { ret err[fail.Fail].ok{}; }
-    val dialect: *masc_source.Source = ?reader.one.source;
-    val body:    base_source.Span    = token_at(w, i + 3).span;
-    val end:     usize               = body.offset + body.len;
-    var at:      usize               = body.offset;
+    var block: Block            = Block{dialect: ?reader.one.source, far: FAR_64};
+    val body:  base_source.Span = token_at(w, i + 3).span;
+    val end:   usize            = body.offset + body.len;
+    var at:    usize            = body.offset;
     for (at < end) {
-        val res_next: res[usize, fail.Fail] = statement(w, dialect, at, end);
+        val res_next: res[usize, fail.Fail] = statement(w, ?block, at, end);
         if (sel res_next.err) { ret err[fail.Fail].err{res_next.err}; }
         at = res_next.ok;
     }
     ret err[fail.Fail].ok{};
 }
 
+# `far` and the size word of the pointer's offset at each code width, as the previous major's masc
+# encoded a far transfer through memory whatever size the text wrote: m16:16 below 64 bits,
+# the 32-bit width included, and m16:64 in 64-bit code
+val FAR_16: str = "far word";
+val FAR_32: str = "far word";
+val FAR_64: str = "far qword";
+
+# an asm block as its statements are walked
+# ---
+# dialect: its comments, literals and separator
+# far:     `far` and the size of its offset at the width the statements are read at
+rec Block {
+    dialect: *masc_source.Source;
+    far:     str;
+}
+
 # the renames of the statement of an x86 block at `at`, before `end`
 # ---
 # ret: the offset past the statement's line break or separator
-fun statement(w: *Walk, dialect: *masc_source.Source, at: usize, end: usize) res[usize, fail.Fail] {
-    val stop: usize = statement_end(w.text, dialect, at, end);
+fun statement(w: *Walk, block: *Block, at: usize, end: usize) res[usize, fail.Fail] {
+    val stop: usize = statement_end(w.text, block.dialect, at, end);
     var p:    usize = blanks(w.text, at, stop);
     # a statement's labels stand before its mnemonic
     for (p < stop) {
@@ -503,57 +519,114 @@ fun statement(w: *Walk, dialect: *masc_source.Source, at: usize, end: usize) res
     var next:  usize = stop;
     if (stop < end)    { next = stop + 1; }
     if (last == first) { ret res[usize, fail.Fail].ok{next}; }
+
+    if (spelled_as(w.text, first, last - first, ".code16")) { block.far = FAR_16; }
+    or (spelled_as(w.text, first, last - first, ".code32")) { block.far = FAR_32; }
+    or (spelled_as(w.text, first, last - first, ".code64")) { block.far = FAR_64; }
+
     var m: usize = 0;
     for (m < transition.MNEMONIC_COUNT) {
         val row: *transition.Mnemonic = transition.mnemonic_at(m);
         m = m + 1;
         if (!spelled_as(w.text, first, last - first, row.from)) { cnt; }
-        val err_named: err[fail.Fail] = fix_at(w, first, last - first, row.to);
-        if (sel err_named.err) { ret res[usize, fail.Fail].err{err_named.err}; }
-        if (row.operands == transition.OPERANDS_JOINED) {
-            val err_joined: err[fail.Fail] = joined(w, dialect, row, last, stop);
-            if (sel err_joined.err) { ret res[usize, fail.Fail].err{err_joined.err}; }
+        if (row.operands == transition.OPERANDS_FAR) {
+            val err_far: err[fail.Fail] = far_transfer(w, block, row, first, last, stop);
+            if (sel err_far.err) { ret res[usize, fail.Fail].err{err_far.err}; }
+        }
+        or {
+            val err_named: err[fail.Fail] = fix_at(w, first, last - first, row.to);
+            if (sel err_named.err) { ret res[usize, fail.Fail].err{err_named.err}; }
         }
         ret res[usize, fail.Fail].ok{next};
     }
-    val err_words: err[fail.Fail] = operand_words(w, dialect, first, last, stop);
+    val err_words: err[fail.Fail] = operand_words(w, block.dialect, first, last, stop);
     if (sel err_words.err) { ret res[usize, fail.Fail].err{err_words.err}; }
     ret res[usize, fail.Fail].ok{next};
 }
 
-# the far pair `sel, off` after a renamed mnemonic, from `at` to `stop`, written `sel:off`: its one
-# top-level comma and the blanks around it become `:`. any other count of operands is reported
-fun joined(w: *Walk, dialect: *masc_source.Source, row: *transition.Mnemonic, at: usize, stop: usize) err[fail.Fail] {
-    var comma: usize = stop;
-    var count: usize = 0;
-    var depth: usize = 0;
-    var p:     usize = at;
+# the operands of a far transfer: how many top-level commas part them and where the first
+# stands, where their text starts, and the first `[` of it, `stop` for none
+rec Operands {
+    comma:  usize;
+    commas: usize;
+    start:  usize;
+    memory: usize;
+    named:  bool;
+}
+
+fun operands(text: str, dialect: *masc_source.Source, at: usize, stop: usize) Operands {
+    var out:   Operands = Operands{comma: stop, commas: 0, start: stop, memory: stop, named: false};
+    var depth: usize    = 0;
+    var p:     usize    = at;
     for (p < stop) {
-        val skipped: usize = front_asm.skip(dialect, w.text, p, stop);
+        val skipped: usize = front_asm.skip(dialect, text, p, stop);
         if (skipped > p) {
             p = skipped;
             cnt;
         }
-        val c: u8 = w.text[p];
-        if (c == '[' || c == '(' || c == '{') { depth = depth + 1; }
+        val c: u8 = text[p];
+        if (out.start == stop && c != ' ' && c != '\t' && c != '\r') { out.start = p; }
+        if (c == '[' && out.memory == stop)                          { out.memory = p; }
+        if (c == '{')                                                { out.named = true; }
+        if (c == '[' || c == '(' || c == '{')                        { depth = depth + 1; }
         or (c == ']' || c == ')' || c == '}') {
             if (depth > 0) { depth = depth - 1; }
         }
         or (c == ',' && depth == 0) {
-            comma = p;
-            count = count + 1;
+            if (out.commas == 0) { out.comma = p; }
+            out.commas = out.commas + 1;
         }
         p = p + 1;
     }
-    if (count != 1) {
-        ret diagnostic.reportf(w.diags, diagnostic_kind.ASM_SYNTAX, base_source.file_id(1), base_source.span(at, stop - at),
-            "`{}` takes a selector and an offset, and mach migrate rewrites it as `{} sel:off` only from `sel, off`: {}", row.from, row.to, NOTES);
-    }
-    var left: usize = comma;
-    for (left > at && (w.text[left - 1] == ' ' || w.text[left - 1] == '\t')) { left = left - 1; }
-    val right: usize = blanks(w.text, comma + 1, stop);
-    ret fix_at(w, left, right - left, ":");
+    ret out;
 }
+
+# rewrites one `ljmp` or `lcall` from `first` to `stop`, the whole statement or none of it: a
+# pair `sel, off` becomes `sel:off` with its comma and the blanks around it, and a pointer in
+# memory states `far` and the offset's size in place of any size word. anything else is reported
+fun far_transfer(w: *Walk, block: *Block, row: *transition.Mnemonic, first: usize, last: usize, stop: usize) err[fail.Fail] {
+    val ops: Operands = operands(w.text, block.dialect, last, stop);
+
+    if (ops.commas == 1) {
+        var left: usize = ops.comma;
+        for (left > last && (w.text[left - 1] == ' ' || w.text[left - 1] == '\t')) { left = left - 1; }
+        val right:     usize          = blanks(w.text, ops.comma + 1, stop);
+        val err_named: err[fail.Fail] = fix_at(w, first, last - first, row.to);
+        if (sel err_named.err) { ret err_named; }
+        ret fix_at(w, left, right - left, ":");
+    }
+
+    # a `{name}` may stand for a register or for memory, which only the compiler knows
+    if (ops.commas != 0 || ops.memory == stop || ops.named) {
+        ret diagnostic.reportf(w.diags, diagnostic_kind.ASM_SYNTAX, base_source.file_id(1), base_source.span(first, stop - first),
+            "mach migrate cannot rewrite the operands of this `{}`: write `{} sel:off` for a selector and an offset, or `{} far word [m]`, `dword` or `qword` by the pointer's offset, for one through memory: {}",
+            row.from, row.to, row.to, NOTES);
+    }
+
+    val err_named: err[fail.Fail] = fix_at(w, first, last - first, row.to);
+    if (sel err_named.err) { ret err_named; }
+
+    # a size word the text wrote is replaced, and `ptr` and a segment stay
+    val word:  usize = word_end(w.text, ops.start, stop);
+    var sized: bool  = false;
+    var s:     usize = 0;
+    for (s < SIZE_WORD_COUNT) {
+        if (spelled_as(w.text, ops.start, word - ops.start, SIZE_WORDS[s])) { sized = true; }
+        s = s + 1;
+    }
+    if (sized) { ret fix_at(w, ops.start, word - ops.start, block.far); }
+    ret insert_at(w, ops.start, block.far);
+}
+
+# a fix that writes `text` and a space before the byte at `at`
+fun insert_at(w: *Walk, at: usize, text: str) err[fail.Fail] {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Fix](w.fixes, Fix{at: at, len: 0, text: text, pad: 1});
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+val SIZE_WORD_COUNT: usize                = 6;
+val SIZE_WORDS:      [SIZE_WORD_COUNT]str = [SIZE_WORD_COUNT]str{"byte", "word", "dword", "fword", "qword", "tword"};
 
 # each operand word the transition table renames after the mnemonic from `first` to `last`, up
 # to `stop`, outside the block's comments, literals and `{name}` references
