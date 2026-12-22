@@ -4021,6 +4021,23 @@ def run_rename_fields_every_target(server: Path, timeout: float) -> None:
         with RenameProject(server, timeout, parent, "loose", loose, targets) as project:
             project.refused("pair.mach", "    len: i64;", "len", "extent", "main.mach:4", "may be this field")
 
+        # asked in a file only windows reads, the project's own world answers for the target it reads
+        routed = {
+            "pair.mach": records,
+            "main.mach": "use routed.pair.Box;\n\npub fun near(b: *Box) i64 { ret b.len; }\n",
+            "win.mach": "use routed.pair.Box;\n\npub fun far(b: *Box) i64 { ret b.len; }\n",
+        }
+        log = parent / "routed.log"
+        with RenameProject(server, timeout, parent, "routed", routed, targets,
+                           [("app", "static", "main.mach", ["linux-x86_64"]),
+                            ("win", "static", "win.mach", ["windows-x86_64"])],
+                           options={"trace": "messages", "traceFile": str(log)}) as project:
+            texts = project.texts("win.mach", "b.len", "len", "size")
+            require("b.size" in texts["main.mach"] and "b.size" in texts["win.mach"],
+                    f"a use the project's own target reads was missed: {texts!r}")
+            require("under linux-x86_64" not in log.read_text(encoding="utf-8"),
+                    "the target the project's own world reads was loaded a second time")
+
 
 def run_cross_module_references(server: Path, timeout: float) -> None:
     """References and rename reach every module that imports the symbol.
