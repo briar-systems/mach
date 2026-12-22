@@ -81,7 +81,7 @@ pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
 |---|---|
 | `mach dep add <path> <id> --git <url>` | Declare a git dependency, pin it and realize it. It writes the caret range of the newest compatible release, or what `--range <range>` or `--ref <ref>` names |
 | `mach dep add <path> <id> --path <dir>` | Declare a path dependency and copy it |
-| `mach dep remove <path> <id>` | Remove the declaration. `--purge` also deletes the directory |
+| `mach dep remove <path> <id>` | Remove the declaration. `--purge` also deletes the directories the removal orphans |
 | `mach dep pull <path>` | Realize every dependency at its pin |
 | `mach dep update <path> <id>` | Move the pin to the newest commit the declaration selects. `--all` updates every dependency and pins any that has none |
 | `mach dep outdated <path>` | Show the pinned, the newest compatible and the latest release of each |
