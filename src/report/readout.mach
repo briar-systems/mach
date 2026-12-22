@@ -23,6 +23,9 @@
 # the live slot is the one line a terminal shows of what runs now: the open phase, its time so
 # far, how far it is and what it reached last. the engine writes it, the sink draws it.
 
+use std.allocator.page;
+use std.text.string.str_dup;
+use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -31,6 +34,7 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_equals;
 use std.types.string.str_len;
 
 use collections_vector: std.collections.vector;
@@ -703,13 +707,14 @@ pub rec Progress {
     errors:     u32;
     warnings:   u32;
     said:       collections_vector.Vector[u64];
+    a:          *A.Allocator;
 }
 
 # start a unit's progress over sink, timed from now, and send its unit event
 # ---
 # pr:   the storage, which must outlive every use of the returned pointer
 # sink: the command's sink, or nil
-# a:    holds the keys of the reports the unit delivers, until its summary
+# a:    holds the slowest names and the keys of the reports the unit delivers, until its summary
 # u:    the unit
 # ret:  pr, or nil when there is no sink
 pub fun start(pr: *Progress, sink: *Sink, a: *A.Allocator, u: Unit) *Progress {
@@ -722,9 +727,11 @@ pub fun start(pr: *Progress, sink: *Sink, a: *A.Allocator, u: Unit) *Progress {
     pr.errors     = 0;
     pr.warnings   = 0;
     pr.said       = collections_vector.init[u64](a);
+    pr.a          = a;
     var i: usize = 0;
     for (i < PHASE_COUNT) {
-        phase_reset(?pr.phases[i]);
+        pr.phases[i].slowest = nil;
+        phase_reset(pr, ?pr.phases[i]);
         pr.phases[i].open    = false;
         pr.phases[i].started = Instant.none{};
         i                    = i + 1;
@@ -738,7 +745,7 @@ pub fun start(pr: *Progress, sink: *Sink, a: *A.Allocator, u: Unit) *Progress {
     ret pr;
 }
 
-fun phase_reset(p: *PhaseState) {
+fun phase_reset(pr: *Progress, p: *PhaseState) {
     p.carved          = 0;
     p.borrowed        = 0;
     p.summed_time     = 0;
@@ -746,8 +753,14 @@ fun phase_reset(p: *PhaseState) {
     p.summed          = 0;
     p.dropped         = 0;
     p.items           = 0;
-    p.slowest         = nil;
     p.slowest_elapsed = 0;
+    slowest_drop(pr, p);
+}
+
+# free the slowest item's name the phase holds
+fun slowest_drop(pr: *Progress, p: *PhaseState) {
+    if (p.slowest != nil) { str_free(pr.a, p.slowest); }
+    p.slowest = nil;
 }
 
 # phase ph's row opens now; its time runs to phase_end, less what is carved out of it. a
@@ -755,7 +768,7 @@ fun phase_reset(p: *PhaseState) {
 pub fun phase_begin(pr: *Progress, ph: Phase) {
     if (pr == nil) { ret; }
     val p: *PhaseState = ?pr.phases[ph];
-    phase_reset(p);
+    phase_reset(pr, p);
     p.open        = true;
     p.started     = sample();
     p.hosted      = whole(ph);
@@ -886,13 +899,18 @@ pub fun counts_end(pr: *Progress) {
     }
 }
 
-# count an item against its phase, keep it when it is the slowest, and send it
+# count an item against its phase, keep a copy of its name when it is the slowest, and send
+# it. a name that cannot be copied leaves the row without one
 fun item_send(pr: *Progress, it: Item) {
     val p: *PhaseState = ?pr.phases[it.phase];
     p.items = p.items + 1;
-    if (p.slowest == nil || it.elapsed > p.slowest_elapsed) {
-        p.slowest         = it.name;
+    if (p.items == 1 || it.elapsed > p.slowest_elapsed) {
+        slowest_drop(pr, p);
         p.slowest_elapsed = it.elapsed;
+        if (it.name != nil) {
+            val res_name: res[str, A.Error] = str_dup(pr.a, it.name);
+            if (sel res_name.ok) { p.slowest = res_name.ok; }
+        }
     }
     deliver(pr.sink, Event.item{it});
 }
@@ -931,6 +949,7 @@ fun phase_close(pr: *Progress, ph: Phase, count: u32, noun: Noun, bytes: u64, si
     deliver(pr.sink, Event.phase{PhaseEnd{phase: ph, count: count, noun: noun, elapsed: wall + p.summed_time, threads: threads,
         dropped: p.dropped, slowest: slowest, slowest_elapsed: p.slowest_elapsed, bytes: bytes, sized: sized,
         errors:  pr.errors - p.errors_at, warnings: pr.warnings - p.warnings_at}});
+    slowest_drop(pr, p);
 }
 
 # the live slot shows the latest phase with no parent still open, or nothing when none is
@@ -1020,5 +1039,35 @@ pub fun summary(pr: *Progress, sum: Summary) {
         if (s.other < 0) { s.other = 0; }
     }
     val err_freed: err[A.Error] = collections_vector.dnit[u64](?pr.said);
+    var i:         usize        = 0;
+    for (i < PHASE_COUNT) {
+        slowest_drop(pr, ?pr.phases[i]);
+        i = i + 1;
+    }
     deliver(pr.sink, Event.summary{s});
+}
+
+# keeps in `ctx`, a *bool, whether a phase row named the item "slow" as its slowest
+#[testing]
+fun slowest_heard(ctx: ptr, ev: *Event) {
+    if (!sel ev.phase) { ret; }
+    val heard: *bool = ctx::*bool;
+    if (ev.phase.slowest != nil) { @heard = str_equals(ev.phase.slowest, "slow"); }
+}
+
+# a name the caller frees or rewrites after item_spent is still the row's
+test item_spent__the_slowest_name_is_copied {
+    var alloc: A.Allocator;
+    page.make(?alloc);
+    var heard:    bool      = false;
+    var sink:     Sink      = Sink{ctx: (?heard)::ptr, on_event: slowest_heard, level: LEVEL_ITEMS};
+    var progress: Progress;
+    val pr:       *Progress = start(?progress, ?sink, ?alloc, Unit{});
+    var name:     [5]u8     = "slow\0";
+    phase_begin(pr, LOWER);
+    item_spent(pr, LOWER, ?name[0], 9);
+    name[0] = 'f';
+    item_spent(pr, LOWER, "quick", 1);
+    phase_end(pr, LOWER, 2, 0);
+    if (!heard) { ret 1; }
 }
