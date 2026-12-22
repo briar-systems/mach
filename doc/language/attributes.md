@@ -1201,10 +1201,14 @@ a thread entry point whose register state at entry *is* the interface.
   define each function's entry and return in their own form, so `naked` there
   is refused where it is written (`target.unsupported_op`). A naked function
   shared between targets is declared under a `$if` that leaves such a target out.
-- **No unwind entry.** A naked function states no frame, so the object holds no
-  `.eh_frame` FDE, `.pdata` or compact unwind record for it, whatever the
-  profile's `unwind` key says: its body is entered with no frame the compiler
-  could describe.
+- **No unwind entry, unless it never returns.** A naked function states no
+  frame, so the object holds no `.eh_frame` FDE, `.pdata` or compact unwind
+  record for it, whatever the profile's `unwind` key says: its body is entered
+  with no frame the compiler could describe. One that is `#[noreturn]` as well
+  is the bottom of its stack, as a program's or a thread's first code is, and
+  that much is known: with `unwind` on, its `.eh_frame` FDE states the return
+  address undefined, so a debugger or a profiler ends its walk there. Windows'
+  unwind codes have no such statement, so there it has no record either.
 - **Debug info carries no `DW_AT_frame_base`** for a naked subprogram. Every
   other function has a frame base the compiler established and can name; this
   one does not, so it declares none rather than pointing at a register the asm
