@@ -7593,7 +7593,11 @@ def run_hung_worker(server: Path, timeout: float) -> None:
         # shutdown terminates even while analysis is wedged, with the code the
         # protocol asks for: a server that will not exit is one the user has to
         # go and find
-        for send_shutdown, expected in ((True, 0), (False, 1)):
+        # closing stdin, with or without `exit`, must not stop the clock
+        for send_shutdown, send_exit, close_stdin, expected in (
+                (True, True, False, 0), (False, True, False, 1),
+                (True, True, True, 0), (False, True, True, 1),
+                (True, False, True, 0), (False, False, True, 1)):
             with tempfile.TemporaryDirectory(prefix="mach-lsp-downhang-") as directory:
                 root = Path(directory).resolve()
                 main, _, text = write_project(root, "downhang", 6)
@@ -7615,11 +7619,15 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                         session._send({"jsonrpc": "2.0", "id": session.next_id,
                                        "method": "shutdown"})
                         session.next_id += 1
-                    session.notify("exit", {})
+                    if send_exit:
+                        session.notify("exit", {})
+                    if close_stdin:
+                        session.proc.stdin.close()
 
                     code = session.proc.wait(timeout=timeout)
                     require(code == expected,
-                            f"a wedged shutdown exited {code}, want {expected}")
+                            f"a wedged shutdown (exit {send_exit}, stdin closed {close_stdin}) "
+                            f"exited {code}, want {expected}")
                 finally:
                     with contextlib.suppress(Exception):
                         session.abort()

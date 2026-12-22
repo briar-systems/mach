@@ -23,7 +23,8 @@
 #     into the mirror, and writes it to the current worker;
 #   - the main thread relays worker output, and on the worker's death reaps it,
 #     spawns a replacement, and arms a replay;
-#   - the watchdog ends a worker that is stuck, or slow to exit (`watchdog`).
+#   - the watchdog ends a worker that is stuck, slow to exit, or idle once the
+#     client is gone (`watchdog`).
 #
 # The replay is performed by the client pump rather than by the thread that
 # spawned the worker, and that is not an arbitrary split. Replaying a session
@@ -92,12 +93,14 @@ pub val EXIT_WORKER_CRASHED: i64 = 3;
 # session that has crashed this many times is not going to stop.
 val MAX_RESTARTS: i64 = 5;
 
-# how many replacements may die without ever answering anything
+# how many replacements may die without ever answering a request
 #
-# A worker that dies having emitted no frame at all died on the session itself -
-# on replay, or on the first thing it was asked - so replacing it again reruns
-# exactly what killed it. Two of those in a row is a crash loop, and the useful
-# response is to stop and say so rather than to keep spawning.
+# A worker that dies having answered no request died on the session itself - on
+# replay, or on the first thing it was asked - so replacing it again reruns
+# exactly what killed it. What it sends unasked, replayed diagnostics and
+# progress included, is no evidence it got past that. Two of those in a row is a
+# crash loop, and the useful response is to stop and say so rather than to keep
+# spawning.
 val MAX_BARREN: i64 = 2;
 
 # how long the worker gets to exit on its own after the client says `exit`
@@ -117,6 +120,8 @@ val WATCH_TICK_NS: i64 = 200000000;
 # watchdog from signalling a pid the main thread has reaped. The atomics are
 # read across threads without a lock.
 # ---
+# stop:        the relay is over: the last worker is reaped
+# gone_at:     when the client closed its end, 0 while it is open
 # reqs:        the client requests the worker owes an answer
 # loading:     the worker is loading a project
 # progress_at: when the deadline clock last started
@@ -128,6 +133,7 @@ rec Relay {
     to_worker:   usize;
     mir:         mirror.Mirror;
     stop:        i64;
+    gone_at:     i64;
     need_replay: i64;
     swallow:     i64;
     pid_mu:      mutex.Mutex;
@@ -209,6 +215,7 @@ pub fun run(alloc: *Allocator) i64 {
     RELAY.alloc       = alloc;
     RELAY.mu          = mutex.make();
     RELAY.stop        = 0;
+    RELAY.gone_at     = 0;
     RELAY.need_replay = 0;
     RELAY.swallow     = 0;
     RELAY.pid_mu      = mutex.make();
@@ -302,7 +309,8 @@ pub fun run(alloc: *Allocator) i64 {
         # a worker ended during shutdown is not a crash to recover from - the
         # client is leaving, and the kill was ours. The protocol's own rule
         # decides the code, because the worker no longer can.
-        if (atomic.load(?RELAY.exit_at) != 0) {
+        if (atomic.load(?RELAY.exit_at) != 0
+            || (atomic.load(?RELAY.gone_at) != 0 && atomic.load(?RELAY.timed_out) != 0)) {
             trace.logf("supervisor: worker ended during shutdown by signal {}", sig);
             code = 1;
             if (atomic.load(?RELAY.down_seen) != 0) { code = 0; }
@@ -312,11 +320,15 @@ pub fun run(alloc: *Allocator) i64 {
         if (answered == 0) { barren = barren + 1; }
         or                 { barren = 0; }
 
+        # decided under the lock the client pump leaves under, so a replacement
+        # is never started for a client that will not feed it
+        mutex.lock(?RELAY.mu);
         val may_retry: bool = restarts < MAX_RESTARTS
             && barren < MAX_BARREN
             && mirror.has_session(?RELAY.mir)
-            && atomic.load(?RELAY.stop) == 0;
+            && atomic.load(?RELAY.gone_at) == 0;
         if (!may_retry) {
+            mutex.unlock(?RELAY.mu);
             var lost: pending.Ledger = take_owed();
             report_crash(alloc, sig, false, ?lost);
             code = EXIT_WORKER_CRASHED;
@@ -331,7 +343,6 @@ pub fun run(alloc: *Allocator) i64 {
         # means every frame the client sends in reaction to the crash arrives at
         # a worker that exists, behind a replay that is already pending.
         os.close(reading);
-        mutex.lock(?RELAY.mu);
         os.close(RELAY.to_worker);
         RELAY.to_worker = os.INVALID_HANDLE;
         # what the dead worker owed is settled under the same lock the pump
@@ -423,12 +434,17 @@ fun start_worker(launch: *Launch, to: *usize, from: *usize) i64 {
     ret pid;
 }
 
-# end a worker that has stopped answering, and bound shutdown
+# end a worker that has stopped answering, and bound shutdown, until the main
+# thread has reaped the last worker
 #
 # The request deadline bounds how long the worker may spend on one message while
 # a request waits for it. The clock restarts whenever the worker takes up its
 # next message or answers one, and stops while it loads a project or when every
 # waiting request is held for a build (`sideband`).
+#
+# Once the client has closed its end the worker may still be working through what
+# was sent before that, so it is ended only when it has made no progress for the
+# length of the deadline, loading included.
 #
 # A compiler stuck in non-cooperative code cannot read a cancellation frame, so
 # there is nothing to ask: the only way to get the session back is to end the
@@ -462,6 +478,18 @@ fun watchdog(arg: *u8) {
         if (doomed == 0 && leaving != 0 && now - leaving > SHUTDOWN_GRACE_NS) {
             doomed = atomic.load(?r.pid);
             if (doomed > 0) { trace.logf("supervisor: worker did not exit, ending pid {}", doomed); }
+        }
+
+        # or one that has stopped moving after the client closed its end
+        val gone: i64 = atomic.load(?r.gone_at);
+        if (doomed == 0 && gone != 0) {
+            var moved: i64 = gone;
+            if (since > moved) { moved = since; }
+            if (now - moved > atomic.load(?r.deadline)) {
+                atomic.store(?r.timed_out, 1);
+                doomed = atomic.load(?r.pid);
+                if (doomed > 0) { trace.logf("supervisor: client gone and worker stalled, ending pid {}", doomed); }
+            }
         }
 
         if (doomed > 0) {
@@ -577,8 +605,8 @@ fun pump_client(arg: *u8) {
     mutex.lock(?r.mu);
     if (r.to_worker != os.INVALID_HANDLE) { os.close(r.to_worker); }
     r.to_worker = os.INVALID_HANDLE;
+    atomic.store(?r.gone_at, now_ns());
     mutex.unlock(?r.mu);
-    atomic.store(?r.stop, 1);
 }
 
 # forget a request the worker has answered

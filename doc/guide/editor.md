@@ -33,7 +33,7 @@ The server reads its configuration once, from the `initialize` request. Each set
 - A relative `traceFile` is a path under the workspace root, the first of `workspaceFolders`, else `rootUri`. With neither, or when the path climbs out of the root, it is ignored. A relative `MACH_LSP_TRACE_FILE` is under the directory the server was started in.
 - A key the server does not know, or a value it cannot use, is ignored and noted in the trace. Configuration never fails `initialize`.
 - `workspace/didChangeConfiguration` is ignored.
-- `requestDeadlineMs` bounds how long the worker may spend on one message while a request waits for it. Past it, every waiting request is answered `ServerCancelled` and the worker is replaced. Loading a project does not count against it.
+- `requestDeadlineMs` bounds how long the worker may spend on one message while a request waits for it. Past it, every waiting request is answered `ServerCancelled` and the worker is replaced. Loading a project does not count against it. Once the editor closes the server's input, a worker that makes no progress for that long is ended, loading or not.
 
 ## Tracing
 
