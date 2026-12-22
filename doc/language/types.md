@@ -397,7 +397,9 @@ operator is the `simd` profile lever ([manifest.md](manifest.md),
 ## Handles
 
 A **handle** is a type whose representation is not the program's: the owning target
-mints it and the pipeline binds it. A shader reads a texture through one.
+mints it. Most kinds name a **resource** the pipeline binds, and a shader reads a texture
+through one. A kind may instead be a **value** the program holds, as a SPIR-V cooperative
+matrix is, and the target's handle catalog states which each kind is.
 
 The language knows only the machinery. A handle is a **bodyless `def`** carrying
 `#[handle(target, constructor, operands...)]`, and which constructors exist, what
@@ -487,40 +489,45 @@ so `Sampler2D` names the image it wraps rather than restating that image's opera
 and cannot disagree with it. These are the only places an attribute argument is read
 as a type, and a name there that is neither a scalar nor a handle is refused.
 
-Every rule a handle carries follows from the one fact the attribute states, and the
-set is fixed and closed rather than varied per declaration:
+Every rule a handle carries follows from its kind, and the set is fixed and closed
+rather than varied per declaration:
 
 - no fields, no indexing, no construction
-- it cannot be a local binding
-- it cannot be a record or union field
-- it cannot sit behind a pointer or inside an array
-- it reaches an operation only by being passed to one, bound as a descriptor
+- it cannot be a record or union field, or a tag's payload
+- it cannot sit inside an array or behind a pointer to a pointer
 - its extent is declared by the owning target
+- a resource is a module binding with a descriptor, never a local, and reaches an
+  operation only by being passed to one
+- a value is a local, assigned, passed and returned as any value is, zero in a `var` with
+  no initializer, and never a module binding (see
+  [gpu.md](gpu.md#cooperative-matrices))
 
-A handle declared as a local binding, a record or union field, an array element
-or behind a pointer to a pointer is refused with `handle.storage`.
+A handle anywhere its kind does not allow is refused with `handle.storage`, and a
+resource bound by no descriptor with `handle.unbound`.
 
 A generic function takes a handle as a type argument, and each instance is held to
 these rules as the same function written out would be: the handle is passed by value,
-behind a pointer to its binding, or returned, and never named as a local or placed in an
-array. A generic record, union or tag is refused a type argument that would put a handle
+behind a pointer to it, or returned, never placed in an array, and named as a local only
+where it is a value. A generic record, union or tag is refused a type argument that would put a handle
 in one of its fields or payloads, directly or behind a pointer, array or secret, since
 that instance is a record holding a handle.
 
-A pointer to a handle is the address of its binding, and that is the only indirection
-a handle takes. A pointer to a pointer to a handle, or any deeper chain, is refused in
+A pointer to a handle is the address of its binding, or of the local a value is in, and
+that is the only indirection a handle takes. A pointer to a pointer to a handle, or any deeper chain, is refused in
 every annotation (a parameter, a result, a local, a field or a type argument), since
 the inner pointer would be one the program stores and may reassign, so the handle
 would trace to no binding.
 
-`$size_of` a handle is the target's pointer size, and `$align_of` its alignment: it is
+`$size_of` a resource's handle is the target's pointer size, and `$align_of` its alignment: it is
 a name for a resource, and a pointer is the shape every target already has for that, so
 a handle sizes as `ptr` does on the same build. On SPIR-V that is the physical pointer's
 8 bytes where the target selects `PhysicalStorageBufferAddresses`, as `vulkan1.3` and no
 `env` do, and under logical addressing alone, where a pointer has no size, `$size_of` a
 handle is refused with `spirv.unsupported` as `$size_of(ptr)` is. On a target that mints
 no such type the declaration is **inert**: it still denotes a type and still sizes, and
-an operation over it is an undefined symbol at link.
+an operation over it is an undefined symbol at link. `$size_of` and `$align_of` a handle
+that is a value are refused with `handle.storage` on every target, since only the target's
+driver knows how one is held.
 
 An `image` of `Dim` `SubpassData` is a **subpass input**, which reads the attachment a
 previous subpass wrote at the fragment's own place. It is declared with `Sampled` `2`,

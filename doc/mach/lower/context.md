@@ -1282,7 +1282,7 @@ pub fun laid_type(lc: *LowerContext, tid: mach.type.kind.TypeId) res[Type, mach.
 
 the type the layout intrinsics read for source type `tid`: a handle sizes and aligns as the
 target's `ptr`, as a name for a resource the target mints or an inert one it does not, and any
-other type as it lowers
+other type as it lowers. sema refuses the layout of a handle held as a value
 
 ### resolve_layout_intrinsic
 

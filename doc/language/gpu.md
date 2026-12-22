@@ -437,7 +437,8 @@ for every access, as a CPU's is, does nothing with it.
 `gpu.sampler` binds a **handle** by descriptor set and binding, at the same descriptor
 addressing `gpu.uniform` and `gpu.storage` use, so a host binds one the way it binds the
 others. Its type must be a **handle type**, a bodyless `def` carrying `#[handle]`
-(see [types.md](types.md)), and a handle type must carry this attribute: a handle
+(see [types.md](types.md)), and a handle type must carry this attribute, unless its kind
+is a value, which is no binding ([below](#cooperative-matrices)). Such a handle
 names a descriptor rather than an object with storage, so one with no descriptor
 address is reachable from no stage. A handle's one indirection is a pointer to its
 binding, passed to a function. A handle cannot sit behind a pointer to a pointer,
@@ -604,8 +605,8 @@ fun frag_sep() { out_colour = sample(combine(base_tex, base_smp), in_uv); }
 
 The combined value is handed straight to the sample rather than named: SPIR-V
 requires an `OpSampledImage` result be consumed by an image instruction in the block
-that produced it, which is the same rule that makes a handle-typed local a compile
-error. Returning one, or passing one to a function, is refused with
+that produced it, which is the same rule that makes a local of a bound handle's type a
+compile error. Returning one, or passing one to a function, is refused with
 `op.result_flow`, and so is a sample whose later operand branches, as `&&` and `||`
 do, since its sampled image would then be consumed in another block. Compute such an
 operand into a binding before the call.
@@ -851,6 +852,86 @@ still denotes a type and still sizes at the target's pointer width, so a library
 handles compiles on a machine target. A constructor name the selected target does
 not define, an operand count that disagrees with the constructor's, or an operand
 combination the target cannot emit is a compile error at the declaration.
+
+The target's handle catalog states of each kind whether it is a resource a descriptor
+binds, as an image, a sampler and a sampled image are, or a value the program holds, as a
+cooperative matrix is. The kind alone decides it, and nothing in the declaration does.
+
+### Cooperative matrices
+
+A **cooperative matrix** (`SPV_KHR_cooperative_matrix`) is a matrix the invocations of a
+scope hold and multiply together, each keeping the part of it the driver gives it. Its
+handle is a value: a local `val` or `var` holds it, `=` assigns it, a function takes it and
+returns it, and a pointer to such a local may be passed. A `var` with no initializer is zero
+in every component, so an accumulating loop is written as one over a number is:
+
+```mach
+val SUBGROUP: u32 = 3;
+
+#[handle("spirv", "cooperative_matrix", f32, SUBGROUP, 8, 16, 0)]
+def Left;
+#[handle("spirv", "cooperative_matrix", f32, SUBGROUP, 16, 8, 1)]
+def Right;
+#[handle("spirv", "cooperative_matrix", f32, SUBGROUP, 8, 8, 2)]
+def Sum;
+
+#[intrinsic("spirv", "core", "OpCooperativeMatrixLoadKHR")]
+fun load_left(from: *f32, layout: u32, stride: u32) Left;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixLoadKHR")]
+fun load_right(from: *f32, layout: u32, stride: u32) Right;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixMulAddKHR")]
+fun multiply_add(a: Left, b: Right, sum: Sum) Sum;
+#[intrinsic("spirv", "core", "OpCooperativeMatrixStoreKHR")]
+fun store_sum(to: *f32, sum: Sum, layout: u32, stride: u32);
+
+rec Matrix { data: [4096]f32; }
+
+#[gpu.storage(0, 0)] var left:  Matrix;
+#[gpu.storage(0, 1)] var right: Matrix;
+#[gpu.storage(0, 2)] var out:   Matrix;
+
+#[gpu.stage("compute")]
+#[gpu.workgroup(32, 1, 1)]
+fun main() {
+    var sum: Sum;
+    var k:   u32 = 0;
+    for (k < 64) {
+        sum = multiply_add(load_left(?left.data[k], 0, 64), load_right(?right.data[k * 64], 0, 64), sum);
+        k   = k + 16;
+    }
+    store_sum(?out.data[0], sum, 0, 64);
+}
+```
+
+The operands are the component type, the scope that shares the matrix, its rows, its
+columns and its use, each a constant: `0` for the left matrix of a multiply
+(`MatrixAKHR`), `1` for the right (`MatrixBKHR`) and `2` for the accumulator and the result
+(`MatrixAccumulatorKHR`). The size is part of the type, so a module is built per size, and
+the pointer a load or a store takes addresses the matrix's first element in a buffer or in
+`gpu.shared` memory. The layout is a constant, `0` for rows stored one after another and
+`1` for columns, and the stride is the count of elements from one of them to the next.
+
+`OpCooperativeMatrixMulAddKHR` multiplies an M by K matrix by a K by N one and adds an M by
+N accumulator, all of one scope. A declaration whose matrices disagree is refused with
+`op.signature`, naming the operand: a right matrix whose rows are not the left's columns, an
+accumulator or a result of another size, a matrix in another use's place, or a handle of
+another kind.
+
+A target selects the feature by two names in `ext`, `"CooperativeMatrixKHR"` and the
+extension `"SPV_KHR_cooperative_matrix"` that brings it, and an instruction without them is
+refused with `spirv.capability` naming both. Vulkan holds a module with cooperative
+matrices to the Vulkan memory model, which `vulkan1.3` and no `env` select. `vulkan1.2`
+names `"VulkanMemoryModel"` in `ext` too, and an older environment has too low a version for
+the extension.
+
+Every invocation of the scope reaches a load, a store and a multiply together, so no pass
+moves one across control flow. The program keeps its side: a matrix chosen or assigned
+under a condition that differs between the invocations of the scope has no defined value.
+
+A cooperative matrix has no fields, no indexing, no literal and no operator, and neither
+`$size_of` nor `$align_of` answers for one, since only the driver knows how it is held. It
+is refused with `handle.storage` as a module binding, a field, a payload or an array
+element.
 
 ## `intrinsic(target, set, name)` — a function that *is* a target instruction
 
@@ -1223,6 +1304,8 @@ is declared with.
 | `OpImageQueryLod` | the result is a 2-vector of floats, and the coordinate is 32-bit floats |
 | the `OpImageSparse*` rows | the coordinate is 32-bit floats (integers for `OpImageSparseFetch`, either for `OpImageSparseRead`), and the reference an `f32` scalar; the result structure is not held |
 | `OpControlBarrier`, `OpMemoryBarrier`, every atomic and every `OpGroupNonUniform*` row | each scope and memory semantics operand is a 32-bit integer scalar constant (SPIR-V's `Scope <id>` and `Memory Semantics <id>`, and 2.16.2) |
+| `OpCooperativeMatrixLoadKHR`, `OpCooperativeMatrixStoreKHR` | the pointer points to an integer or float scalar or vector, and the layout and the stride are 32-bit integers |
+| `OpCooperativeMatrixMulAddKHR` | the left, right, accumulator and result matrices state the uses `0`, `1`, `2` and `2`, one scope, and sizes of M by K, K by N, M by N and M by N |
 
 A relation on a pointer operand, such as the out-pointer `Modf` and `Frexp` store
 their second part through, holds the type it points to. The pointer may address a
@@ -1235,8 +1318,8 @@ pub fun frexp(x: f32x4, exp: *i32x4) f32x4;
 ```
 
 A declaration that returns a handle is refused with `op.signature` unless its row
-names the operand its result derives from, since a handle holds a binding's
-descriptor and only that operand says whose. Each math row and subgroup row states the
+states the kind of handle its result is, as `OpSampledImage` and
+`OpCooperativeMatrixLoadKHR` do, and the kind it returns is that one. Each math row and subgroup row states the
 class of number it operates on. The GLSL.std.450 float rows and `OpDot` operate on a
 scalar or vector of floats, the trigonometric and exponential rows, `Pow`, `Radians` and
 `Degrees` on floats of 16 or 32 bits only, the pack and unpack rows on the 32-bit and 64-bit
