@@ -3683,6 +3683,128 @@ def run_rename_validation(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+class RenameProject:
+    """A project of several targets, every file open, whose renames are held to their promise.
+
+    A rename the server answers with edits is applied to a copy of the project,
+    and the compiler must accept the copy under every target the project
+    declares. `texts` gives the files of the copy, so a test can also say what
+    the rename must and must not have touched.
+    """
+
+    LINUX = ("linux-x86_64", "linux", "sysv64")
+    WINDOWS = ("windows-x86_64", "windows", "win64")
+
+    def __init__(self, server: Path, timeout: float, parent: Path, name: str, files: dict[str, str],
+                 targets: list[tuple[str, str, str]] | None = None,
+                 artifacts: list[tuple[str, str, str, list[str]]] | None = None,
+                 options: dict[str, Any] | None = None) -> None:
+        self.files = files
+        self.timeout = timeout
+        self.targets = targets or [self.LINUX]
+        self.root = write_worlds_project(parent, name, self.targets,
+                                         artifacts or [("app", "static", "main.mach", ["*"])], files)
+        self.copy = parent / f"{name}-renamed"
+        self.compiler = os.environ.get("MACH_COMPILER") or shutil.which("mach")
+        self.session = LspSession(server, self.root, timeout)
+        params: dict[str, Any] = {"rootUri": self.root.as_uri(), "capabilities": {}}
+        if options is not None:
+            params["initializationOptions"] = options
+        self.session.request("initialize", params)
+        self.session.notify("initialized", {})
+        for file, text in files.items():
+            uri = (self.root / "src" / file).as_uri()
+            self.session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 1, "text": text}})
+            self.session.diagnostics(uri, 1)
+
+    def __enter__(self) -> "RenameProject":
+        return self
+
+    def __exit__(self, kind: Any, value: Any, trace: Any) -> None:
+        if kind is None:
+            self.session.finish()
+        else:
+            self.session.abort()
+
+    def at(self, file: str, within: str, needle: str) -> dict[str, Any]:
+        return {"textDocument": {"uri": (self.root / "src" / file).as_uri()},
+                "position": nav_position(self.files[file], within, needle)}
+
+    def token(self, file: str, within: str, needle: str) -> str | None:
+        """The text prepareRename says a rename at the cursor replaces."""
+        found = self.session.request("textDocument/prepareRename", self.at(file, within, needle))["result"]
+        if found is None:
+            return None
+        line = self.files[file].splitlines()[found["start"]["line"]]
+        return line[found["start"]["character"]:found["end"]["character"]]
+
+    def references(self, file: str, within: str, needle: str) -> dict[str, list[int]]:
+        """The lines, from 1, of every reference, by file."""
+        found: dict[str, list[int]] = {}
+        for place in self.session.request("textDocument/references", {
+                **self.at(file, within, needle), "context": {"includeDeclaration": True}})["result"]:
+            found.setdefault(Path(uri_file(place["uri"])).name, []).append(place["range"]["start"]["line"] + 1)
+        return {name: sorted(lines) for name, lines in found.items()}
+
+    def texts(self, file: str, within: str, needle: str, new_name: str) -> dict[str, str]:
+        """Rename, check the result under every target, and return its files."""
+        what = f"renaming {needle!r} of {file} to {new_name!r}"
+        answer = self.session.call("textDocument/rename", {**self.at(file, within, needle), "newName": new_name})
+        require("error" not in answer, f"{what} was refused: {answer!r}")
+        changes = (answer["result"] or {}).get("changes") or {}
+        require(changes, f"{what} produced no edits: {answer!r}")
+        if self.copy.exists():
+            shutil.rmtree(self.copy)
+        shutil.copytree(self.root, self.copy)
+        apply_workspace_edit({uri.replace(self.root.as_uri(), self.copy.as_uri(), 1): e for uri, e in changes.items()})
+        for target, _, _ in self.targets:
+            if self.compiler is None:
+                break
+            done = subprocess.run([self.compiler, "check", str(self.copy), "--target", target],
+                                  capture_output=True, text=True, timeout=self.timeout)
+            require(done.returncode == 0,
+                    f"{what} breaks the project under {target}: {(done.stdout + done.stderr)[:600]}")
+        return {name: (self.copy / "src" / name).read_text(encoding="utf-8") for name in self.files}
+
+    def refused(self, file: str, within: str, needle: str, new_name: str, *why: str) -> None:
+        """Rename, and require RequestFailed with every text of `why` in its message."""
+        answer = self.session.call("textDocument/rename", {**self.at(file, within, needle), "newName": new_name})
+        error = answer.get("error") or {}
+        require(error.get("code") == -32803 and all(text in error.get("message", "") for text in why),
+                f"renaming {needle!r} of {file} was not refused with {why!r}: {answer!r}")
+
+
+def run_rename_qualified_types(server: Path, timeout: float) -> None:
+    """A type written through a module alias is renamed like any other use of it.
+
+    A named type holds its whole path, so its name is the path's last segment,
+    and in a tag literal's head the segment before the case.
+    """
+    files = {
+        "util.mach": "pub rec Box { len: i64; }\n"
+                     "pub rec Pair[T] { a: T; b: T; }\n"
+                     "pub tag Shape: u8 { dot; line: i64; }\n",
+        "main.mach": "use u: types.util;\n\n"
+                     "pub fun boxed(b: *u.Box) i64 {\n"
+                     "    var p: u.Pair[u.Box];\n"
+                     "    p.a = u.Box{len: 3};\n"
+                     "    ret p.a.len + b.len;\n"
+                     "}\n\n"
+                     "pub fun drawn() u.Shape { ret u.Shape.line{1}; }\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-types-") as directory:
+        with RenameProject(server, timeout, Path(directory).resolve(), "types", files) as project:
+            for asked in (("util.mach", "pub rec Box", "Box"), ("main.mach", "boxed(b: *u.Box)", "Box")):
+                require(project.token(*asked) == "Box", f"prepareRename does not name the type at {asked!r}")
+                texts = project.texts(*asked, "Crate")
+                require(texts["main.mach"] == files["main.mach"].replace("Box", "Crate"),
+                        f"a qualified use of the type was not renamed: {texts['main.mach']!r}")
+            texts = project.texts("util.mach", "pub tag Shape", "Shape", "Figure")
+            require(texts["main.mach"] == files["main.mach"].replace("Shape", "Figure"),
+                    f"the head of a tag literal was not renamed: {texts['main.mach']!r}")
+
+
 def run_cross_module_references(server: Path, timeout: float) -> None:
     """References and rename reach every module that imports the symbol.
 
@@ -8169,6 +8291,7 @@ def main() -> int:
         run_spare_warmup_after_idle(server, args.timeout)
         run_cross_module_references(server, args.timeout)
         run_rename_validation(server, args.timeout)
+        run_rename_qualified_types(server, args.timeout)
         run_rebuild_concurrency(server, args.timeout)
         run_stale_hover(server, args.timeout)
         run_stale_fast_features(server, args.timeout)
