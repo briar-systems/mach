@@ -68,9 +68,11 @@ states excludes it or --lowest asks`). A pin no release is published at is no
 floor.
 
 When nothing fits, the error lists every requirement that took part. When the
-identity at fault is one the root does not declare itself, it also names that
-identity as the one the root can settle. Here the root `app` declares `a` and
-`c`, which disagree about `b`:
+identity at fault is one the root does not declare itself, it also names how the
+root can settle it. A root `version` only narrows what requirers ask for, so
+ranges that never overlap are settled by a root `ref`, which overrides every
+requirement on the identity. Here the root `app` declares `a` and `c`, which
+disagree about `b`:
 
 ```
 error[dep.unsatisfiable] no set of releases satisfies every requirement
@@ -78,13 +80,16 @@ error[dep.unsatisfiable] no set of releases satisfies every requirement
     c 1.0.0 requires b ^1.2
     app requires a ^1.0.0
     app requires c ^1.0.0
-  the root decides by declaring the identity itself, for example
+  the root decides by selecting a ref, which overrides every requirement on the identity, for example
     [dep.b]
-    version = "<a range the root can use>"
+    git = "<url>"
+    ref = "tag/<the release to use>"
 ```
 
-When the root already declares the identity (`app requires b ^1.2` among the
-lines), declaring it is no way out, and the hint is left off.
+When a pin floor is what nothing satisfies, the hint is a root `version` range
+that leaves out the pinned release, which drops the floor. When the root already
+declares the identity (`app requires b ^1.2` among the lines), the hint is left
+off.
 
 A release whose `[project].mach` does not accept the running compiler appears
 as one of those lines (`b 2.0.0 requires mach ^8, and this is mach 7.0.0`). The
