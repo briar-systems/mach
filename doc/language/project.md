@@ -137,9 +137,14 @@ pins.
 `remove` takes an entry out. An entry another key names, a target an artifact's
 `targets` lists or an artifact another's `need` lists, is refused with
 `manifest.referenced`, naming each key and the `set` that takes the name out of
-it.
+it. A template naming an artifact as `{artifact.<id>.out}`, in a step or a
+`[link.<name>]` table, counts too, and is named for an edit by hand. So does a
+`need` naming a family's members.
 
-`rename` renames an entry and rewrites every key that names it, saying which.
+`rename` renames an entry and rewrites every key that names it, saying which,
+the `{artifact.<id>.out}` templates of the manifest among them. A family is
+renamed with the member names a `need` or a template spells. An `#[embed]` path
+in a source is not part of the manifest and is not rewritten.
 A dependency is not renamed, since its name is the project id its own manifest
 states.
 
