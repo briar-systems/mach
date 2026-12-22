@@ -4944,6 +4944,48 @@ def run_arm_bindings(server: Path, timeout: float) -> None:
             require(lines == [8, 10], f"the highlights are not the taken arm's: {marks!r}")
 
 
+def run_import_circles(server: Path, timeout: float) -> None:
+    """Imports that lead in a circle only when targets are read together are no cycle.
+
+    The server walks the arms of every declared target at once. One circle is met
+    while its first module is still being walked and the other after it was, and
+    no one target has either. A circle one target does have refuses the load.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    linux = "$mach.build.sys == $mach.sys.linux"
+    files = {
+        "main.mach": "use circle.os;\nuse circle.cpu;\nuse circle.near;\nuse circle.far;\n\n"
+                     "pub fun run() i64 { ret os.pages() + cpu.count() + near.one() + far.two(); }\n",
+        # linux: os -> view -> cpu, windows: cpu -> os -> view, where a gate reads os half walked
+        "os.mach": "use circle.view;\n\npub val PAGE: i64 = 4096;\n\npub fun pages() i64 { ret view.width(); }\n",
+        "view.mach": f"$if ({linux}) {{\n    use circle.cpu;\n    pub fun width() i64 {{ ret cpu.count(); }}\n}}\n"
+                     "$or {\n    pub fun width() i64 { ret 4; }\n}\n",
+        "cpu.mach": f"$if ({windows}) {{\n    use circle.os;\n    $if (os.PAGE == 4096) {{\n        pub fun count() i64 {{ ret os.pages(); }}\n    }}\n}}\n"
+                    "$or {\n    pub fun count() i64 { ret 8; }\n}\n",
+        # windows: near -> far, linux: far -> near
+        "near.mach": f"$if ({windows}) {{\n    use circle.far;\n    pub fun one() i64 {{ ret far.two(); }}\n}}\n"
+                     "$or {\n    pub fun one() i64 { ret 1; }\n}\n",
+        "far.mach": f"$if ({linux}) {{\n    use circle.near;\n    pub fun two() i64 {{ ret near.one(); }}\n}}\n"
+                    "$or {\n    pub fun two() i64 { ret 2; }\n}\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-circles-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        for name, order in (("circle", targets), ("turned", targets[::-1])):
+            named = {file: text.replace("circle.", f"{name}.") for file, text in files.items()}
+            with RenameProject(server, timeout, parent, name, named, order) as project:
+                for file, within, old in (("os.mach", "pub fun pages", "pages"), ("cpu.mach", "count() i64 { ret 8", "count"),
+                                          ("near.mach", "one() i64 { ret 1", "one"), ("far.mach", "two() i64 { ret 2", "two")):
+                    texts = project.texts(file, within, old, "fresh")
+                    require(texts == {n: t.replace(old, "fresh") for n, t in named.items()},
+                            f"a rename across the targets' circle missed a use: {texts!r}")
+
+        closed = {file: text.replace("circle.", "closed.") for file, text in files.items()}
+        closed["far.mach"] = "use closed.near;\n\npub fun two() i64 { ret near.one(); }\n"
+        with RenameProject(server, timeout, parent, "closed", closed, targets) as project:
+            project.refused("os.mach", "pub fun pages", "pages", "fresh", "circular module dependency")
+
+
 SELECTION_BUFFER = """use std.types.size.usize;
 
 pub rec P {
@@ -8738,6 +8780,7 @@ SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
     run_folding_range,
     run_gated_declarations,
     run_arm_bindings,
+    run_import_circles,
     run_selection_range,
     run_loose_file,
     run_type_definition,
@@ -8826,6 +8869,7 @@ def main() -> int:
     print("  foldingRange folds decl bodies, import runs and doc blocks from the buffer's parse")
     print("  a declaration in a module-level $if is outlined, folded, called and typed as any other")
     print("  a name several $if arms may bind is the taken arm's to hover, definition and highlight")
+    print("  imports that lead in a circle only across targets load, and a circle one target has does not")
     print("  selectionRange expands a cursor one syntax level at a time")
     print("  typeDefinition lands on a type's declaration: record, nested field, tag, return type")
     print("  call hierarchy resolves items across modules, and reports calls through fun values")

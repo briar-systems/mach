@@ -166,10 +166,13 @@ pub rec Tuple {
 # walked:       the declarations the walk reached in its build target's frame, by declaration
 # frame_walked: the declarations the walk reached under each union tuple, `decl_count` per tuple
 # reached:      the union tuples a walk reached it under
-# deps:         the modules it imports
-# lowers:       the modules it imports through a `use` or `fwd` not marked `#[testing]`, which a build
-#               that runs no tests emits along: a module reached only through `#[testing] use` is
-#               checked and emitted only in a test build
+# deps:         the modules it imports in its build target's frame
+# lowers:       those of `deps` it imports through a `use` or `fwd` not marked `#[testing]`, which a
+#               build that runs no tests emits along: a module reached only through `#[testing] use`
+#               is checked and emitted only in a test build
+# elsewhere:    the modules it imports in an arm only another union tuple takes. no later phase
+#               orders a build by them, since the targets' imports together may lead in a circle no
+#               one target has
 # consts:       the public constants it exports to its importers' gates, per frame
 # bindings:     one record per import declaration the walk reached
 # binders:      what binds each name at its scope, built once per syntax when a lookup first asks
@@ -190,6 +193,7 @@ pub rec Module {
     reach_count:  u32;
     deps:         collections_vector.Vector[module.StableModuleId];
     lowers:       collections_vector.Vector[module.StableModuleId];
+    elsewhere:    collections_vector.Vector[module.StableModuleId];
     consts:       collections_vector.Vector[Const];
     bindings:     collections_vector.Vector[Binding];
     binders:      load_binder.Index;
@@ -262,6 +266,8 @@ rec Held {
 # by_stable: each module's id by its stable id
 # states:    how far each module is loaded, by id
 # held:      what the loader holds of each module, by id
+# walking:   the modules whose declarations the load is walking, outermost first, each met while
+#            walking the one before it
 # entry:     the entry running now, numbering each from 1
 # named:     whether each path a `use` or `fwd` spells names a module, as the provider answered
 #            the entry it was asked in
@@ -282,6 +288,7 @@ pub rec Loader {
     by_stable:   map.Map[module.StableModuleId, module.ModuleId];
     states:      collections_vector.Vector[State];
     held:        collections_vector.Vector[Held];
+    walking:     collections_vector.Vector[module.ModuleId];
     entry:       u64;
     named:       map.Map[intern.StrId, Named];
     demands:     collections_vector.Vector[Demand];
@@ -314,6 +321,7 @@ pub fun init(s: *session.Session, a: *A.Allocator) Loader {
     l.entry       = 0;
     l.named       = map.init[intern.StrId, Named](a);
     l.demands     = collections_vector.init[Demand](a);
+    l.walking     = collections_vector.init[module.ModuleId](a);
     l.union       = false;
     l.tuples      = nil;
     l.tuple_count = 0;
@@ -333,6 +341,7 @@ pub fun dnit(l: *Loader) {
     collections_vector.dnit[Held](?l.held);
     map.dnit[intern.StrId, Named](?l.named);
     collections_vector.dnit[Demand](?l.demands);
+    collections_vector.dnit[module.ModuleId](?l.walking);
     if (l.tuples != nil && l.tuple_cap > 0) { A.deallocate[Tuple](l.alloc, l.tuples, l.tuple_cap::usize); }
     l.tuples      = nil;
     l.tuple_count = 0;
@@ -381,6 +390,7 @@ pub fun module_dnit(a: *A.Allocator, m: *Module) {
     m.reach_count = 0;
     collections_vector.dnit[module.StableModuleId](?m.deps);
     collections_vector.dnit[module.StableModuleId](?m.lowers);
+    collections_vector.dnit[module.StableModuleId](?m.elsewhere);
     collections_vector.dnit[Const](?m.consts);
     collections_vector.dnit[Binding](?m.bindings);
     load_binder.dnit(?m.binders);
@@ -547,13 +557,14 @@ fun module_add(l: *Loader, fqn: intern.StrId) res[module.ModuleId, fail.Fail] {
     # artifact's target, not this one
     handed = true;
     @slot  = Module{
-        status:   report_phase.accepted(), home: origin.home, artifact: l.artifact, gated: l.foreign, outcome: comptime_gate.GATE_ACTIVE,
-        ctx:      ctx, frame: FRAME_BUILD, frames: nil, frame_count: 0, walked: nil, frame_walked: nil, decl_count: 0,
-        reached:  nil, reach_count: 0,
-        deps:     collections_vector.init[module.StableModuleId](l.alloc), lowers: collections_vector.init[module.StableModuleId](l.alloc),
-        consts:   collections_vector.init[Const](l.alloc),
-        bindings: collections_vector.init[Binding](l.alloc),
-        binders:  load_binder.init(l.alloc)
+        status:    report_phase.accepted(), home: origin.home, artifact: l.artifact, gated: l.foreign, outcome: comptime_gate.GATE_ACTIVE,
+        ctx:       ctx, frame: FRAME_BUILD, frames: nil, frame_count: 0, walked: nil, frame_walked: nil, decl_count: 0,
+        reached:   nil, reach_count: 0,
+        deps:      collections_vector.init[module.StableModuleId](l.alloc), lowers: collections_vector.init[module.StableModuleId](l.alloc),
+        elsewhere: collections_vector.init[module.StableModuleId](l.alloc),
+        consts:    collections_vector.init[Const](l.alloc),
+        bindings:  collections_vector.init[Binding](l.alloc),
+        binders:   load_binder.init(l.alloc)
     };
     val res_pushed: res[usize, A.Error] = collections_vector.push[State](?l.states, STATE_LOADING);
     if (sel res_pushed.err) { ret res[module.ModuleId, fail.Fail].err{fail.refused(res_pushed.err)}; }
@@ -649,15 +660,19 @@ pub fun module_load(l: *Loader, fqn: intern.StrId) res[module.ModuleId, fail.Fai
 fun load_module(l: *Loader, fqn: intern.StrId) res[module.ModuleId, fail.Fail] {
     val opt_existing: opt[module.ModuleId] = module_find(l, fqn);
     if (sel opt_existing.some) {
-        val mid:        module.ModuleId       = opt_existing.some;
+        val mid: module.ModuleId = opt_existing.some;
+        if (walking_now(l, mid)) {
+            if (!shares_target(l)) { ret res[module.ModuleId, fail.Fail].ok{mid}; }
+            ret res[module.ModuleId, fail.Fail].err{fail.message_of(name_joined(?l.s.stores, "circular module dependency: '", fqn, "' is already being loaded"))};
+        }
+        if (state_of(l, mid) == STATE_LOADING) {
+            ret res[module.ModuleId, fail.Fail].err{fail.message_of(name_joined(?l.s.stores, "module '", fqn, "' could not be loaded"))};
+        }
         val res_gained: res[*bool, fail.Fail] = mark_tuple_reachable(l, mid);
         if (sel res_gained.err) { ret res[module.ModuleId, fail.Fail].err{res_gained.err}; }
         val gained: *bool = res_gained.ok;
         fin {
             if (gained != nil) { A.deallocate[bool](l.alloc, gained, l.tuple_count::usize); }
-        }
-        if (state_of(l, mid) == STATE_LOADING) {
-            ret res[module.ModuleId, fail.Fail].err{fail.message_of(name_joined(?l.s.stores, "circular module dependency: '", fqn, "' is already being loaded"))};
         }
         if (gained != nil) {
             val err_rewalked: err[fail.Fail] = rewalk_under_tuples(l, mid, gained);
@@ -692,6 +707,32 @@ fun load_module(l: *Loader, fqn: intern.StrId) res[module.ModuleId, fail.Fail] {
     ret res[module.ModuleId, fail.Fail].ok{mid};
 }
 
+# whether the load is walking `mid`, so an import that reaches it now leads back to it
+fun walking_now(l: *Loader, mid: module.ModuleId) bool {
+    var i: usize = 0;
+    for (i < l.walking.len) {
+        if (module.same(l.walking.data[i], mid)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether one target takes every import from the entry down to where the walk stands. a union walks
+# each target's arms, so without one the imports on the way are of different targets, and a module
+# they lead back to is on no cycle any of them has
+fun shares_target(l: *Loader) bool {
+    if (!l.union || l.filter == nil)                            { ret true; }
+    if (first_tuple_of(l.filter, l.tuple_count) != FRAME_BUILD) { ret true; }
+
+    # under no tuple, the way is the build target's when every module on it is walked in its frame
+    var i: usize = 0;
+    for (i < l.walking.len) {
+        if (module_at(l, l.walking.data[i]).frame != FRAME_BUILD) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
 # reparse and re-walk one loaded module in place, after its text changed, and say whether its load
 # surface survived: the modules it reaches, the public constants it declares to importers' gates,
 # its own gate outcome and its target gating. a surface that survived leaves every other module as
@@ -712,22 +753,25 @@ pub fun module_reload(l: *Loader, mid: module.ModuleId) res[bool, fail.Fail] {
 
     val res_ctx: res[comptime_scope.ComptimeCtx, fail.Fail] = module_context(l, fqn, ?m.home, m.artifact);
     if (sel res_ctx.err) { ret res[bool, fail.Fail].err{res_ctx.err}; }
-    var old_deps:   collections_vector.Vector[module.StableModuleId] = m.deps;
-    var old_lowers: collections_vector.Vector[module.StableModuleId] = m.lowers;
-    var old_consts: collections_vector.Vector[Const]                 = m.consts;
+    var old_deps:      collections_vector.Vector[module.StableModuleId] = m.deps;
+    var old_lowers:    collections_vector.Vector[module.StableModuleId] = m.lowers;
+    var old_elsewhere: collections_vector.Vector[module.StableModuleId] = m.elsewhere;
+    var old_consts:    collections_vector.Vector[Const]                 = m.consts;
     fin {
         collections_vector.dnit[module.StableModuleId](?old_deps);
         collections_vector.dnit[module.StableModuleId](?old_lowers);
+        collections_vector.dnit[module.StableModuleId](?old_elsewhere);
         collections_vector.dnit[Const](?old_consts);
     }
     comptime_scope.dnit(?m.ctx);
     frames_dnit(l, m);
     walked_dnit(l.alloc, m);
-    m.ctx    = res_ctx.ok;
-    m.frame  = FRAME_BUILD;
-    m.deps   = collections_vector.init[module.StableModuleId](l.alloc);
-    m.lowers = collections_vector.init[module.StableModuleId](l.alloc);
-    m.consts = collections_vector.init[Const](l.alloc);
+    m.ctx       = res_ctx.ok;
+    m.frame     = FRAME_BUILD;
+    m.deps      = collections_vector.init[module.StableModuleId](l.alloc);
+    m.lowers    = collections_vector.init[module.StableModuleId](l.alloc);
+    m.elsewhere = collections_vector.init[module.StableModuleId](l.alloc);
+    m.consts    = collections_vector.init[Const](l.alloc);
     collections_vector.truncate[Binding](?m.bindings, 0);
     m.status  = report_phase.accepted();
     m.outcome = comptime_gate.GATE_ACTIVE;
@@ -755,12 +799,13 @@ pub fun module_reload(l: *Loader, mid: module.ModuleId) res[bool, fail.Fail] {
     if (sel err_asked.err) { ret res[bool, fail.Fail].err{err_asked.err}; }
     m.outcome = res_walk.ok;
 
-    if (module_count(l) != old_modules)        { ret res[bool, fail.Fail].ok{false}; }
-    if (m.outcome != old_outcome)              { ret res[bool, fail.Fail].ok{false}; }
-    if (m.gated != old_gated)                  { ret res[bool, fail.Fail].ok{false}; }
-    if (!same_dep_set(?old_deps, ?m.deps))     { ret res[bool, fail.Fail].ok{false}; }
-    if (!same_dep_set(?old_lowers, ?m.lowers)) { ret res[bool, fail.Fail].ok{false}; }
-    if (!same_consts(?old_consts, ?m.consts))  { ret res[bool, fail.Fail].ok{false}; }
+    if (module_count(l) != old_modules)              { ret res[bool, fail.Fail].ok{false}; }
+    if (m.outcome != old_outcome)                    { ret res[bool, fail.Fail].ok{false}; }
+    if (m.gated != old_gated)                        { ret res[bool, fail.Fail].ok{false}; }
+    if (!same_dep_set(?old_deps, ?m.deps))           { ret res[bool, fail.Fail].ok{false}; }
+    if (!same_dep_set(?old_lowers, ?m.lowers))       { ret res[bool, fail.Fail].ok{false}; }
+    if (!same_dep_set(?old_elsewhere, ?m.elsewhere)) { ret res[bool, fail.Fail].ok{false}; }
+    if (!same_consts(?old_consts, ?m.consts))        { ret res[bool, fail.Fail].ok{false}; }
     ret res[bool, fail.Fail].ok{true};
 }
 
@@ -827,12 +872,17 @@ fun same_consts(a: *collections_vector.Vector[Const], b: *collections_vector.Vec
     ret true;
 }
 
+# walk every declaration of a module in its current frame, the module on `walking` meanwhile
 fun walk_module_for_load(l: *Loader, mid: module.ModuleId) res[comptime_gate.GateOutcome, fail.Fail] {
     val a: *ast.Ast = syntax_of(l, mid);
     if (a == nil) { ret res[comptime_gate.GateOutcome, fail.Fail].err{fail.message("the load walk reached a module with no syntax")}; }
     val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
     if (sel opt_module.none) { ret res[comptime_gate.GateOutcome, fail.Fail].err{fail.message("module root not set on Ast")}; }
     val mod_node: *ast_module.Module = opt_module.some;
+
+    val res_pushed: res[usize, A.Error] = collections_vector.push[module.ModuleId](?l.walking, mid);
+    if (sel res_pushed.err) { ret res[comptime_gate.GateOutcome, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    fin { collections_vector.truncate[module.ModuleId](?l.walking, l.walking.len - 1); }
     ret walk_decl_list_for_load(l, mid, mod_node.decls_start, mod_node.decls_len);
 }
 
@@ -2378,10 +2428,13 @@ fun leaf_name(i: *intern.Interner, source: str, path: base_source.Span) res[inte
     ret res[intern.StrId, fail.Fail].ok{res_intern_span.ok};
 }
 
+# record that the module imports `dep_mid` in its current frame, through an import marked
+# `#[testing]` when `testing`
 fun dep_record(l: *Loader, mid: module.ModuleId, dep_mid: module.ModuleId, testing: bool) err[fail.Fail] {
-    val m:          *Module               = module_at(l, mid);
-    val sid:        module.StableModuleId = stable_of(l, dep_mid);
-    val err_listed: err[fail.Fail]        = listed(?m.deps, sid);
+    val m:   *Module               = module_at(l, mid);
+    val sid: module.StableModuleId = stable_of(l, dep_mid);
+    if (m.frame != FRAME_BUILD) { ret listed(?m.elsewhere, sid); }
+    val err_listed: err[fail.Fail] = listed(?m.deps, sid);
     if (sel err_listed.err) { ret err_listed; }
     if (testing)            { ret err[fail.Fail].ok{}; }
     ret listed(?m.lowers, sid);
