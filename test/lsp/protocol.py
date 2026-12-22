@@ -4198,6 +4198,134 @@ def run_folding_range(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+GATED_MAIN = """use std.runtime;
+use gated.shape;
+
+$if (1 == 1) {
+    use gated.shape.Point;
+    use gated.shape.leaf;
+
+    # calls leaf
+    # from a gate
+    pub fun inner() i64 {
+        ret leaf();
+    }
+
+    $if (1 == 2) {
+        pub fun untaken() i64 {
+            ret 0;
+        }
+    }
+    $or {
+        fun nested() i64 {
+            ret inner() + leaf();
+        }
+    }
+}
+
+fun reads(p: *Point) i64 {
+    val point: *Point = p;
+    ret point.x;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var p: Point = Point{x: 1};
+    ret nested() + reads(?p);
+}
+"""
+
+GATED_SHAPE = """$if (1 == 2) {
+    pub rec Point {
+        untaken: i64;
+    }
+}
+$or {
+    pub rec Point {
+        x: i64;
+    }
+}
+
+pub fun leaf() i64 {
+    ret 0;
+}
+"""
+
+
+def run_gated_declarations(server: Path, timeout: float) -> None:
+    """A declaration in a module-level `$if` is a declaration to every feature that lists them.
+
+    The outline and the folds show every arm, as the text holds every arm. A
+    call is attributed to the function it is written in and never to the gate
+    around it. A type two arms declare is the one of the arm the build takes.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-gated-") as directory:
+        root = Path(directory).resolve() / "gated"
+        (root / "src").mkdir(parents=True)
+        (root / "mach.toml").write_text(NAV_MANIFEST.replace("nav", "gated"), encoding="utf-8")
+        main, shape = root / "src" / "main.mach", root / "src" / "shape.mach"
+        main.write_text(GATED_MAIN, encoding="utf-8")
+        shape.write_text(GATED_SHAPE, encoding="utf-8")
+        uri = main.as_uri()
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 1, "text": GATED_MAIN}})
+            session.diagnostics(uri, 1)
+
+            def ask(method: str, params: dict[str, Any]) -> Any:
+                return session.request(method, params)["result"]
+
+            names = [s["name"] for s in ask("textDocument/documentSymbol", {"textDocument": {"uri": uri}})]
+            for wanted in ("inner", "untaken", "nested", "reads", "main"):
+                require(names.count(wanted) == 1, f"the outline does not hold {wanted!r} once: {names!r}")
+
+            lines = GATED_MAIN.splitlines()
+
+            def line(text: str, after: int = 0) -> int:
+                return next(i for i, value in enumerate(lines) if i >= after and value == text)
+
+            folds = [(f["startLine"], f["endLine"], f.get("kind"))
+                     for f in ask("textDocument/foldingRange", {"textDocument": {"uri": uri}})]
+            gate, inner = line("$if (1 == 1) {"), line("    pub fun inner() i64 {")
+            untaken, nested = line("        pub fun untaken() i64 {"), line("        fun nested() i64 {")
+            for wanted in ((0, 1, "imports"), (gate, line("}"), None), (gate + 1, gate + 2, "imports"),
+                           (inner - 2, inner - 1, "comment"), (inner, inner + 2, None),
+                           (untaken - 1, nested + 3, None), (untaken, untaken + 2, None),
+                           (nested, nested + 2, None)):
+                require(folds.count(wanted) == 1, f"no single fold {wanted!r}: {folds!r}")
+
+            def callers(line: int, name: str, document: str = uri, source: str = GATED_MAIN) -> list[str]:
+                at_name = at(document, line, source.splitlines()[line].index(name) + 1)
+                item = settled_result(session, "textDocument/prepareCallHierarchy", at_name,
+                                      lambda found: isinstance(found, list) and len(found) == 1, "the call hierarchy item")[0]
+                return [entry["from"]["name"] for entry in ask("callHierarchy/incomingCalls", {"item": item})]
+
+            require(callers(inner, "inner") == ["nested"], "a call in a gate is not its function's")
+            require(callers(nested, "nested") == ["main"], "a function in a gate has no callers")
+            require(sorted(callers(inner + 1, "leaf")) == ["inner", "nested"],
+                    "calls across modules from a gate are not their functions'")
+
+            # the field is the taken arm's, which the name alone does not say
+            read = line("    ret point.x;")
+            place = settled_result(session, "textDocument/definition", at(uri, read, len("    ret point.x") - 1),
+                                   lambda found: bool(found), "the definition of a gated record's field")
+            place = place[0] if isinstance(place, list) else place
+            wanted_line = GATED_SHAPE.splitlines().index("        x: i64;")
+            require(uri_file(place["uri"]) == uri_file(shape.as_uri())
+                    and place["range"]["start"]["line"] == wanted_line,
+                    f"a field of a gated record does not resolve: {place!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 SELECTION_BUFFER = """use std.types.size.usize;
 
 pub rec P {
@@ -7707,6 +7835,7 @@ def main() -> int:
         run_document_symbol_hierarchy(server, args.timeout)
         run_document_symbol_kinds(server, args.timeout)
         run_folding_range(server, args.timeout)
+        run_gated_declarations(server, args.timeout)
         run_selection_range(server, args.timeout)
         run_type_definition(server, args.timeout)
         run_call_hierarchy(server, args.timeout)
@@ -7760,6 +7889,7 @@ def main() -> int:
     print("  documentSymbol nests members, and reflects edits through its cached parse")
     print("  one SymbolKind table: every feature that names a declaration agrees")
     print("  foldingRange folds decl bodies, import runs and doc blocks from the buffer's parse")
+    print("  a declaration in a module-level $if is outlined, folded, called and typed as any other")
     print("  selectionRange expands a cursor one syntax level at a time")
     print("  typeDefinition lands on a type's declaration: record, nested field, tag, return type")
     print("  call hierarchy resolves items across modules, and reports calls through fun values")
