@@ -184,9 +184,9 @@ instantiates its own generics in its own tests.
 
 An instance asks for the instances its body calls, and those ask for theirs. A
 call whose arguments derive from its caller's parameters without being them
-(`f[*T]` from `T`, `f(n + 1)` from `n`, `f(?a)` from an element `a` that `$each`
-binds over a pack) grows them, and a cycle of calls through such an argument
-asks for a new instance at every step. A spread cannot grow a pack, since `va...`
+(`f[*T]` or `f[[$size_of(T) + 1]u8]` from `T`, `f(n + 1)` from `n`, `f(?a)` from an
+element `a` that `$each` binds over a pack) grows them, and a cycle of calls
+through such an argument asks for a new instance at every step. A spread cannot grow a pack, since `va...`
 must be the sole trailing argument and forwards the whole pack. A call that puts
 another argument into the callee's pack beside it, as `h(x, va...)` inside
 `fun h(va: ...)`, is refused as `call.spread`.
@@ -202,6 +202,9 @@ another argument into the callee's pack beside it, as `h(x, va...)` inside
   templates on it and its instance count so far.
 - **Everything else is finite**: an instantiation outside a growing cycle can
   only reach the finitely many instances its arguments name.
+- **A measure passed as a comptime value is not followed.** A cycle through
+  `f($size_of(T))` may settle, since the size of `[n]u8` is `n`, so it is not
+  refused. One that never settles runs until memory is refused.
 
 ```
 error[generic.growing_cycle] `g` instantiates `f` here at an argument that grows, on a cycle of instances no comptime gate can stop (f, g), so its instances never end

@@ -43,6 +43,7 @@ use mach.front.resolve;
 use report_phase: mach.report.phase;
 use mach.session;
 use mach.session.module;
+use type_kind: mach.type.kind;
 
 # no node, no parameter slot and no cycle
 pub val NONE: u32 = 0xFFFFFFFF;
@@ -87,11 +88,15 @@ rec Edge {
     callee: u32;
 }
 
+# one analysis under way
+# ---
+# typed: the type the template gave each type node, an error type for one only a frame gives
 rec Walk {
     s:       *session.Session;
     a:       *ast.Ast;
     rr:      *resolve.ResolveResult;
     source:  str;
+    typed:   *type_kind.TypeId;
     own:     module.ModuleId;
     status:  *report_phase.PhaseStatus;
     nodes:   map.Map[u64, u32];
@@ -169,8 +174,18 @@ fun fun_pack_slot(a: *ast.Ast, d: *ast_decl.Decl) u32 {
     ret PARAM_BASE + last;
 }
 
-# the growing cycles of module `own`, parsed as `a` and resolved as `rr`
-pub fun analyze(s: *session.Session, a: *ast.Ast, rr: *resolve.ResolveResult, source: str, own: module.ModuleId,
+# the growing cycles of a module's templates
+# ---
+# s:      the session
+# a:      the module's syntax
+# rr:     its resolution
+# source: its text
+# typed:  the type each of its type nodes has in its template, an error type for one that only an
+#         instance or an iteration gives
+# own:    the module
+# alloc:  the allocator the analysis is held in
+# ret:    the analysis, empty without syntax or a resolution, or the internal failure
+pub fun analyze(s: *session.Session, a: *ast.Ast, rr: *resolve.ResolveResult, source: str, typed: *type_kind.TypeId, own: module.ModuleId,
     alloc: *A.Allocator) res[Analysis, fail.Fail] {
     var status: report_phase.PhaseStatus = report_phase.accepted();
     var w:      Walk;
@@ -178,6 +193,7 @@ pub fun analyze(s: *session.Session, a: *ast.Ast, rr: *resolve.ResolveResult, so
     w.a         = a;
     w.rr        = rr;
     w.source    = source;
+    w.typed     = typed;
     w.own       = own;
     w.status    = ?status;
     w.nodes     = map.init[u64, u32](alloc);
@@ -473,11 +489,32 @@ fun ident_each_var(w: *Walk, eid: ast_id.ExprId) bool {
     ret false;
 }
 
-# what of the caller an expression reads: the comptime value parameter slots, appended to
-# `slots`, and whether it reads a name an `$each` binds over its pack
+# what of the caller an expression or a type reads
+# ---
+# slots:    the slots of its type parameters and comptime value parameters, one for each read
+# bindings: the locals and parameters whose types were read for a measure of them, each once
+# measures: whether a type it measures is read. a value argument's is not, since a cycle through one
+#           may settle, as `f($size_of([n]u8))` in `f($n: u64)` does
+# each:     whether it reads a name an `$each` binds over the caller's pack
 rec Reads {
-    slots: collections_vector.Vector[u32];
-    each:  bool;
+    slots:    collections_vector.Vector[u32];
+    bindings: collections_vector.Vector[resolve.SymbolId];
+    measures: bool;
+    each:     bool;
+}
+
+fun reads_init(w: *Walk, measures: bool) Reads {
+    ret Reads{slots: collections_vector.init[u32](w.s.alloc), bindings: collections_vector.init[resolve.SymbolId](w.s.alloc), measures: measures, each: false};
+}
+
+fun reads_dnit(r: *Reads) {
+    collections_vector.dnit[u32](?r.slots);
+    collections_vector.dnit[resolve.SymbolId](?r.bindings);
+}
+
+fun reads_push(w: *Walk, r: *Reads, slot: u32) {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[u32](?r.slots, slot);
+    if (sel res_pushed.err) { refuse(w, res_pushed.err); }
 }
 
 # collects into `r` what of the caller the expression `eid` reads
@@ -487,12 +524,10 @@ fun reads_of(w: *Walk, eid: ast_id.ExprId, r: *Reads) {
     if (sel opt_expr.none) { ret; }
     val e: *ast_expr.Expr    = opt_expr.some;
     val k: ast_expr.ExprKind = e.kind;
+    if (exhausted(w, e.span)) { ret; }
     if (k == ast_expr.EXPR_KIND_IDENT) {
         val slot: u32 = ident_value_slot(w, eid);
-        if (slot != NONE) {
-            val res_pushed: res[usize, A.Error] = collections_vector.push[u32](?r.slots, slot);
-            if (sel res_pushed.err) { refuse(w, res_pushed.err); }
-        }
+        if (slot != NONE)           { reads_push(w, r, slot); }
         if (ident_each_var(w, eid)) { r.each = true; }
     }
     or (k == ast_expr.EXPR_KIND_BINARY) {
@@ -506,8 +541,9 @@ fun reads_of(w: *Walk, eid: ast_id.ExprId, r: *Reads) {
         reads_of(w, e.data.index.object, r);
         reads_of(w, e.data.index.index, r);
     }
-    or (k == ast_expr.EXPR_KIND_MEMBER)  { reads_of(w, e.data.member.object, r); }
-    or (k == ast_expr.EXPR_KIND_PROJECT) { reads_of(w, e.data.project.object, r); }
+    or (k == ast_expr.EXPR_KIND_MEMBER)                 { reads_of(w, e.data.member.object, r); }
+    or (k == ast_expr.EXPR_KIND_PROJECT)                { reads_of(w, e.data.project.object, r); }
+    or (k == ast_expr.EXPR_KIND_TYPE_REF && r.measures) { type_reads(w, e.data.type_ref.ty, r); }
     or (k == ast_expr.EXPR_KIND_CALL) {
         var i: u32 = 0;
         for (i < e.data.call.args_len) {
@@ -517,23 +553,56 @@ fun reads_of(w: *Walk, eid: ast_id.ExprId, r: *Reads) {
     }
 }
 
-# the caller's type parameters type node `tid` mentions, appended to `slots`
-fun type_reads(w: *Walk, tid: ast_id.TypeId, slots: *collections_vector.Vector[u32]) {
+# collects into `r` what of the caller the type node `tid` reads, in the types it spells and in the
+# length of an array
+fun type_reads(w: *Walk, tid: ast_id.TypeId, r: *Reads) {
     if (ast_id.type_is_nil(tid)) { ret; }
     val opt_type: opt[*ast_type.Type] = ast.get_type(w.a, tid);
     if (sel opt_type.none) { ret; }
     val t: *ast_type.Type = opt_type.some;
     if (exhausted(w, t.span)) { ret; }
+
     val slot: u32 = type_param_slot(w, tid);
-    if (slot != NONE) {
-        val res_pushed: res[usize, A.Error] = collections_vector.push[u32](slots, slot);
-        if (sel res_pushed.err) { refuse(w, res_pushed.err); }
-    }
+    if (slot != NONE)                                               { reads_push(w, r, slot); }
+    if (t.kind == ast_type.TYPE_KIND_NAMED && t.data.named.operand) { type_reads(w, binding_type(w, tid, r), r); }
+    # a length the template gave a value is the same in every instance
+    if (t.kind == ast_type.TYPE_KIND_ARRAY && type_kind.is_error(w.typed[ast_id.type_index(tid)])) { reads_of(w, t.data.array.length, r); }
+
     var i: u32 = 0;
     for (i < ast.type_children(t)) {
-        type_reads(w, ast.type_child(w.a, t, i), slots);
+        type_reads(w, ast.type_child(w.a, t, i), r);
         i = i + 1;
     }
+}
+
+# the type the caller declares for the local or parameter the type operand `tid` names, TYPE_NIL
+# for any other name and for one `r` read before
+fun binding_type(w: *Walk, tid: ast_id.TypeId, r: *Reads) ast_id.TypeId {
+    val opt_symbol: opt[*resolve.Symbol] = symbol_of_type(w, tid);
+    if (sel opt_symbol.none) { ret ast_id.TYPE_NIL; }
+    val sym:   *resolve.Symbol = opt_symbol.some;
+    val param: bool            = sym.kind == resolve.SYM_PARAM && owned_by_caller(w, sym);
+    val local: bool            = (sym.kind == resolve.SYM_VAL || sym.kind == resolve.SYM_VAR) && (sym.flags & resolve.SYM_FLAG_MODULE) == 0;
+    if (!param && !local) { ret ast_id.TYPE_NIL; }
+
+    # a chain of locals each measured twice by the next is read once, not once for each path
+    val sid: resolve.SymbolId = resolve.type_declared(w.rr, tid);
+    var i:   usize            = 0;
+    for (i < r.bindings.len) {
+        if (resolve.symbol_same(r.bindings.data[i], sid)) { ret ast_id.TYPE_NIL; }
+        i = i + 1;
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[resolve.SymbolId](?r.bindings, sid);
+    if (sel res_pushed.err) {
+        refuse(w, res_pushed.err);
+        ret ast_id.TYPE_NIL;
+    }
+
+    # a `$each` variable has no declaration to state a type
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(w.a, sym.decl);
+    if (sel opt_decl.none) { ret ast_id.TYPE_NIL; }
+    if (param)             { ret w.a.typed_names.data[opt_decl.some.data.fun_.params_start + sym.slot].ty; }
+    ret opt_decl.some.data.bind.ty;
 }
 
 # the slot of the caller's type parameter a bare named type node is, or NONE
@@ -570,20 +639,18 @@ fun call_visit(w: *Walk, c: *ast_expr.ExprCall, site: base_source.Span) {
     val g:      *ast_decl.Decl = opt_decl.some;
     val callee: u32            = ast_id.decl_index(sym.decl);
 
-    var slots: collections_vector.Vector[u32] = collections_vector.init[u32](w.s.alloc);
-    fin { collections_vector.dnit[u32](?slots); }
-
     var j: u32 = 0;
     for (j < c.type_args_len) {
         val tid: ast_id.TypeId = w.a.type_ids.data[c.type_args_start + j];
-        collections_vector.clear[u32](?slots);
-        type_reads(w, tid, ?slots);
+        var r:   Reads         = reads_init(w, true);
+        type_reads(w, tid, ?r);
         val exact: u32   = type_exact_slot(w, tid);
         var k:     usize = 0;
-        for (k < slots.len) {
-            edge_add(w, slots.data[k], callee, j, exact != slots.data[k], site);
+        for (k < r.slots.len) {
+            edge_add(w, r.slots.data[k], callee, j, exact != r.slots.data[k], site);
             k = k + 1;
         }
+        reads_dnit(?r);
         j = j + 1;
     }
 
@@ -593,7 +660,7 @@ fun call_visit(w: *Walk, c: *ast_expr.ExprCall, site: base_source.Span) {
         if (PARAM_BASE + i == pack) { brk; }
         if (w.a.typed_names.data[g.data.fun_.params_start + i].comptime) {
             val arg: ast_id.ExprId = w.a.expr_ids.data[c.args_start + i];
-            var r:   Reads         = Reads{slots: collections_vector.init[u32](w.s.alloc), each: false};
+            var r:   Reads         = reads_init(w, false);
             reads_of(w, arg, ?r);
             val exact: u32   = ident_value_slot(w, arg);
             var k:     usize = 0;
@@ -601,7 +668,7 @@ fun call_visit(w: *Walk, c: *ast_expr.ExprCall, site: base_source.Span) {
                 edge_add(w, r.slots.data[k], callee, PARAM_BASE + i, exact != r.slots.data[k], site);
                 k = k + 1;
             }
-            collections_vector.dnit[u32](?r.slots);
+            reads_dnit(?r);
         }
         i = i + 1;
     }
@@ -630,10 +697,10 @@ fun pack_visit(w: *Walk, c: *ast_expr.ExprCall, callee: u32, pack: u32, site: ba
     i = fixed;
     for (i < c.args_len) {
         val arg: ast_id.ExprId = w.a.expr_ids.data[c.args_start + i];
-        var r:   Reads         = Reads{slots: collections_vector.init[u32](w.s.alloc), each: false};
+        var r:   Reads         = reads_init(w, false);
         reads_of(w, arg, ?r);
         if (r.each) { edge_add(w, own_pack, callee, pack, !ident_each_var(w, arg), site); }
-        collections_vector.dnit[u32](?r.slots);
+        reads_dnit(?r);
         i = i + 1;
     }
 }
