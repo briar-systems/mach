@@ -3805,6 +3805,65 @@ def run_rename_qualified_types(server: Path, timeout: float) -> None:
                     f"the head of a tag literal was not renamed: {texts['main.mach']!r}")
 
 
+def run_rename_aliases(server: Path, timeout: float) -> None:
+    """A rename changes the name under the cursor, and so the binding that gave it.
+
+    An alias is a name of its own: renaming it rewrites the alias and what is
+    spelled with it, and nothing it stands for. One a `fwd` exports is renamed in
+    every module that reaches it. A name with no alias is the declaration's. A
+    module's name is its file's, which an edit cannot change.
+    """
+    files = {
+        "util.mach": "pub rec Box { len: i64; }\n\npub fun helper(n: i64) i64 { ret n + 1; }\n",
+        "bridge.mach": "fwd h: al.util.helper;\nfwd al.util.Box;\n",
+        "main.mach": "use u: al.util;\n"
+                     "use h: al.util.helper;\n"
+                     "use al.bridge;\n"
+                     "use al.util;\n\n"
+                     "pub fun run() i64 {\n"
+                     "    val b: u.Box = u.Box{len: h(3)};\n"
+                     "    ret b.len + bridge.h(2) + util.helper(1);\n"
+                     "}\n",
+    }
+    main = files["main.mach"]
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-aliases-") as directory:
+        with RenameProject(server, timeout, Path(directory).resolve(), "al", files) as project:
+            token = project.token("main.mach", "use h:", "h")
+            require(token == "h", f"prepareRename does not name the alias: {token!r}")
+
+            # a module's alias, from the import and from a type path that starts with it
+            for asked in (("main.mach", "u: al.util;", "u"), ("main.mach", "b: u.Box", "u")):
+                texts = project.texts(*asked, "w")
+                require(texts == {**files, "main.mach": main.replace("use u:", "use w:").replace("u.Box", "w.Box")},
+                        f"renaming a module's alias at {asked!r} did something else: {texts!r}")
+
+            # a symbol's alias, from the import and from a use
+            for asked in (("main.mach", "use h: al", "h"), ("main.mach", "h(3)", "h")):
+                texts = project.texts(*asked, "g")
+                require(texts == {**files, "main.mach": main.replace("use h:", "use g:").replace("h(3)", "g(3)")},
+                        f"renaming a symbol's alias at {asked!r} did something else: {texts!r}")
+
+            # an alias other modules reach is renamed where they do
+            for asked in (("bridge.mach", "fwd h:", "h"), ("main.mach", "bridge.h(2)", "h")):
+                texts = project.texts(*asked, "g")
+                require(texts == {**files, "bridge.mach": files["bridge.mach"].replace("h:", "g:"),
+                                  "main.mach": main.replace("bridge.h", "bridge.g")},
+                        f"renaming a forwarded alias at {asked!r} did something else: {texts!r}")
+
+            # a name for a module is its file's own, whatever else imports the module
+            for asked, lines in ((("main.mach", "b: u.Box", "u"), [1, 7, 7]), (("main.mach", "util.helper(1)", "util"), [4, 8])):
+                found = project.references(*asked)
+                require(found == {"main.mach": lines}, f"references of a module's name at {asked!r}: {found!r}")
+
+            texts = project.texts("main.mach", "util.helper(1)", "helper", "assist")
+            require(texts == {name: text.replace("helper", "assist") for name, text in files.items()},
+                    f"a name with no alias is not the declaration's: {texts!r}")
+
+            for asked in (("main.mach", "util.helper(1)", "util"), ("main.mach", "use al.util;", "util"),
+                          ("main.mach", "use al.util;", "al.")):
+                project.refused(*asked, "other", "names a module")
+
+
 def run_cross_module_references(server: Path, timeout: float) -> None:
     """References and rename reach every module that imports the symbol.
 
@@ -3813,6 +3872,7 @@ def run_cross_module_references(server: Path, timeout: float) -> None:
     Asked from an importer, both requests must reach the declaring module, a
     third module that imports the same function, and a module that imports it
     under an alias - where rename rewrites the import path but not the alias.
+    Asked from the alias, rename changes the alias alone.
     """
     with tempfile.TemporaryDirectory(prefix="mach-lsp-xrefs-") as directory:
         root = Path(directory).resolve()
@@ -3870,16 +3930,16 @@ def run_cross_module_references(server: Path, timeout: float) -> None:
                 require(e["newText"] == "assist" and e["range"]["start"]["character"] > len("use h: nav.defs"),
                         f"the aliased import was not rewritten at its path leaf: {e!r}")
 
-            # asked through the alias, rename still renames the declaration and keeps
-            # the alias: the guard is the declared name, not the binding's own
+            # asked at the alias, rename changes the name that is there: the alias, in its own file
             via_alias = session.request("textDocument/rename", {
                 "textDocument": {"uri": alias.as_uri()},
                 "position": nav_position(NAV_ALIAS, "ret h(n);", "h"),
                 "newName": "assist"})["result"]
-            alias_changes = {Path(uri.removeprefix("file://")).name: sorted(e["range"]["start"]["line"] for e in edits)
+            alias_changes = {Path(uri.removeprefix("file://")).name:
+                             sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in edits)
                              for uri, edits in via_alias.get("changes", {}).items()}
-            require(alias_changes == changes,
-                    f"rename through the alias differs from rename at a call: {alias_changes!r} vs {changes!r}")
+            require(alias_changes == {"alias.mach": [(0, 4), (3, 8)]},
+                    f"rename at the alias did not rename the alias: {alias_changes!r}")
 
             # asked from the declaring module, the answer is the same set
             session.notify(
@@ -8301,6 +8361,7 @@ def main() -> int:
         run_cross_module_references(server, args.timeout)
         run_rename_validation(server, args.timeout)
         run_rename_qualified_types(server, args.timeout)
+        run_rename_aliases(server, args.timeout)
         run_rebuild_concurrency(server, args.timeout)
         run_stale_hover(server, args.timeout)
         run_stale_fast_features(server, args.timeout)

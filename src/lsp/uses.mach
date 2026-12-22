@@ -1,0 +1,942 @@
+# references, rename and prepareRename
+#
+# A name is found by what introduced it (`naming`), which covers every declared target: an `$if`
+# arm this one does not take and a module it does not reach are read like the rest. A field is
+# different. Nothing but the type it is read from says whose it is, and a type is one target's
+# answer, so what the snapshot leaves untyped is asked of the other targets' worlds.
+#
+# References lists what was found. A rename that cannot be sure it found every use, or that would
+# change what the code means, is refused and says where: half a rename breaks a build the editor
+# may not be showing.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+use std.allocator;
+use std.allocator.Allocator;
+#[testing]
+use std.allocator.page;
+use std.collections.sort;
+use std.collections.vector;
+use std.collections.vector.Vector;
+
+use sj: json.value;
+use mach.base.intern;
+use src: mach.base.source;
+use mach.editor;
+use mach.front.ast;
+use mach.front.ast.decl;
+use mach.front.ast.expr;
+use ast_id:  mach.front.ast.id;
+use atype:   mach.front.ast.type;
+use lmodule: mach.session.module;
+use mach.type;
+
+use mach.lsp.analysis;
+use mach.lsp.documents;
+use mach.lsp.features;
+use mach.lsp.json;
+use mach.lsp.language;
+use mach.lsp.names;
+use mach.lsp.naming;
+use mach.lsp.positions;
+use mach.lsp.project;
+use mach.lsp.render;
+
+# one token of a book to report or rewrite
+# ---
+# module: index of its module
+# span:   the token
+rec Site {
+    module: u32;
+    span:   src.Span;
+}
+
+# what a rename refuses with when the declaration belongs to a dependency
+val DEPENDENCY_REFUSAL: str = "this is declared in a dependency, which is not the editor's to rename";
+
+# what a rename refuses with when the name is a module's own
+val MODULE_REFUSAL: str = "this names a module, whose file gives it its name. rename the file, or give the import an alias";
+
+val MEMORY_REFUSAL: str = "out of memory";
+
+# answer textDocument/references with a Location for every use of what the name at the cursor
+# means, its declaration among them, whatever each file calls it and whichever target reaches it.
+# empty when the cursor is not on a name
+pub fun references(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(id, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:     analysis.Analyzed;
+    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
+    if (sel cursor.refused) {
+        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
+        ret;
+    }
+    or (sel cursor.nothing) {
+        render.reply_empty_array(alloc, id_raw);
+        ret;
+    }
+
+    var b: naming.Book = naming.open(ws, alloc, ?an, uri);
+    fin { naming.close(?b); }
+    var sites: Vector[Site] = vector.init[Site](alloc);
+    fin { vector.dnit[Site](?sites); }
+
+    val opt_name: opt[naming.Name]      = naming.name_at(?b, b.own, cursor.at);
+    var origins:  Vector[naming.Origin] = vector.init[naming.Origin](alloc);
+    fin { vector.dnit[naming.Origin](?origins); }
+    if (sel opt_name.some) { naming.origins_of(?b, b.own, opt_name.some, ?origins); }
+    if (sel opt_name.some) {
+        var found: Vector[naming.Use] = vector.init[naming.Use](alloc);
+        if (origins.len > 0) { naming.uses_of_meaning(?b, b.own, opt_name.some, ?origins, ?found); }
+        add_uses(?b, ?found, ?sites);
+        vector.dnit[naming.Use](?found);
+    }
+    if (origins.len == 0) {
+        val opt_field: opt[language.FieldTarget] = language.field_target_at(ws, ?an, cursor.at);
+        if (sel opt_field.some) {
+            var s: Search = search_init(?b, opt_field.some, true);
+            search_run(?s, ?sites);
+            search_dnit(?s);
+        }
+    }
+    if (b.failed) {
+        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, MEMORY_REFUSAL);
+        ret;
+    }
+    send_locations(?b, id_raw, ?sites);
+}
+
+# answer textDocument/prepareRename with the token at the cursor when `rename` would take it as a
+# name to change, an error saying why when it is a name that cannot be changed, and null when it is
+# not a name
+pub fun prepare_rename(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(id, alloc);
+    if (id_raw == nil) { ret; }
+
+    var an:     analysis.Analyzed;
+    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
+    if (sel cursor.refused) {
+        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
+        ret;
+    }
+    or (sel cursor.nothing) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+
+    var b: naming.Book = naming.open(ws, alloc, ?an, uri);
+    fin { naming.close(?b); }
+    val opt_name: opt[naming.Name]      = naming.name_at(?b, b.own, cursor.at);
+    var origins:  Vector[naming.Origin] = vector.init[naming.Origin](alloc);
+    fin { vector.dnit[naming.Origin](?origins); }
+    if (sel opt_name.some) {
+        naming.origins_of(?b, b.own, opt_name.some, ?origins);
+        val why: str = fixed_name(?b, opt_name.some, ?origins);
+        if (why != nil) {
+            render.reply_error(alloc, id_raw, render.REQUEST_FAILED, why);
+            ret;
+        }
+        if (origins.len > 0) {
+            send_range(alloc, id_raw, an.text, opt_name.some.span);
+            ret;
+        }
+    }
+
+    val opt_field: opt[language.FieldTarget] = language.field_target_at(ws, ?an, cursor.at);
+    if (sel opt_field.some && field_owned(?b, opt_field.some)) {
+        val opt_token: opt[src.Span] = field_token(?an, cursor.at);
+        if (sel opt_token.some) {
+            send_range(alloc, id_raw, an.text, opt_token.some);
+            ret;
+        }
+    }
+    render.reply_null(alloc, id_raw);
+}
+
+# answer textDocument/rename with a WorkspaceEdit giving the name at the cursor a new spelling
+# everywhere it is written
+#
+# What is renamed is what introduced the name where the cursor is. An alias is renamed in its own
+# file, and the name of a declaration in every file that writes it, but where an alias stands for
+# it. The edit is empty when the cursor is not on a name.
+pub fun rename(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
+    val id_raw: str = json.id_text(id, alloc);
+    if (id_raw == nil) { ret; }
+
+    val new_name: str = json.text(json.member(params, "newName"), alloc);
+    if (new_name == nil) {
+        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, "the new name is missing");
+        ret;
+    }
+    fin { json.free_str(alloc, new_name); }
+    if (!names.identifier(alloc, new_name)) {
+        refuse_name(alloc, id_raw, "is not a mach identifier", new_name, nil);
+        ret;
+    }
+
+    var an:     analysis.Analyzed;
+    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
+    if (sel cursor.refused) {
+        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
+        ret;
+    }
+    or (sel cursor.nothing) {
+        render.reply_empty_edit(alloc, id_raw);
+        ret;
+    }
+
+    var b: naming.Book = naming.open(ws, alloc, ?an, uri);
+    fin { naming.close(?b); }
+    val opt_name: opt[naming.Name]      = naming.name_at(?b, b.own, cursor.at);
+    var origins:  Vector[naming.Origin] = vector.init[naming.Origin](alloc);
+    fin { vector.dnit[naming.Origin](?origins); }
+    if (sel opt_name.some) {
+        naming.origins_of(?b, b.own, opt_name.some, ?origins);
+        val why: str = fixed_name(?b, opt_name.some, ?origins);
+        if (why != nil) {
+            render.reply_error(alloc, id_raw, render.REQUEST_FAILED, why);
+            ret;
+        }
+        if (origins.len > 0) {
+            rename_binding(?b, id_raw, opt_name.some, ?origins, new_name);
+            ret;
+        }
+    }
+
+    val opt_field: opt[language.FieldTarget] = language.field_target_at(ws, ?an, cursor.at);
+    if (sel opt_field.some) {
+        rename_field(?b, id_raw, opt_field.some, new_name);
+        ret;
+    }
+
+    # a member of something this target gives no type, or the case of a tag
+    val opt_token: opt[src.Span] = field_token(?an, cursor.at);
+    if (sel opt_token.some) {
+        val site: Site = Site{module: b.own, span: opt_token.some};
+        refuse_place(?b, id_raw, naming.spelling(?b, b.own, site.span), site,
+            "cannot be renamed from here: no field with a known type is under the cursor", "", "");
+        ret;
+    }
+    render.reply_empty_edit(alloc, id_raw);
+}
+
+# why the name `n` with `origins` cannot be changed, or nil. a segment of an import's path that is
+# no name of a module's scope is a project, a directory or a module
+fun fixed_name(b: *naming.Book, n: naming.Name, origins: *Vector[naming.Origin]) str {
+    if (n.node == naming.NODE_PATH && origins.len == 0) { ret MODULE_REFUSAL; }
+    var i: usize = 0;
+    for (i < origins.len) {
+        if (origins.data[i].kind == naming.ORIGIN_FILE)  { ret MODULE_REFUSAL; }
+        if (!b.readings[origins.data[i].module].project) { ret DEPENDENCY_REFUSAL; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# rename the name `n`, which `origins` introduced, and answer the request
+fun rename_binding(b: *naming.Book, id_raw: str, n: naming.Name, origins: *Vector[naming.Origin], new_name: str) {
+    val name: str                = naming.spelling(b, b.own, n.span);
+    var uses: Vector[naming.Use] = vector.init[naming.Use](b.alloc);
+    fin { vector.dnit[naming.Use](?uses); }
+    if (name == nil) {
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, MEMORY_REFUSAL);
+        ret;
+    }
+    naming.uses_to_rename(b, name, origins, ?uses);
+
+    # origins found on the way, through another target's arm, have to be the user's too
+    val fixed: str = fixed_name(b, n, origins);
+    if (fixed != nil) {
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, fixed);
+        ret;
+    }
+    val opt_gap: opt[naming.Gap] = naming.gap(b, origins, name);
+    if (sel opt_gap.some) {
+        refuse_gap(b, id_raw, name, opt_gap.some);
+        ret;
+    }
+
+    var m: u32 = 0;
+    for (m < b.len) {
+        val clash: naming.Clash = naming.clash_in(b, m, ?uses, new_name);
+        if (clash != naming.CLASH_NONE && !str_equals(name, new_name)) {
+            refuse_name(b.alloc, id_raw, clash_text(clash), new_name, naming.uri_of(b, m));
+            ret;
+        }
+        m = m + 1;
+    }
+
+    var sites: Vector[Site] = vector.init[Site](b.alloc);
+    fin { vector.dnit[Site](?sites); }
+    add_uses(b, ?uses, ?sites);
+    add_doc_names(b, ?uses, ?sites);
+    send_rename(b, id_raw, ?sites, new_name);
+}
+
+fun clash_text(c: naming.Clash) str {
+    if (c == naming.CLASH_BUILTIN) { ret "names a built-in type"; }
+    if (c == naming.CLASH_SCOPE)   { ret "is already bound in this module"; }
+    ret "is already bound in a declaration the rename touches";
+}
+
+fun add_site(b: *naming.Book, out: *Vector[Site], module: u32, span: src.Span) {
+    val res_put: res[usize, allocator.Error] = vector.push[Site](out, Site{module: module, span: span});
+    if (sel res_put.err) { b.failed = true; }
+}
+
+fun add_uses(b: *naming.Book, uses: *Vector[naming.Use], out: *Vector[Site]) {
+    var i: usize = 0;
+    for (i < uses.len) {
+        add_site(b, out, uses.data[i].module, uses.data[i].name.span);
+        i = i + 1;
+    }
+}
+
+# add the component that documents each parameter and generic among `uses` in its declaration's
+# own comment
+fun add_doc_names(b: *naming.Book, uses: *Vector[naming.Use], out: *Vector[Site]) {
+    var i: usize = 0;
+    for (i < uses.len) {
+        val u: naming.Use = uses.data[i];
+        i = i + 1;
+        if (u.name.node != naming.NODE_PARAM && u.name.node != naming.NODE_GENERIC) { cnt; }
+        val r:       *naming.Reading = ?b.readings[u.module];
+        val opt_doc: opt[src.Span]   = features.doc_component_name_span(r.text.file.text,
+            r.a.decls.data[u.name.at].doc, r.text.file, u.name.span, u.name.node == naming.NODE_GENERIC);
+        if (sel opt_doc.some) { add_site(b, out, u.module, opt_doc.some); }
+    }
+}
+
+# whether one mention of a field's name is a use of the field
+def Verdict: u8;
+
+# nothing asked so far has a type for what it is read from
+val VERDICT_UNKNOWN: Verdict = 0;
+val VERDICT_FIELD:   Verdict = 1;
+val VERDICT_OTHER:   Verdict = 2;
+
+# one place that writes a field's name where a field could stand
+# ---
+# module:  index of its module
+# span:    the token
+# host:    the expression whose type has the field, EXPR_NIL for a `$offset_of`
+# head:    where the type is written out, the expression that writes it, else EXPR_NIL
+# verdict: what it was found to be
+rec Mention {
+    module:  u32;
+    span:    src.Span;
+    host:    ast_id.ExprId;
+    head:    ast_id.ExprId;
+    verdict: Verdict;
+}
+
+# the search for every use of one field
+# ---
+# b:        the request's book
+# t:        the field, as the request's own snapshot knows it
+# home:     index of the module that declares its record
+# name:     its spelling, borrowed from the book
+# listing:  for a list of references, which covers dependencies and takes what it can find
+# mentions: every place that may be a use
+# split:    a mention that is this field for one target and another for the next, or none
+# split_by: the target that disagrees, borrowed from the book
+# refusal:  why some target could not be asked, borrowed from the book, or nil
+rec Search {
+    b:        *naming.Book;
+    t:        language.FieldTarget;
+    home:     u32;
+    name:     str;
+    listing:  bool;
+    mentions: Vector[Mention];
+    split:    opt[Site];
+    split_by: str;
+    refusal:  str;
+}
+
+fun search_init(b: *naming.Book, t: language.FieldTarget, listing: bool) Search {
+    var s: Search;
+    s.b        = b;
+    s.t        = t;
+    s.home     = b.own;
+    s.listing  = listing;
+    s.mentions = vector.init[Mention](b.alloc);
+    s.split    = opt[Site].none{};
+    s.split_by = nil;
+    s.refusal  = nil;
+    var m: u32 = 0;
+    for (m < b.len) {
+        if (lmodule.stable_same(b.readings[m].mid, t.key.origin)) { s.home = m; }
+        m = m + 1;
+    }
+    s.name = naming.spelling(b, s.home, t.key.field_name);
+    ret s;
+}
+
+fun search_dnit(s: *Search) {
+    vector.dnit[Mention](?s.mentions);
+}
+
+# find every use of the field, its declaration among them
+#
+# A mention is settled by the first of these that can: what is written, the type this snapshot has
+# for it, that no other type in the project has a field of the name, and the types the other
+# declared targets' worlds have for it.
+fun search_run(s: *Search, out: *Vector[Site]) {
+    if (s.name == nil) { ret; }
+    var m: u32 = 0;
+    for (m < s.b.len) {
+        if (s.b.readings[m].a != nil && (s.listing || s.b.readings[m].project)) { mention_names(s, m); }
+        m = m + 1;
+    }
+    settle_written(s);
+    settle_typed(s, s.b.root, nil);
+
+    if (is_only_field(s))                                                                                { settle_only(s); }
+
+    var i: usize = 0;
+    for (i < s.mentions.len) {
+        if (s.mentions.data[i].verdict == VERDICT_FIELD) { add_site(s.b, out, s.mentions.data[i].module, s.mentions.data[i].span); }
+        i = i + 1;
+    }
+    add_declarations(s, out);
+}
+
+fun mention(s: *Search, m: u32, span: src.Span, host: ast_id.ExprId, head: ast_id.ExprId) {
+    if (!features.span_text_equals(s.b.readings[m].text.file, span, s.name)) { ret; }
+    val res_put: res[usize, allocator.Error] = vector.push[Mention](?s.mentions,
+        Mention{module: m, span: span, host: host, head: head, verdict: VERDICT_UNKNOWN});
+    if (sel res_put.err) { s.b.failed = true; }
+}
+
+# list where module `m` writes the field's name as a member, as an init of a literal and as the
+# field of a `$offset_of`
+fun mention_names(s: *Search, m: u32) {
+    val a:  *ast.Ast = s.b.readings[m].a;
+    var ei: usize    = 0;
+    for (ei < a.exprs.len) {
+        val eid: ast_id.ExprId = ast_id.expr(ei::u32);
+        val e:   *expr.Expr    = ?a.exprs.data[ei];
+        ei = ei + 1;
+        if (e.kind == expr.EXPR_KIND_MEMBER) { mention(s, m, e.data.member.name, e.data.member.object, ast_id.EXPR_NIL); }
+        if (e.kind == expr.EXPR_KIND_STRUCT_LIT) {
+            var i: u32 = 0;
+            for (i < e.data.struct_lit.fields_len) {
+                val f: *expr.FieldInit = ?a.field_inits.data[e.data.struct_lit.fields_start + i];
+                if (f.form == expr.INIT_NAMED) { mention(s, m, f.name, eid, eid); }
+                i = i + 1;
+            }
+        }
+        if (naming.is_offset_of(s.b, m, e)) {
+            val opt_field: opt[*expr.Expr] = ast.get_expr(a, a.expr_ids.data[e.data.call.args_start + 1]);
+            if (sel opt_field.some) {
+                mention(s, m, features.name_span_of_expr(opt_field.some), ast_id.EXPR_NIL, a.expr_ids.data[e.data.call.args_start]);
+            }
+        }
+    }
+}
+
+# settle the mentions the source alone decides: a member of a module, of a type or of a comptime
+# value is no field, and a type written out is the field's record or another
+fun settle_written(s: *Search) {
+    var i: usize = 0;
+    for (i < s.mentions.len) {
+        val n: *Mention = ?s.mentions.data[i];
+        i = i + 1;
+        if (!ast_id.expr_is_nil(n.head)) {
+            var origins: Vector[naming.Origin] = vector.init[naming.Origin](s.b.alloc);
+            naming.type_origins(s.b, n.module, n.head, ?origins);
+            n.verdict = record_verdict(s, ?origins);
+            vector.dnit[naming.Origin](?origins);
+        }
+        or (naming.is_fieldless(s.b, n.module, n.host)) { n.verdict = VERDICT_OTHER; }
+    }
+}
+
+# what a type named by `origins` is to the field's record. an alias of a type may be either, and
+# so may a name `$if` arms take from different places
+fun record_verdict(s: *Search, origins: *Vector[naming.Origin]) Verdict {
+    if (origins.len != 1) { ret VERDICT_UNKNOWN; }
+    val o:        naming.Origin   = origins.data[0];
+    val opt_decl: opt[*decl.Decl] = naming.definition_of(s.b, o);
+    if (sel opt_decl.none) { ret VERDICT_UNKNOWN; }
+    val kind: decl.DeclKind = opt_decl.some.kind;
+    if (kind != decl.DECL_KIND_REC && kind != decl.DECL_KIND_UNI) { ret VERDICT_UNKNOWN; }
+    if (o.module == s.home && spells_record(s, o.name))           { ret VERDICT_FIELD; }
+    ret VERDICT_OTHER;
+}
+
+# whether `span` of the declaring module spells the record's name
+fun spells_record(s: *Search, span: src.Span) bool {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(s.t.rs.a, s.t.rs.decl);
+    if (sel opt_decl.none) { ret false; }
+    val opt_own: opt[src.Span] = features.decl_name_span(opt_decl.some);
+    if (sel opt_own.none) { ret false; }
+    val file: *src.SourceFile = s.b.readings[s.home].text.file;
+    ret features.span_bytes_equal(file, span, file, opt_own.some);
+}
+
+# settle mentions by the types the snapshot of `world` has, one that disagrees with what an earlier
+# world said becoming the search's split
+# ---
+# world:  a loaded root of the project, nil for a standalone buffer
+# target: the target it reads, borrowed from the book, nil for the request's own
+fun settle_typed(s: *Search, world: *project.Root, target: str) {
+    val b:       *naming.Book           = s.b;
+    val opt_key: opt[features.FieldKey] = key_in(s, world, target);
+    if (sel opt_key.none) { ret; }
+
+    var at: u32   = b.len;
+    var mv: project.ModuleView;
+    var i:  usize = 0;
+    for (i < s.mentions.len) {
+        val n: *Mention = ?s.mentions.data[i];
+        i = i + 1;
+        if (ast_id.expr_is_nil(n.host)) { cnt; }
+        # mentions are listed a module at a time
+        if (n.module != at) {
+            at    = n.module;
+            mv.sr = nil;
+            if (target == nil) {
+                mv.sr = b.readings[at].sr;
+                mv.a  = b.readings[at].a;
+            }
+            or {
+                val opt_same: opt[project.ModuleView] = same_module(b, world, at);
+                if (sel opt_same.some) { mv = opt_same.some; }
+            }
+        }
+        if (mv.sr == nil) { cnt; }
+        val host: features.Host = features.host_of(mv.sr, project.type_interner(b.ws, world), n.host, opt_key.some);
+        if (host == features.HOST_UNKNOWN) { cnt; }
+        var said: Verdict = VERDICT_OTHER;
+        if (host == features.HOST_KEYED)  { said = VERDICT_FIELD; }
+        if (n.verdict == VERDICT_UNKNOWN) { n.verdict = said; }
+        or (n.verdict != said && !(sel s.split.some)) {
+            s.split    = opt[Site].some{Site{module: n.module, span: n.span}};
+            s.split_by = target;
+        }
+    }
+}
+
+# module `m` of the book as `world` holds it, or none unless it is the same text
+fun same_module(b: *naming.Book, world: *project.Root, m: u32) opt[project.ModuleView] {
+    val r:       *naming.Reading             = ?b.readings[m];
+    val opt_mid: opt[lmodule.StableModuleId] = project.module_by_fqn(b.ws, world, r.fqn);
+    if (sel opt_mid.none) { ret opt[project.ModuleView].none{}; }
+    val opt_tree: opt[project.ModuleView] = project.module_tree(b.ws, world, opt_mid.some);
+    if (sel opt_tree.none)                                           { ret opt[project.ModuleView].none{}; }
+    if (!str_equals(opt_tree.some.text.file.text, r.text.file.text)) { ret opt[project.ModuleView].none{}; }
+    ret opt_tree;
+}
+
+# the field as `world` knows it, or none when it does not hold the declaring module
+#
+# Every identity belongs to one snapshot. The same text parses to the same tree in all of them, so
+# a declaration and a span carry over once the module is found by name.
+fun key_in(s: *Search, world: *project.Root, target: str) opt[features.FieldKey] {
+    if (target == nil) { ret opt[features.FieldKey].some{s.t.key}; }
+    val opt_home: opt[project.ModuleView] = same_module(s.b, world, s.home);
+    if (sel opt_home.none) { ret opt[features.FieldKey].none{}; }
+    val opt_record: opt[str] = intern.get(s.b.interner, s.t.key.name);
+    if (sel opt_record.none) { ret opt[features.FieldKey].none{}; }
+    val res_name: res[intern.StrId, allocator.Error] = intern.add(project.interner(s.b.ws, world), opt_record.some);
+    if (sel res_name.err) {
+        s.b.failed = true;
+        ret opt[features.FieldKey].none{};
+    }
+    var key: features.FieldKey = s.t.key;
+    key.file      = opt_home.some.file_id;
+    key.name      = res_name.ok;
+    key.decl_file = opt_home.some.text.file;
+    ret opt[features.FieldKey].some{key};
+}
+
+# the first mention nothing has settled, the number of mentions when all are
+fun first_unknown(s: *Search) usize {
+    var i: usize = 0;
+    for (i < s.mentions.len) {
+        if (s.mentions.data[i].verdict == VERDICT_UNKNOWN) { ret i; }
+        i = i + 1;
+    }
+    ret i;
+}
+
+# whether no other record, union or tag of the project or its dependencies has a member of the
+# field's name, so that whatever has a member of that name is this record
+fun is_only_field(s: *Search) bool {
+    var m: u32 = 0;
+    for (m < s.b.len) {
+        val r: *naming.Reading = ?s.b.readings[m];
+        if (!r.parsed)                            { ret false; }
+        if (r.a != nil && has_other_member(s, m)) { ret false; }
+        m = m + 1;
+    }
+    ret true;
+}
+
+# whether module `m` declares a member of the field's name anywhere but in the field's record
+fun has_other_member(s: *Search, m: u32) bool {
+    val a:    *ast.Ast        = s.b.readings[m].a;
+    val file: *src.SourceFile = s.b.readings[m].text.file;
+    var i:    usize           = 0;
+    for (i < a.decls.len) {
+        val d: *decl.Decl = ?a.decls.data[i];
+        i = i + 1;
+        if (d.kind == decl.DECL_KIND_TAG) {
+            var c: u32 = 0;
+            for (c < d.data.tag_.cases_len) {
+                if (features.span_text_equals(file, a.tag_cases.data[d.data.tag_.cases_start + c].name, s.name)) { ret true; }
+                c = c + 1;
+            }
+        }
+        val opt_field: opt[src.Span] = field_named(a, file, record_fields(d), s.name);
+        if (sel opt_field.none)                                         { cnt; }
+        if (m != s.home || !spells_record(s, features.decl_name_of(d))) { ret true; }
+    }
+
+    # an anonymous record or union written as a type has fields of its own
+    i = 0;
+    for (i < a.types.len) {
+        val t: *atype.Type = ?a.types.data[i];
+        i = i + 1;
+        var fields: features.Slots = features.Slots{start: 0, len: 0};
+        if (t.kind == atype.TYPE_KIND_REC) { fields = features.Slots{start: t.data.rec_.fields_start, len: t.data.rec_.fields_len}; }
+        if (t.kind == atype.TYPE_KIND_UNI) { fields = features.Slots{start: t.data.uni_.fields_start, len: t.data.uni_.fields_len}; }
+        val opt_field: opt[src.Span] = field_named(a, file, fields, s.name);
+        if (sel opt_field.some) { ret true; }
+    }
+    ret false;
+}
+
+# the fields a `rec` or `uni` declares, none for any other declaration
+fun record_fields(d: *decl.Decl) features.Slots {
+    if (d.kind == decl.DECL_KIND_REC) { ret features.Slots{start: d.data.rec_.fields_start, len: d.data.rec_.fields_len}; }
+    if (d.kind == decl.DECL_KIND_UNI) { ret features.Slots{start: d.data.uni_.fields_start, len: d.data.uni_.fields_len}; }
+    ret features.Slots{start: 0, len: 0};
+}
+
+# the token of the field of `fields` spelled `name`, or none
+fun field_named(a: *ast.Ast, file: *src.SourceFile, fields: features.Slots, name: str) opt[src.Span] {
+    var i: u32 = 0;
+    for (i < fields.len) {
+        val own: src.Span = a.typed_names.data[fields.start + i].name;
+        if (features.span_text_equals(file, own, name)) { ret opt[src.Span].some{own}; }
+        i = i + 1;
+    }
+    ret opt[src.Span].none{};
+}
+
+fun settle_only(s: *Search) {
+    var i: usize = 0;
+    for (i < s.mentions.len) {
+        if (s.mentions.data[i].verdict == VERDICT_UNKNOWN) { s.mentions.data[i].verdict = VERDICT_FIELD; }
+        i = i + 1;
+    }
+}
+
+# add the field's declaration in its record, and in every declaration of the record that an `$if`
+# arm puts in its place, each with the component that documents it when a rename asks
+fun add_declarations(s: *Search, out: *Vector[Site]) {
+    val r: *naming.Reading = ?s.b.readings[s.home];
+    var i: usize           = 0;
+    for (i < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[i];
+        i = i + 1;
+        val opt_own: opt[src.Span] = field_named(r.a, r.text.file, record_fields(d), s.name);
+        if (sel opt_own.none)                            { cnt; }
+        if (!spells_record(s, features.decl_name_of(d))) { cnt; }
+        add_site(s.b, out, s.home, opt_own.some);
+        if (s.listing) { cnt; }
+        val opt_doc: opt[src.Span] = features.doc_component_name_span(r.text.file.text, d.doc, r.text.file, opt_own.some, false);
+        if (sel opt_doc.some) { add_site(s.b, out, s.home, opt_doc.some); }
+    }
+}
+
+# whether some declaration of the field's record already has a field spelled `name`
+fun record_has(s: *Search, name: str) bool {
+    val r: *naming.Reading = ?s.b.readings[s.home];
+    var i: usize           = 0;
+    for (i < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[i];
+        i = i + 1;
+        val opt_field: opt[src.Span] = field_named(r.a, r.text.file, record_fields(d), name);
+        if (sel opt_field.some && spells_record(s, features.decl_name_of(d))) { ret true; }
+    }
+    ret false;
+}
+
+# whether the user's own project declares the field's record
+fun field_owned(b: *naming.Book, t: language.FieldTarget) bool {
+    ret b.root == nil || project.is_project_module(b.ws, b.root, t.key.origin);
+}
+
+# the field name the cursor is on, or none
+fun field_token(an: *analysis.Analyzed, offset: usize) opt[src.Span] {
+    val opt_ref: opt[features.FieldRef] = features.field_ref_at(an.a, offset);
+    if (sel opt_ref.some) { ret opt[src.Span].some{opt_ref.some.name_span}; }
+    val opt_self: opt[language.FieldSelf] = language.field_self_at(an, offset);
+    if (sel opt_self.some) { ret opt[src.Span].some{opt_self.some.name}; }
+    ret opt[src.Span].none{};
+}
+
+# rename the field `t` and answer the request
+fun rename_field(b: *naming.Book, id_raw: str, t: language.FieldTarget, new_name: str) {
+    if (!field_owned(b, t)) {
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, DEPENDENCY_REFUSAL);
+        ret;
+    }
+    var s: Search = search_init(b, t, false);
+    fin { search_dnit(?s); }
+    if (s.name != nil && !str_equals(s.name, new_name) && record_has(?s, new_name)) {
+        refuse_name(b.alloc, id_raw, "is already a field of this record", new_name, nil);
+        ret;
+    }
+
+    # any module may read a field, whether or not it can name the record
+    var anywhere: Vector[naming.Origin] = vector.init[naming.Origin](b.alloc);
+    fin { vector.dnit[naming.Origin](?anywhere); }
+    val res_put: res[usize, allocator.Error] = vector.push[naming.Origin](?anywhere,
+        naming.Origin{kind: naming.ORIGIN_FILE, module: s.home, name: src.Span{offset: 0, len: 0}});
+    if (sel res_put.err || s.name == nil) {
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, MEMORY_REFUSAL);
+        ret;
+    }
+    val opt_gap: opt[naming.Gap] = naming.gap(b, ?anywhere, s.name);
+    if (sel opt_gap.some) {
+        refuse_gap(b, id_raw, s.name, opt_gap.some);
+        ret;
+    }
+
+    var sites: Vector[Site] = vector.init[Site](b.alloc);
+    fin { vector.dnit[Site](?sites); }
+    search_run(?s, ?sites);
+    if (sel s.split.some) {
+        refuse_place(b, id_raw, s.name, s.split.some, "is a field of another record under target `", s.split_by, "`");
+        ret;
+    }
+    val unknown: usize = first_unknown(?s);
+    if (unknown != s.mentions.len) {
+        val at: Site = Site{module: s.mentions.data[unknown].module, span: s.mentions.data[unknown].span};
+        if (s.refusal != nil) { refuse_place(b, id_raw, s.name, at, "may be this field, which ", s.refusal, ""); }
+        or                    { refuse_place(b, id_raw, s.name, at, "may be this field, and nothing gives what it is read from a type", "", ""); }
+        ret;
+    }
+    if (s.refusal != nil) {
+        refuse_name(b.alloc, id_raw, s.refusal, s.name, nil);
+        ret;
+    }
+    send_rename(b, id_raw, ?sites, new_name);
+}
+
+# refuse the new name `new_name`, saying why, and where when `file` names it
+fun refuse_name(alloc: *Allocator, id_raw: str, why: str, new_name: str, file: str) {
+    var m: json.Buf = json.buf_init(alloc);
+    json.buf_push(?m, "`");
+    json.buf_push(?m, new_name);
+    json.buf_push(?m, "` ");
+    json.buf_push(?m, why);
+    if (file != nil) {
+        json.buf_push(?m, " (");
+        json.buf_push(?m, file_label(file));
+        json.buf_push(?m, ")");
+    }
+    render.reply_error(alloc, id_raw, render.REQUEST_FAILED, json.buf_str(?m));
+    json.buf_dnit(?m);
+}
+
+# refuse to rename `name` because of what it is at `at`, which `what`, `detail` and `tail` say
+fun refuse_place(b: *naming.Book, id_raw: str, name: str, at: Site, what: str, detail: str, tail: str) {
+    val file: *src.SourceFile = b.readings[at.module].text.file;
+    val uri:  str             = naming.uri_of(b, at.module);
+    var m:    json.Buf        = json.buf_init(b.alloc);
+    json.buf_push(?m, "`");
+    json.buf_push(?m, name);
+    json.buf_push(?m, "` at ");
+    if (uri != nil) { json.buf_push(?m, file_label(uri)); }
+    json.buf_push(?m, ":");
+    json.buf_push_i64(?m, positions.range_of(file, at.span).start_line::i64 + 1);
+    json.buf_push(?m, " ");
+    json.buf_push(?m, what);
+    json.buf_push(?m, detail);
+    json.buf_push(?m, tail);
+    render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, json.buf_str(?m));
+    json.buf_dnit(?m);
+}
+
+# refuse to rename `name` because the place `g` may hide a use of it
+fun refuse_gap(b: *naming.Book, id_raw: str, name: str, g: naming.Gap) {
+    val at: Site = Site{module: g.module, span: g.span};
+    if (g.path == nil) { refuse_place(b, id_raw, name, at, "cannot be read, because the file does not parse", "", ""); }
+    or                 { refuse_place(b, id_raw, name, at, "is hidden from the search: `", g.path, "`, which this imports, spells it and no declared target loads it"); }
+}
+
+# the last path segment of a URI, for a message
+fun file_label(uri: str) str {
+    var last: usize = 0;
+    var i:    usize = 0;
+    for (i < str_len(uri)) {
+        if (uri[i] == '/') { last = i + 1; }
+        i = i + 1;
+    }
+    ret (?uri[last])::str;
+}
+
+fun in_order(x: *Site, y: *Site) i64 {
+    if (x.module != y.module)          { ret x.module::i64 - y.module::i64; }
+    if (x.span.offset < y.span.offset) { ret -1; }
+    if (x.span.offset > y.span.offset) { ret 1; }
+    ret 0;
+}
+
+# put `sites` in module and source order with each token once
+fun settle_order(sites: *Vector[Site]) {
+    sort.sort_by[Site](sites.data, sites.len, in_order);
+    var kept: usize = 0;
+    var i:    usize = 0;
+    for (i < sites.len) {
+        if (kept == 0 || in_order(?sites.data[kept - 1], ?sites.data[i]) != 0) {
+            sites.data[kept] = sites.data[i];
+            kept             = kept + 1;
+        }
+        i = i + 1;
+    }
+    vector.truncate[Site](sites, kept);
+}
+
+# answer with the range of the token `span`
+fun send_range(alloc: *Allocator, id_raw: str, text: positions.Text, span: src.Span) {
+    if (!positions.maps(text, span)) {
+        render.reply_null(alloc, id_raw);
+        ret;
+    }
+    var m: json.Buf = json.buf_init(alloc);
+    render.result_begin(?m, id_raw);
+    render.span_range(?m, text, span);
+    render.send(?m, alloc, id_raw);
+}
+
+# answer with a Location for each of `sites`, one that is not in the client's buffer left out
+fun send_locations(b: *naming.Book, id_raw: str, sites: *Vector[Site]) {
+    settle_order(sites);
+    var m: json.Buf = json.buf_init(b.alloc);
+    render.result_begin(?m, id_raw);
+    json.buf_push_byte(?m, '[');
+    var written: bool  = false;
+    var i:       usize = 0;
+    for (i < sites.len) {
+        val at:   Site           = sites.data[i];
+        val text: positions.Text = b.readings[at.module].text;
+        val uri:  str            = naming.uri_of(b, at.module);
+        i = i + 1;
+        if (uri == nil || !positions.maps(text, at.span)) { cnt; }
+        if (written)                                      { json.buf_push_byte(?m, ','); }
+        render.location(?m, text, uri, at.span);
+        written = true;
+    }
+    json.buf_push_byte(?m, ']');
+    render.send(?m, b.alloc, id_raw);
+}
+
+# answer with a WorkspaceEdit that spells each of `sites` `new_name`, or refuse when a file would
+# not mean what it did
+fun send_rename(b: *naming.Book, id_raw: str, sites: *Vector[Site], new_name: str) {
+    settle_order(sites);
+    var spans: names.Spans = names.spans_init(b.alloc);
+    fin { names.spans_dnit(?spans); }
+    var m: json.Buf = json.buf_init(b.alloc);
+    render.result_begin(?m, id_raw);
+    json.buf_push(?m, "{\"changes\":{");
+
+    var i: usize = 0;
+    for (i < sites.len && !b.failed) {
+        val module: u32             = sites.data[i].module;
+        val r:      *naming.Reading = ?b.readings[module];
+        val uri:    str             = naming.uri_of(b, module);
+        names.spans_clear(?spans);
+        if (i > 0) { json.buf_push_byte(?m, ','); }
+        json.buf_push_quoted(?m, uri);
+        json.buf_push(?m, ":[");
+        for (i < sites.len && sites.data[i].module == module) {
+            val span: src.Span = sites.data[i].span;
+            # half an edit would rename half a symbol, so the client is told to ask again
+            if (!positions.maps(r.text, span)) {
+                json.buf_dnit(?m);
+                render.reply_error(b.alloc, id_raw, render.CONTENT_MODIFIED, "the document changed while the rename was computed");
+                ret;
+            }
+            if (spans.len > 0)                   { json.buf_push_byte(?m, ','); }
+            if (!names.spans_push(?spans, span)) { b.failed = true; }
+            render.text_edit(?m, r.text, span, new_name);
+            i = i + 1;
+        }
+        json.buf_push_byte(?m, ']');
+        if (uri == nil) { b.failed = true; }
+        if (!b.failed && !keeps_shape(b, id_raw, r, uri, ?spans, new_name)) {
+            json.buf_dnit(?m);
+            ret;
+        }
+    }
+    if (b.failed) {
+        json.buf_dnit(?m);
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, MEMORY_REFUSAL);
+        ret;
+    }
+    json.buf_push(?m, "}}");
+    render.send(?m, b.alloc, id_raw);
+}
+
+# whether module `r` with `spans` spelled `new_name` parses as it did, answering the request when
+# it does not
+fun keeps_shape(b: *naming.Book, id_raw: str, r: *naming.Reading, uri: str, spans: *names.Spans, new_name: str) bool {
+    val text:   str = r.text.file.text;
+    val edited: str = names.apply(b.alloc, text, spans, new_name);
+    if (edited == nil) {
+        render.reply_error(b.alloc, id_raw, render.REQUEST_FAILED, MEMORY_REFUSAL);
+        ret false;
+    }
+    val shape: u8 = names.shape(b.alloc, text, edited);
+    names.applied_free(b.alloc, edited);
+    if (shape == names.SHAPE_CHANGED) {
+        refuse_name(b.alloc, id_raw, "would change what the code means where it is written", new_name, uri);
+        ret false;
+    }
+    if (shape == names.SHAPE_UNCHECKED) {
+        refuse_name(b.alloc, id_raw, "cannot be checked, because the file does not parse", new_name, uri);
+        ret false;
+    }
+    ret true;
+}
+
+test settle_order__orders_and_drops_repeats {
+    var pa: Allocator;
+    page.make(?pa);
+    var sites: Vector[Site] = vector.init[Site](?pa);
+    fin { vector.dnit[Site](?sites); }
+
+    # the third repeats the first
+    val modules: [5]u32   = [5]u32{1, 0, 1, 1, 0};
+    val offsets: [5]usize = [5]usize{4, 9, 4, 0, 2};
+    var i:       usize    = 0;
+    for (i < 5) {
+        val put: res[usize, allocator.Error] = vector.push[Site](?sites, Site{module: modules[i], span: src.Span{offset: offsets[i], len: 1}});
+        if (sel put.err) { ret 1; }
+        i = i + 1;
+    }
+    settle_order(?sites);
+
+    if (sites.len != 4)                                              { ret 2; }
+    if (sites.data[0].module != 0 || sites.data[0].span.offset != 2) { ret 3; }
+    if (sites.data[1].module != 0 || sites.data[1].span.offset != 9) { ret 4; }
+    if (sites.data[2].module != 1 || sites.data[2].span.offset != 0) { ret 5; }
+    if (sites.data[3].module != 1 || sites.data[3].span.offset != 4) { ret 6; }
+    ret 0;
+}

@@ -1,0 +1,1823 @@
+# what every name a project writes refers to, under every target at once
+#
+# A rename rewrites tokens, so it has to know, for each token that spells the name, what gave the
+# name there. Resolution's tables cannot say. They hold one target's answer, with nothing about an
+# `$if` arm that target does not take or a module it does not reach, and they map a name straight
+# to the declaration behind it, past the alias that is written.
+#
+# So a name is read here from the syntax alone, by the scoping rules resolution applies, and the
+# answer is its origins: what may have introduced it, as a local binding, a name of a module's
+# scope or a module itself. There is more than one when `$if` arms introduce the name in different
+# places. An import with no alias introduces nothing. It hands on the name of what it imports,
+# through as many `fwd`s as it takes.
+#
+# A `Book` is one request's view of the project: every module any declared target loads, each with
+# its tree. It borrows the snapshot, so it is good until the request ends.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+use std.allocator;
+use std.allocator.Allocator;
+use std.collections.vector;
+use std.collections.vector.Vector;
+use fs:      std.filesystem;
+use strutil: std.text.string;
+
+use mach.base.intern;
+use src: mach.base.source;
+use mach.front.asm;
+use mach.front.ast;
+use mach.front.ast.decl;
+use mach.front.ast.expr;
+use mach.front.ast.id;
+use mach.front.ast.stmt;
+use atype: mach.front.ast.type;
+use mach.front.attribute;
+use mach.front.comptime.intrinsic;
+use front_path:   mach.front.path;
+use rslv:         mach.front.resolve;
+use sema_product: mach.front.sema.product;
+use lmodule:      mach.session.module;
+
+use masc_isa: masc.isa;
+
+use mach.lsp.analysis;
+use mach.lsp.features;
+use mach.lsp.json;
+use mach.lsp.positions;
+use mach.lsp.project;
+
+# where in the tree a name is written, which says what `at` and `slot` of a Name index
+pub def Node: u8;
+
+# a declaration's own name. `at` is the declaration
+pub val NODE_DECL: Node = 0;
+# generic parameter `slot` of declaration `at`
+pub val NODE_GENERIC: Node = 1;
+# value parameter `slot` of function `at`
+pub val NODE_PARAM: Node = 2;
+# the name in a `#[param("n", ...)]` of function `at`
+pub val NODE_PARAM_ATTRIBUTE: Node = 3;
+# the alias import `at` writes
+pub val NODE_ALIAS: Node = 4;
+# segment `slot` of the path of import `at`
+pub val NODE_PATH: Node = 5;
+# an identifier or the member of a member access, expression `at`
+pub val NODE_EXPR: Node = 6;
+# segment `slot` of the path of type `at`, or the variable of an `f.type`
+pub val NODE_TYPE: Node = 7;
+# a `{name}` in the body of asm statement `at`
+pub val NODE_ASM: Node = 8;
+# the loop variable of `$each` statement `at`
+pub val NODE_EACH: Node = 9;
+
+# one name as written
+# ---
+# span: its token
+# node: where in the tree it stands
+# at:   index of the node in its table
+# slot: index within the node, 0 where a node has one name
+pub rec Name {
+    span: src.Span;
+    node: Node;
+    at:   u32;
+    slot: u32;
+}
+
+# how a module-scope declaration introduces its name
+def IntroKind: u8;
+
+# it defines what the name means
+val INTRO_DEFINES: IntroKind = 0;
+# it imports something under an alias
+val INTRO_ALIASES: IntroKind = 1;
+# it imports something under that thing's own name
+val INTRO_FORWARDS: IntroKind = 2;
+
+# one name a module's scope holds, whichever `$if` arm it stands in
+# ---
+# decl:     the declaration
+# name:     the token whose text is the name
+# kind:     how the declaration introduces it
+# exported: whether other modules can reach it
+rec Intro {
+    decl:     id.DeclId;
+    name:     src.Span;
+    kind:     IntroKind;
+    exported: bool;
+}
+
+# one arm of an `$if` chain, module level or in a body
+# ---
+# chain: which chain of the module it belongs to
+# index: its position in the chain
+# last:  it is an `$or` with no condition, taken when no other is
+# start: offset of its first item
+# end:   offset past its last item
+rec Arm {
+    chain: u32;
+    index: u32;
+    last:  bool;
+    start: usize;
+    end:   usize;
+}
+
+# one module of a book
+# ---
+# mid:      its identity in the snapshot
+# fqn:      its dotted name, borrowed, nil for a standalone buffer
+# a:        its tree, nil when there is none
+# rr:       what resolution bound, nil when the snapshot's target does not reach the module
+# sr:       its types, nil likewise
+# text:     its source, paired with the client's buffer
+# uri:      its document, nil until asked for
+# owned:    `uri` is this book's to release
+# project:  the user's own project holds it, so a rename may edit it
+# parsed:   its parse was accepted
+# surveyed: `scope`, `arms` and `top` are filled
+# scope:    the names of the module's scope
+# arms:     its `$if` arms
+# top:      per declaration, whether it stands at module scope
+pub rec Reading {
+    mid:      lmodule.StableModuleId;
+    fqn:      str;
+    a:        *ast.Ast;
+    rr:       *rslv.ResolveResult;
+    sr:       *sema_product.SemaResult;
+    text:     positions.Text;
+    uri:      str;
+    owned:    bool;
+    project:  bool;
+    parsed:   bool;
+    surveyed: bool;
+    scope:    Vector[Intro];
+    arms:     Vector[Arm];
+    top:      Vector[bool];
+}
+
+# the modules one request reads names in
+# ---
+# alloc:    request allocator
+# ws:       the workspace
+# root:     the snapshot's root, nil for a standalone buffer
+# interner: holds the names resolution bound
+# readings: the modules, `len` of them, in snapshot order
+# own:      index of the request's own document
+# texts:    names copied out of sources, released with the book
+# failed:   memory ran out, so nothing the book answered can be relied on
+pub rec Book {
+    alloc:    *Allocator;
+    ws:       *project.Workspace;
+    root:     *project.Root;
+    interner: *intern.Interner;
+    readings: *Reading;
+    len:      u32;
+    own:      u32;
+    texts:    Vector[str];
+    failed:   bool;
+}
+
+# what kind of thing introduced a name
+pub def OriginKind: u8;
+
+# a parameter, a generic, a loop variable or a `val` or `var` in a body. `name` is its token
+pub val ORIGIN_LOCAL: OriginKind = 0;
+# the scope of `module`. `name` is a token there that spells it
+pub val ORIGIN_SCOPE: OriginKind = 1;
+# `module` itself, whose name is its file's
+pub val ORIGIN_FILE: OriginKind = 2;
+
+# one thing that may have introduced a name
+# ---
+# kind:   what introduced it
+# module: index of the module that did
+# name:   the introducing token, empty for ORIGIN_FILE
+pub rec Origin {
+    kind:   OriginKind;
+    module: u32;
+    name:   src.Span;
+}
+
+# one written name of a book
+# ---
+# module: index of the module it is written in
+# name:   the name
+pub rec Use {
+    module: u32;
+    name:   Name;
+}
+
+# a place that keeps a search from being complete
+# ---
+# module: index of the module it is in
+# span:   the place
+# path:   the imported path nothing loaded, borrowed from the book, nil when the module itself
+#         does not parse
+pub rec Gap {
+    module: u32;
+    span:   src.Span;
+    path:   str;
+}
+
+# how many imports a name is followed through before it is given up as circular
+val FOLLOW_LIMIT: u32 = 64;
+
+# no offset: a lookup from outside the module, which sees every arm's names
+val OUTSIDE: usize = ~(0::usize);
+
+# the book of the project a request's document belongs to, or of the buffer alone
+# ---
+# ws:    the workspace
+# alloc: request allocator
+# an:    the document's analysis
+# uri:   the document, borrowed
+# ret:   the book, released with `close`
+pub fun open(ws: *project.Workspace, alloc: *Allocator, an: *analysis.Analyzed, uri: str) Book {
+    var b: Book;
+    b.alloc    = alloc;
+    b.ws       = ws;
+    b.root     = an.root;
+    b.interner = an.interner;
+    b.readings = nil;
+    b.len      = 0;
+    b.own      = 0;
+    b.texts    = vector.init[str](alloc);
+    b.failed   = false;
+
+    var count: u32 = project.module_count(an.root);
+    if (count == 0) { count = 1; }
+    val res_readings: res[*Reading, allocator.Error] = allocator.allocate[Reading](alloc, count::usize);
+    if (sel res_readings.err) {
+        b.failed = true;
+        ret b;
+    }
+    b.readings = res_readings.ok;
+    b.len      = count;
+
+    var i: u32 = 0;
+    for (i < count) {
+        val r: *Reading = ?b.readings[i];
+        reading_clear(r, alloc);
+        val mid: lmodule.StableModuleId = project.module_id_at(an.root, i);
+        if (an.root == nil || lmodule.stable_same(mid, an.own)) {
+            b.own     = i;
+            r.mid     = an.own;
+            r.a       = an.a;
+            r.rr      = an.rr;
+            r.sr      = an.sr;
+            r.text    = an.text;
+            r.uri     = uri;
+            r.project = an.root == nil || project.is_project_module(ws, an.root, an.own);
+            r.parsed  = true;
+        }
+        or {
+            r.mid     = mid;
+            r.project = project.is_project_module(ws, an.root, mid);
+            r.parsed  = project.module_parsed(an.root, mid);
+            val opt_tree: opt[project.ModuleView] = project.module_tree(ws, an.root, mid);
+            if (sel opt_tree.some) {
+                r.a    = opt_tree.some.a;
+                r.rr   = opt_tree.some.rr;
+                r.sr   = opt_tree.some.sr;
+                r.text = opt_tree.some.text;
+            }
+        }
+        if (an.root != nil) { r.fqn = project.module_fqn(ws, an.root, r.mid); }
+        i = i + 1;
+    }
+    ret b;
+}
+
+fun reading_clear(r: *Reading, alloc: *Allocator) {
+    r.mid      = lmodule.STABLE_MODULE_NIL;
+    r.fqn      = nil;
+    r.a        = nil;
+    r.rr       = nil;
+    r.sr       = nil;
+    r.uri      = nil;
+    r.owned    = false;
+    r.project  = false;
+    r.parsed   = false;
+    r.surveyed = false;
+    r.scope    = vector.init[Intro](alloc);
+    r.arms     = vector.init[Arm](alloc);
+    r.top      = vector.init[bool](alloc);
+}
+
+# release what the book owns
+pub fun close(b: *Book) {
+    var i: u32 = 0;
+    for (i < b.len) {
+        val r: *Reading = ?b.readings[i];
+        if (r.owned && r.uri != nil) { json.free_str(b.ws.alloc, r.uri); }
+        vector.dnit[Intro](?r.scope);
+        vector.dnit[Arm](?r.arms);
+        vector.dnit[bool](?r.top);
+        i = i + 1;
+    }
+    if (b.readings != nil) { allocator.deallocate[Reading](b.alloc, b.readings, b.len::usize); }
+    b.readings = nil;
+    b.len      = 0;
+
+    var t: usize = 0;
+    for (t < b.texts.len) {
+        strutil.str_free(b.alloc, b.texts.data[t]);
+        t = t + 1;
+    }
+    vector.dnit[str](?b.texts);
+}
+
+# the URI of module `m`, or nil when it has none. borrowed from the book
+pub fun uri_of(b: *Book, m: u32) str {
+    val r: *Reading = ?b.readings[m];
+    if (r.uri == nil && b.root != nil) {
+        r.uri   = project.module_uri(b.ws, b.root, r.mid);
+        r.owned = true;
+    }
+    ret r.uri;
+}
+
+# the index of the module named `fqn`, or none when the project did not load one
+pub fun module_named(b: *Book, fqn: str) opt[u32] {
+    var i: u32 = 0;
+    for (i < b.len) {
+        if (b.readings[i].fqn != nil && str_equals(b.readings[i].fqn, fqn)) { ret opt[u32].some{i}; }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# `span` of module `m` as text the book keeps, or nil when memory ran out
+pub fun spelling(b: *Book, m: u32, span: src.Span) str {
+    val res_text: res[str, allocator.Error] = strutil.str_dup_range(b.alloc, b.readings[m].text.file.text, span.offset, span.len);
+    if (sel res_text.err) {
+        b.failed = true;
+        ret nil;
+    }
+    ret keep(b, res_text.ok);
+}
+
+# a copy of `text` the book keeps, or nil when memory ran out
+pub fun copy_text(b: *Book, text: str) str {
+    val res_text: res[str, allocator.Error] = strutil.str_dup(b.alloc, text);
+    if (sel res_text.err) {
+        b.failed = true;
+        ret nil;
+    }
+    ret keep(b, res_text.ok);
+}
+
+# take ownership of `text`, which is returned, or nil when memory ran out
+fun keep(b: *Book, text: str) str {
+    val res_kept: res[usize, allocator.Error] = vector.push[str](?b.texts, text);
+    if (sel res_kept.err) {
+        strutil.str_free(b.alloc, text);
+        b.failed = true;
+        ret nil;
+    }
+    ret text;
+}
+
+fun put[T](b: *Book, out: *Vector[T], value: T) {
+    val res_put: res[usize, allocator.Error] = vector.push[T](out, value);
+    if (sel res_put.err) { b.failed = true; }
+}
+
+# every name module `m` writes, or only those spelled `want`, in no particular order
+#
+# The parse keeps both readings of `f[T](x)`, so one token can be listed as an expression and as
+# a type. Both read it by the same scope, so both have the same origins.
+#
+# A field's name is not one of these: neither the member of a value, whose origins are none, nor
+# the operand of `$offset_of`, which is left out.
+# ---
+# b:    the book
+# m:    the module
+# want: the only spelling to list, nil for all
+# out:  receives the names
+pub fun names_in(b: *Book, m: u32, want: str, out: *Vector[Name]) {
+    if (b.readings[m].a == nil) { ret; }
+    decl_names(b, m, want, out);
+    expr_names(b, m, want, out);
+    type_names(b, m, want, out);
+    stmt_names(b, m, want, out);
+}
+
+# the name of module `m` whose token holds `offset`, or none. of the readings of one token, one
+# with an origin is preferred
+pub fun name_at(b: *Book, m: u32, offset: usize) opt[Name] {
+    var all: Vector[Name] = vector.init[Name](b.alloc);
+    fin { vector.dnit[Name](?all); }
+    names_in(b, m, nil, ?all);
+
+    var first: usize = all.len;
+    var i:     usize = 0;
+    for (i < all.len) {
+        val n: Name = all.data[i];
+        i = i + 1;
+        if (!ast.span_contains(n.span, offset)) { cnt; }
+        var from: Vector[Origin] = vector.init[Origin](b.alloc);
+        origins_of(b, m, n, ?from);
+        val known: bool = from.len > 0;
+        vector.dnit[Origin](?from);
+        if (known)            { ret opt[Name].some{n}; }
+        if (first == all.len) { first = i - 1; }
+    }
+    if (first == all.len) { ret opt[Name].none{}; }
+    ret opt[Name].some{all.data[first]};
+}
+
+# list `span` unless it is empty or `want` rules it out
+fun list(b: *Book, m: u32, want: str, span: src.Span, node: Node, at: usize, slot: u32, out: *Vector[Name]) {
+    if (span.len == 0)                                                                  { ret; }
+    if (want != nil && !features.span_text_equals(b.readings[m].text.file, span, want)) { ret; }
+    put[Name](b, out, Name{span: span, node: node, at: at::u32, slot: slot});
+}
+
+fun decl_names(b: *Book, m: u32, want: str, out: *Vector[Name]) {
+    val a:  *ast.Ast = b.readings[m].a;
+    var di: usize    = 0;
+    for (di < a.decls.len) {
+        val d: *decl.Decl = ?a.decls.data[di];
+        if (is_import(d)) {
+            list(b, m, want, alias_of(d), NODE_ALIAS, di, 0, out);
+            path_names(b, m, want, path_of(d), NODE_PATH, di, out);
+        }
+        or {
+            val opt_own: opt[src.Span] = features.decl_name_span(d);
+            if (sel opt_own.some) { list(b, m, want, opt_own.some, NODE_DECL, di, 0, out); }
+        }
+
+        val generics: features.Slots = features.generics_of(d);
+        var g:        u32            = 0;
+        for (g < generics.len) {
+            list(b, m, want, a.generic_names.data[generics.start + g], NODE_GENERIC, di, g, out);
+            g = g + 1;
+        }
+        if (d.kind == decl.DECL_KIND_FUN) {
+            var p: u32 = 0;
+            for (p < d.data.fun_.params_len) {
+                list(b, m, want, a.typed_names.data[d.data.fun_.params_start + p].name, NODE_PARAM, di, p, out);
+                p = p + 1;
+            }
+            attribute_names(b, m, want, d, di, out);
+        }
+        di = di + 1;
+    }
+}
+
+# the parameters the `#[param]`s of function `d` name, each inside its quotes
+fun attribute_names(b: *Book, m: u32, want: str, d: *decl.Decl, di: usize, out: *Vector[Name]) {
+    val a: *ast.Ast = b.readings[m].a;
+    var k: u32      = 0;
+    for (k < d.attributes_len) {
+        val attr: *decl.Attribute = ?a.attributes.data[d.attributes_start + k];
+        k = k + 1;
+        if (attr.id != attribute.PARAM || attr.args_len == 0) { cnt; }
+        val opt_arg: opt[*expr.Expr] = ast.get_expr(a, a.expr_ids.data[attr.args_start]);
+        if (sel opt_arg.none)                            { cnt; }
+        if (opt_arg.some.kind != expr.EXPR_KIND_LIT_STR) { cnt; }
+        val tok: src.Span = opt_arg.some.data.lit_str.tok;
+        if (tok.len < 2 || b.readings[m].text.file.text[tok.offset] != '"') { cnt; }
+        list(b, m, want, src.Span{offset: tok.offset + 1, len: tok.len - 2}, NODE_PARAM_ATTRIBUTE, di, 0, out);
+    }
+}
+
+# every segment of the dotted path `path`
+fun path_names(b: *Book, m: u32, want: str, path: src.Span, node: Node, at: usize, out: *Vector[Name]) {
+    var cursor: usize = path.offset;
+    var slot:   u32   = 0;
+    for (cursor < path.offset + path.len) {
+        val segment: src.Span = front_path.next(b.readings[m].text.file.text, path, ?cursor);
+        if (segment.len == 0) { ret; }
+        list(b, m, want, segment, node, at, slot, out);
+        slot = slot + 1;
+    }
+}
+
+fun expr_names(b: *Book, m: u32, want: str, out: *Vector[Name]) {
+    val a:     *ast.Ast    = b.readings[m].a;
+    var words: Vector[u32] = vector.init[u32](b.alloc);
+    fin { vector.dnit[u32](?words); }
+    call_words(b, m, ?words);
+
+    var ei: usize = 0;
+    for (ei < a.exprs.len) {
+        val e: *expr.Expr = ?a.exprs.data[ei];
+        if (e.kind == expr.EXPR_KIND_MEMBER || (e.kind == expr.EXPR_KIND_IDENT && !holds(?words, ei::u32))) {
+            list(b, m, want, features.name_span_of_expr(e), NODE_EXPR, ei, 0, out);
+        }
+        ei = ei + 1;
+    }
+}
+
+# the call arguments of module `m` that are bare words and not names: the field of `$offset_of`
+# and the first argument of a call on a rooted comptime path, as resolution leaves them unbound
+fun call_words(b: *Book, m: u32, out: *Vector[u32]) {
+    val a:  *ast.Ast = b.readings[m].a;
+    var ei: usize    = 0;
+    for (ei < a.exprs.len) {
+        val e: *expr.Expr = ?a.exprs.data[ei];
+        ei = ei + 1;
+        if (e.kind != expr.EXPR_KIND_CALL) { cnt; }
+        val opt_callee: opt[*expr.Expr] = ast.get_expr(a, e.data.call.callee);
+        if (sel opt_callee.none) { cnt; }
+        if (opt_callee.some.kind == expr.EXPR_KIND_MEMBER) {
+            if (e.data.call.args_len > 0 && intrinsic.is_comptime_path(a, e.data.call.callee)) {
+                put[u32](b, out, id.expr_index(a.expr_ids.data[e.data.call.args_start]));
+            }
+            cnt;
+        }
+        if (is_offset_of(b, m, e)) { put[u32](b, out, id.expr_index(a.expr_ids.data[e.data.call.args_start + 1])); }
+    }
+}
+
+# whether expression `e` of module `m` is a `$offset_of` naming a field
+pub fun is_offset_of(b: *Book, m: u32, e: *expr.Expr) bool {
+    if (e.kind != expr.EXPR_KIND_CALL || e.data.call.args_len < 2) { ret false; }
+    val opt_callee: opt[*expr.Expr] = ast.get_expr(b.readings[m].a, e.data.call.callee);
+    if (sel opt_callee.none)                                   { ret false; }
+    if (opt_callee.some.kind != expr.EXPR_KIND_COMPTIME_IDENT) { ret false; }
+    ret intrinsic.ident_intrinsic(b.readings[m].text.file.text, opt_callee.some.data.comptime_ident.tok) == intrinsic.OFFSET_OF;
+}
+
+fun holds(list: *Vector[u32], value: u32) bool {
+    var i: usize = 0;
+    for (i < list.len) {
+        if (list.data[i] == value) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun type_names(b: *Book, m: u32, want: str, out: *Vector[Name]) {
+    val a:  *ast.Ast = b.readings[m].a;
+    var ti: usize    = 0;
+    for (ti < a.types.len) {
+        val t: *atype.Type = ?a.types.data[ti];
+        if (t.kind == atype.TYPE_KIND_NAMED)      { path_names(b, m, want, t.data.named.name, NODE_TYPE, ti, out); }
+        if (t.kind == atype.TYPE_KIND_FIELD_TYPE) { list(b, m, want, t.data.field_type.var_name, NODE_TYPE, ti, 0, out); }
+        ti = ti + 1;
+    }
+}
+
+fun stmt_names(b: *Book, m: u32, want: str, out: *Vector[Name]) {
+    val a:  *ast.Ast = b.readings[m].a;
+    var si: usize    = 0;
+    for (si < a.stmts.len) {
+        val s: *stmt.Stmt = ?a.stmts.data[si];
+        if (s.kind == stmt.STMT_KIND_COMPTIME_EACH) { list(b, m, want, s.data.comptime_each.var_name, NODE_EACH, si, 0, out); }
+        if (s.kind == stmt.STMT_KIND_ASM)           { asm_names(b, m, want, s, si, out); }
+        si = si + 1;
+    }
+}
+
+fun asm_names(b: *Book, m: u32, want: str, s: *stmt.Stmt, si: usize, out: *Vector[Name]) {
+    val text:        str                                   = b.readings[m].text.file.text;
+    val res_dialect: res[masc_isa.Reader, allocator.Error] = asm.dialect(b.alloc, text, s.data.asm_.head);
+    if (sel res_dialect.err) {
+        b.failed = true;
+        ret;
+    }
+    var reader: masc_isa.Reader = res_dialect.ok;
+    # a head that selects no one instruction set was refused, and its body binds nothing
+    if (!sel reader.one) { ret; }
+    var at: usize = s.data.asm_.body.offset;
+    for {
+        val ref: asm.Ref = asm.ref_next(?reader.one.source, text, s.data.asm_.body, ?at);
+        if (ref.kind == asm.REF_END)  { ret; }
+        if (ref.kind == asm.REF_NAME) { list(b, m, want, ref.inner, NODE_ASM, si, 0, out); }
+    }
+}
+
+fun is_import(d: *decl.Decl) bool {
+    ret d.kind == decl.DECL_KIND_USE || d.kind == decl.DECL_KIND_FWD;
+}
+
+# the alias import `d` writes, empty when it writes none
+fun alias_of(d: *decl.Decl) src.Span {
+    if (d.kind == decl.DECL_KIND_FWD) { ret d.data.fwd_.alias; }
+    ret d.data.use_.alias;
+}
+
+fun path_of(d: *decl.Decl) src.Span {
+    if (d.kind == decl.DECL_KIND_FWD) { ret d.data.fwd_.path; }
+    ret d.data.use_.path;
+}
+
+# module `m` with its scope and its arms listed
+fun survey(b: *Book, m: u32) *Reading {
+    val r: *Reading = ?b.readings[m];
+    if (r.surveyed || r.a == nil) { ret r; }
+    r.surveyed = true;
+
+    var i: usize = 0;
+    for (i < r.a.decls.len) {
+        put[bool](b, ?r.top, false);
+        i = i + 1;
+    }
+    if (b.failed) { ret r; }
+    val res_scope: res[Vector[id.DeclId], allocator.Error] = features.module_scope(r.a, b.alloc);
+    if (sel res_scope.err) {
+        b.failed = true;
+        ret r;
+    }
+    var scope: Vector[id.DeclId] = res_scope.ok;
+    fin { vector.dnit[id.DeclId](?scope); }
+    i = 0;
+    for (i < scope.len) {
+        val did:      id.DeclId       = scope.data[i];
+        val opt_decl: opt[*decl.Decl] = ast.get_decl(r.a, did);
+        if (sel opt_decl.some) {
+            r.top.data[id.decl_index(did)] = true;
+            introduce(b, r, did, opt_decl.some);
+        }
+        i = i + 1;
+    }
+
+    # chains are numbered across both kinds, so no two share a number
+    var chain: u32 = 0;
+    i = 0;
+    for (i < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[i];
+        if (d.kind == decl.DECL_KIND_COMPTIME_IF) {
+            chain_arms(b, r, d.data.comptime_if.branches_start, d.data.comptime_if.branches_len, chain, true);
+            chain = chain + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < r.a.stmts.len) {
+        val s: *stmt.Stmt = ?r.a.stmts.data[i];
+        if (s.kind == stmt.STMT_KIND_COMPTIME_IF) {
+            chain_arms(b, r, s.data.comptime_if.branches_start, s.data.comptime_if.branches_len, chain, false);
+            chain = chain + 1;
+        }
+        i = i + 1;
+    }
+    ret r;
+}
+
+# list what module-scope declaration `d` introduces. a test's name is in a scope of its own, which
+# nothing refers to
+fun introduce(b: *Book, r: *Reading, did: id.DeclId, d: *decl.Decl) {
+    var it: Intro;
+    it.decl     = did;
+    it.kind     = INTRO_DEFINES;
+    it.exported = (d.flags & decl.DECL_FLAG_PUB) != 0;
+    if (is_import(d)) {
+        it.exported = d.kind == decl.DECL_KIND_FWD;
+        it.kind     = INTRO_ALIASES;
+        it.name     = alias_of(d);
+        if (it.name.len == 0) {
+            it.kind = INTRO_FORWARDS;
+            it.name = front_path.leaf(r.text.file.text, path_of(d));
+        }
+    }
+    or {
+        if (d.kind == decl.DECL_KIND_TEST) { ret; }
+        val opt_own: opt[src.Span] = features.decl_name_span(d);
+        if (sel opt_own.none) { ret; }
+        it.name = opt_own.some;
+    }
+    if (it.name.len != 0) { put[Intro](b, ?r.scope, it); }
+}
+
+# list the arms of one `$if` chain, each from its first item to its last
+fun chain_arms(b: *Book, r: *Reading, start: u32, len: u32, chain: u32, at_scope: bool) {
+    var i: u32 = 0;
+    for (i < len) {
+        val br:  *decl.ComptimeBranch = ?r.a.comptime_branches.data[start + i];
+        var arm: Arm;
+        arm.chain = chain;
+        arm.index = i;
+        arm.last  = id.expr_is_nil(br.cond);
+        arm.start = 0;
+        arm.end   = 0;
+        if (br.body_len != 0) {
+            val first: src.Span = item_span(r.a, br.body_start, at_scope);
+            val last:  src.Span = item_span(r.a, br.body_start + br.body_len - 1, at_scope);
+            arm.start = first.offset;
+            arm.end   = last.offset + last.len;
+        }
+        put[Arm](b, ?r.arms, arm);
+        i = i + 1;
+    }
+}
+
+# entry `i` of the list an `$if` arm's body is in, its attributes included
+fun item_span(a: *ast.Ast, i: u32, at_scope: bool) src.Span {
+    if (!at_scope) {
+        val opt_stmt: opt[*stmt.Stmt] = ast.get_stmt(a, a.stmt_ids.data[i]);
+        if (sel opt_stmt.none) { ret src.Span{offset: 0, len: 0}; }
+        ret opt_stmt.some.span;
+    }
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, a.decl_ids.data[i]);
+    if (sel opt_decl.none) { ret src.Span{offset: 0, len: 0}; }
+    val d:    *decl.Decl = opt_decl.some;
+    var span: src.Span   = d.span;
+    if (d.attributes_len != 0) {
+        val lead: src.Span = a.attributes.data[d.attributes_start].span;
+        if (lead.offset < span.offset) {
+            span.len    = span.len + (span.offset - lead.offset);
+            span.offset = lead.offset;
+        }
+    }
+    ret span;
+}
+
+fun arm_holds(arm: *Arm, offset: usize) bool {
+    ret arm.start <= offset && offset < arm.end;
+}
+
+# whether offsets `x` and `y` stand in different arms of one chain, so no build has both
+fun exclusive(r: *Reading, x: usize, y: usize) bool {
+    var i: usize = 0;
+    for (i < r.arms.len) {
+        val p: *Arm = ?r.arms.data[i];
+        i = i + 1;
+        if (!arm_holds(p, x)) { cnt; }
+        var j: usize = 0;
+        for (j < r.arms.len) {
+            val q: *Arm = ?r.arms.data[j];
+            if (q.chain == p.chain && q.index != p.index && arm_holds(q, y)) { ret true; }
+            j = j + 1;
+        }
+    }
+    ret false;
+}
+
+# whether every build that has `y` has `x`: no arm holds `x` alone
+fun implied(r: *Reading, x: usize, y: usize) bool {
+    var i: usize = 0;
+    for (i < r.arms.len) {
+        if (arm_holds(?r.arms.data[i], x) && !arm_holds(?r.arms.data[i], y)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# one binding inside a body or a signature that a place can see
+# ---
+# name:  its token
+# width: length of the scope it is in, which orders the scopes around one place
+rec Binder {
+    name:  src.Span;
+    width: usize;
+}
+
+# the bindings of `name` in bodies and signatures that offset `at` of module `m` can see
+fun binders_at(b: *Book, m: u32, name: str, at: usize, out: *Vector[Binder]) {
+    val r:    *Reading        = survey(b, m);
+    val file: *src.SourceFile = r.text.file;
+    var di:   usize           = 0;
+    for (di < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[di];
+        if (d.kind == decl.DECL_KIND_VAL || d.kind == decl.DECL_KIND_VAR) {
+            if (!r.top.data[di] && features.span_text_equals(file, d.data.bind.name, name)) {
+                # a binding is in scope once its declaration ends, to the end of its block
+                val from:  usize    = d.span.offset + d.span.len;
+                val scope: src.Span = scope_around(r.a, d.span.offset);
+                if (from <= at && ast.span_contains(scope, at) && !exclusive(r, d.span.offset, at)) {
+                    put[Binder](b, out, Binder{name: d.data.bind.name, width: scope.len});
+                }
+            }
+        }
+        or (ast.span_contains(d.span, at)) {
+            # generics are one scope out from the parameters
+            val generics: features.Slots = features.generics_of(d);
+            var g:        u32            = 0;
+            for (g < generics.len) {
+                see(b, file, r.a.generic_names.data[generics.start + g], name, at, d.span.len + 1, out);
+                g = g + 1;
+            }
+            var p: u32 = 0;
+            for (d.kind == decl.DECL_KIND_FUN && p < d.data.fun_.params_len) {
+                see(b, file, r.a.typed_names.data[d.data.fun_.params_start + p].name, name, at, d.span.len, out);
+                p = p + 1;
+            }
+        }
+        di = di + 1;
+    }
+
+    var si: usize = 0;
+    for (si < r.a.stmts.len) {
+        val s: *stmt.Stmt = ?r.a.stmts.data[si];
+        si = si + 1;
+        if (s.kind != stmt.STMT_KIND_COMPTIME_EACH || !ast.span_contains(s.span, at)) { cnt; }
+        # what it loops over is read before the variable is bound
+        val opt_seq: opt[*expr.Expr] = ast.get_expr(r.a, s.data.comptime_each.seq);
+        if (sel opt_seq.none)                                      { cnt; }
+        if (at < opt_seq.some.span.offset + opt_seq.some.span.len) { cnt; }
+        see(b, file, s.data.comptime_each.var_name, name, at, s.span.len, out);
+    }
+}
+
+# list the binding token `span` when it spells `name` and is written before `at`
+fun see(b: *Book, file: *src.SourceFile, span: src.Span, name: str, at: usize, width: usize, out: *Vector[Binder]) {
+    if (at < span.offset + span.len || !features.span_text_equals(file, span, name)) { ret; }
+    put[Binder](b, out, Binder{name: span, width: width});
+}
+
+# the innermost block or `$each` around `offset`, empty when there is none
+fun scope_around(a: *ast.Ast, offset: usize) src.Span {
+    var found: src.Span = src.Span{offset: 0, len: 0};
+    var si:    usize    = 0;
+    for (si < a.stmts.len) {
+        val s: *stmt.Stmt = ?a.stmts.data[si];
+        if ((s.kind == stmt.STMT_KIND_BLOCK || s.kind == stmt.STMT_KIND_COMPTIME_EACH)
+            && ast.span_contains(s.span, offset) && (found.len == 0 || s.span.len < found.len)) { found = s.span; }
+        si = si + 1;
+    }
+    ret found;
+}
+
+# the origins of `name` standing alone at `at` of module `m`
+#
+# The innermost scope that binds it wins, unless it does so only in an `$if` arm that `at` is
+# not in. Then the scopes outside it count too, for the builds that skip the arm.
+fun bare(b: *Book, m: u32, name: str, at: usize, depth: u32, out: *Vector[Origin]) {
+    var seen: Vector[Binder] = vector.init[Binder](b.alloc);
+    fin { vector.dnit[Binder](?seen); }
+    if (b.readings[m].a == nil || name == nil) { ret; }
+    binders_at(b, m, name, at, ?seen);
+
+    var width: usize = 0;
+    for {
+        var next: usize = 0;
+        var i:    usize = 0;
+        for (i < seen.len) {
+            val w: usize = seen.data[i].width;
+            if (w > width && (next == 0 || w < next)) { next = w; }
+            i = i + 1;
+        }
+        if (next == 0) { brk; }
+        width = next;
+
+        i = 0;
+        for (i < seen.len) {
+            if (seen.data[i].width == width) { add_origin(b, out, Origin{kind: ORIGIN_LOCAL, module: m, name: seen.data[i].name}); }
+            i = i + 1;
+        }
+        if (always_bound(?b.readings[m], ?seen, width, at)) { ret; }
+    }
+    introduced(b, m, name, at, false, depth, out);
+}
+
+# whether one of the bindings of width `width` is there in every build that has `at`: one stands
+# in no arm of its own, or every arm of a chain that ends in a bare `$or` has one
+fun always_bound(r: *Reading, seen: *Vector[Binder], width: usize, at: usize) bool {
+    var i: usize = 0;
+    for (i < seen.len) {
+        if (seen.data[i].width == width && implied(r, seen.data[i].name.offset, at)) { ret true; }
+        i = i + 1;
+    }
+    var j: usize = 0;
+    for (j < r.arms.len) {
+        if (r.arms.data[j].last && chain_binds(r, r.arms.data[j].chain, seen, width)) { ret true; }
+        j = j + 1;
+    }
+    ret false;
+}
+
+# whether every arm of chain `chain` holds a binding of width `width`
+fun chain_binds(r: *Reading, chain: u32, seen: *Vector[Binder], width: usize) bool {
+    var j: usize = 0;
+    for (j < r.arms.len) {
+        val arm: *Arm = ?r.arms.data[j];
+        j = j + 1;
+        if (arm.chain != chain) { cnt; }
+        var bound: bool  = false;
+        var i:     usize = 0;
+        for (i < seen.len) {
+            if (seen.data[i].width == width && arm_holds(arm, seen.data[i].name.offset)) { bound = true; }
+            i = i + 1;
+        }
+        if (!bound) { ret false; }
+    }
+    ret true;
+}
+
+# the origins of `name` in the scope of module `m`
+# ---
+# at:       the place in `m` that asks, whose own arm decides which others it can see, or OUTSIDE
+# exported: only what other modules can reach
+fun introduced(b: *Book, m: u32, name: str, at: usize, exported: bool, depth: u32, out: *Vector[Origin]) {
+    if (depth >= FOLLOW_LIMIT || name == nil) { ret; }
+    val r: *Reading = survey(b, m);
+    if (r.a == nil) { ret; }
+    var i: usize = 0;
+    for (i < r.scope.len) {
+        val it: *Intro = ?r.scope.data[i];
+        i = i + 1;
+        if (exported && !it.exported)                               { cnt; }
+        if (!features.span_text_equals(r.text.file, it.name, name)) { cnt; }
+        if (at != OUTSIDE && exclusive(r, it.name.offset, at))      { cnt; }
+        if (it.kind == INTRO_FORWARDS)                              { imported(b, m, it.decl, depth + 1, out); }
+        or                                                          { add_origin(b, out, Origin{kind: ORIGIN_SCOPE, module: m, name: it.name}); }
+    }
+}
+
+# the origins of the name an import's path ends in, none when its path names nothing loaded
+fun imported(b: *Book, m: u32, did: id.DeclId, depth: u32, out: *Vector[Origin]) {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(b.readings[m].a, did);
+    if (sel opt_decl.none) { ret; }
+    val text: str      = b.readings[m].text.file.text;
+    val path: src.Span = path_of(opt_decl.some);
+
+    val whole: opt[u32] = module_at_path(b, text, path);
+    if (sel whole.some) {
+        add_origin(b, out, Origin{kind: ORIGIN_FILE, module: whole.some, name: src.Span{offset: 0, len: 0}});
+        ret;
+    }
+
+    var from: Vector[u32] = vector.init[u32](b.alloc);
+    fin { vector.dnit[u32](?from); }
+    val prefix: src.Span = front_path.prefix(text, path);
+    if (prefix.len == 0) { ret; }
+    val named: opt[u32] = module_at_path(b, text, prefix);
+    if (sel named.some) { put[u32](b, ?from, named.some); }
+    or (opt_decl.some.kind == decl.DECL_KIND_FWD && front_path.prefix(text, prefix).len == 0) {
+        # a `fwd` may start at a module one of the file's own imports binds
+        var heads: Vector[Origin] = vector.init[Origin](b.alloc);
+        introduced(b, m, spelling(b, m, front_path.leaf(text, prefix)), path.offset, false, depth, ?heads);
+        modules_of(b, ?heads, depth, ?from);
+        vector.dnit[Origin](?heads);
+    }
+    val leaf: str   = spelling(b, m, front_path.leaf(text, path));
+    var i:    usize = 0;
+    for (i < from.len) {
+        introduced(b, from.data[i], leaf, OUTSIDE, true, depth, out);
+        i = i + 1;
+    }
+}
+
+# the loaded module whose name is the path `path` of `text`, or none
+fun module_at_path(b: *Book, text: str, path: src.Span) opt[u32] {
+    val res_name: res[str, allocator.Error] = front_path.path_text(b.alloc, text, path);
+    if (sel res_name.err) {
+        b.failed = true;
+        ret opt[u32].none{};
+    }
+    val found: opt[u32] = module_named(b, res_name.ok);
+    strutil.str_free(b.alloc, res_name.ok);
+    ret found;
+}
+
+# the modules any of `origins` names, itself or through the imports that alias it
+fun modules_of(b: *Book, origins: *Vector[Origin], depth: u32, out: *Vector[u32]) {
+    if (depth >= FOLLOW_LIMIT) { ret; }
+    var i: usize = 0;
+    for (i < origins.len) {
+        val o: Origin = origins.data[i];
+        i = i + 1;
+        if (o.kind == ORIGIN_FILE && !holds(out, o.module)) { put[u32](b, out, o.module); }
+        if (o.kind != ORIGIN_SCOPE)                         { cnt; }
+        var next: Vector[Origin] = vector.init[Origin](b.alloc);
+        aliased(b, o, depth, ?next);
+        modules_of(b, ?next, depth + 1, out);
+        vector.dnit[Origin](?next);
+    }
+}
+
+# the origins of what the aliases among scope name `o`'s introductions import. empty for a name
+# its module defines
+fun aliased(b: *Book, o: Origin, depth: u32, out: *Vector[Origin]) {
+    val r: *Reading = survey(b, o.module);
+    var i: usize    = 0;
+    for (i < r.scope.len) {
+        val it: *Intro = ?r.scope.data[i];
+        if (it.kind == INTRO_ALIASES && features.span_bytes_equal(r.text.file, it.name, r.text.file, o.name)) {
+            imported(b, o.module, it.decl, depth + 1, out);
+        }
+        i = i + 1;
+    }
+}
+
+# the origins of member `name` of the modules in `from`
+fun exports(b: *Book, from: *Vector[u32], name: str, depth: u32, out: *Vector[Origin]) {
+    var i: usize = 0;
+    for (i < from.len) {
+        introduced(b, from.data[i], name, OUTSIDE, true, depth, out);
+        i = i + 1;
+    }
+}
+
+# the modules expression `eid` of module `m` names, none when it is a value
+pub fun modules_named(b: *Book, m: u32, eid: id.ExprId, out: *Vector[u32]) {
+    var origins: Vector[Origin] = vector.init[Origin](b.alloc);
+    fin { vector.dnit[Origin](?origins); }
+    expr_origins(b, m, eid, ?origins);
+    modules_of(b, ?origins, 0, out);
+}
+
+# the origins of the name expression `eid` of module `m` writes, none for any other expression
+pub fun expr_origins(b: *Book, m: u32, eid: id.ExprId, out: *Vector[Origin]) {
+    if (b.readings[m].a == nil) { ret; }
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(b.readings[m].a, eid);
+    if (sel opt_expr.none) { ret; }
+    val e: *expr.Expr = opt_expr.some;
+    if (e.kind == expr.EXPR_KIND_IDENT) {
+        bare(b, m, spelling(b, m, e.data.ident.tok), e.data.ident.tok.offset, 0, out);
+        ret;
+    }
+    if (e.kind != expr.EXPR_KIND_MEMBER) { ret; }
+    var from: Vector[u32] = vector.init[u32](b.alloc);
+    modules_named(b, m, e.data.member.object, ?from);
+    exports(b, ?from, spelling(b, m, e.data.member.name), 0, out);
+    vector.dnit[u32](?from);
+}
+
+# what may have introduced the name `n` of module `m`. none for a field, a tag case, a built-in
+# type, the project and directories an import's path goes through, and a name nothing introduces
+# ---
+# b:   the book
+# m:   the module `n` is written in
+# n:   the name
+# out: receives the origins, each once
+pub fun origins_of(b: *Book, m: u32, n: Name, out: *Vector[Origin]) {
+    val r: *Reading = survey(b, m);
+    if (r.a == nil) { ret; }
+    val here: Origin = Origin{kind: ORIGIN_LOCAL, module: m, name: n.span};
+    if (n.node == NODE_GENERIC || n.node == NODE_PARAM || n.node == NODE_EACH) {
+        add_origin(b, out, here);
+        ret;
+    }
+    if (n.node == NODE_DECL || n.node == NODE_ALIAS) {
+        val d:     *decl.Decl = ?r.a.decls.data[n.at];
+        var scope: Origin     = here;
+        if (r.top.data[n.at] && d.kind != decl.DECL_KIND_TEST) { scope.kind = ORIGIN_SCOPE; }
+        add_origin(b, out, scope);
+        ret;
+    }
+    if (n.node == NODE_PARAM_ATTRIBUTE) {
+        val f: *decl.DeclFun = ?r.a.decls.data[n.at].data.fun_;
+        var p: u32           = 0;
+        for (p < f.params_len) {
+            val param: src.Span = r.a.typed_names.data[f.params_start + p].name;
+            if (features.span_bytes_equal(r.text.file, param, r.text.file, n.span)) {
+                add_origin(b, out, Origin{kind: ORIGIN_LOCAL, module: m, name: param});
+            }
+            p = p + 1;
+        }
+        ret;
+    }
+    if (n.node == NODE_EXPR) {
+        expr_origins(b, m, id.expr(n.at), out);
+        ret;
+    }
+    if (n.node == NODE_ASM) {
+        bare(b, m, spelling(b, m, n.span), n.span.offset, 0, out);
+        ret;
+    }
+    if (n.node == NODE_TYPE) {
+        segment_origins(b, m, r.a.types.data[n.at], n, out);
+        ret;
+    }
+
+    # an import's path: its last segment is what it imports, and its first may be an import
+    val d:    *decl.Decl = ?r.a.decls.data[n.at];
+    val path: src.Span   = path_of(d);
+    if (n.span.offset + n.span.len == path.offset + path.len || n.span.offset == front_path.leaf(r.text.file.text, path).offset) {
+        imported(b, m, id.decl(n.at), 0, out);
+        ret;
+    }
+    val prefix: src.Span = front_path.prefix(r.text.file.text, path);
+    if (d.kind != decl.DECL_KIND_FWD || n.slot != 0 || front_path.prefix(r.text.file.text, prefix).len != 0) { ret; }
+    val named: opt[u32] = module_at_path(b, r.text.file.text, prefix);
+    if (sel named.none) { introduced(b, m, spelling(b, m, n.span), n.span.offset, false, 0, out); }
+}
+
+# the origins of segment `n.slot` of the written type `t`: the first is looked up where it stands,
+# and each other in the module the ones before it name
+fun segment_origins(b: *Book, m: u32, t: atype.Type, n: Name, out: *Vector[Origin]) {
+    if (t.kind == atype.TYPE_KIND_FIELD_TYPE) {
+        bare(b, m, spelling(b, m, n.span), n.span.offset, 0, out);
+        ret;
+    }
+    val text:    str            = b.readings[m].text.file.text;
+    val path:    src.Span       = t.data.named.name;
+    var cursor:  usize          = path.offset;
+    var slot:    u32            = 0;
+    var origins: Vector[Origin] = vector.init[Origin](b.alloc);
+    fin { vector.dnit[Origin](?origins); }
+    for (slot <= n.slot) {
+        val segment: src.Span = front_path.next(text, path, ?cursor);
+        if (slot == 0) { bare(b, m, spelling(b, m, segment), segment.offset, 0, ?origins); }
+        or {
+            var from: Vector[u32] = vector.init[u32](b.alloc);
+            modules_of(b, ?origins, 0, ?from);
+            vector.clear[Origin](?origins);
+            exports(b, ?from, spelling(b, m, segment), 0, ?origins);
+            vector.dnit[u32](?from);
+        }
+        slot = slot + 1;
+    }
+    add_all(b, out, ?origins);
+}
+
+# whether `x` and `y` are one origin
+fun same_origin(b: *Book, x: Origin, y: Origin) bool {
+    if (x.kind != y.kind || x.module != y.module) { ret false; }
+    if (x.kind == ORIGIN_FILE)                    { ret true; }
+    if (x.kind == ORIGIN_LOCAL)                   { ret x.name.offset == y.name.offset; }
+    val file: *src.SourceFile = b.readings[x.module].text.file;
+    ret features.span_bytes_equal(file, x.name, file, y.name);
+}
+
+fun has_origin(b: *Book, list: *Vector[Origin], o: Origin) bool {
+    var i: usize = 0;
+    for (i < list.len) {
+        if (same_origin(b, list.data[i], o)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun add_origin(b: *Book, out: *Vector[Origin], o: Origin) {
+    if (!has_origin(b, out, o)) { put[Origin](b, out, o); }
+}
+
+fun add_all(b: *Book, out: *Vector[Origin], more: *Vector[Origin]) {
+    var i: usize = 0;
+    for (i < more.len) {
+        add_origin(b, out, more.data[i]);
+        i = i + 1;
+    }
+}
+
+fun meets(b: *Book, x: *Vector[Origin], y: *Vector[Origin]) bool {
+    var i: usize = 0;
+    for (i < x.len) {
+        if (has_origin(b, y, x.data[i])) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# every use of the names of `origins`, all spelled `name`, that must change with them
+#
+# Where `$if` arms take a name from different places, a use after them has all those places as its
+# origins, and renaming one of them alone would leave the use without a name in some build. So the
+# origins of every use found join `origins`, until none is new.
+# ---
+# b:       the book
+# name:    the name being replaced
+# origins: what is renamed, extended in place
+# out:     receives the uses, each token once
+pub fun uses_to_rename(b: *Book, name: str, origins: *Vector[Origin], out: *Vector[Use]) {
+    var done: Vector[bool] = vector.init[bool](b.alloc);
+    fin { vector.dnit[bool](?done); }
+    var m: u32 = 0;
+    for (m < b.len) {
+        put[bool](b, ?done, false);
+        m = m + 1;
+    }
+
+    var all: Vector[Use] = vector.init[Use](b.alloc);
+    fin { vector.dnit[Use](?all); }
+    var taken: Vector[bool] = vector.init[bool](b.alloc);
+    fin { vector.dnit[bool](?taken); }
+    var again: bool = true;
+    for (again && !b.failed) {
+        again = false;
+        # a local is only written in its own module, and any other name anywhere in the project
+        m = 0;
+        for (m < b.len) {
+            if (!done.data[m] && b.readings[m].project && may_write(b, origins, m)) {
+                var found: Vector[Name] = vector.init[Name](b.alloc);
+                names_in(b, m, name, ?found);
+                var f: usize = 0;
+                for (f < found.len) {
+                    put[Use](b, ?all, Use{module: m, name: found.data[f]});
+                    put[bool](b, ?taken, false);
+                    f = f + 1;
+                }
+                vector.dnit[Name](?found);
+                done.data[m] = true;
+            }
+            m = m + 1;
+        }
+
+        var i: usize = 0;
+        for (i < all.len && !b.failed) {
+            if (!taken.data[i]) {
+                var from: Vector[Origin] = vector.init[Origin](b.alloc);
+                origins_of(b, all.data[i].module, all.data[i].name, ?from);
+                if (meets(b, ?from, origins)) {
+                    taken.data[i] = true;
+                    if (!has_use(out, all.data[i])) { put[Use](b, out, all.data[i]); }
+                    val known: usize = origins.len;
+                    add_all(b, origins, ?from);
+                    if (origins.len != known) { again = true; }
+                }
+                vector.dnit[Origin](?from);
+            }
+            i = i + 1;
+        }
+    }
+}
+
+# whether module `m` can write a name with one of `origins`
+fun may_write(b: *Book, origins: *Vector[Origin], m: u32) bool {
+    var i: usize = 0;
+    for (i < origins.len) {
+        val o: Origin = origins.data[i];
+        if (o.module == m || o.kind == ORIGIN_FILE)      { ret true; }
+        if (o.kind == ORIGIN_SCOPE && is_exported(b, o)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether other modules can reach scope name `o`
+fun is_exported(b: *Book, o: Origin) bool {
+    val r: *Reading = survey(b, o.module);
+    var i: usize    = 0;
+    for (i < r.scope.len) {
+        val it: *Intro = ?r.scope.data[i];
+        if (it.exported && features.span_bytes_equal(r.text.file, it.name, r.text.file, o.name)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+fun has_use(list: *Vector[Use], u: Use) bool {
+    var i: usize = 0;
+    for (i < list.len) {
+        if (list.data[i].module == u.module && list.data[i].name.span.offset == u.name.span.offset) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# what `origins` mean once every alias is followed: the names their definitions introduce, and an
+# alias of something that is not loaded as itself
+fun meanings(b: *Book, origins: *Vector[Origin], depth: u32, out: *Vector[Origin]) {
+    if (depth >= FOLLOW_LIMIT) { ret; }
+    var i: usize = 0;
+    for (i < origins.len) {
+        val o: Origin = origins.data[i];
+        i = i + 1;
+        var next: Vector[Origin] = vector.init[Origin](b.alloc);
+        if (o.kind == ORIGIN_SCOPE)            { aliased(b, o, depth, ?next); }
+        if (next.len == 0 || is_defined(b, o)) { add_origin(b, out, o); }
+        meanings(b, ?next, depth + 1, out);
+        vector.dnit[Origin](?next);
+    }
+}
+
+# whether a declaration of its module defines scope name `o`
+fun is_defined(b: *Book, o: Origin) bool {
+    val opt_decl: opt[*decl.Decl] = definition_of(b, o);
+    ret sel opt_decl.some;
+}
+
+# the declaration that defines scope name `o`, the first when `$if` arms hold several, or none
+# when it is only an alias
+pub fun definition_of(b: *Book, o: Origin) opt[*decl.Decl] {
+    if (o.kind != ORIGIN_SCOPE) { ret opt[*decl.Decl].none{}; }
+    val r: *Reading = survey(b, o.module);
+    var i: usize    = 0;
+    for (i < r.scope.len) {
+        val it: *Intro = ?r.scope.data[i];
+        if (it.kind == INTRO_DEFINES && features.span_bytes_equal(r.text.file, it.name, r.text.file, o.name)) {
+            ret ast.get_decl(r.a, it.decl);
+        }
+        i = i + 1;
+    }
+    ret opt[*decl.Decl].none{};
+}
+
+# the uses that answer a list of references to the name `n` of module `m`, which `origins`
+# introduced: every use of what they mean, under any name, in every module of the book
+#
+# An alias token is left out: the path beside it is the reference, and the alias is a name of the
+# importing file's own. A name for a module is that alone, so its uses are the ones of its file.
+# ---
+# b:       the book
+# m:       the module `n` is written in
+# n:       the name asked about
+# origins: its origins
+# out:     receives the uses, each token once
+pub fun uses_of_meaning(b: *Book, m: u32, n: Name, origins: *Vector[Origin], out: *Vector[Use]) {
+    var meant: Vector[Origin] = vector.init[Origin](b.alloc);
+    fin { vector.dnit[Origin](?meant); }
+    meanings(b, origins, 0, ?meant);
+    if (meant.len != 0 && meant.data[0].kind == ORIGIN_FILE && uses_of_import(b, m, n, out)) { ret; }
+    var known: usize = 0;
+    for (known != meant.len && !b.failed) {
+        known = meant.len;
+        add_aliases(b, ?meant);
+    }
+
+    var spelled: Vector[str] = vector.init[str](b.alloc);
+    fin { vector.dnit[str](?spelled); }
+    var i: usize = 0;
+    for (i < meant.len) {
+        val name: str = origin_text(b, meant.data[i]);
+        if (name != nil && !spells(?spelled, name)) { put[str](b, ?spelled, name); }
+        i = i + 1;
+    }
+
+    var w: u32 = 0;
+    for (w < b.len && !b.failed) {
+        if (may_write(b, ?meant, w)) {
+            i = 0;
+            for (i < spelled.len) {
+                uses_in(b, w, spelled.data[i], ?meant, out);
+                i = i + 1;
+            }
+        }
+        w = w + 1;
+    }
+}
+
+# list the imports of module `m` that bind the name `n` to a module, and the uses of what they bind.
+# false when no import of `m` binds it
+fun uses_of_import(b: *Book, m: u32, n: Name, out: *Vector[Use]) bool {
+    val r:     *Reading        = survey(b, m);
+    val file:  *src.SourceFile = r.text.file;
+    var found: bool            = false;
+    var i:     usize           = 0;
+    for (i < r.scope.len) {
+        val it: *Intro = ?r.scope.data[i];
+        i = i + 1;
+        if (it.kind == INTRO_DEFINES) { cnt; }
+        val written: bool = n.node == NODE_PATH && n.at == it.decl::u32;
+        if (!written && !features.span_bytes_equal(file, n.span, file, it.name)) { cnt; }
+        val opt_decl: opt[*decl.Decl] = ast.get_decl(r.a, it.decl);
+        if (sel opt_decl.none) { cnt; }
+
+        # a use of an alias has the alias as its origin, and one of any other import what it names
+        var bound: Vector[Origin] = vector.init[Origin](b.alloc);
+        if (it.kind == INTRO_ALIASES) { add_origin(b, ?bound, Origin{kind: ORIGIN_SCOPE, module: m, name: it.name}); }
+        or                            { imported(b, m, it.decl, 0, ?bound); }
+        val leaf: Use = Use{module: m, name: Name{
+            span: front_path.leaf(file.text, path_of(opt_decl.some)), node: NODE_PATH, at: it.decl::u32, slot: 0
+        }};
+        if (!has_use(out, leaf)) { put[Use](b, out, leaf); }
+
+        # another import's path may spell the module too, and is not a use of this one's name
+        var spelled: Vector[Use] = vector.init[Use](b.alloc);
+        uses_in(b, m, spelling(b, m, it.name), ?bound, ?spelled);
+        var u: usize = 0;
+        for (u < spelled.len) {
+            if (spelled.data[u].name.node != NODE_PATH && !has_use(out, spelled.data[u])) { put[Use](b, out, spelled.data[u]); }
+            u = u + 1;
+        }
+        vector.dnit[Use](?spelled);
+        vector.dnit[Origin](?bound);
+        found = true;
+    }
+    ret found;
+}
+
+# list the uses in module `m` spelled `name` whose origins meet `meant`
+fun uses_in(b: *Book, m: u32, name: str, meant: *Vector[Origin], out: *Vector[Use]) {
+    var found: Vector[Name] = vector.init[Name](b.alloc);
+    fin { vector.dnit[Name](?found); }
+    names_in(b, m, name, ?found);
+    var i: usize = 0;
+    for (i < found.len) {
+        val u: Use = Use{module: m, name: found.data[i]};
+        i = i + 1;
+        if (u.name.node == NODE_ALIAS) { cnt; }
+        var from: Vector[Origin] = vector.init[Origin](b.alloc);
+        origins_of(b, m, u.name, ?from);
+        if (meets(b, ?from, meant) && !has_use(out, u)) { put[Use](b, out, u); }
+        vector.dnit[Origin](?from);
+    }
+}
+
+# add every alias of something in `meant` to it
+fun add_aliases(b: *Book, meant: *Vector[Origin]) {
+    var m: u32 = 0;
+    for (m < b.len) {
+        val r: *Reading = survey(b, m);
+        var i: usize    = 0;
+        for (r.a != nil && i < r.scope.len) {
+            val it: *Intro = ?r.scope.data[i];
+            i = i + 1;
+            if (it.kind != INTRO_ALIASES || !leaf_spells(b, r, it, meant)) { cnt; }
+            var from: Vector[Origin] = vector.init[Origin](b.alloc);
+            imported(b, m, it.decl, 0, ?from);
+            if (meets(b, ?from, meant)) { add_origin(b, meant, Origin{kind: ORIGIN_SCOPE, module: m, name: it.name}); }
+            vector.dnit[Origin](?from);
+        }
+        m = m + 1;
+    }
+}
+
+# whether the path of import `it` ends in the name of something in `meant`
+fun leaf_spells(b: *Book, r: *Reading, it: *Intro, meant: *Vector[Origin]) bool {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(r.a, it.decl);
+    if (sel opt_decl.none) { ret false; }
+    val leaf: src.Span = front_path.leaf(r.text.file.text, path_of(opt_decl.some));
+    var i:    usize    = 0;
+    for (i < meant.len) {
+        val o: Origin = meant.data[i];
+        if (o.kind == ORIGIN_FILE) {
+            if (features.span_text_equals(r.text.file, leaf, file_name(b, o.module))) { ret true; }
+        }
+        or (features.span_bytes_equal(r.text.file, leaf, b.readings[o.module].text.file, o.name)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the last segment of module `m`'s name, borrowed, or nil when it has no name
+fun file_name(b: *Book, m: u32) str {
+    val fqn: str = b.readings[m].fqn;
+    if (fqn == nil) { ret nil; }
+    var last: usize = 0;
+    var i:    usize = 0;
+    for (i < str_len(fqn)) {
+        if (fqn[i] == '.') { last = i + 1; }
+        i = i + 1;
+    }
+    ret (?fqn[last])::str;
+}
+
+fun origin_text(b: *Book, o: Origin) str {
+    if (o.kind == ORIGIN_FILE) { ret file_name(b, o.module); }
+    ret spelling(b, o.module, o.name);
+}
+
+fun spells(list: *Vector[str], name: str) bool {
+    var i: usize = 0;
+    for (i < list.len) {
+        if (str_equals(list.data[i], name)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether `n` of reading `r` stands alone or binds, so that another binding of the same spelling
+# in scope there would clash with it. a name after a qualifier is looked up in a module instead
+fun stands_alone(r: *Reading, n: Name) bool {
+    if (n.node == NODE_TYPE) { ret n.slot == 0; }
+    if (n.node == NODE_EXPR) { ret r.a.exprs.data[n.at].kind == expr.EXPR_KIND_IDENT; }
+    if (n.node == NODE_PATH) {
+        val d: *decl.Decl = ?r.a.decls.data[n.at];
+        ret alias_of(d).len == 0 || (n.slot == 0 && d.kind == decl.DECL_KIND_FWD);
+    }
+    ret true;
+}
+
+# why uses cannot take a name
+pub def Clash: u8;
+
+pub val CLASH_NONE: Clash = 0;
+# it spells a built-in type
+pub val CLASH_BUILTIN: Clash = 1;
+# the module's scope holds it, in some `$if` arm at least
+pub val CLASH_SCOPE: Clash = 2;
+# a signature or a body holds it, in a module-scope declaration that also holds a use
+pub val CLASH_LOCAL: Clash = 3;
+
+# what keeps the uses of module `m` in `uses` from being spelled `name`
+#
+# The rule for a local is wider than the scopes involved, and so refuses a few names that would
+# work. It never accepts one that would not.
+pub fun clash_in(b: *Book, m: u32, uses: *Vector[Use], name: str) Clash {
+    val r:       *Reading = survey(b, m);
+    var touched: bool     = false;
+    var tests:   bool     = false;
+    var i:       usize    = 0;
+    for (i < uses.len) {
+        val u: Use = uses.data[i];
+        if (u.module == m && stands_alone(r, u.name)) {
+            touched = true;
+            if (u.name.node == NODE_DECL && r.a.decls.data[u.name.at].kind == decl.DECL_KIND_TEST) { tests = true; }
+        }
+        i = i + 1;
+    }
+    if (!touched)            { ret CLASH_NONE; }
+    if (tests)               { ret test_clash(r, name); }
+    if (is_builtin(b, name)) { ret CLASH_BUILTIN; }
+    i = 0;
+    for (i < r.scope.len) {
+        if (features.span_text_equals(r.text.file, r.scope.data[i].name, name)) { ret CLASH_SCOPE; }
+        i = i + 1;
+    }
+
+    var names: Vector[Name] = vector.init[Name](b.alloc);
+    fin { vector.dnit[Name](?names); }
+    names_in(b, m, name, ?names);
+    i = 0;
+    for (i < names.len) {
+        val n: Name = names.data[i];
+        i = i + 1;
+        val binds: bool = n.node == NODE_DECL || n.node == NODE_GENERIC || n.node == NODE_PARAM || n.node == NODE_EACH;
+        if (binds && shares_declaration(r, m, n.span.offset, uses)) { ret CLASH_LOCAL; }
+    }
+    ret CLASH_NONE;
+}
+
+fun test_clash(r: *Reading, name: str) Clash {
+    var i: usize = 0;
+    for (i < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[i];
+        if (d.kind == decl.DECL_KIND_TEST && features.span_text_equals(r.text.file, d.data.test_.name, name)) { ret CLASH_SCOPE; }
+        i = i + 1;
+    }
+    ret CLASH_NONE;
+}
+
+# whether the module-scope declaration around `offset` also holds one of `uses` that stands alone
+fun shares_declaration(r: *Reading, m: u32, offset: usize, uses: *Vector[Use]) bool {
+    var di: usize = 0;
+    for (di < r.a.decls.len) {
+        val d: *decl.Decl = ?r.a.decls.data[di];
+        if (r.top.data[di] && d.kind != decl.DECL_KIND_COMPTIME_IF && ast.span_contains(d.span, offset)) {
+            var i: usize = 0;
+            for (i < uses.len) {
+                val u: Use = uses.data[i];
+                if (u.module == m && stands_alone(r, u.name) && ast.span_contains(d.span, u.name.span.offset)) { ret true; }
+                i = i + 1;
+            }
+        }
+        di = di + 1;
+    }
+    ret false;
+}
+
+# whether `name` spells a built-in type, as the request's own module resolved them
+fun is_builtin(b: *Book, name: str) bool {
+    val rr: *rslv.ResolveResult = b.readings[b.own].rr;
+    if (rr == nil) { ret false; }
+    var i: u32 = 0;
+    for (i < rr.symbol_count) {
+        val sym: *rslv.Symbol = ?rr.symbols[i];
+        i = i + 1;
+        if (sym.kind != rslv.SYM_PRIM && sym.kind != rslv.SYM_VECTOR) { cnt; }
+        val opt_text: opt[str] = intern.get(b.interner, sym.name);
+        if (sel opt_text.some && str_equals(opt_text.some, name)) { ret true; }
+    }
+    ret false;
+}
+
+# a place that may hold a use of `name` this book cannot show, or none
+#
+# A module that does not parse has no tree to read all of. A module of the project that no
+# declared target reaches is not loaded at all, and an import that names one is where it shows.
+# Only a file that spells the name is a gap.
+# ---
+# b:       the book
+# origins: what the name comes from
+# name:    its spelling
+pub fun gap(b: *Book, origins: *Vector[Origin], name: str) opt[Gap] {
+    var m: u32 = 0;
+    for (m < b.len) {
+        val r: *Reading = survey(b, m);
+        if (r.project && may_write(b, origins, m) && !r.parsed && r.text.file != nil) {
+            val opt_word: opt[src.Span] = word_in(r.text.file.text, name);
+            if (sel opt_word.some) { ret opt[Gap].some{Gap{module: m, span: opt_word.some, path: nil}}; }
+        }
+        m = m + 1;
+    }
+    if (!reaches_out(b, origins)) { ret opt[Gap].none{}; }
+
+    m = 0;
+    for (m < b.len) {
+        val r:  *Reading = ?b.readings[m];
+        var di: usize    = 0;
+        for (r.project && r.a != nil && di < r.a.decls.len) {
+            val d: *decl.Decl = ?r.a.decls.data[di];
+            di = di + 1;
+            if (!is_import(d)) { cnt; }
+            val path: str = unloaded(b, m, d, name);
+            if (path != nil) { ret opt[Gap].some{Gap{module: m, span: path_of(d), path: path}}; }
+        }
+        m = m + 1;
+    }
+    ret opt[Gap].none{};
+}
+
+# whether a module that is not loaded could name one of `origins`
+fun reaches_out(b: *Book, origins: *Vector[Origin]) bool {
+    var i: usize = 0;
+    for (i < origins.len) {
+        if (origins.data[i].kind == ORIGIN_FILE)                                     { ret true; }
+        if (origins.data[i].kind == ORIGIN_SCOPE && is_exported(b, origins.data[i])) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the module of the project import `d` of module `m` names, when it is not loaded and its file
+# spells `name`, or nil. borrowed from the book
+fun unloaded(b: *Book, m: u32, d: *decl.Decl, name: str) str {
+    val text:  str      = b.readings[m].text.file.text;
+    val path:  src.Span = path_of(d);
+    val whole: opt[u32] = module_at_path(b, text, path);
+    if (sel whole.some) { ret nil; }
+    val prefix: src.Span = front_path.prefix(text, path);
+    if (prefix.len == 0) { ret nil; }
+    val named: opt[u32] = module_at_path(b, text, prefix);
+    if (sel named.some) { ret nil; }
+
+    val full: str = path_name(b, text, path);
+    if (file_spells(b, m, full, name)) { ret full; }
+    val holder: str = path_name(b, text, prefix);
+    if (file_spells(b, m, holder, name)) { ret holder; }
+    ret nil;
+}
+
+fun path_name(b: *Book, text: str, path: src.Span) str {
+    val res_name: res[str, allocator.Error] = front_path.path_text(b.alloc, text, path);
+    if (sel res_name.err) {
+        b.failed = true;
+        ret nil;
+    }
+    ret keep(b, res_name.ok);
+}
+
+# whether the file module `fqn` of module `m`'s own project would be read from spells `name`
+#
+# The directory modules are read from is what is left of `m`'s own file once its name is taken off.
+fun file_spells(b: *Book, m: u32, fqn: str, name: str) bool {
+    val r: *Reading = ?b.readings[m];
+    if (fqn == nil || r.fqn == nil) { ret false; }
+    val mine:   str   = after_project(r.fqn);
+    val theirs: str   = after_project(fqn);
+    val file:   str   = r.text.file.path;
+    val ending: usize = str_len(mine) + str_len(SOURCE_SUFFIX);
+    if (mine == nil || theirs == nil || file == nil || str_len(file) <= ending) { ret false; }
+    val head: usize = str_len(r.fqn) - str_len(mine);
+    if (str_len(fqn) < head || str_len(fqn) - str_len(theirs) != head) { ret false; }
+    if (!same_start(fqn, r.fqn, head))                                 { ret false; }
+
+    val root:   usize                     = str_len(file) - ending;
+    val total:  usize                     = root + str_len(theirs) + str_len(SOURCE_SUFFIX);
+    val res_at: res[*u8, allocator.Error] = allocator.allocate[u8](b.alloc, total + 1);
+    if (sel res_at.err) {
+        b.failed = true;
+        ret false;
+    }
+    val at: *u8 = res_at.ok;
+    fin { allocator.deallocate[u8](b.alloc, at, total + 1); }
+    var i: usize = 0;
+    for (i < total) {
+        if (i < root) { at[i] = file[i]; }
+        or (i < root + str_len(theirs)) {
+            at[i] = theirs[i - root];
+            # a module's directories are separated as the rest of its path is
+            if (at[i] == '.') { at[i] = file[root - 1]; }
+        }
+        or { at[i] = SOURCE_SUFFIX[i - root - str_len(theirs)]; }
+        i = i + 1;
+    }
+    at[total] = 0;
+
+    val res_text: res[str, fs.FsError] = fs.read_string(b.alloc, at::str);
+    if (sel res_text.err) { ret false; }
+    val opt_word: opt[src.Span] = word_in(res_text.ok, name);
+    strutil.str_free(b.alloc, res_text.ok);
+    ret sel opt_word.some;
+}
+
+val SOURCE_SUFFIX: str = ".mach";
+
+# `fqn` past its project and the dot, borrowed, or nil when it names no module
+fun after_project(fqn: str) str {
+    var i: usize = 0;
+    for (i < str_len(fqn)) {
+        if (fqn[i] == '.') { ret (?fqn[i + 1])::str; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+fun same_start(x: str, y: str, len: usize) bool {
+    var i: usize = 0;
+    for (i < len) {
+        if (x[i] != y[i]) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# the first place `text` spells `name` as a whole word, or none
+fun word_in(text: str, name: str) opt[src.Span] {
+    val n:    usize = str_len(name);
+    val end:  usize = str_len(text);
+    var from: usize = 0;
+    for (from < end) {
+        if (!is_word_byte(text[from])) {
+            from = from + 1;
+            cnt;
+        }
+        var to: usize = from;
+        for (to < end && is_word_byte(text[to])) { to = to + 1; }
+        if (to - from == n && same_start((?text[from])::str, name, n)) { ret opt[src.Span].some{src.Span{offset: from, len: n}}; }
+        from = to;
+    }
+    ret opt[src.Span].none{};
+}
+
+fun is_word_byte(c: u8) bool {
+    ret (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+# whether any module of the user's project has an `$if` arm, so that its targets may read it apart
+pub fun has_arms(b: *Book) bool {
+    var m: u32 = 0;
+    for (m < b.len) {
+        if (b.readings[m].project && survey(b, m).arms.len != 0) { ret true; }
+        m = m + 1;
+    }
+    ret false;
+}
+
+# the origins of the type expression `eid` of module `m` writes: a type operand of an intrinsic, or
+# the head of a literal. for a head that names a case too, the origins of its type
+pub fun type_origins(b: *Book, m: u32, eid: id.ExprId, out: *Vector[Origin]) {
+    val a:        *ast.Ast        = b.readings[m].a;
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none) { ret; }
+    var tid: id.TypeId = id.TYPE_NIL;
+    if (opt_expr.some.kind == expr.EXPR_KIND_STRUCT_LIT) { tid = opt_expr.some.data.struct_lit.ty; }
+    if (opt_expr.some.kind == expr.EXPR_KIND_TYPE_REF)   { tid = opt_expr.some.data.type_ref.ty; }
+    if (id.type_is_nil(tid)) {
+        expr_origins(b, m, eid, out);
+        ret;
+    }
+    val opt_type: opt[*atype.Type] = ast.get_type(a, tid);
+    if (sel opt_type.none)                           { ret; }
+    if (opt_type.some.kind != atype.TYPE_KIND_NAMED) { ret; }
+
+    var segments: Vector[Name] = vector.init[Name](b.alloc);
+    fin { vector.dnit[Name](?segments); }
+    path_names(b, m, nil, opt_type.some.data.named.name, NODE_TYPE, id.type_index(tid)::usize, ?segments);
+    var i: usize = segments.len;
+    for (i > 0 && out.len == 0) {
+        i = i - 1;
+        origins_of(b, m, segments.data[i], out);
+    }
+}
+
+# whether expression `eid` of module `m` is written as something that has no fields: a comptime
+# path, a module, a type, a function, a pack, or the descriptor a `$each` over an intrinsic binds
+pub fun is_fieldless(b: *Book, m: u32, eid: id.ExprId) bool {
+    val a:        *ast.Ast        = b.readings[m].a;
+    val opt_expr: opt[*expr.Expr] = ast.get_expr(a, eid);
+    if (sel opt_expr.none)                                                                         { ret false; }
+    if (opt_expr.some.kind == expr.EXPR_KIND_COMPTIME_IDENT || intrinsic.is_comptime_path(a, eid)) { ret true; }
+
+    var origins: Vector[Origin] = vector.init[Origin](b.alloc);
+    fin { vector.dnit[Origin](?origins); }
+    var meant: Vector[Origin] = vector.init[Origin](b.alloc);
+    fin { vector.dnit[Origin](?meant); }
+    expr_origins(b, m, eid, ?origins);
+    meanings(b, ?origins, 0, ?meant);
+    var i: usize = 0;
+    for (i < meant.len) {
+        val o: Origin = meant.data[i];
+        i = i + 1;
+        if (o.kind == ORIGIN_SCOPE) {
+            val opt_decl: opt[*decl.Decl] = definition_of(b, o);
+            if (sel opt_decl.none)                                                                    { ret false; }
+            if (opt_decl.some.kind == decl.DECL_KIND_VAL || opt_decl.some.kind == decl.DECL_KIND_VAR) { ret false; }
+        }
+        or (o.kind == ORIGIN_LOCAL && !is_descriptor(a, o)) { ret false; }
+    }
+    ret meant.len > 0;
+}
+
+# whether local `o` of the tree `a` is a generic, a pack or a variable over an intrinsic's
+# descriptors
+fun is_descriptor(a: *ast.Ast, o: Origin) bool {
+    var i: usize = 0;
+    for (i < a.generic_names.len) {
+        if (a.generic_names.data[i].offset == o.name.offset) { ret true; }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < a.typed_names.len) {
+        val tn: *decl.TypedName = ?a.typed_names.data[i];
+        i = i + 1;
+        if (tn.name.offset != o.name.offset) { cnt; }
+        val opt_type: opt[*atype.Type] = ast.get_type(a, tn.ty);
+        ret sel opt_type.some && opt_type.some.kind == atype.TYPE_KIND_PACK;
+    }
+    i = 0;
+    for (i < a.stmts.len) {
+        val s: *stmt.Stmt = ?a.stmts.data[i];
+        i = i + 1;
+        if (s.kind != stmt.STMT_KIND_COMPTIME_EACH || s.data.comptime_each.var_name.offset != o.name.offset) { cnt; }
+        # over a pack the variable is a value with a type of its own
+        val opt_seq: opt[*expr.Expr] = ast.get_expr(a, s.data.comptime_each.seq);
+        ret sel opt_seq.some && opt_seq.some.kind == expr.EXPR_KIND_CALL;
+    }
+    ret false;
+}

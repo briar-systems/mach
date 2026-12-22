@@ -1,24 +1,20 @@
 # the rich language-feature request handlers
 #
-# hover, definition, references, rename, prepareRename, documentSymbol, and
-# completion. semantic requests read the document's exact compiler-owned
+# hover, definition, type definition, documentHighlight, documentSymbol and
+# completion, with the field a cursor stands on, which
+# `uses` shares. semantic requests read the document's exact compiler-owned
 # ModuleEntry from a retained project snapshot, pivot the cursor position to a
 # byte offset, join it against the resolve side tables through `features`, and
 # shape the LSP result with `json`. documentSymbol stays on the syntax-only
-# editor parse path. lifecycle and dispatch stay in `server`.
+# editor parse path. references and rename live in `uses`, and lifecycle and
+# dispatch stay in `server`.
 #
 # cross-module scope: the buffer is resolved with a populated dependency set, so
 # a symbol imported through a `use` binds to its declaration in a dependency Ast.
 # definition / hover resolve that declaration through `project`'s symbol -> Ast /
 # SourceFile / URI mapping, pointing at the defining module's file on disk
-# (`project.site_of`). references and rename walk the whole loaded project graph
-# through a shared use-site index (`build_refs` over `project.module_view`):
-# references reports every use-site across all modules. rename rewrites the
-# declaration plus every importer (body references and `use` path leaves), but
-# only for symbols declared in the user's own project - a dependency's
-# declaration is not the editor's to rewrite. completion offers the file's
-# module-level names, `use` aliases, and the primitive types (see
-# `features.completion_candidate`).
+# (`project.site_of`). completion offers the file's module-level names, `use`
+# aliases, and the primitive types (see `features.completion_candidate`).
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -27,12 +23,10 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
-use std.types.string.str_equals;
 use std.types.string.str_len;
 
 use std.allocator.Allocator;
 use std.allocator.allocate;
-use std.allocator.deallocate;
 use std.collections.vector;
 use std.collections.vector.Vector;
 
@@ -63,7 +57,6 @@ use mach.lsp.analysis;
 use mach.lsp.documents;
 use mach.lsp.features;
 use mach.lsp.json;
-use mach.lsp.names;
 use mach.lsp.positions;
 use mach.lsp.project;
 use mach.lsp.render;
@@ -1139,7 +1132,7 @@ fun field_definition(ws: *project.Workspace, alloc: *Allocator, an: *analysis.An
 # the field name span resolves to itself for go-to-definition
 # ---
 # name: byte span of the field name in the buffer
-rec FieldSelf {
+pub rec FieldSelf {
     name: src.Span;
 }
 
@@ -1150,7 +1143,7 @@ rec FieldSelf {
 # an:     the analyzed request document
 # offset: cursor byte offset into the buffer
 # ret:    some(FieldSelf) on a field declaration name, or none
-fun field_self_at(an: *analysis.Analyzed, offset: usize) opt[FieldSelf] {
+pub fun field_self_at(an: *analysis.Analyzed, offset: usize) opt[FieldSelf] {
     val did: id.DeclId = ast.offset_to_decl(an.a, offset);
     if (id.decl_is_nil(did)) { ret opt[FieldSelf].none{}; }
     val opt_decl: opt[*decl.Decl] = ast.get_decl(an.a, did);
@@ -1206,7 +1199,7 @@ fun emit_field_location(ws: *project.Workspace, alloc: *Allocator, an: *analysis
 # key:            the field's cross-module identity
 # rs:             the record's declaring site (field range, Ast, file, doc)
 # decl_in_buffer: true when the record is declared in the active buffer
-rec FieldTarget {
+pub rec FieldTarget {
     key:            features.FieldKey;
     rs:             project.RecordSite;
     decl_in_buffer: bool;
@@ -1225,7 +1218,7 @@ rec FieldTarget {
 # an:     the analyzed request document
 # offset: cursor byte offset into the buffer
 # ret:    some(FieldTarget) on a field position, or none
-fun field_target_at(ws: *project.Workspace, an: *analysis.Analyzed, offset: usize) opt[FieldTarget] {
+pub fun field_target_at(ws: *project.Workspace, an: *analysis.Analyzed, offset: usize) opt[FieldTarget] {
     if (an.root == nil) { ret opt[FieldTarget].none{}; }
 
     val opt_field_ref_at: opt[features.FieldRef] = features.field_ref_at(an.a, offset);
@@ -1272,346 +1265,6 @@ fun make_field_target(an: *analysis.Analyzed, rs: project.RecordSite, field_name
     ret t;
 }
 
-# one module contributing field references - its Ast, SemaResult (for
-# typing each host expression), source file, document URI, and whether it is the
-# record's declaring module (so its field-declaration name span and doc component
-# are emitted). the active buffer is always `out[0]`. each other loaded module
-# that types a reference is another (owned `file://` URI freed by free_field_refs)
-rec FieldXRef {
-    a:         *ast.Ast;
-    sr:        *sema_product.SemaResult;
-    text:      positions.Text;
-    uri:       str;
-    declaring: bool;
-    owned:     bool;
-}
-
-# populate `out` with each compiler-owned module exactly once. The active module
-# borrows the request URI. All other modules own their generated file URI. A
-# standalone buffer contributes its editor semantic result as the sole entry.
-# ---
-# ws:  the workspace
-# an:  the active buffer's analysis
-# uri: the active buffer's document URI
-# t:   the resolved field target
-# out: array of at least `cap` FieldXRef slots
-# cap: capacity of `out` (module_count, or one for a standalone file)
-# ret: number of populated entries (>= 1), or 0 when the buffer cannot be typed
-fun build_field_refs(ws: *project.Workspace, an: analysis.Analyzed, uri: str, t: FieldTarget, out: *FieldXRef, cap: usize) usize {
-    if (an.sr == nil) { ret 0; }
-    if (an.root == nil) {
-        out[0].a         = an.a;
-        out[0].sr        = an.sr;
-        out[0].text      = an.text;
-        out[0].uri       = uri;
-        out[0].declaring = t.decl_in_buffer;
-        out[0].owned     = false;
-        ret 1;
-    }
-
-    var n:   usize = 0;
-    val mc:  u32   = project.module_count(an.root);
-    var mid: u32   = 0;
-    for (mid < mc && n < cap) {
-        val cur:             lmodule.StableModuleId  = project.module_id_at(an.root, mid);
-        val opt_module_view: opt[project.ModuleView] = project.module_view(ws, an.root, cur);
-        if (sel opt_module_view.none) {
-            mid = mid + 1;
-            cnt;
-        }
-        if (opt_module_view.some.sr == nil) {
-            mid = mid + 1;
-            cnt;
-        }
-        var muri: str = nil;
-        if (lmodule.stable_same(cur, an.own)) { muri = uri; }
-        or                                    { muri = project.module_uri(ws, an.root, cur); }
-        if (muri == nil) {
-            mid = mid + 1;
-            cnt;
-        }
-        val mv: project.ModuleView = opt_module_view.some;
-        out[n].a         = mv.a;
-        out[n].sr        = mv.sr;
-        out[n].text      = mv.text;
-        out[n].uri       = muri;
-        out[n].declaring = lmodule.stable_same(cur, t.key.origin);
-        out[n].owned     = !lmodule.stable_same(cur, an.own);
-        n                = n + 1;
-        mid              = mid + 1;
-    }
-    ret n;
-}
-
-# release generated graph-module URIs. the active request URI is borrowed
-fun free_field_refs(ws: *project.Workspace, refs: *FieldXRef, n: usize) {
-    var i: usize = 0;
-    for (i < n) {
-        if (refs[i].owned && refs[i].uri != nil) { json.free_str(ws.alloc, refs[i].uri); }
-        i = i + 1;
-    }
-}
-
-# feed every site naming the keyed field in module `s` to the
-# sink - every member access / struct-literal init whose host type peels to the
-# keyed record, plus (when `s` is the record's declaring module) the field
-# declaration's own name span and, for rename, the matching `# <field>:` doc
-# component name token. the span set is computed by the pure
-# `features.collect_field_sites` (a module can name a field at most once per expr,
-# so the buffer is sized to the expr count plus the two declaring extras)
-fun walk_field_sites(s: *FieldXRef, ti: *type.TypeInterner, t: FieldTarget, want_doc: bool, k: *WalkSink) {
-    var doc: src.Span;
-    doc.offset = 0;
-    doc.len    = 0;
-    if (s.declaring) {
-        val opt_decl: opt[*decl.Decl] = ast.get_decl(t.rs.a, t.rs.decl);
-        if (sel opt_decl.some) { doc = opt_decl.some.doc; }
-    }
-
-    val cap:          usize                           = s.a.exprs.len + 2;
-    val res_allocate: res[*src.Span, allocator.Error] = allocate[src.Span](k.alloc, cap);
-    if (sel res_allocate.err) { ret; }
-    val spans: *src.Span = res_allocate.ok;
-
-    val n: usize = features.collect_field_sites(s.a, s.sr, ti, s.text.file, t.key, s.declaring, want_doc, t.rs.text.file.text, doc, spans, cap);
-    var i: usize = 0;
-    for (i < n) {
-        sink_emit(k, s.text, s.uri, spans[i]);
-        i = i + 1;
-    }
-    deallocate[src.Span](k.alloc, spans, cap);
-}
-
-# the type-driven references path for a record / union field.
-# resolves the field, walks every loaded module's SemaResult collecting its
-# member-access / struct-literal sites plus the field declaration, and emits a
-# Location[]. true when a field was resolved and replied. false (without replying)
-# so the caller falls back to an empty array
-fun field_references(ws: *project.Workspace, alloc: *Allocator, an: *analysis.Analyzed, uri: str, offset: usize, id_raw: str) bool {
-    val opt_field_target_at: opt[FieldTarget] = field_target_at(ws, an, offset);
-    if (sel opt_field_target_at.none) { ret false; }
-    val t: FieldTarget = opt_field_target_at.some;
-
-    var cap: usize = project.module_count(an.root)::usize;
-    if (cap == 0) { cap = 1; }
-    val res_allocate: res[*FieldXRef, allocator.Error] = allocate[FieldXRef](alloc, cap);
-    if (sel res_allocate.err) { ret false; }
-    val refs: *FieldXRef = res_allocate.ok;
-
-    val n: usize = build_field_refs(ws, @an, uri, t, refs, cap);
-    if (n == 0) {
-        deallocate[FieldXRef](alloc, refs, cap);
-        ret false;
-    }
-
-    emit_field_locations(ws, an.root, alloc, id_raw, refs, n, t);
-    free_field_refs(ws, refs, n);
-    deallocate[FieldXRef](alloc, refs, cap);
-    ret true;
-}
-
-# the type-driven rename path for a record / union field. refuses
-# (returns false without replying - the caller emits an empty edit) when the
-# field's record is declared in a vendored dependency: such a declaration is not
-# the editor's to rewrite. otherwise resolves the field, walks every loaded
-# module, and emits a WorkspaceEdit replacing every member-access / struct-literal
-# site, the field declaration, and the record's matching doc component. true when
-# the edit was replied
-fun field_rename(ws: *project.Workspace, alloc: *Allocator, an: *analysis.Analyzed, uri: str, offset: usize, id_raw: str, new_name: str) bool {
-    val opt_field_target_at: opt[FieldTarget] = field_target_at(ws, an, offset);
-    if (sel opt_field_target_at.none) { ret false; }
-    val t: FieldTarget = opt_field_target_at.some;
-
-    if (!field_record_renameable(ws, an.root, t)) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, DEPENDENCY_REFUSAL);
-        ret true;
-    }
-    if (record_has_field(t.rs, new_name)) {
-        refuse_rename(alloc, id_raw, "is already a field of this record", new_name, nil);
-        ret true;
-    }
-
-    var cap: usize = project.module_count(an.root)::usize;
-    if (cap == 0) { cap = 1; }
-    val res_allocate: res[*FieldXRef, allocator.Error] = allocate[FieldXRef](alloc, cap);
-    if (sel res_allocate.err) { ret false; }
-    val refs: *FieldXRef = res_allocate.ok;
-
-    val n: usize = build_field_refs(ws, @an, uri, t, refs, cap);
-    if (n == 0) {
-        deallocate[FieldXRef](alloc, refs, cap);
-        render.reply_empty_edit(alloc, id_raw);
-        ret true;
-    }
-
-    if (field_rename_keeps_meaning(ws, an.root, alloc, refs, n, t, new_name, id_raw)) {
-        emit_field_rename(ws, an.root, alloc, id_raw, refs, n, t, new_name);
-    }
-    free_field_refs(ws, refs, n);
-    deallocate[FieldXRef](alloc, refs, cap);
-    ret true;
-}
-
-# whether the field's canonical declaring module is owned by the user
-fun field_record_renameable(ws: *project.Workspace, root: *project.Root, t: FieldTarget) bool {
-    if (root == nil) { ret true; }
-    ret project.is_project_module(ws, root, t.key.origin);
-}
-
-# write the field-name span the cursor sits on into `out` and
-# return true when it resolves to a field of a project-owned record, or false. the
-# prepareRename gate for field positions
-fun field_prepare_span(ws: *project.Workspace, an: *analysis.Analyzed, uri: str, offset: usize, out: *src.Span) bool {
-    val opt_field_target_at: opt[FieldTarget] = field_target_at(ws, an, offset);
-    if (sel opt_field_target_at.none) { ret false; }
-    val t: FieldTarget = opt_field_target_at.some;
-    if (!field_record_renameable(ws, an.root, t)) { ret false; }
-    # the range reported is the cursor's own field-name token in the buffer. the
-    # decl-site name lives in the record's module, which may not be the buffer
-    val opt_field_ref_at: opt[features.FieldRef] = features.field_ref_at(an.a, offset);
-    if (sel opt_field_ref_at.some) {
-        @out = opt_field_ref_at.some.name_span;
-        ret true;
-    }
-    val opt_self: opt[FieldSelf] = field_self_at(an, offset);
-    if (sel opt_self.some) {
-        @out = opt_self.some.name;
-        ret true;
-    }
-    ret false;
-}
-
-# send a Location[] of every field site across `refs` (each
-# module's member-access / struct-literal sites plus the field declaration). takes
-# ownership of `id_raw` and frees it
-fun emit_field_locations(ws: *project.Workspace, root: *project.Root, alloc: *Allocator, id_raw: str, refs: *FieldXRef, nref: usize, t: FieldTarget) {
-    val ti: *type.TypeInterner = project.type_interner(ws, root);
-    var b:  json.Buf           = json.buf_init(alloc);
-    render.result_begin(?b, id_raw);
-    json.buf_push_byte(?b, '[');
-
-    var k: WalkSink = sink_init(?b, alloc, nil, nil);
-    var i: usize    = 0;
-    for (i < nref) {
-        walk_field_sites(?refs[i], ti, t, false, ?k);
-        i = i + 1;
-    }
-
-    json.buf_push_byte(?b, ']');
-    render.send(?b, alloc, id_raw);
-}
-
-# send a WorkspaceEdit renaming the field to `new_name` across
-# `refs`, one `changes` entry per module. each entry rewrites that module's
-# member-access / struct-literal sites. the declaring module's entry also rewrites
-# the field declaration and the record's matching doc component. takes ownership of
-# `id_raw` and frees it
-fun emit_field_rename(ws: *project.Workspace, root: *project.Root, alloc: *Allocator, id_raw: str, refs: *FieldXRef, nref: usize, t: FieldTarget, new_name: str) {
-    val ti: *type.TypeInterner = project.type_interner(ws, root);
-    var b:  json.Buf           = json.buf_init(alloc);
-    render.result_begin(?b, id_raw);
-    json.buf_push(?b, "{\"changes\":{");
-
-    var emitted: usize = 0;
-    var hole:    bool  = false;
-    var i:       usize = 0;
-    for (i < nref) {
-        if (push_field_rename_group(?b, ?refs[i], ti, t, new_name, emitted > 0, alloc, ?hole)) {
-            emitted = emitted + 1;
-        }
-        i = i + 1;
-    }
-    finish_rename(?b, alloc, id_raw, hole);
-}
-
-# send a built WorkspaceEdit, unless some occurrence could not be carried into
-# the client's buffer: an edit set with a hole in it renames half a symbol, so
-# the client is told to ask again instead
-fun finish_rename(b: *json.Buf, alloc: *Allocator, id_raw: str, hole: bool) {
-    if (hole) {
-        json.buf_dnit(b);
-        render.reply_error(alloc, id_raw, render.CONTENT_MODIFIED, "the document changed while the rename was computed");
-        ret;
-    }
-    json.buf_push(b, "}}");
-    render.send(b, alloc, id_raw);
-}
-
-# append the `changes`-map entry `"<uri>":[<edits>]` for module `s`
-#
-# Rewrites that module's field sites and, for the declaring module, the field
-# declaration and the record's matching doc component. Opened speculatively and
-# rolled back when the module contributes no edit, so one walk decides and
-# writes.
-fun push_field_rename_group(b: *json.Buf, s: *FieldXRef, ti: *type.TypeInterner, t: FieldTarget,
-    new_name: str, comma: bool, alloc: *Allocator, hole: *bool) bool {
-    val mark: usize = json.buf_len(b);
-    if (comma) { json.buf_push_byte(b, ','); }
-    json.buf_push_quoted(b, s.uri);
-    json.buf_push(b, ":[");
-
-    var k: WalkSink = sink_init(b, alloc, new_name, nil);
-    walk_field_sites(s, ti, t, true, ?k);
-    if (k.unmapped) { @hole = true; }
-    if (k.count == 0) {
-        json.buf_rewind(b, mark);
-        ret false;
-    }
-
-    json.buf_push_byte(b, ']');
-    ret true;
-}
-
-# answer textDocument/references with every Location resolving to
-# the symbol at the cursor - its declaration plus every use-site across the
-# loaded project graph (the requesting buffer and every other module that
-# references the symbol). empty when the position is not on a resolved symbol
-pub fun references(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
-    val id_raw: str = json.id_text(id, alloc);
-    if (id_raw == nil) { ret; }
-
-    var an:      analysis.Analyzed;
-    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
-    if (sel cursor.refused) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
-        ret;
-    }
-    or (sel cursor.nothing) {
-        render.reply_empty_array(alloc, id_raw);
-        ret;
-    }
-    val offset: usize = cursor.at;
-
-    val opt_ref_at: opt[features.SymbolRef] = features.ref_at(an.a, an.rr, an.own, an.text.file, offset);
-    if (sel opt_ref_at.none) {
-        # name resolution leaves a value-field access unbound, so a cursor on a
-        # field name yields no SymbolRef - fall through to the type-driven field
-        # references before giving up.
-        if (field_references(ws, alloc, ?an, uri, offset, id_raw)) { ret; }
-        render.reply_empty_array(alloc, id_raw);
-        ret;
-    }
-    val sr: features.SymbolRef = opt_ref_at.some;
-
-    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, sr.sym_id);
-    if (sel opt_symbol.none) {
-        render.reply_empty_array(alloc, id_raw);
-        ret;
-    }
-    val sym: *rslv.Symbol = opt_symbol.some;
-
-    var bind:     src.Span;
-    val has_bind: bool = binding_span(an, sr.sym_id, ?bind);
-
-    var set: RefSet = empty_refs();
-    if (!build_refs(ws, alloc, an, uri, sym, sr.sym_id, false, ?set)) {
-        render.reply_empty_array(alloc, id_raw);
-        ret;
-    }
-    emit_locations(alloc, id_raw, set.items, set.len, bind, has_bind);
-    free_refs(ws, alloc, ?set);
-}
-
 # answer textDocument/documentHighlight with every occurrence of the symbol at
 # the cursor within this document, classified read or write
 #
@@ -1632,7 +1285,7 @@ pub fun document_highlight(ws: *project.Workspace, es: *editor.EditorSession, al
 
     val opt_ref_at: opt[features.SymbolRef] = features.ref_at(an.a, an.rr, an.own, an.text.file, offset);
     if (sel opt_ref_at.none) {
-        if (field_highlights(ws, alloc, ?an, uri, offset, id_raw)) { ret; }
+        if (field_highlights(ws, alloc, ?an, offset, id_raw)) { ret; }
         render.reply_empty_array(alloc, id_raw);
         ret;
     }
@@ -1694,29 +1347,45 @@ fun push_symbol_highlights(b: *json.Buf, an: analysis.Analyzed, target: rslv.Sym
 
 # highlight the field under the cursor across this document, for the positions
 # where name resolution leaves a value-field access unbound
-fun field_highlights(ws: *project.Workspace, alloc: *Allocator, an: *analysis.Analyzed, uri: str, offset: usize, id_raw: str) bool {
+fun field_highlights(ws: *project.Workspace, alloc: *Allocator, an: *analysis.Analyzed, offset: usize, id_raw: str) bool {
     if (an.root == nil || an.sr == nil) { ret false; }
     val opt_field_target_at: opt[FieldTarget] = field_target_at(ws, an, offset);
     if (sel opt_field_target_at.none) { ret false; }
-    val t:  FieldTarget        = opt_field_target_at.some;
-    val ti: *type.TypeInterner = project.type_interner(ws, an.root);
+    val t: FieldTarget = opt_field_target_at.some;
 
-    var s: FieldXRef;
-    s.a         = an.a;
-    s.sr        = an.sr;
-    s.text      = an.text;
-    s.uri       = uri;
-    s.declaring = lmodule.stable_same(an.own, t.rs.origin);
-    s.owned     = false;
+    var spans: Vector[src.Span] = vector.init[src.Span](alloc);
+    fin { vector.dnit[src.Span](?spans); }
+    if (!features.collect_field_sites(an.a, an.sr, project.type_interner(ws, an.root), an.text.file, t.key, ?spans)) { ret false; }
+    if (t.decl_in_buffer) {
+        val res_own: res[usize, allocator.Error] = vector.push[src.Span](?spans, t.key.field_name);
+        if (sel res_own.err) { ret false; }
+        val opt_doc: opt[src.Span] = field_doc_span(t);
+        if (sel opt_doc.some) {
+            val res_doc: res[usize, allocator.Error] = vector.push[src.Span](?spans, opt_doc.some);
+            if (sel res_doc.err) { ret false; }
+        }
+    }
 
     var b: json.Buf = json.buf_init(alloc);
     render.result_begin(?b, id_raw);
     json.buf_push_byte(?b, '[');
-    var k: WalkSink = sink_init_mode(?b, alloc, SINK_HIGHLIGHT, nil, nil);
-    walk_field_sites(?s, ti, t, s.declaring, ?k);
+    var emitted: bool  = false;
+    var i:       usize = 0;
+    for (i < spans.len) {
+        if (push_highlight(?b, an.text, spans.data[i], HIGHLIGHT_READ, emitted)) { emitted = true; }
+        i = i + 1;
+    }
     json.buf_push_byte(?b, ']');
     render.send(?b, alloc, id_raw);
     ret true;
+}
+
+# the field's name in its record's doc comment, or none when no component names it
+fun field_doc_span(t: FieldTarget) opt[src.Span] {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(t.rs.a, t.rs.decl);
+    if (sel opt_decl.none) { ret opt[src.Span].none{}; }
+    val text: str = t.rs.text.file.text;
+    ret features.doc_component_name_span(text, opt_decl.some.doc, t.key.decl_file, t.key.field_name, false);
 }
 
 # whether expression `eid` is the left operand of an assignment, which makes a
@@ -1751,189 +1420,6 @@ fun push_highlight_body(b: *json.Buf, text: positions.Text, span: src.Span, kind
     json.buf_push(b, ",\"kind\":");
     json.buf_push_i64(b, kind);
     json.buf_push_byte(b, '}');
-}
-
-# answer textDocument/rename with a WorkspaceEdit replacing every
-# reference to the symbol at the cursor with the requested new name, across the
-# whole project graph - the declaring file plus every module that imports or
-# uses it (including each importer's `use` path leaf). confined to symbols
-# declared in the user's own project: a dependency's declaration is not the
-# editor's to rewrite (whether referenced cross-module or opened as the buffer
-# itself), so those yield an empty edit. an empty edit is also returned when a
-# module-scope symbol resolves to a dependency owned by the user
-pub fun rename(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
-    val id_raw: str = json.id_text(id, alloc);
-    if (id_raw == nil) { ret; }
-
-    val new_name: str = json.text(json.member(params, "newName"), alloc);
-    if (new_name == nil) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, "the new name is missing");
-        ret;
-    }
-    if (!names.identifier(alloc, new_name)) {
-        refuse_rename(alloc, id_raw, "is not a mach identifier", new_name, nil);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-
-    var an:      analysis.Analyzed;
-    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
-    if (sel cursor.refused) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
-        json.free_str(new_name, alloc);
-        ret;
-    }
-    or (sel cursor.nothing) {
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    val offset: usize = cursor.at;
-
-    val opt_ref_at: opt[features.SymbolRef] = features.ref_at(an.a, an.rr, an.own, an.text.file, offset);
-    if (sel opt_ref_at.none) {
-        # a cursor on a field name yields no SymbolRef - fall through to the
-        # type-driven field rename, which gates on the record's ownership.
-        if (field_rename(ws, alloc, ?an, uri, offset, id_raw, new_name)) {
-            json.free_str(alloc, new_name);
-            ret;
-        }
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    val sr: features.SymbolRef = opt_ref_at.some;
-
-    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, sr.sym_id);
-    if (sel opt_symbol.none) {
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    val sym: *rslv.Symbol = opt_symbol.some;
-    if (!renameable(ws, an.root, sym)) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, DEPENDENCY_REFUSAL);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-
-    # the declared name guards the cross-file walk: only occurrences spelled with
-    # it are rewritten, so an aliased import's references are left untouched
-    # the guard is the DECLARED name, read from the defining symbol: only
-    # occurrences spelled as declared are rewritten, so an alias keeps its own
-    # spelling. a `use` binding happens to carry the declared name already, but a
-    # symbol's own name is not that promise
-    val decl_sym: *rslv.Symbol = project.defining_symbol_in(an.root, sym);
-    if (decl_sym == nil) {
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    val opt_interner_entry: opt[str] = intern.get(an.interner, decl_sym.name);
-    if (sel opt_interner_entry.none) {
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    val name: str = opt_interner_entry.some;
-
-    var bind:     src.Span;
-    val has_bind: bool = binding_span(an, sr.sym_id, ?bind);
-
-    # a param / generic carries its name in its owning decl's docstring component
-    # block too (`# <param>:` / `# [T]:`). rename rewrites that name token in the
-    # buffer where the decl lives. a fun / rec / val / etc. summary line no longer
-    # carries the name, so only param / generic bindings contribute a doc edit
-    var doc:     src.Span;
-    val has_doc: bool = param_generic_doc_span(an, sym, name, ?doc);
-
-    var set: RefSet = empty_refs();
-    if (!build_refs(ws, alloc, an, uri, sym, sr.sym_id, true, ?set)) {
-        render.reply_empty_edit(alloc, id_raw);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    if (!rename_keeps_meaning(alloc, an.interner, decl_sym, set.items, set.len, name, new_name,
-        bind, has_bind, doc, has_doc, id_raw)) {
-        free_refs(ws, alloc, ?set);
-        json.free_str(alloc, new_name);
-        ret;
-    }
-    emit_rename(alloc, id_raw, set.items, set.len, new_name, name, bind, has_bind, doc, has_doc);
-    free_refs(ws, alloc, ?set);
-    json.free_str(alloc, new_name);
-}
-
-# write the doc-component name token for a param / generic
-# symbol's binding into `out` and return true, or false when the symbol is not a
-# param / generic, its owning decl has no docstring, or no component matches its
-# name. the doc block lives in the buffer the decl is declared in, so its name span
-# (`Decl.doc` resolved through `mach.front.doc`) is a buffer edit. a generic's
-# component head is the bracket form `# [T]:`, so the returned span is the inner
-# identifier only (the brackets stay)
-fun param_generic_doc_span(an: analysis.Analyzed, sym: *rslv.Symbol, name: str, out: *src.Span) bool {
-    if (sym.kind != rslv.SYM_PARAM && sym.kind != rslv.SYM_GENERIC) { ret false; }
-    if (id.decl_is_nil(sym.decl))                                   { ret false; }
-    val opt_decl: opt[*decl.Decl] = ast.get_decl(an.a, sym.decl);
-    if (sel opt_decl.none) { ret false; }
-    val d: *decl.Decl = opt_decl.some;
-    if (d.doc.len == 0) { ret false; }
-
-    val opt_binding_name_span: opt[src.Span] = features.binding_name_span(an.a, sym);
-    if (sel opt_binding_name_span.none) { ret false; }
-    val is_generic:                  bool          = sym.kind == rslv.SYM_GENERIC;
-    val opt_doc_component_name_span: opt[src.Span] = features.doc_component_name_span(an.text.file.text, d.doc, an.text.file, opt_binding_name_span.some, is_generic);
-    if (sel opt_doc_component_name_span.none) { ret false; }
-    @out = opt_doc_component_name_span.some;
-    ret true;
-}
-
-# answer textDocument/prepareRename with the range of the name
-# token at the cursor when it is a renameable symbol (a buffer-local symbol, or a
-# project-owned cross-module one) or a field of a known, project-owned record, or
-# null when it is not the editor's to rename (an unresolved position, a dependency
-# symbol, or a field of a vendored record)
-pub fun prepare_rename(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
-    val id_raw: str = json.id_text(id, alloc);
-    if (id_raw == nil) { ret; }
-
-    var an:      analysis.Analyzed;
-    val cursor: analysis.Cursor = analysis.locate_current(ws, es, docs, params, uri, ?an);
-    if (sel cursor.refused) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, cursor.refused);
-        ret;
-    }
-    or (sel cursor.nothing) {
-        render.reply_null(alloc, id_raw);
-        ret;
-    }
-    val offset: usize = cursor.at;
-
-    val opt_ref_at: opt[features.SymbolRef] = features.ref_at(an.a, an.rr, an.own, an.text.file, offset);
-    if (sel opt_ref_at.none) {
-        # a cursor on a field name yields no SymbolRef - accept it when it resolves
-        # to a field of a project-owned record (the same gate field rename uses)
-        var name_span: src.Span;
-        if (field_prepare_span(ws, ?an, uri, offset, ?name_span)) {
-            reply_range(alloc, id_raw, an.text, name_span);
-            ret;
-        }
-        render.reply_null(alloc, id_raw);
-        ret;
-    }
-    val sr: features.SymbolRef = opt_ref_at.some;
-
-    val opt_symbol: opt[*rslv.Symbol] = features.symbol(an.rr, sr.sym_id);
-    if (sel opt_symbol.none) {
-        render.reply_null(alloc, id_raw);
-        ret;
-    }
-    if (!renameable(ws, an.root, opt_symbol.some)) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, DEPENDENCY_REFUSAL);
-        ret;
-    }
-
-    reply_range(alloc, id_raw, an.text, sr.name_span);
 }
 
 # answer textDocument/documentSymbol with a flat list of the
@@ -2071,528 +1557,6 @@ fun binding_span(an: analysis.Analyzed, sid: rslv.SymbolId, out: *src.Span) bool
     if (sel opt_binding_name_span.none) { ret false; }
     @out = opt_binding_name_span.some;
     ret true;
-}
-
-# whether the symbol's canonical declaring module is owned by the user. A
-# standalone buffer has no project boundary and remains directly editable.
-fun renameable(ws: *project.Workspace, root: *project.Root, sym: *rslv.Symbol) bool {
-    if (root == nil) { ret true; }
-    ret project.is_project_module(ws, root, sym.origin);
-}
-
-# one file contributing references to a target symbol - its Ast, resolve
-# tables, source file, document URI, and the local SymbolId every reference in
-# it resolves to. Project modules are visited exactly once. The active module
-# borrows the request URI and other modules own their generated file URI.
-rec XRef {
-    a:      *ast.Ast;
-    rr:     *rslv.ResolveResult;
-    text:   positions.Text;
-    uri:    str;
-    target: rslv.SymbolId;
-    owned:  bool;
-}
-
-# the files contributing references to one target, owned
-# ---
-# items: the entries, allocated for `cap`
-# len:   entries in use
-# cap:   allocation length
-rec RefSet {
-    items: *XRef;
-    len:   usize;
-    cap:   usize;
-}
-
-fun empty_refs() RefSet {
-    ret RefSet{items: nil, len: 0, cap: 0};
-}
-
-# collect every binding, in every retained module, that names the declaration
-# the cursor's symbol names
-#
-# Identity is the defining symbol's (origin, declaration), matched through
-# `features.symbol_denotes`: a `use`d binding carries its referent's origin but
-# no DeclId of its own, and is recognized by its canonical name and declaring
-# kind, which the whole root shares one interner for. A module may bind
-# the same declaration more than once - imported plainly and under an alias -
-# and each binding is its own entry, since each is its own set of spans.
-#
-# A symbol that is not visible outside its module - a local, a non-`pub`
-# declaration - is walked in the requesting buffer alone. The active document
-# uses the request URI. Every other module owns its generated file URI.
-# ---
-# ws:           the workspace
-# alloc:        request allocator for the entries
-# an:           the requesting buffer's analysis
-# uri:          its document URI
-# sym:          the symbol at the cursor
-# self_target:  its SymbolId in the requesting buffer
-# project_only: skip modules the user does not own (rename)
-# out:          receives the entries. Release with `free_refs`
-# ret:          false when memory ran out
-fun build_refs(ws: *project.Workspace, alloc: *Allocator, an: analysis.Analyzed, uri: str, sym: *rslv.Symbol,
-    self_target: rslv.SymbolId, project_only: bool, out: *RefSet) bool {
-    val target: *rslv.Symbol = project.defining_symbol_in(an.root, sym);
-    val local:  bool         = an.root == nil || target == nil
-        || (lmodule.stable_same(target.origin, an.own) && ((target.flags & rslv.SYM_FLAG_MODULE) == 0
-        || (target.flags & rslv.SYM_FLAG_PUB) == 0));
-    if (local) {
-        if (!reserve_refs(alloc, out, 1)) { ret false; }
-        out.items[0] = XRef{a: an.a, rr: an.rr, text: an.text, uri: uri, target: self_target, owned: false};
-        out.len      = 1;
-        ret true;
-    }
-
-    var total: usize = 0;
-    val mc:    u32   = project.module_count(an.root);
-    var pass:  u32   = 0;
-    for (pass < 2) {
-        if (pass == 1 && !reserve_refs(alloc, out, total)) { ret false; }
-        var mid: u32 = 0;
-        for (mid < mc) {
-            val cur: lmodule.StableModuleId = project.module_id_at(an.root, mid);
-            if (project_only && !project.is_project_module(ws, an.root, cur)) {
-                mid = mid + 1;
-                cnt;
-            }
-            val opt_module_view: opt[project.ModuleView] = project.module_view(ws, an.root, cur);
-            if (sel opt_module_view.none) {
-                mid = mid + 1;
-                cnt;
-            }
-            val mv: project.ModuleView = opt_module_view.some;
-            var si: u32                = 0;
-            for (si < mv.rr.symbol_count) {
-                val sid: rslv.SymbolId = rslv.symbol_id(si);
-                if (features.symbol_denotes(mv.rr, sid, target.origin, target.decl, target.canon, target.kind)) {
-                    if (pass == 0) { total = total + 1; }
-                    or {
-                        if (!push_ref(ws, an, uri, cur, mv, sid, out)) { ret false; }
-                    }
-                }
-                si = si + 1;
-            }
-            mid = mid + 1;
-        }
-        pass = pass + 1;
-    }
-    ret true;
-}
-
-# append the entry for binding `sid` of module `cur`. false when its URI could
-# not be built
-fun push_ref(ws: *project.Workspace, an: analysis.Analyzed, uri: str, cur: lmodule.StableModuleId,
-    mv: project.ModuleView, sid: rslv.SymbolId, out: *RefSet) bool {
-    var muri:  str  = uri;
-    val owned: bool = !lmodule.stable_same(cur, an.own);
-    if (owned)       { muri = project.module_uri(ws, an.root, cur); }
-    if (muri == nil) { ret false; }
-    if (out.len >= out.cap) {
-        if (owned) { json.free_str(ws.alloc, muri); }
-        ret false;
-    }
-    out.items[out.len] = XRef{a: mv.a, rr: mv.rr, text: mv.text, uri: muri, target: sid, owned: owned};
-    out.len            = out.len + 1;
-    ret true;
-}
-
-fun reserve_refs(alloc: *Allocator, out: *RefSet, n: usize) bool {
-    var cap: usize = n;
-    if (cap == 0) { cap = 1; }
-    val res_allocate: res[*XRef, allocator.Error] = allocate[XRef](alloc, cap);
-    if (sel res_allocate.err) { ret false; }
-    out.items = res_allocate.ok;
-    out.cap   = cap;
-    out.len   = 0;
-    ret true;
-}
-
-# release generated module URIs and the entries. the request URI is borrowed
-fun free_refs(ws: *project.Workspace, alloc: *Allocator, set: *RefSet) {
-    var i: usize = 0;
-    for (i < set.len) {
-        if (set.items[i].owned && set.items[i].uri != nil) { json.free_str(ws.alloc, set.items[i].uri); }
-        i = i + 1;
-    }
-    if (set.items != nil) { deallocate[XRef](alloc, set.items, set.cap); }
-    set.items = nil;
-    set.len   = 0;
-    set.cap   = 0;
-}
-
-# the size-or-write accumulator behind the shared reference walk.
-# one walk (walk_refs) feeds it: with `buf` nil it totals JSON byte lengths
-# into `total`. pointed at the output buffer it writes entries at `off`. the
-# same walk drives both passes, so the sizing and writing can never diverge.
-# `qname` nil emits Location entries. non-nil emits TextEdit entries replacing
-# each span with that quoted name. `guard`, when non-nil, drops body (expr /
-# type) spans not spelled exactly `guard`, so rename skips alias-spelled
-# references while references reports them. `count` sequences the separating
-# commas across everything fed to the sink
-rec WalkSink {
-    b:        *json.Buf;
-    alloc:    *Allocator;
-    count:    usize;
-    mode:     u8;
-    new_text: str;
-    guard:    str;
-    unmapped: bool;
-    spans:    *names.Spans;
-}
-
-# what shape one walked span is emitted as
-val SINK_LOCATION:  u8 = 0;
-val SINK_TEXT_EDIT: u8 = 1;
-val SINK_HIGHLIGHT: u8 = 2;
-val SINK_COLLECT:   u8 = 3;
-
-# a sink appending into `b`
-#
-# One walk feeds every consumer of a reference set: references wants Locations,
-# rename wants TextEdits, documentHighlight wants ranges with an access kind.
-# `guard`, when non-nil, drops body spans not spelled exactly `guard`, so rename
-# skips alias-spelled references while references reports them. There is no
-# sizing mode: one walk writes, so size and content cannot disagree.
-# ---
-# b:        buffer to append into
-# alloc:    request allocator
-# mode:     which LSP shape to emit
-# new_text: replacement text for SINK_TEXT_EDIT, else nil
-# guard:    required spelling for body spans, or nil to admit all
-# ret:      an empty sink
-fun sink_init_mode(b: *json.Buf, alloc: *Allocator, mode: u8, new_text: str, guard: str) WalkSink {
-    var k: WalkSink;
-    k.b        = b;
-    k.alloc    = alloc;
-    k.count    = 0;
-    k.mode     = mode;
-    k.new_text = new_text;
-    k.guard    = guard;
-    k.unmapped = false;
-    k.spans    = nil;
-    ret k;
-}
-
-# a sink recording the snapshot spans a walk visits, into `spans`
-fun sink_collect(spans: *names.Spans, alloc: *Allocator, guard: str) WalkSink {
-    var k: WalkSink = sink_init_mode(nil, alloc, SINK_COLLECT, nil, guard);
-    k.spans = spans;
-    ret k;
-}
-
-# a sink emitting Locations, or TextEdits when `new_text` is non-nil
-fun sink_init(b: *json.Buf, alloc: *Allocator, new_text: str, guard: str) WalkSink {
-    var mode: u8 = SINK_LOCATION;
-    if (new_text != nil) { mode = SINK_TEXT_EDIT; }
-    ret sink_init_mode(b, alloc, mode, new_text, guard);
-}
-
-# append one Location or TextEdit for `span` in `text` (located at `uri`)
-#
-# Taking `text` / `uri` rather than a source record lets the symbol walk (XRef)
-# and the field walk (FieldXRef) share it. A span that cannot be carried into
-# the client's buffer is not written. the sink records it, because an edit set
-# with a hole in it must not be offered at all.
-fun sink_emit(k: *WalkSink, text: positions.Text, uri: str, span: src.Span) {
-    if (k.mode == SINK_COLLECT) {
-        if (!names.spans_push(k.spans, span)) { k.unmapped = true; }
-        k.count = k.count + 1;
-        ret;
-    }
-    if (!positions.maps(text, span)) {
-        k.unmapped = true;
-        ret;
-    }
-    if (k.count > 0)              { json.buf_push_byte(k.b, ','); }
-    if (k.mode == SINK_TEXT_EDIT) { render.text_edit(k.b, text, span, k.new_text); }
-    or (k.mode == SINK_HIGHLIGHT) { push_highlight_body(k.b, text, span, HIGHLIGHT_READ); }
-    or                            { render.location(k.b, text, uri, span); }
-    k.count = k.count + 1;
-}
-
-# feed every reference to `s.target` in source `s` to the sink - the
-# declaration name, `use` / `fwd` import-path leaves, and the body (expr / type)
-# use-sites, plus the active buffer's param / generic binding when `include_bind`
-# and its owning decl's matching doc-component name token when `include_doc`. body
-# spans pass the sink's spelling guard (see WalkSink). declaration, import leaves,
-# binding, and doc-component spans always carry the declared name and are exempt
-fun walk_refs(s: *XRef, include_bind: bool, bind: src.Span, include_doc: bool, doc: src.Span, k: *WalkSink) {
-    if (rslv.symbol_is_nil(s.target)) { ret; }
-    if (include_bind)                 { sink_emit(k, s.text, s.uri, bind); }
-    if (include_doc)                  { sink_emit(k, s.text, s.uri, doc); }
-    var di: usize = 0;
-    for (di < s.a.decls.len) {
-        val opt_decl_ref_span: opt[src.Span] = features.decl_ref_span(s.a, s.rr, id.decl(di::u32), s.target);
-        if (sel opt_decl_ref_span.some) { sink_emit(k, s.text, s.uri, opt_decl_ref_span.some); }
-        val opt_import_ref_span: opt[src.Span] = features.import_ref_span(s.a, s.rr, id.decl(di::u32), s.target, s.text.file);
-        if (sel opt_import_ref_span.some) { sink_emit(k, s.text, s.uri, opt_import_ref_span.some); }
-        di = di + 1;
-    }
-    var ei: usize = 0;
-    for (ei < s.a.exprs.len) {
-        val opt_expr_ref_span: opt[src.Span] = features.expr_ref_span(s.a, s.rr, id.expr(ei::u32), s.target);
-        if (sel opt_expr_ref_span.some) {
-            if (guard_admits(s, k, opt_expr_ref_span.some)) { sink_emit(k, s.text, s.uri, opt_expr_ref_span.some); }
-        }
-        ei = ei + 1;
-    }
-    var ti: usize = 0;
-    for (ti < s.a.types.len) {
-        val opt_type_ref_span: opt[src.Span] = features.type_ref_span(s.a, s.rr, id.type(ti::u32), s.target, s.text.file);
-        if (sel opt_type_ref_span.some) {
-            if (guard_admits(s, k, opt_type_ref_span.some)) { sink_emit(k, s.text, s.uri, opt_type_ref_span.some); }
-        }
-        ti = ti + 1;
-    }
-}
-
-# whether a body span passes the sink's spelling guard
-fun guard_admits(s: *XRef, k: *WalkSink, span: src.Span) bool {
-    if (k.guard == nil) { ret true; }
-    ret features.span_text_equals(s.text.file, span, k.guard);
-}
-
-# send a Location[] of every reference to the symbol across the
-# files in `refs` (declaration, import leaves, body use-sites, by walk_refs).
-# the active buffer's param / generic binding (which has no Decl node) is
-# `refs[0]`'s and is included when `has_bind`. takes ownership of `id_raw` and
-# frees it
-fun emit_locations(alloc: *Allocator, id_raw: str, refs: *XRef, nref: usize, bind: src.Span, has_bind: bool) {
-    var empty: src.Span;
-    var b:     json.Buf = json.buf_init(alloc);
-    render.result_begin(?b, id_raw);
-    json.buf_push_byte(?b, '[');
-
-    var k: WalkSink = sink_init(?b, alloc, nil, nil);
-    var i: usize    = 0;
-    for (i < nref) {
-        walk_refs(?refs[i], i == 0 && has_bind, bind, false, empty, ?k);
-        i = i + 1;
-    }
-
-    json.buf_push_byte(?b, ']');
-    render.send(?b, alloc, id_raw);
-}
-
-# send a WorkspaceEdit renaming the symbol to `new_name` across the
-# files in `refs`, one `changes` entry per file. each entry renames the
-# declaration, the import-path leaves, and every body reference spelled with the
-# declared name `name` (so an aliased import's references are not rewritten). the
-# active buffer's param / generic binding is included when `has_bind`, and its
-# owning decl's matching doc-component name token when `has_doc`. takes ownership
-# of `id_raw` and frees it
-fun emit_rename(alloc: *Allocator, id_raw: str, refs: *XRef, nref: usize, new_name: str, name: str, bind: src.Span, has_bind: bool, doc: src.Span, has_doc: bool) {
-    var b: json.Buf = json.buf_init(alloc);
-    render.result_begin(?b, id_raw);
-    json.buf_push(?b, "{\"changes\":{");
-
-    var emitted: usize = 0;
-    var hole:    bool  = false;
-    var i:       usize = 0;
-    for (i < nref) {
-        if (push_rename_group(?b, ?refs[i], i == 0 && has_bind, bind, i == 0 && has_doc, doc,
-            name, new_name, emitted > 0, alloc, ?hole)) {
-            emitted = emitted + 1;
-        }
-        i = i + 1;
-    }
-    finish_rename(?b, alloc, id_raw, hole);
-}
-
-# the `changes`-map entry `"<uri>":[<edits>]` for source `s`,
-# renaming the declaration, import-path leaves, and every body reference spelled
-# `name` to the already-quoted `qname` (via the shared walk, through WalkSink), or
-# nil when `s` contributes no edit. the active buffer's param / generic binding is
-# included when `include_bind` and its owning decl's doc-component name token when
-# `include_doc`
-fun push_rename_group(b: *json.Buf, s: *XRef, include_bind: bool, bind: src.Span,
-    include_doc: bool, doc: src.Span, name: str, new_name: str,
-    comma: bool, alloc: *Allocator, hole: *bool) bool {
-    if (rslv.symbol_is_nil(s.target)) { ret false; }
-
-    # a file's edits are only known to be empty once walked, so open the entry
-    # speculatively and roll the buffer back when the walk contributes nothing
-    val mark: usize = json.buf_len(b);
-    if (comma) { json.buf_push_byte(b, ','); }
-    json.buf_push_quoted(b, s.uri);
-    json.buf_push(b, ":[");
-
-    var k: WalkSink = sink_init(b, alloc, new_name, name);
-    walk_refs(s, include_bind, bind, include_doc, doc, ?k);
-    if (k.unmapped) { @hole = true; }
-    if (k.count == 0) {
-        json.buf_rewind(b, mark);
-        ret false;
-    }
-
-    json.buf_push_byte(b, ']');
-    ret true;
-}
-
-# what a rename refuses with when the symbol belongs to a dependency
-val DEPENDENCY_REFUSAL: str = "this is declared in a dependency, which is not the editor's to rename";
-
-# answer a rename with RequestFailed, saying `new_name` and why, and where when
-# `file` names it
-fun refuse_rename(alloc: *Allocator, id_raw: str, why: str, new_name: str, file: str) {
-    var m: json.Buf = json.buf_init(alloc);
-    json.buf_push(?m, "`");
-    json.buf_push(?m, new_name);
-    json.buf_push(?m, "` ");
-    json.buf_push(?m, why);
-    if (file != nil) {
-        json.buf_push(?m, " (");
-        json.buf_push(?m, file_label(file));
-        json.buf_push(?m, ")");
-    }
-    render.reply_error(alloc, id_raw, render.REQUEST_FAILED, json.buf_str(?m));
-    json.buf_dnit(?m);
-}
-
-# the last path segment of a URI, for a message
-fun file_label(uri: str) str {
-    val n:    usize = str_len(uri);
-    var last: usize = 0;
-    var i:    usize = 0;
-    for (i < n) {
-        if (uri[i] == '/') { last = i + 1; }
-        i = i + 1;
-    }
-    ret (?uri[last])::str;
-}
-
-# whether renaming `target` to `new_name` across `refs` leaves every file
-# meaning what it did. Answers the request with the reason when not
-#
-# Each file's edits are collected by the same walk that writes them, applied to
-# the snapshot text, and parsed again (`names.shape`). Then the file's own
-# symbols are checked for the new name: a module-level binding or built-in type
-# of that name would take the renamed references, and so would a local declared
-# in any top-level declaration a rename site sits in. That last rule is wider
-# than the scopes involved, because the resolver does not expose its scopes.
-fun rename_keeps_meaning(alloc: *Allocator, itn: *intern.Interner, target: *rslv.Symbol, refs: *XRef, nref: usize,
-    name: str, new_name: str, bind: src.Span, has_bind: bool, doc: src.Span, has_doc: bool, id_raw: str) bool {
-    var spans: names.Spans = names.spans_init(alloc);
-    fin { names.spans_dnit(?spans); }
-    var i: usize = 0;
-    for (i < nref) {
-        val s: *XRef = ?refs[i];
-        names.spans_clear(?spans);
-        var k: WalkSink = sink_collect(?spans, alloc, name);
-        walk_refs(s, i == 0 && has_bind, bind, i == 0 && has_doc, doc, ?k);
-        if (k.unmapped) {
-            render.reply_error(alloc, id_raw, render.REQUEST_FAILED, "the rename could not be checked");
-            ret false;
-        }
-        if (spans.len > 0) {
-            if (!file_keeps_shape(alloc, s.text.file.text, ?spans, new_name, s.uri, id_raw)) { ret false; }
-            val why: str = symbol_clash(itn, s, target, ?spans, new_name);
-            if (why != nil) {
-                refuse_rename(alloc, id_raw, why, new_name, s.uri);
-                ret false;
-            }
-        }
-        i = i + 1;
-    }
-    ret true;
-}
-
-# the field version of `rename_keeps_meaning`: a field name is only bound in its
-# record, which the caller checked, so what remains is how each file parses
-fun field_rename_keeps_meaning(ws: *project.Workspace, root: *project.Root, alloc: *Allocator, refs: *FieldXRef, nref: usize,
-    t: FieldTarget, new_name: str, id_raw: str) bool {
-    val ti:    *type.TypeInterner = project.type_interner(ws, root);
-    var spans: names.Spans        = names.spans_init(alloc);
-    fin { names.spans_dnit(?spans); }
-    var i: usize = 0;
-    for (i < nref) {
-        names.spans_clear(?spans);
-        var k: WalkSink = sink_collect(?spans, alloc, nil);
-        walk_field_sites(?refs[i], ti, t, true, ?k);
-        if (k.unmapped) {
-            render.reply_error(alloc, id_raw, render.REQUEST_FAILED, "the rename could not be checked");
-            ret false;
-        }
-        if (spans.len > 0 && !file_keeps_shape(alloc, refs[i].text.file.text, ?spans, new_name, refs[i].uri, id_raw)) {
-            ret false;
-        }
-        i = i + 1;
-    }
-    ret true;
-}
-
-# whether `text` with `spans` renamed parses as it did. answers the request when not
-fun file_keeps_shape(alloc: *Allocator, text: str, spans: *names.Spans, new_name: str, uri: str, id_raw: str) bool {
-    val edited: str = names.apply(alloc, text, spans, new_name);
-    if (edited == nil) {
-        render.reply_error(alloc, id_raw, render.REQUEST_FAILED, "the rename could not be checked");
-        ret false;
-    }
-    val shape: u8 = names.shape(alloc, text, edited);
-    names.applied_free(alloc, edited);
-    if (shape == names.SHAPE_CHANGED) {
-        refuse_rename(alloc, id_raw, "would change what the code means where it is written", new_name, uri);
-        ret false;
-    }
-    if (shape == names.SHAPE_UNCHECKED) {
-        refuse_rename(alloc, id_raw, "cannot be checked, because the file does not parse", new_name, uri);
-        ret false;
-    }
-    ret true;
-}
-
-# why the new name clashes with a binding in `s`'s module, or nil
-fun symbol_clash(itn: *intern.Interner, s: *XRef, target: *rslv.Symbol, spans: *names.Spans, new_name: str) str {
-    var si: u32 = 0;
-    for (si < s.rr.symbol_count) {
-        val sid: rslv.SymbolId = rslv.symbol_id(si);
-        val sym: *rslv.Symbol  = ?s.rr.symbols[si];
-        si = si + 1;
-        if (rslv.symbol_same(sid, s.target))                                                           { cnt; }
-        if (features.symbol_denotes(s.rr, sid, target.origin, target.decl, target.canon, target.kind)) { cnt; }
-        val opt_itn_entry: opt[str] = intern.get(itn, sym.name);
-        if (sel opt_itn_entry.none)                    { cnt; }
-        if (!str_equals(opt_itn_entry.some, new_name)) { cnt; }
-
-        if (sym.kind == rslv.SYM_PRIM || sym.kind == rslv.SYM_VECTOR) { ret "names a built-in type"; }
-        if ((sym.flags & rslv.SYM_FLAG_MODULE) != 0 || sym.kind == rslv.SYM_USE || sym.kind == rslv.SYM_IMPORTED) {
-            ret "is already bound in this module";
-        }
-        if (shares_declaration(s.a, sym, spans)) { ret "is already bound in a declaration the rename touches"; }
-    }
-    ret nil;
-}
-
-# whether local `sym` is declared inside a module-scope declaration that also
-# holds one of `spans`. a local whose declaration cannot be found is assumed to
-fun shares_declaration(a: *ast.Ast, sym: *rslv.Symbol, spans: *names.Spans) bool {
-    val opt_decl_span_of: opt[src.Span] = features.decl_span_of(a, sym);
-    if (sel opt_decl_span_of.none) { ret true; }
-    val res_scope: res[Vector[id.DeclId], allocator.Error] = features.module_scope(a, spans.alloc);
-    if (sel res_scope.err) { ret true; }
-    var scope: Vector[id.DeclId] = res_scope.ok;
-    fin { vector.dnit[id.DeclId](?scope); }
-
-    val opt_owner: opt[*decl.Decl] = ast.get_decl(a, features.scope_decl_at(a, ?scope, opt_decl_span_of.some.offset));
-    if (sel opt_owner.none) { ret true; }
-    var i: usize = 0;
-    for (i < spans.len) {
-        if (ast.span_contains(opt_owner.some.span, spans.items[i].offset)) { ret true; }
-        i = i + 1;
-    }
-    ret false;
-}
-
-# whether the record already has a field spelled `name`
-fun record_has_field(rs: project.RecordSite, name: str) bool {
-    var i: u32 = 0;
-    for (i < rs.fields_len) {
-        val f: src.Span = (?rs.a.typed_names.data[rs.fields_start + i]).name;
-        if (features.span_text_equals(rs.text.file, f, name)) { ret true; }
-        i = i + 1;
-    }
-    ret false;
 }
 
 # send a DocumentSymbol[] of the file's module-scope decls, those a `$if` gates
