@@ -7,6 +7,7 @@ use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.fail;
 use mach.host;
 use A: std.allocator;
+use std.filesystem.native;
 use std.filesystem.removal;
 use io_error:  std.io.error;
 use system_os: std.system.os;
@@ -17,6 +18,7 @@ use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_len;
 
+# how deep a tree a removal descends
 val MAX_DEPTH: usize = 64;
 
 # what a removal did
@@ -78,50 +80,115 @@ pub fun open_path(root: str, out: *usize) i64 {
     ret system_os.open(system_os.working_dir(), root, system_os.O_RDONLY | system_os.O_DIRECTORY, 0, out);
 }
 
-# remove the tree at `rel` beneath `root_fd`, walking to the parent of the
-# last component with a descriptor held at each step
-pub fun relative(root_fd: usize, rel: str) Removal {
-    var fd:    usize = root_fd;
-    var held:  bool  = false;
+# the last component of a path beneath an open root, and the directory that holds it
+# ---
+# dir:   the open directory holding the entry
+# held:  whether `dir` is this leaf's own to close, false when it is the root's descriptor
+# found: whether every directory on the way is there; the entry itself may still be missing
+# name:  the component, nul-terminated
+rec Leaf {
+    dir:   usize;
+    held:  bool;
+    found: bool;
+    name:  [NAME_MAX]u8;
+}
+
+# the bytes a component and its terminator may take
+val NAME_MAX: usize = 256;
+
+fun leaf_dnit(l: *Leaf) {
+    # a directory opened read-only loses nothing to a refused close
+    if (l.held) { system_os.close(l.dir); }
+    l.held = false;
+}
+
+# walk `rel` beneath `root_fd` to its last component, a descriptor held at each step and no
+# symlink followed
+# ---
+# root_fd: the open root, which stays the caller's
+# rel:     the path, `/`-separated and relative to the root
+# l:       receives the leaf, which `leaf_dnit` releases once it is found
+# ret:     the removal so far: nothing removed, or the failure of the walk
+fun leaf_open(root_fd: usize, rel: str, l: *Leaf) Removal {
+    l.dir   = root_fd;
+    l.held  = false;
+    l.found = false;
     val n:     usize = str_len(rel);
     var start: usize = 0;
-    var name:  [256]u8;
     for (start < n) {
         var end: usize = start;
         for (end < n && rel[end] != '/'::u8) { end = end + 1; }
-        if (end - start >= 256) {
-            # a directory opened read-only loses nothing to a refused close
-            if (held) { system_os.close(fd); }
+        if (end - start >= NAME_MAX) {
+            leaf_dnit(l);
             ret refused(io_error.NAME_TOO_LONG);
         }
         var k: usize = 0;
         for (k < end - start) {
-            name[k] = rel[start + k];
-            k       = k + 1;
+            l.name[k] = rel[start + k];
+            k         = k + 1;
         }
-        name[k] = 0;
+        l.name[k] = 0;
         if (end >= n) {
-            var removed:  usize              = 0;
-            val err_tree: err[removal.Error] = removal.tree(fd, ?name[0], ?removed, MAX_DEPTH);
-            # a directory opened read-only loses nothing to a refused close
-            if (held) { system_os.close(fd); }
-            if (sel err_tree.err) {
-                val e: removal.Error = err_tree.err;
-                ret Removal{failed: true, kind: e.kind, code: e.code, containment: e.containment, cleanup_code: e.cleanup_code};
-            }
-            ret Removal{removed: removed};
+            l.found = true;
+            ret Removal{};
         }
+
         var next:   usize = system_os.INVALID_HANDLE;
-        val opened: i64   = host.open_dir(fd, ?name[0], ?next);
-        # a directory opened read-only loses nothing to a refused close
-        if (held)                                               { system_os.close(fd); }
+        val opened: i64   = host.open_dir(l.dir, ?l.name[0], ?next);
+        leaf_dnit(l);
         if (system_os.error_kind(opened) == io_error.NOT_FOUND) { ret Removal{}; }
         if (opened < 0)                                         { ret native_failure(opened); }
-        fd    = next;
-        held  = true;
-        start = end + 1;
+        l.dir  = next;
+        l.held = true;
+        start  = end + 1;
     }
-    # a directory opened read-only loses nothing to a refused close
-    if (held) { system_os.close(fd); }
+    leaf_dnit(l);
     ret refused(io_error.INVALID);
+}
+
+# remove the tree at `rel` beneath `root_fd`: a file, or a directory with everything in it. it is
+# for a tree the build made and owns
+# ---
+# root_fd: the open project root
+# rel:     the path, `/`-separated and relative to the root
+# ret:     how many entries were removed, none when nothing is there, or the failure
+pub fun tree(root_fd: usize, rel: str) Removal {
+    var l:      Leaf    = Leaf{};
+    val walked: Removal = leaf_open(root_fd, rel, ?l);
+    if (!l.found) { ret walked; }
+    fin { leaf_dnit(?l); }
+
+    var removed:  usize              = 0;
+    val err_tree: err[removal.Error] = removal.tree(l.dir, ?l.name[0], ?removed, MAX_DEPTH);
+    if (sel err_tree.err) {
+        val e: removal.Error = err_tree.err;
+        ret Removal{failed: true, kind: e.kind, code: e.code, containment: e.containment, cleanup_code: e.cleanup_code};
+    }
+    ret Removal{removed: removed};
+}
+
+# remove the one file at `rel` beneath `root_fd`. a directory there is no file a build wrote, so
+# it is refused and left as it is
+# ---
+# root_fd: the open project root
+# rel:     the path, `/`-separated and relative to the root
+# ret:     whether a file was removed, none when nothing is there, or the failure, of kind
+#          IS_DIRECTORY for a directory
+pub fun file(root_fd: usize, rel: str) Removal {
+    var l:      Leaf    = Leaf{};
+    val walked: Removal = leaf_open(root_fd, rel, ?l);
+    if (!l.found) { ret walked; }
+    fin { leaf_dnit(?l); }
+
+    var there:  system_os.stat_t;
+    val looked: i64 = system_os.stat_path(l.dir, ?l.name[0], ?there, system_os.AT_SYMLINK_NOFOLLOW);
+    if (system_os.error_kind(looked) == io_error.NOT_FOUND) { ret Removal{}; }
+    if (looked < 0)                                         { ret native_failure(looked); }
+    if ((native.stat_mode(?there) & system_os.S_IFMT) == system_os.S_IFDIR) {
+        ret Removal{failed: true, kind: io_error.IS_DIRECTORY};
+    }
+    val unlinked: i64 = native.unlink_force(l.dir, ?l.name[0], 0);
+    if (system_os.error_kind(unlinked) == io_error.NOT_FOUND) { ret Removal{}; }
+    if (unlinked < 0)                                         { ret native_failure(unlinked); }
+    ret Removal{removed: 1};
 }

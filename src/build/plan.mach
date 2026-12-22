@@ -17,6 +17,7 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_contains_char;
 use std.types.string.str_equals;
 use std.types.string.str_is_empty;
 use std.types.string.str_len;
@@ -38,10 +39,12 @@ use base_catalog: mach.base.catalog;
 use mach.base.intern;
 use base_source: mach.base.source;
 use mach.base.textbuild;
+use mach.build.destination;
 use mach.build.step;
 use mach.host.output.layout;
 use manifest_artifact: mach.manifest.artifact;
 use manifest_link:     mach.manifest.link;
+use manifest_load:     mach.manifest.load;
 use manifest_model:    mach.manifest.model;
 use manifest_plan:     mach.manifest.plan;
 use manifest_project:  mach.manifest.project;
@@ -118,8 +121,10 @@ pub rec BuildUnit {
     # the compiler-only state of the cell's output directory, `<out>/.cache`
     cache_dir: str;
     # the tree of each view of compile/view the build writes, "" for one it does not
-    view_dirs:    [compile_view.COUNT]str;
-    test_dir:     str;
+    view_dirs: [compile_view.COUNT]str;
+    test_dir:  str;
+    # where the manifest writes `out_path`, nowhere where it does not
+    out_at:       base_source.Location;
     link_inputs:  Vector[input.Input];
     phases:       Vector[PhaseKind];
     steps:        Vector[str];
@@ -495,7 +500,37 @@ pub fun plan_dependency_requirements(s: *session.Session, bp: *BuildPlan, unreal
         bp.units = planned;
         handed   = true;
     }
+    val err_sources: err[fail.Fail] = check_dependency_sources(bp.units.a, s.interner, bp);
+    if (sel err_sources.err) { ret err_sources; }
     ret check_unit_outputs(bp.units.a, ?bp.units);
+}
+
+# refuse a cell that would write over a dependency's manifest or one of its modules
+fun check_dependency_sources(a: *A.Allocator, itn: *intern.Interner, bp: *BuildPlan) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < bp.units.len) {
+        val u: *BuildUnit = ?bp.units.data[i];
+        i = i + 1;
+        if (str_is_empty(output_file(u))) { cnt; }
+        var d: destination.Destination = destination_of(u, bp.request.project_root);
+        var k: u32                     = 0;
+        for (k < bp.closure.count) {
+            val dep: *project.DepEntry = ?bp.closure.deps[k];
+            k = k + 1;
+            val dir:       str            = intern.text(itn, dep.vendor_root);
+            val err_owned: err[fail.Fail] = project_refused(a, itn, ?d, dir, ?dep.manifest);
+            if (sel err_owned.err) { ret err_owned; }
+        }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# refuse the destination `d` when it names the manifest of the project at `dir`, which `m` was read
+# from, or one of its modules
+fun project_refused(a: *A.Allocator, itn: *intern.Interner, d: *destination.Destination, dir: str, m: *manifest_model.Manifest) err[fail.Fail] {
+    val err_manifest: err[fail.Fail] = destination.input_beneath_refused(a, d, dir, manifest_load.MANIFEST_FILE, "a project's manifest");
+    if (sel err_manifest.err) { ret err_manifest; }
+    ret destination.module_refused(a, d, dir, intern.text(itn, m.src));
 }
 
 # the dependencies a consumer compiles against: every dependency of the closure
@@ -672,9 +707,22 @@ pub fun under_dir(path: str, dir: str) bool {
     ret path[n] == '/' || dir[n - 1] == '/';
 }
 
-# a unit links one file at its `out_path`: an artifact or a test dispatcher
+# the one file a unit writes, an artifact or a test dispatcher, "" for a unit that writes none: a
+# check, a listing, and objects, whose `out_path` is the obj directory they fill
+pub fun output_file(u: *BuildUnit) str {
+    if (u.goal != request.GOAL_ARTIFACT && u.goal != request.GOAL_TESTS) { ret ""; }
+    if (str_equals(u.out_path, u.obj_dir))                               { ret ""; }
+    ret u.out_path;
+}
+
+# whether a unit writes one file
 fun writes_output(u: *BuildUnit) bool {
-    ret (u.goal == request.GOAL_ARTIFACT || u.goal == request.GOAL_TESTS) && !str_is_empty(u.out_path);
+    ret !str_is_empty(output_file(u));
+}
+
+# the file unit `u` writes, for the project at `root`, as a refusal of it reads it
+pub fun destination_of(u: *BuildUnit, root: str) destination.Destination {
+    ret destination.Destination{path: output_file(u), root: root, at: u.out_at};
 }
 
 # refuse two cells that would write one artifact
@@ -861,6 +909,8 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     val res_unit_out_path: res[str, fail.Fail] = unit_out_path(a, itn, m, req, ?bu, u.obj_dir, u.test_dir);
     if (sel res_unit_out_path.err) { ret res[BuildUnit, fail.Fail].err{res_unit_out_path.err}; }
     u.out_path = res_unit_out_path.ok;
+    u.out_at   = base_source.location_nil();
+    if (req.goal == request.GOAL_ARTIFACT && str_is_empty(req.out) && bu.artifact != nil) { u.out_at = bu.artifact.out_at; }
 
     u.link_inputs  = collections_vector.init[input.Input](a);
     u.dep_steps    = collections_vector.init[str](a);
@@ -884,7 +934,92 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     }
     val err_admitted: err[fail.Fail] = goal_admitted(a, ?tgt, ?u);
     if (sel err_admitted.err) { ret res[BuildUnit, fail.Fail].err{err_admitted.err}; }
+    val err_placed: err[fail.Fail] = output_admitted(a, itn, s, root, ?bu, ?u);
+    if (sel err_placed.err) { ret res[BuildUnit, fail.Fail].err{err_placed.err}; }
     ret res[BuildUnit, fail.Fail].ok{u};
+}
+
+# refuse a unit whose one output file is a directory or a file the plan knows the unit reads: its
+# project's manifest and modules, its resources, the files it links and what its steps take. what a
+# dependency holds is checked once the closure is located, and what a module embeds as the build
+# loads it
+fun output_admitted(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, root: str, bu: *manifest_plan.BuildUnit, u: *BuildUnit) err[fail.Fail] {
+    if (!writes_output(u)) { ret err[fail.Fail].ok{}; }
+    var d:             destination.Destination = destination_of(u, root);
+    val err_directory: err[fail.Fail]          = destination.directory_refused(a, ?d);
+    if (sel err_directory.err) { ret err_directory; }
+    val err_project: err[fail.Fail] = project_refused(a, itn, ?d, s.owner_dir, s.owner);
+    if (sel err_project.err) { ret err_project; }
+
+    # the resources an executable declares
+    if (bu.artifact != nil && !intern.str_is_nil(bu.artifact.icon)) {
+        val err_icon: err[fail.Fail] = destination.input_beneath_refused(a, ?d, s.owner_dir, intern.text(itn, bu.artifact.icon), "the artifact's icon");
+        if (sel err_icon.err) { ret err_icon; }
+    }
+    if (bu.artifact != nil && !intern.str_is_nil(bu.artifact.app_manifest)) {
+        val err_resource: err[fail.Fail] = destination.input_beneath_refused(a, ?d, s.owner_dir, intern.text(itn, bu.artifact.app_manifest), "the artifact's application manifest");
+        if (sel err_resource.err) { ret err_resource; }
+    }
+
+    # the files the link reads, the manifest's then the command line's
+    val err_linked: err[fail.Fail] = links_unwritten(a, itn, ?d, bu.libs, bu.lib_count);
+    if (sel err_linked.err) { ret err_linked; }
+    var i: usize = 0;
+    for (i < u.link_inputs.len) {
+        val li: *input.Input = ?u.link_inputs.data[i];
+        i = i + 1;
+        if (li.form != input.FILE) { cnt; }
+        val err_input: err[fail.Fail] = destination.input_refused(a, ?d, li.text, LINK_INPUT);
+        if (sel err_input.err) { ret err_input; }
+    }
+    ret steps_unwritten(a, itn, s, ?d, bu, u);
+}
+
+# what a refusal calls a file the link reads
+val LINK_INPUT: str = "a file the link takes";
+
+# refuse the destination `d` when it names the file of one of the `count` link requirements at `libs`
+pub fun links_unwritten(a: *A.Allocator, itn: *intern.Interner, d: *destination.Destination, libs: *manifest_link.LinkRequirement, count: u32) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < count) {
+        val l: *manifest_link.LinkRequirement = ?libs[i];
+        i = i + 1;
+        if (l.source != manifest_model.LINK_LOCAL) { cnt; }
+        val err_input: err[fail.Fail] = destination.input_refused(a, d, intern.text(itn, l.text), LINK_INPUT);
+        if (sel err_input.err) { ret err_input; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# refuse the destination `d` when a step the unit runs names it in its `in`. a glob names no file,
+# so what one happens to match is not refused
+fun steps_unwritten(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, d: *destination.Destination, bu: *manifest_plan.BuildUnit, u: *BuildUnit) err[fail.Fail] {
+    if (u.steps.len == 0) { ret err[fail.Fail].ok{}; }
+    var v:        template.Values     = template.values_of(itn, bu.target, u.profile);
+    val res_work: res[str, fail.Fail] = manifest_project.expand_project_work(a, itn, s.root, ?v);
+    if (sel res_work.err) { ret err[fail.Fail].err{res_work.err}; }
+    fin { str_free(a, res_work.ok); }
+
+    var i: u32 = 0;
+    for (i < s.owner.step_count) {
+        val def: *manifest_model.StepDef = ?s.owner.steps[i];
+        i = i + 1;
+        if (!label_listed(?u.steps, intern.text(itn, def.name))) { cnt; }
+        var k: u32 = 0;
+        for (k < def.in_count) {
+            val raw: str = intern.text(itn, def.in[k]);
+            k = k + 1;
+            if (str_contains_char(raw, '*')) { cnt; }
+            val res_input: res[str, fail.Fail] = template.expand(a, raw, template.CONTEXT_PATH, res_work.ok, ?v);
+            if (sel res_input.err) { ret err[fail.Fail].err{fail.at(res_input.err, manifest_model.site_of(def.in_at, k - 1))}; }
+            var base: str = s.owner_dir;
+            if (template.homed(raw)) { base = s.root_dir; }
+            val err_input: err[fail.Fail] = destination.input_beneath_refused(a, d, base, res_input.ok, "a build step's input");
+            str_free(a, res_input.ok);
+            if (sel err_input.err) { ret err_input; }
+        }
+    }
+    ret err[fail.Fail].ok{};
 }
 
 fun collect_requires(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest,

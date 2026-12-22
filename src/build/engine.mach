@@ -34,7 +34,8 @@ use base_fingerprint: mach.base.fingerprint;
 use mach.base.intern;
 use mach.base.wire;
 use build_declassified: mach.build.declassified;
-use build_emit:         mach.build.emit;
+use mach.build.destination;
+use build_emit: mach.build.emit;
 use mach.build.outcome;
 use build_plan:    mach.build.plan;
 use build_remarks: mach.build.remarks;
@@ -57,6 +58,7 @@ use manifest_model: mach.manifest.model;
 use report_phase:   mach.report.phase;
 use mach.report.readout;
 use mach.session;
+use session_embed: mach.session.embed;
 use mach.session.query;
 use mach_target: mach.target;
 use mach.target.input;
@@ -178,14 +180,15 @@ pub fun execute(bp: *build_plan.BuildPlan, backing: *A.Allocator, spans: *heap.P
         if (sel res_blocked_by.ok.some) {
             val err_record_blocked_unit: err[fail.Fail] = record_blocked_unit(bp, ?bo, sink, oa, ?failed, unit, res_blocked_by.ok.some);
             if (sel err_record_blocked_unit.err) { ret res[outcome.BuildOutcome, fail.Fail].err{err_record_blocked_unit.err}; }
-            withdraw(oa, bp.request.project_root, unit, ?bo, sink, ?sum);
+            withdraw(oa, bp.request.project_root, unit, false, ?bo, sink, ?sum);
             readout.summary(pr, sum);
             i = i + 1;
             cnt;
         }
 
+        var reads_output:     bool                                 = false;
         var did_fail:         bool                                 = false;
-        val res_execute_unit: res[outcome.BuildOutcome, fail.Fail] = execute_unit(bp, i, backing, spans, oa, sink, pr, ?sum);
+        val res_execute_unit: res[outcome.BuildOutcome, fail.Fail] = execute_unit(bp, i, backing, spans, oa, sink, pr, ?sum, ?reads_output);
         if (sel res_execute_unit.err) {
             var f: fail.Fail = res_execute_unit.err;
             readout.failure(sink, ?f, diagnostic.ORIGIN_BUILD);
@@ -206,7 +209,7 @@ pub fun execute(bp: *build_plan.BuildPlan, backing: *A.Allocator, spans: *heap.P
         if (did_fail) {
             val err_recorded: err[fail.Fail] = unit_failed(?failed, bp, unit);
             if (sel err_recorded.err) { ret res[outcome.BuildOutcome, fail.Fail].err{err_recorded.err}; }
-            withdraw(oa, bp.request.project_root, unit, ?bo, sink, ?sum);
+            withdraw(oa, bp.request.project_root, unit, reads_output, ?bo, sink, ?sum);
             sum.closed = readout.CLOSED_FAILED;
         }
         readout.summary(pr, sum);
@@ -231,14 +234,19 @@ pub fun execute(bp: *build_plan.BuildPlan, backing: *A.Allocator, spans: *heap.P
 # session's allocator the build's too, so whatever the unit frees is given back as
 # it goes and the rest when the unit ends
 # ---
-# unit_index: the cell to run
-# oa:         owns the returned outcome
-# sink:       where the unit's failures are sent as they happen; nil for none
-# pr:         the unit's progress, its diagnostics and phase rows sent through it; nil for none
-# sum:        the unit's summary, filled in when it closes what it set out to
-# ret:        the outcome of that one unit, released with outcome.outcome_dnit, or an engine failure
+# bp:           the plan
+# unit_index:   the cell to run
+# backing:      the allocator the unit's scratch work draws from
+# spans:        the pool its heap draws from
+# oa:           owns the returned outcome
+# sink:         where the unit's failures are sent as they happen; nil for none
+# pr:           the unit's progress, its diagnostics and phase rows sent through it; nil for none
+# sum:          the unit's summary, filled in when it closes what it set out to
+# reads_output: set when the load finds the unit reads the file at its output path, which is then an
+#               input and no product of an earlier build
+# ret:          the outcome of that one unit, released with outcome.outcome_dnit, or an engine failure
 fun execute_unit(bp: *build_plan.BuildPlan, unit_index: usize, backing: *A.Allocator, spans: *heap.Pool,
-    oa: *A.Allocator, sink: *readout.Sink, pr: *readout.Progress, sum: *readout.Summary) res[outcome.BuildOutcome, fail.Fail] {
+    oa: *A.Allocator, sink: *readout.Sink, pr: *readout.Progress, sum: *readout.Summary, reads_output: *bool) res[outcome.BuildOutcome, fail.Fail] {
     var bo: outcome.BuildOutcome = outcome.outcome_init(oa);
     if (unit_index >= bp.units.len) { ret unit_fail(?bo, sink, fail.message("build unit index out of range")); }
     var u_src:  heap.Source;
@@ -297,6 +305,12 @@ fun execute_unit(bp: *build_plan.BuildPlan, unit_index: usize, backing: *A.Alloc
     var pi:            usize             = 0;
     for (pi < unit.phases.len) {
         err_run_phase = run_phase(unit.phases.data[pi], ?p, unit, ?st, ?bo, oa);
+        # a load that fails may have found what its modules embed, and that file stays all the same
+        if (unit.phases.data[pi] == build_plan.PH_LOAD) {
+            val err_unread: err[fail.Fail] = output_unread(?p, unit);
+            @reads_output = sel err_unread.err;
+            if (!sel err_run_phase.err) { err_run_phase = err_unread; }
+        }
         if (sel err_run_phase.err) {
             failed_origin = build_plan.phase_origin(unit.phases.data[pi]);
             val raised: diagnostic.Origin = query.origin_of(?p.s.queries, err_run_phase.err);
@@ -352,13 +366,38 @@ fun execute_unit(bp: *build_plan.BuildPlan, unit_index: usize, backing: *A.Alloc
     ret res[outcome.BuildOutcome, fail.Fail].ok{bo};
 }
 
+# refuse a unit whose output path names a file only its load found it reads: one a module embeds, or
+# one a dependency has it link
+fun output_unread(p: *project.Project, unit: *build_plan.BuildUnit) err[fail.Fail] {
+    if (str_is_empty(build_plan.output_file(unit))) { ret err[fail.Fail].ok{}; }
+    var d: destination.Destination = build_plan.destination_of(unit, p.req.project_root);
+    var i: u32                     = 0;
+    for (i < session_embed.count(?p.s.embeds)) {
+        val opt_file: opt[*session_embed.EmbedFile] = session_embed.entry_at(?p.s.embeds, i);
+        i = i + 1;
+        if (sel opt_file.none) { cnt; }
+        val err_embedded: err[fail.Fail] = destination.input_refused(p.alloc, ?d, intern.text(p.s.interner, opt_file.some.path), "a file a module embeds");
+        if (sel err_embedded.err) { ret err_embedded; }
+    }
+    ret build_plan.links_unwritten(p.alloc, p.s.interner, ?d, p.config.cascade_libs, p.config.cascade_lib_count);
+}
+
 # a cell that failed or was not built leaves no product a reader could take for its own: the
 # file at its output path, whether this build wrote it or an earlier one did, and the trees of
-# the views `--emit` names are removed. its objects stay, as each is the
+# the views `--emit` names are removed. the output is removed as the one file it is, so a
+# directory made there since the plan stays whole. its objects stay, as each is the
 # object cache's, keyed by everything that made it. each path that held something is named in
 # the cell's summary, so the build says what it took away. a removal that fails is a failure
 # of the build beside the cell's own
-fun withdraw(oa: *A.Allocator, root: str, unit: *build_plan.BuildUnit, bo: *outcome.BuildOutcome, sink: *readout.Sink, sum: *readout.Summary) {
+# ---
+# oa:           owns the text of a failed removal
+# root:         the project root
+# unit:         the cell
+# reads_output: the file at the output path is one the cell reads, so it stays
+# bo:           the build's outcome, which a failed removal joins
+# sink:         where a failed removal is reported
+# sum:          the cell's summary, which names each path removed
+fun withdraw(oa: *A.Allocator, root: str, unit: *build_plan.BuildUnit, reads_output: bool, bo: *outcome.BuildOutcome, sink: *readout.Sink, sum: *readout.Summary) {
     # a test build's dispatcher sits in the work directory's test tree, which is its runner's
     if (unit.goal != request.GOAL_ARTIFACT && unit.goal != request.GOAL_OBJECTS) { ret; }
     var paths: [compile_view.COUNT + 1]str;
@@ -367,9 +406,8 @@ fun withdraw(oa: *A.Allocator, root: str, unit: *build_plan.BuildUnit, bo: *outc
         paths[v] = unit.view_dirs[v];
         v        = v + 1;
     }
-    paths[compile_view.COUNT] = "";
-    # an object product's output path is its obj directory, which is the cache
-    if (!str_equals(unit.out_path, unit.obj_dir)) { paths[compile_view.COUNT] = unit.out_path; }
+    paths[compile_view.COUNT] = build_plan.output_file(unit);
+    if (reads_output) { paths[compile_view.COUNT] = ""; }
     var root_fd: usize = system_os.INVALID_HANDLE;
     var named:   usize = 0;
     var k:       usize = 0;
@@ -388,7 +426,9 @@ fun withdraw(oa: *A.Allocator, root: str, unit: *build_plan.BuildUnit, bo: *outc
                 ret;
             }
         }
-        val rr: remove.Removal = remove.relative(root_fd, rel);
+        var rr: remove.Removal = remove.Removal{};
+        if (k > compile_view.COUNT) { rr = remove.file(root_fd, rel); }
+        or                          { rr = remove.tree(root_fd, rel); }
         if (rr.failed && !(rr.kind == io_error.NOT_FOUND && !rr.containment)) {
             var f: fail.Fail = remove.refusal(oa, diagnostic_kind.FS_REMOVE, fail.Op{verb: "remove", role: "the output of a cell that failed", path: path}, rr);
             readout.failure(sink, ?f, diagnostic.ORIGIN_BUILD);

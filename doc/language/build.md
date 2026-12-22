@@ -185,8 +185,8 @@ Every cell that succeeded leaves its artifact on disk at its own path.
 Nothing is rolled back.
 
 A cell that fails, or is not built because an artifact it needs failed, leaves
-nothing at its output path that could be taken for its product: the artifact
-there is removed, whether this build or an earlier one wrote it, and so is its
+nothing at its output path that could be taken for its product: the file
+there is removed, and only a file, never a directory, whether this build or an earlier one wrote it, and so is its
 artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
 when `--emit ir`, `--emit ir-opt` or `--emit asm` asked for them, since a refusal
 can come after a module's text was written. Another artifact's views stay. Its
@@ -208,6 +208,12 @@ The
 exit code is `0` when all cells succeeded, and otherwise the code of the worst failure
 among them: `2` when any cell failed internally, else `3` when any failed for the
 environment, and `1` otherwise.
+
+An output path is refused with `output.path_invalid` before anything is built when
+it is a directory, or a file the build reads: a `mach.toml` or a module's source
+of the project or a dependency, the artifact's `icon` or `manifest`, a file the
+link takes, or a file a demanded step names in its `in`. A file a module embeds is
+refused once the modules are loaded, and stays.
 
 Artifacts cannot share an output path: a manifest whose expanded `out` templates
 collide is rejected before the build starts, and so is a selection spanning
