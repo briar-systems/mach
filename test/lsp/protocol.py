@@ -7350,6 +7350,15 @@ def run_failed_rebuild_keeps_serving(server: Path, timeout: float) -> None:
                         and "the project does not load: " in refused.get("message", ""),
                         f"{method} does not say why it cannot answer: {refused!r}")
 
+            # what failed is tried again when something changes, not over and over.
+            # the manifest and the buffer each changed once and may each have failed
+            session.pending.clear()
+            session.assert_no_message(
+                lambda item: (item.get("method") == "window/showMessage"
+                              and "failed to load project" in str(item["params"].get("message", ""))),
+                "the same failed load once more",
+            )
+
             manifest.write_text(original, encoding="utf-8")
             session.finish()
             finished = True
