@@ -22,7 +22,10 @@ generic parameter named after a primitive are refused with `name.builtin_type`,
 because every use of the name in type position resolves to the primitive, so the
 declaration would be unreachable. The refusal holds for every primitive the
 compiler ships, so a primitive added later refuses an existing type of its name
-rather than silently changing what the name means:
+rather than silently changing what the name means. A `use` or `fwd` of a type
+is held to the same rule when it binds the type under such a name, and a type
+under a name spelled as a vector is refused with `decl.vector_spelled_name`.
+A module alias, a value or a function may be imported under either:
 
 ```mach error is a built-in type
 pub def f16: u16; # error: `f16` is a built-in type
