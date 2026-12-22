@@ -2845,18 +2845,20 @@ being deleted by hand.
 
 **A link whose inputs did not change is not run again.** After each link the
 build records, in `{project.work}/.cache/link` under the output's canonical
-path, the link's key, the SHA-256 of the bytes it wrote and the other files it
-read. The key covers the whole configuration (the compiler binary's digest among
+path, the link's key, the SHA-256 of the bytes it wrote, the other files it
+read and the diagnostics it reported. The key covers the whole configuration (the compiler binary's digest among
 it, and so the linker's), the link configuration (the artifact's kind, its
 output path and product name, its resources by content, every link input given
 as a file by its digest, the library search directories and the layout), the
 key of every object the link takes, in link order, and every other file the
 link read, such as a `local` file the claims of a static archive name or a file
-a linker script names, by its path and the digest of its bytes. A build that
+a linker script names, and every file a diagnostic of the link points into, by
+its path and the digest of its bytes. A build that
 compiled nothing, whose key equals the record of its output, with every file
 read and hashed again, and whose output file still hashes to the recorded
 digest leaves the output as it is: same bytes, same modification time, same
-file. Every file's bytes are read and hashed every time; sizes and times decide
+file. It reports the diagnostics the link reported when it ran, so a warning
+does not disappear on the next build. Every file's bytes are read and hashed every time; sizes and times decide
 nothing. A link that reads a library found by name in a search directory always
 runs, since the key names such a library and not its contents: a `system` or
 `framework` entry linked from a file, `-l`, or a claim naming a library or a
