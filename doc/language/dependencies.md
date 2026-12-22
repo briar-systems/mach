@@ -130,9 +130,14 @@ credential for its host, found in the first of these places that has one, and
 looked for once per host in a command:
 
 1. The variable `MACH_GIT_TOKEN_<HOST>`, where `<HOST>` is the host uppercased
-   with every byte but a letter or a digit written as `_`, so `github.com` reads
-   `MACH_GIT_TOKEN_GITHUB_COM`. A value holding a colon is its own `user:secret`
-   pair.
+   with `.` written as `_` and `-` as `__`, so `github.com` reads
+   `MACH_GIT_TOKEN_GITHUB_COM` and `git-sr.ht` reads `MACH_GIT_TOKEN_GIT__SR_HT`,
+   apart from the `MACH_GIT_TOKEN_GIT_SR_HT` of `git.sr.ht`. A host holding
+   any other punctuation, an empty label or a label that starts or ends with `-`
+   has no variable. A value holding a colon is its own `user:secret` pair.
+   Earlier releases wrote `-` as `_`, so a variable set for a hyphenated host
+   is renamed with `__`. A refusal for such a host says when only the old name
+   is set.
 2. mach's credentials file, `credentials.toml` in mach's config directory:
    `$XDG_CONFIG_HOME/mach`, else `~/.config/mach`, on Linux and macOS, and
    `%APPDATA%\mach` on Windows. It is edited by hand and holds credentials
