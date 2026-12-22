@@ -133,7 +133,7 @@ fun bump() u32 {
 }
 ```
 
-Each parameter and the result must be a type with a C meaning, or the declaration is refused with `ext.type`: a tag, a record or union holding one, an integer wider than the target's C convention states (`u256` and up everywhere, `u128` where the convention states no `__int128`: Win64, arm64ec and wasm) and an array by value. A pointer to any of them is fine. Past that the declaration is the author's word: write each C type as the Mach type of the same size and kind.
+Each parameter and the result must be a type with a C meaning, or the declaration is refused with `ext.type`: a tag, a record or union holding one, an integer wider than the target's C convention states (`u256` and up everywhere, `u128` where the convention states no `__int128`: Win64, arm64ec and wasm), `f16` or `bf16` on wasm, whose C has neither, and an array by value. A pointer to any of them is fine. Past that the declaration is the author's word: write each C type as the Mach type of the same size and kind.
 
 | C | Mach |
 |---|---|

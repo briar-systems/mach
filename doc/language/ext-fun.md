@@ -261,7 +261,8 @@ and the result of an `ext fun` is a type C has:
 - an integer of up to 64 bits, and `u128` or `i128` where the target's C
   convention states `__int128` (see
   [128-bit integers](#128-bit-integers-and-__int128)),
-- a float, `f16` and `bf16` included,
+- a float, `f16` and `bf16` included where the target's C has a 16-bit float
+  (see [`f16` and `_Float16`](#f16-and-_float16)),
 - a pointer or a function,
 - a vector, or an `#[abi_type]` such as `va_list`,
 - a record or union of those, whose fields may also be arrays of them, as a C
@@ -275,6 +276,7 @@ Everything else is refused at the declaration with `ext.type`:
 - an integer wider than the convention states: `u256`, `i256`, `u512` and
   `i512` on every target, and `u128` and `i128` where the convention states no
   128-bit integer, or a record or union holding one.
+- `f16` and `bf16` on wasm, or a vector, record or union holding one.
 - an array by value. C passes an array parameter as a pointer to its first
   element, so take `*T`, or wrap the array in a record.
 
@@ -390,11 +392,15 @@ slot under both compilers.
 SPIR-V has no C boundary: a SPIR-V function takes and returns an `f16` as a
 value like any other.
 
-No convention refuses `f16` in a declared parameter or result, since each of
-them has a C type to match. The one refusal is the C-variadic tail, where an
-`f16` is held to the rule for a `float`: the callee reads a `double`, and mach
-inserts no implicit conversion, so the argument is refused with the cast to
-write, `::f64` (see
+wasm's basic C ABI has no 16-bit float and clang refuses `_Float16` there, so no
+C code can match one and an `ext fun` taking or returning an `f16` is refused with
+`ext.type`. Pass its bits as a `u16`, by `:~u16`, or its value as an `f32`. A mach
+function still passes one to another.
+
+Every other convention has a C type to match in a declared parameter or result. In
+the C-variadic tail an `f16` is held to the rule for a `float`: the callee reads a
+`double`, and mach inserts no implicit conversion, so the argument is refused with
+the cast to write, `::f64` (see
 [Arguments in the variadic tail](#arguments-in-the-variadic-tail)):
 
 ```mach error is promoted to `f64` in a C-variadic argument
@@ -414,7 +420,8 @@ on AAPCS64 an `f16x8` is arm_neon.h's `float16x8_t` and an `f16x4` its
 
 `bf16` is C's `__bf16`, and every row and rule of
 [`f16`](#f16-and-_float16) above holds for it with `__bf16` in place of
-`_Float16`, since each convention gives the two types one treatment:
+`_Float16`, wasm's refusal included, since each convention gives the two types one
+treatment:
 
 - the System V x86-64 psABI gives `__bf16` "the same size, alignment, parameter
   passing and return rules as `_Float16`",
