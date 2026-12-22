@@ -181,6 +181,7 @@ use std.types.size.usize;
 #[abi_type("va_list")]
 def VaList;
 
+#[convention("platform")]
 pub def TraceLogCallback: fun(i32, *u8, VaList) i64;
 
 #[library("raylib")]
@@ -301,12 +302,13 @@ rec Wide { a: i64; b: i64; c: i64; d: i64; }
 ext fun consume(w: Wide) i64;
 ```
 
-This is the platform convention, and mach has no second one. A Mach→Mach call, a
-call through a `fun` value, a callback C invokes and an exported symbol reached by
-`dlsym` are all the same edge, so a C caller and a mach caller hand a mach callee the
-same thing, and a C callee and a mach callee do the same thing with it.
-A mach callee copies nothing at entry: a second copy of every such argument would
-be wasted, since the caller already owns one.
+This holds under both of mach's conventions, its own and the platform's (see
+[attributes.md](attributes.md#conventionname--calling-convention)). At a platform
+boundary, such as a callback C invokes or an exported symbol reached by `dlsym`,
+a C caller and a mach caller hand a mach callee the same thing, and a C callee and
+a mach callee do the same thing with it. A mach callee copies nothing at entry: a
+second copy of every such argument would be wasted, since the caller already owns
+one.
 
 What the language guarantees on top of the convention is the capture point, not a
 second copy: reading an aggregate captures its value where it is read, so a later
@@ -652,9 +654,8 @@ ext fun report(n: i32);
 
 ## Vector arguments and the C ABI
 
-A 128-bit vector (`f32x4`, `i32x4`, …) follows the target's **C** vector
-convention, which is the only one mach has, so a call is bit-compatible with a C
-`__m128` parameter:
+At a platform boundary a 128-bit vector (`f32x4`, `i32x4`, …) follows the target's
+**C** vector convention, so a call is bit-compatible with a C `__m128` parameter:
 
 - **x86_64-windows (Microsoft x64):** the caller passes each vector argument **by
   reference** — it stores the vector to a 16-byte-aligned temporary and passes that
@@ -713,14 +714,14 @@ whatever the extensions, so `avx` changes nothing there.
 
 A size no C vector type has has no C rule to follow: C's `vector_size` takes a
 power of two, so `i32x5` (20 bytes) and `f32x6` (24 bytes) have no C counterpart.
-Mach keeps its own placement for such a vector on every convention: a pointer to
+Mach keeps its own placement for such a vector on every target: a pointer to
 its storage for an argument, and the indirect-result pointer for a return.
 
-Every call edge marshals the same way, because the C convention is the only one mach
-has: a direct call to a declared `ext fun`, an ordinary Mach→Mach call, and a call
-through a function *pointer* all place a vector where the target's C convention puts
-it. A mach function whose address reaches C is therefore callable from C whatever
-route it took.
+Every edge of the platform convention marshals the same way: a direct call to a
+declared `ext fun`, a call to a `#[symbol]` or `#[export]` function, and a call
+through a `#[convention("platform")]` function *pointer*. A mach function named
+where such a type is expected is converted to it, so it is callable from C (see
+[attributes.md](attributes.md#conventionname--calling-convention)).
 
 ## Linking external objects
 

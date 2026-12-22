@@ -1,6 +1,6 @@
 # Mach foreign functions and linking
 
-Mach calls C, and C calls Mach, through the target's C calling convention. It is the only convention Mach has, so a Mach-to-Mach call, a call through a `fun` value, a callback C invokes and an exported symbol are all the same edge. `ext fun`, `ext val` and `ext var` import. `#[symbol]` names, `#[export]` exports from a shared library, and `#[library]` says which `[link.X]` entry an import comes from. Diagnostics with a `link.` key come from `mach build`, never from `mach check`, which links nothing.
+Mach calls C, and C calls Mach, through the platform's calling convention, the C convention the target's abi names. Mach also has its own, `mach`, which a function or function type that states neither is. A symbol boundary (`ext fun`, `#[symbol]`, `#[export]`, `#[weak]`, `#[naked]` and the entry) is the platform's already, and a function type C calls through is marked `#[convention("platform")]`. `ext fun`, `ext val` and `ext var` import. `#[symbol]` names, `#[export]` exports from a shared library, and `#[library]` says which `[link.X]` entry an import comes from. Diagnostics with a `link.` key come from `mach build`, never from `mach check`, which links nothing.
 
 ## Where habits from C, Rust, Zig and Go fail
 
@@ -51,8 +51,14 @@ fun leak(k: ^u64) i32 {
 
 **Callback types match exactly.** `ptr` and `*T` convert implicitly as values, but `fun(*i64, *i64) i32` is not `fun(ptr, ptr) i32`. Write the callback with the parameter types the C function pointer has and convert inside.
 
+**A callback's type is the platform's.** C calls it, so its alias is marked `#[convention("platform")]`, and a Mach function named where the alias is expected converts to it. A function type of Mach's convention in an `ext fun` signature is refused with `convention.boundary`.
+
 ```mach
-ext fun qsort(base: ptr, n: u64, size: u64, cmp: fun(ptr, ptr) i32);
+#[convention("platform")]
+def Compare: fun(ptr, ptr) i32;
+
+ext fun qsort(base: ptr, n: u64, size: u64, cmp: Compare);
+# wrong: ext fun qsort(base: ptr, n: u64, size: u64, cmp: fun(ptr, ptr) i32);   -> convention.boundary
 
 fun by_value(a: ptr, b: ptr) i32 {
     val x: *i64 = a;
@@ -149,7 +155,7 @@ Each parameter and the result must be a type with a C meaning, or the declaratio
 | `struct S` by value | a `rec` with the same fields in order |
 | `union U` | a `uni` |
 | `enum E` | its integer, usually `i32` |
-| function pointer `R (*)(A, B)` | `fun(A, B) R`, or a `def` alias of it |
+| function pointer `R (*)(A, B)` | a `def` alias of `fun(A, B) R` marked `#[convention("platform")]` |
 | `R (*)(A, ...)` | `fun(A, ...) R` |
 | `va_list` parameter | an `#[abi_type("va_list")]` def |
 | `__m128`, `float32x4_t` | `f32x4` and friends, see ABI facts |
@@ -217,6 +223,7 @@ def VaList;
 
 ext fun vsnprintf(buf: *u8, n: usize, fmt: *u8, ap: VaList) i32;
 
+#[convention("platform")]
 pub def LogCallback: fun(i32, *u8, VaList) i64;
 
 # a c logging callback forwards its arguments once
@@ -260,7 +267,7 @@ $if ($offset_of(Header, len) != 4 || $size_of(Header) != 12) {
 }
 ```
 
-Passing and returning by value follows the C convention on every edge. The caller owns any copy of a large aggregate, and the callee may overwrite it. A wide `rec` by value is fine: `ext fun consume(w: Wide) i64;`.
+Passing and returning by value at a platform boundary follows the C convention. The caller owns any copy of a large aggregate, and the callee may overwrite it. A wide `rec` by value is fine: `ext fun consume(w: Wide) i64;`.
 
 | Type | Boundary rule |
 |---|---|
@@ -272,7 +279,7 @@ Passing and returning by value follows the C convention on every edge. The calle
 
 ## Calling Mach from C
 
-Every Mach function is C-ABI, so any non-generic function value can be handed to C as a callback, including an instance `f[i64]`. For C to call a Mach function by name:
+A Mach function named where a `#[convention("platform")]` function type is expected converts to it, so any non-generic function can be handed to C as a callback, including an instance `f[i64]`. A value of one convention never converts to the other, and a cast through `ptr`, an integer or `:~` is not checked. For C to call a Mach function by name:
 
 | C side has | Mach side writes | Artifact |
 |---|---|---|
