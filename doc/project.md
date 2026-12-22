@@ -33,8 +33,8 @@ generated reference prints it at the top of the area's page. Where an area has
 nothing to declare at its root, the root module holds that docstring alone.
 
 The areas are listed from the bottom up. A module imports from its own area and
-from the areas listed before it, never from one listed after it. The one
-exception is the ring described below the table.
+from the areas listed before it, never from one listed after it. The two
+exceptions are described below the table.
 
 | Area | What it is |
 | --- | --- |
@@ -57,21 +57,21 @@ exception is the ring described below the table.
 | `cli/` | The command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress. |
 | `bin/` | The entry of the `mach` executable. |
 
-### The ring
+### Mutual imports
 
-`session`, `type`, `target` and `manifest` import each other, so the order of
-those four in the table is not a strict one.
+Both exceptions are `session` and an area listed after it that import each
+other.
 
-- The session holds the type store, and the type queries read the session
-  (`session` imports `type`, and `type/query/` imports `session`).
-- A target's facts are stated over type shapes (`target/facts` imports
-  `type/shape`), and the manifest is stated over targets.
-- An embedded file's path is expanded as a manifest template (`session/embed`
-  imports `manifest/template`), and the manifest's model records the query
-  database's revision of its source (`manifest/model` imports `session/query`).
+- `session` and `type`: the session holds the type store, and the type queries
+  read the session (`session` imports `type`, and `type/query/` imports
+  `session`).
+- `session` and `manifest`: an embedded file's path is expanded as a manifest
+  template (`session/embed` imports `manifest/template`), and the manifest's
+  model records the query database's revision of its source (`manifest/model`
+  imports `session/query`).
 
-No other pair of areas imports each other. A change that would add a second
-ring belongs in a lower area or is shaped wrong.
+`target` is in neither pair. No other pair of areas imports each other. A change
+that would add a third pair belongs in a lower area or is shaped wrong.
 
 ## Where a module goes
 
