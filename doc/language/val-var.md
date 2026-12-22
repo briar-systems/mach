@@ -155,8 +155,10 @@ naming both widths), where `?place` is any address a constant may hold
 (above). The constant added is any compile-time integer that fits in an `i64`,
 written after the address, or before it when added. The whole may be cast to
 another integer, which is the width the link fills. That width must be 4 or 8
-bytes: a narrower one is refused at the initializer, naming that reason. A number
-that does not fit the width is refused by the link. Pointer arithmetic itself
+bytes: a narrower one is refused at the initializer, naming that reason. A cast on
+the way that keeps fewer bits than the integer filled is refused too, as
+`(?start)::u64::u16::u64` is for a `u64`, since the link writes the whole address. A
+number that does not fit the width is refused by the link. Pointer arithmetic itself
 stays refused: `?start + 1` is not one of these forms.
 
 An address with a constant is one absolute relocation of the integer's width,
