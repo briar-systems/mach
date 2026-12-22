@@ -4913,6 +4913,37 @@ def run_gated_declarations(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_arm_bindings(server: Path, timeout: float) -> None:
+    """A name several `$if` arms may bind is the taken arm's to every request.
+
+    Only type checking decides these gates, so name resolution binds each arm's
+    name. The arm the build takes is not the first one written.
+    """
+    main = ("fun narrow() u32 { ret 1; }\n"
+            "fun wide() u64 { ret 2; }\n\n"
+            "pub fun run() i64 {\n"
+            "    $if ($size_of(ptr) == 4) {\n"
+            "        val width: u32 = narrow();\n"
+            "    }\n"
+            "    $or {\n"
+            "        val width: u64 = wide();\n"
+            "    }\n"
+            "    ret width::i64;\n"
+            "}\n")
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-arms-") as directory:
+        parent = Path(directory).resolve()
+        with RenameProject(server, timeout, parent, "arms", {"main.mach": main}) as project:
+            use = project.at("main.mach", "ret width", "width")
+            place = settled_result(project.session, "textDocument/definition", use, bool, "a local's definition")
+            place = place[0] if isinstance(place, list) else place
+            require(place["range"]["start"]["line"] == 8, f"the definition is not the taken arm's: {place!r}")
+            hover = json.dumps(project.session.request("textDocument/hover", use)["result"])
+            require("u64" in hover and "u32" not in hover, f"the hover is not the taken arm's: {hover}")
+            marks = project.session.request("textDocument/documentHighlight", use)["result"]
+            lines = sorted(mark["range"]["start"]["line"] for mark in marks)
+            require(lines == [8, 10], f"the highlights are not the taken arm's: {marks!r}")
+
+
 SELECTION_BUFFER = """use std.types.size.usize;
 
 pub rec P {
@@ -8706,6 +8737,7 @@ SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
     run_document_symbol_kinds,
     run_folding_range,
     run_gated_declarations,
+    run_arm_bindings,
     run_selection_range,
     run_loose_file,
     run_type_definition,
@@ -8793,6 +8825,7 @@ def main() -> int:
     print("  one SymbolKind table: every feature that names a declaration agrees")
     print("  foldingRange folds decl bodies, import runs and doc blocks from the buffer's parse")
     print("  a declaration in a module-level $if is outlined, folded, called and typed as any other")
+    print("  a name several $if arms may bind is the taken arm's to hover, definition and highlight")
     print("  selectionRange expands a cursor one syntax level at a time")
     print("  typeDefinition lands on a type's declaration: record, nested field, tag, return type")
     print("  call hierarchy resolves items across modules, and reports calls through fun values")
