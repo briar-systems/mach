@@ -223,10 +223,11 @@ its tests reach. No object is made for instances alone.
   **identity** in two parts. Its source is a digest of what it was made from:
   its mangled name and the source of every module its typing reads (its
   declarations and the bodies of its generic, comptime-value and pack
-  functions, the files it embeds and the same of every module it imports). Its settings are the profile's float relaxations (`relax`)
-  and the target's instruction set and extensions (`ext`), the two settings
-  that change what the code computes or where it can run. The compiler, the
-  optimization setting, debug information and paths are left out. So two static
+  functions, the files it embeds and the same of every module it imports). Its
+  settings are the profile's float relaxations (`relax`) and the target's
+  instruction set and extensions (`ext`), the two settings that change what the
+  code computes or where it can run. The compiler, the optimization setting, the
+  run-time checks (`checks`), debug information and paths are left out. So two static
   libraries built from the same source and settings link together whatever
   profile or compiler build made each. Two built from different source, such as
   two versions of a dependency, are refused at link as built from different
@@ -253,8 +254,10 @@ its tests reach. No object is made for instances alone.
   `$project.id`, the `$project` and `$mach` versions, the compiler's name and
   version, `$mach.build.mode`, `$mach.build.simd`, `$mach.build.pie`,
   `$mach.build.platform` and `$mach.source.line`. Only instances are told apart:
-  a plain function or a `val` such an instance reaches is one definition in the
-  image, the one the link takes.
+  a plain function such an instance calls and a `val` it loads, as it does a
+  string, are one definition in the image, the one the link takes. So a generic
+  returning `$bin.name` answers for its own library, and one returning
+  `val NAME: str = $bin.name` answers for the first library linked.
 - **What the identity does not catch.** It is no authentication. An object made
   by hand with another toolchain that copies a real identity onto other code
   merges silently with the copies it imitates when it comes first in link order.

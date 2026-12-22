@@ -98,8 +98,8 @@ for another compiler shows this line, never one saying its `mach.toml` does not
 load. A release that requires the root project itself is no candidate either
 (`ring 0.2.0 requires app ^0.1.0, and app is the project being resolved`), and
 when one takes part in the failure the refusal is `dep.cycle`, with no hint,
-since the root declares no dependency on itself. Resolution never silently settles for a lower release than the ranges
-allow.
+since the root declares no dependency on itself. Resolution never silently
+settles for a lower release than the ranges allow.
 
 What `mach dep add` writes:
 
@@ -471,7 +471,8 @@ naming that command (`error[dep.unrealized]
 dependency 'std' is not checked out at './dep/std'. run `mach dep pull .``,
 where the path is the project root as given). A build
 also refuses a dependency whose `[project].id` is not its key, a cycle in the
-manifests it reads (`dep.cycle`, one back to the project itself among them), and a compiler outside any manifest's `[project].mach` (see
+manifests it reads (`dep.cycle`, one back to the project itself among them), and
+a compiler outside any manifest's `[project].mach` (see
 [Compiler range](manifest.md#compiler-range)).
 
 A build shows the warnings of the project being built, never a dependency's
