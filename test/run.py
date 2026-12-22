@@ -22,7 +22,8 @@
 # tried on the host alone without one, and a run/, gpu/ or reactor/ file on every target taking its kind.
 # a `# flags:` line adds its words to the file's build after the target's, as `--set simd=require`.
 # an `# errors:` line in a refuse/ file's header is how many errors the build reports, as `1` for a
-# mistake that must be reported once.
+# mistake that must be reported once. an `# at:` line is the `line:column` its first error stands at,
+# and a `# says:` line text that error's message holds, as the names a refusal must give.
 # a `# has:`, `# lacks:` or `# inside:` line is a rule of a target file's kind on the file's own
 # artifact, on every target that builds it, as a code shape that only one file's program has.
 # a path a `# flags:` line names, from test/, is an input the build links, such as a foreign
@@ -233,7 +234,8 @@ def judge(rules, dump):
 
 
 def errors(text):
-    # the codes of the error records of a build's NDJSON diagnostics, in order
+    # the code, the message and the `line:column`, None without one, of each error record of a build's
+    # NDJSON diagnostics, in order
     out = []
     for line in text.splitlines():
         if line.startswith('{'):
@@ -242,7 +244,8 @@ def errors(text):
             except ValueError:
                 continue
             if r.get('record') == 'diagnostic' and r.get('severity') == 'error':
-                out.append((r.get('code', '?'), r.get('message', '')))
+                at = r.get('primary')
+                out.append((r.get('code', '?'), r.get('message', ''), f'{at["line"]}:{at["column"]}' if at else None))
     return out
 
 
@@ -361,7 +364,7 @@ def built_by(cfg, path, target, suffix, *extra):
 def build(cfg, path, target):
     p, out = built_by(cfg, path, target, '', '--report', 'json')
     if p is None:
-        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s')], out
+        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s', None)], out
     return p.returncode, errors(p.stdout + p.stderr), out
 
 
@@ -464,12 +467,17 @@ def one_refusal(cfg, target, path, kind):
     # a refuse/ file built for a target: whether it was refused as it must be, and its failures
     rel = os.path.relpath(path, HERE)
     rc, errs, _ = build(cfg, path, target)
-    codes = [c for c, _ in errs]
+    codes = [c for c, _, _ in errs]
     if rc == 0:
         return False, [fail(rel, target, f'builds, and must be refused with {kind}')]
     if not codes or codes[0] != kind:
         got = f'{codes[0]} ({errs[0][1]})' if codes else 'no diagnostic'
         return False, [fail(rel, target, f'is refused with {got}, not {kind}')]
+    at, says = header(path).get('at'), header(path).get('says')
+    if at and errs[0][2] != at:
+        return False, [fail(rel, target, f'is refused at {errs[0][2] or "no place"}, not {at}')]
+    if says and says not in errs[0][1]:
+        return False, [fail(rel, target, f'is refused without `{says}`: {errs[0][1]}')]
     if 'errors' in header(path) and len(codes) != int(header(path)['errors']):
         return False, [fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}')]
     return True, []
