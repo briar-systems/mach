@@ -6,7 +6,7 @@
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
 # package's under dep/ and any under test/) loads.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--host-only] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -27,10 +27,10 @@
 # a directory under project/ is a project and its `steps` file, one command a line, run in order
 # in one fresh work directory under test/out: `<exit> <subcommand> [args...]`, with `| <text>`
 # after it when a line of the command's output must hold that text, `|! <text>` when no line may,
-# and `#` for a comment. a step led by `@<tool>`, or `@<tool>,<tool>` for several, runs only where
-# every tool is installed and --host-only is not given, a command in the environment of a tool that has one, as
-# `@wine 0 run . --target win --runner wine`, so a project can run a program the host cannot or
-# build with a tool CI lacks. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
+# and `#` for a comment. a step led by `@<tool>` runs only where the tool is installed, so a project
+# can build with a tool a host lacks, and one led by `@<system>` only on that host, as
+# `@windows-x86_64 0 run . --target win`, so it can run a program built for one system. `,` joins
+# several. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
@@ -48,18 +48,20 @@
 # `--no-checks` nor `-O`, as a profile that states no `checks` key has them.
 # each artifact of a target the host cannot run runs under the tool its target file names on a
 # `local` line (an emulator, or a validator for a module) wherever that tool is installed.
-# --host-only runs only what the host runs natively, for a host with no such tools. a run or a
-# project step that does not happen, its tool absent or --host-only given, is skipped and counted
-# on its target's line or under the projects and in the summary, never reported as passing. a target
-# whose file names no tool has no runner, and its line says so. wine runs in a prefix of its own
-# under test/out, never the caller's, with no display driver and no debugger.
-# --wasi-mach names a compiler built for wasi-wasm32, as the release ships it, which builds
-# wasi/entry.mach to an object under wasmtime with each target file's flags, so a fault only a
-# compiler built for another host shows, as one reading static tables laid out for that host, fails
-# the target it breaks. its builds are skipped where wasmtime is absent or --host-only is given.
+# --native takes only the targets the host runs itself, with the projects, the manifests and the
+# refusals no target line aims. --foreign takes every other target and nothing else, so the two
+# together are the whole corpus. --shard <i>/<n> takes every n-th file from the i-th, counted from 1,
+# so n runs side by side are one. a run or a project step whose tool is absent is skipped and
+# counted on its target's line or under the projects and in the summary, never reported as passing. a
+# target whose file names no tool has no runner, and its line says so.
+# --write-digests writes the digest of the object the compiler builds of wasi/entry.mach with each
+# target file's flags. --digests holds the compiler to such a file, and the compiler --wasi-mach names
+# with it: one built for wasi-wasm32, as the release ships it, run under wasmtime. an object depends on
+# its source and target alone, so one that differs shows a fault of the compiler on this host, as one
+# reading static tables laid out for another. the wasi builds are skipped where wasmtime is absent.
 # exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
 # failed and some run, step or wasi compiler build was skipped.
-import argparse, concurrent.futures, json, os, pathlib, re, shutil, signal, subprocess, sys
+import argparse, concurrent.futures, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys
 
 if os.name == 'posix':
     import resource
@@ -291,34 +293,9 @@ def fail(rel, target, what):
     return f'{rel} [{target.name}] ' + ' '.join(str(what).split())
 
 
-# the environment of each tool a target's `local` line names, by the tool's name: wine runs in a
-# prefix and runtime directory under test/out that the runner owns, with no display driver and
-# no debugger, whatever the caller's environment holds, so a case never touches the caller's
-# prefix or display. a tool not listed runs in the caller's environment
-WINE = os.path.join(HERE, 'out', 'wine')
-
-
-def wine_env():
-    env = {k: v for k, v in os.environ.items() if not k.startswith('WINE') and k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
-    env['WINEPREFIX'] = os.path.join(WINE, 'prefix')
-    env['XDG_RUNTIME_DIR'] = os.path.join(WINE, 'runtime')
-    env['WINEDLLOVERRIDES'] = 'winewayland.drv=d;winex11.drv=d;winedbg.exe=d'
-    env['WINEDEBUG'] = '-all'
-    return env
-
-
-def wine_prepare():
-    os.makedirs(os.path.join(WINE, 'prefix'), exist_ok=True)
-    os.makedirs(os.path.join(WINE, 'runtime'), mode=0o700, exist_ok=True)
-    os.chmod(os.path.join(WINE, 'runtime'), 0o700)
-
-
-TOOL_ENV = {'wine': (wine_prepare, wine_env)}
-
-# how a trap ends a run, as its return code, by the tool's name: wasmtime exits 128 + SIGABRT, wine
-# with the low byte of STATUS_ILLEGAL_INSTRUCTION. under every other tool (qemu raises the guest's
-# signal) the trap instruction ends the run by SIGILL
-TOOL_TRAP = {'wasmtime': 134, 'wine': 0xC000001D & 0xff}
+# how a trap ends a run, as its return code, by the tool's name: wasmtime exits 128 + SIGABRT. under
+# every other tool (qemu raises the guest's signal) the trap instruction ends the run by SIGILL
+TOOL_TRAP = {'wasmtime': 134}
 
 # how a trap ends a native run: a windows host reports STATUS_ILLEGAL_INSTRUCTION whole, every
 # other host the trap instruction's SIGILL
@@ -332,19 +309,11 @@ def trap_code(runner):
     return NATIVE_TRAP
 
 
-def tool_env(runner):
-    # the environment a run through `runner` gets, None for the caller's own
-    if not runner:
-        return None
-    hooks = TOOL_ENV.get(os.path.basename(runner[0]))
-    return hooks[1]() if hooks else None
-
-
-def execute(argv, timeout, env=None, trap=None, code=None):
+def execute(argv, timeout, trap=None, code=None):
     # how a run ended, as text, or None when it ended as it must: exited 0, or with `trap`
     # naming the check it trips, by the trap's return code `code`
     try:
-        p = subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
+        p = subprocess.run(argv, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return f'ran and did not exit in {timeout}s'
     if trap is not None:
@@ -362,39 +331,67 @@ def execute(argv, timeout, env=None, trap=None, code=None):
 BUILD_TIMEOUT = 300
 
 
-def build(cfg, path, target):
+def built_by(cfg, path, target, suffix, *extra):
+    # one build of a corpus file: its process, None where it hung, and its artifact. files build side
+    # by side, so each takes one thread and a work directory of its own, removed after it
     rel = os.path.relpath(path, HERE)
+    name = rel[:-len('.mach')].replace(os.sep, '-') + suffix
     # the work directory and the artifact are named inside the directory the build runs in
-    out = os.path.join('out', 'bin', target.name, rel[:-len('.mach')].replace(os.sep, '-'))
+    out, work = os.path.join('out', 'bin', target.name, name), os.path.join('out', 'work', target.name, name)
     os.makedirs(os.path.join(HERE, os.path.dirname(out)), exist_ok=True)
     # an entry build names its entry by a relative path inside the directory it runs in
     cmd = [cfg.mach, 'build', rel, '--source', 'std=' + cfg.std, *target.flags, *header(path).get('flags', '').split(),
-           '-w', os.path.join('out', 'work', target.name), '-o', out, '--report', 'json']
+           '--threads', '1', '-w', work, '-o', out, *extra]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s')], os.path.join(HERE, out)
-    return p.returncode, errors(p.stdout + p.stderr), os.path.join(HERE, out)
+        p = None
+    shutil.rmtree(os.path.join(HERE, work), ignore_errors=True)
+    return p, os.path.join(HERE, out)
 
 
-# the file the wasi compiler builds for each target
-WASI_ENTRY = os.path.join('wasi', 'entry.mach')
+def build(cfg, path, target):
+    p, out = built_by(cfg, path, target, '', '--report', 'json')
+    if p is None:
+        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s')], out
+    return p.returncode, errors(p.stdout + p.stderr), out
 
 
-def wasi_build(cfg, target):
-    # why the wasi compiler under wasmtime did not build the wasi entry for a target, or None.
-    # wasmtime gives it the directory the build runs in, which holds the entry and the work directory
-    cmd = ['wasmtime', 'run', '--dir', '.', cfg.wasi_mach, 'build', WASI_ENTRY.replace(os.sep, '/'), *target.flags,
-           '--emit', 'obj', '-w', f'out/wasi/{target.name}', '--report', 'json']
+# the file whose object every host's compiler must build alike for each target
+ENTRY = os.path.join('wasi', 'entry.mach')
+
+
+def digest(compiler, host, target):
+    # the digest of the object a compiler, named for `host`, builds of the entry for a target, or None,
+    # and why it built none. the cache's stamp names the compiler and debug information the directory,
+    # so the object holds neither
+    work = os.path.join('out', 'entry', host, target.name)
+    shutil.rmtree(os.path.join(HERE, work), ignore_errors=True)
+    cmd = [*compiler, 'build', ENTRY.replace(os.sep, '/'), *target.flags, '--emit', 'obj', '--no-cache', '--no-debug',
+           '-w', work.replace(os.sep, '/'), '--report', 'json']
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return fail(WASI_ENTRY, target, f'the wasi compiler did not build it in {BUILD_TIMEOUT}s')
-    if p.returncode == 0:
-        return None
-    errs = errors(p.stdout + p.stderr)
-    why = f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {p.returncode} and no diagnostic: ' + ' '.join((p.stderr or p.stdout).split()[-40:])
-    return fail(WASI_ENTRY, target, f'the wasi compiler does not build it: {why}')
+        return None, fail(ENTRY, target, f'the {host} compiler did not build it in {BUILD_TIMEOUT}s')
+    if p.returncode != 0:
+        errs = errors(p.stdout + p.stderr)
+        why = f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {p.returncode} and no diagnostic: ' + ' '.join((p.stderr or p.stdout).split()[-40:])
+        return None, fail(ENTRY, target, f'the {host} compiler does not build it: {why}')
+    held = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(HERE, work)) for f in fs if f.endswith('.o')]
+    if len(held) != 1:
+        return None, fail(ENTRY, target, f'the {host} compiler wrote {len(held)} objects, not 1')
+    with open(held[0], 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest(), None
+
+
+def agrees(compiler, host, target, want):
+    # why the object a compiler builds of the entry is not the one the digests hold, or None
+    got, why = digest(compiler, host, target)
+    if why or want is None:
+        return why
+    if target.name not in want:
+        return fail(ENTRY, target, 'the digests hold no such target')
+    return None if got == want[target.name] else fail(ENTRY, target, f'the {host} compiler builds another object than the digests hold')
 
 
 def reports(cfg, path, target, host):
@@ -404,12 +401,8 @@ def reports(cfg, path, target, host):
     if not want or target.name != host + '-optimized':
         return []
     rel = os.path.relpath(path, HERE)
-    out = os.path.join('out', 'bin', target.name, rel[:-len('.mach')].replace(os.sep, '-') + '-reports')
-    cmd = [cfg.mach, 'build', rel, '--source', 'std=' + cfg.std, *target.flags, *header(path).get('flags', '').split(),
-           '-w', os.path.join('out', 'work', target.name), '-o', out, '--passes']
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
-    except subprocess.TimeoutExpired:
+    p, _ = built_by(cfg, path, target, '-reports', '--passes')
+    if p is None:
         return [fail(rel, target, f'does not build with --passes in {BUILD_TIMEOUT}s')]
     if p.returncode != 0:
         return [fail(rel, target, f'does not build with --passes: exit {p.returncode}')]
@@ -417,61 +410,60 @@ def reports(cfg, path, target, host):
     return [fail(rel, target, f'its pass report lacks `{w}`') for w in want if w not in got]
 
 
-def one_target(cfg, target, files, refusals, host):
-    # every file this target takes: built, run where the host or its target's tool runs it, inspected.
-    # `idle` is what kept the runs from happening, None where they run
-    fails, built, ran = [], 0, 0
-    runner, idle = None, None
-    if target.system == host and target.takes == 'run':
-        runner = []
-    elif not target.local:
-        idle = 'no runner'
-    elif cfg.host_only:
-        idle = '--host-only'
-    elif not shutil.which(target.local[0]):
-        idle = f'{target.local[0]} is not on the path'
-    else:
-        runner = target.local
-    env = tool_env(runner)
-    for path in files:
-        rel = os.path.relpath(path, HERE)
-        rc, errs, out = build(cfg, path, target)
-        if rc != 0 or not os.path.isfile(out):
-            why = f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {rc} and no diagnostic'
-            fails.append(fail(rel, target, f'does not build: {why}'))
-            continue
-        built += 1
-        fails += reports(cfg, path, target, host)
-        if runner is not None:
-            trap = header(path).get('traps') if checks_on(target.flags + header(path).get('flags', '').split()) else None
-            why = execute(runner + [out], 20 if not runner else 60, env, trap, trap_code(runner))
-            if why:
-                fails.append(fail(rel, target, why))
-            ran += 1
-        own = file_rules(path)
-        if target.rules or own:
-            d = subprocess.run([cfg.mink, 'dump', out], capture_output=True, text=True, errors='replace')
-            if d.returncode != 0:
-                fails.append(fail(rel, target, 'mink cannot read the artifact'))
-            for b in judge(target.rules, d.stdout):
-                fails.append(fail(rel, target, f'breaks {target.name}.target {b}'))
-            for b in judge(own, d.stdout):
-                fails.append(fail(rel, target, f'breaks its own header rule, {b}'))
-    refused = 0
-    for path, kind in refusals:
-        rel = os.path.relpath(path, HERE)
-        rc, errs, _ = build(cfg, path, target)
-        codes = [c for c, _ in errs]
-        if rc == 0:
-            fails.append(fail(rel, target, f'builds, and must be refused with {kind}'))
-        elif not codes or codes[0] != kind:
-            got = f'{codes[0]} ({errs[0][1]})' if codes else 'no diagnostic'
-            fails.append(fail(rel, target, f'is refused with {got}, not {kind}'))
-        elif 'errors' in header(path) and len(codes) != int(header(path)['errors']):
-            fails.append(fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}'))
-        else:
-            refused += 1
-    return target.name, built, ran, idle, refused, fails
+def native(target, host):
+    # whether the host runs a target's programs itself
+    return target.system == host and target.takes == 'run'
+
+
+def runner_of(target, host):
+    # what runs a target's programs, [] for the host itself, or None and why nothing does
+    if native(target, host):
+        return [], None
+    if not target.local:
+        return None, 'no runner'
+    if not shutil.which(target.local[0]):
+        return None, f'{target.local[0]} is not on the path'
+    return target.local, None
+
+
+def one_file(cfg, target, path, host, runner):
+    # a file built for a target, run where `runner` runs it, inspected: whether it built, and its failures
+    rel = os.path.relpath(path, HERE)
+    rc, errs, out = build(cfg, path, target)
+    if rc != 0 or not os.path.isfile(out):
+        why = f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {rc} and no diagnostic'
+        return False, [fail(rel, target, f'does not build: {why}')]
+    fails = reports(cfg, path, target, host)
+    if runner is not None:
+        trap = header(path).get('traps') if checks_on(target.flags + header(path).get('flags', '').split()) else None
+        why = execute(runner + [out], 20 if not runner else 60, trap, trap_code(runner))
+        if why:
+            fails.append(fail(rel, target, why))
+    own = file_rules(path)
+    if target.rules or own:
+        d = subprocess.run([cfg.mink, 'dump', out], capture_output=True, text=True, errors='replace')
+        if d.returncode != 0:
+            fails.append(fail(rel, target, 'mink cannot read the artifact'))
+        for b in judge(target.rules, d.stdout):
+            fails.append(fail(rel, target, f'breaks {target.name}.target {b}'))
+        for b in judge(own, d.stdout):
+            fails.append(fail(rel, target, f'breaks its own header rule, {b}'))
+    return True, fails
+
+
+def one_refusal(cfg, target, path, kind):
+    # a refuse/ file built for a target: whether it was refused as it must be, and its failures
+    rel = os.path.relpath(path, HERE)
+    rc, errs, _ = build(cfg, path, target)
+    codes = [c for c, _ in errs]
+    if rc == 0:
+        return False, [fail(rel, target, f'builds, and must be refused with {kind}')]
+    if not codes or codes[0] != kind:
+        got = f'{codes[0]} ({errs[0][1]})' if codes else 'no diagnostic'
+        return False, [fail(rel, target, f'is refused with {got}, not {kind}')]
+    if 'errors' in header(path) and len(codes) != int(header(path)['errors']):
+        return False, [fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}')]
+    return True, []
 
 
 def projects():
@@ -547,10 +539,10 @@ def project_steps(cfg, path, skipped):
                     with open(manifest, 'w', encoding='utf-8') as f:
                         f.write(work_spelled(held, work, True))
     for n, code, argv, text, absent, tools in steps(path):
-        if tools and cfg.host_only:
-            skipped.append(f'{rel} step {n} (@{",".join(tools)}): --host-only')
+        # a step of another host's is that host's to run, and no skip of this one's
+        if any(t in cfg.systems and t != cfg.host for t in tools):
             continue
-        missing = [t for t in tools if not shutil.which(t)]
+        missing = [t for t in tools if t not in cfg.systems and not shutil.which(t)]
         if missing:
             skipped.append(f'{rel} step {n} (@{",".join(tools)}): {", ".join(missing)} not on the path')
             continue
@@ -566,14 +558,8 @@ def project_steps(cfg, path, skipped):
                 return f'{rel} step {n} ({argv}) breaks its rule, ' + broken[0]
             continue
         said = ' '.join(argv)
-        env = None
-        for t in tools:
-            hooks = TOOL_ENV.get(t)
-            if hooks:
-                hooks[0]()
-                env = hooks[1]()
         try:
-            p = subprocess.run([cfg.mach, *argv], capture_output=True, text=True, errors='replace', cwd=work, timeout=600, env=env)
+            p = subprocess.run([cfg.mach, *argv], capture_output=True, text=True, errors='replace', cwd=work, timeout=600)
         except subprocess.TimeoutExpired:
             return f'{rel} step {n} ({said}) did not exit in 600s'
         if p.returncode != code:
@@ -582,6 +568,14 @@ def project_steps(cfg, path, skipped):
         if text is not None and held == absent:
             return f'{rel} step {n} ({said}) wrote ' + (f'a line holding `{text}`' if absent else f'no line holding `{text}`')
     return None
+
+
+def shard(text):
+    # the `<i>/<n>` of --shard
+    m = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', text)
+    if not m or int(m[1]) > int(m[2]):
+        raise argparse.ArgumentTypeError(f'`{text}` is not <i>/<n> with i from 1 to n')
+    return int(m[1]), int(m[2])
 
 
 def main():
@@ -594,17 +588,28 @@ def main():
     ap.add_argument('--std', default=os.path.join(ROOT, 'dep', 'std'))
     ap.add_argument('--root', default=ROOT, help="the compiler's source tree, for its diagnostic kinds")
     ap.add_argument('--wasi-mach', help='a compiler built for wasi-wasm32, which builds wasi/entry.mach for every target under wasmtime')
-    ap.add_argument('--host-only', action='store_true', help="run only what the host runs natively, skipping each target's tool")
+    side = ap.add_mutually_exclusive_group()
+    side.add_argument('--native', action='store_true', help='take only the targets the host runs itself, the projects and the manifests')
+    side.add_argument('--foreign', action='store_true', help='take only the targets the host does not run itself')
+    ap.add_argument('--shard', type=shard, default=(1, 1), metavar='<i>/<n>', help='take every n-th file of the targets from the i-th')
+    ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
+    ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--kinds', action='store_true', help='list the error kinds no refuse/ file names')
     ap.add_argument('filter', nargs='*')
     cfg = ap.parse_args()
+    # the builds run in test/, so a tool named by a path is named from anywhere
+    for name in ('mach', 'mink', 'wasi_mach'):
+        tool = getattr(cfg, name)
+        if tool and os.path.dirname(tool):
+            setattr(cfg, name, os.path.abspath(tool))
     keep = lambda s: not cfg.filter or any(f in s for f in cfg.filter)
 
     tdir = os.path.join(HERE, 'target')
     targets = [Target(os.path.join(tdir, f)) for f in sorted(os.listdir(tdir)) if f.endswith('.target')]
     info = subprocess.run([cfg.mach, 'info'], capture_output=True, text=True, errors='replace').stdout
     host = re.search(r'^host\s+(\S+)', info, re.M).group(1)
+    cfg.host, cfg.systems = host, {t.system for t in targets}
     fails = []
 
     # every system the compiler lists is under test or declined with a reason
@@ -625,58 +630,68 @@ def main():
         else:
             refusals.append((path, h['refuse']))
 
-    if not cfg.host_only:
-        for t in targets:
-            hooks = TOOL_ENV.get(os.path.basename(t.local[0])) if t.local else None
-            if hooks and shutil.which(t.local[0]):
-                hooks[0]()
+    want = json.load(open(cfg.digests, encoding='utf-8')) if cfg.digests else None
+    tested = [t for t in targets if native(t, host) and not cfg.foreign or not native(t, host) and not cfg.native]
 
-    jobs = []
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
-        for t in targets:
-            files = [p for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
-            mine = [(p, k) for p, k in refusals if p.endswith('.mach') and aimed(p, t.name, host) and (keep(p) or keep(t.name))]
-            if cfg.filter and not keep(t.name) and not any(keep(p) for p in corpus(t.takes)) and not mine:
-                continue
-            jobs.append(pool.submit(one_target, cfg, t, files, mine, host))
-        loads = [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
-        loads += [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
-        sequences = [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
-        hosted = [t for t in targets if keep(t.name) or keep(WASI_ENTRY)] if cfg.wasi_mach else []
-        wasi_idle = None
-        if hosted and cfg.host_only:
-            wasi_idle = '--host-only'
-        elif hosted and not shutil.which('wasmtime'):
-            wasi_idle = 'wasmtime is not on the path'
-        wasi = [pool.submit(wasi_build, cfg, t) for t in hosted] if wasi_idle is None else []
+        # every file of every target, then this shard's
+        work = []
+        for t in tested:
+            work += [(t, p, None) for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
+            work += [(t, p, k) for p, k in refusals if p.endswith('.mach') and aimed(p, t.name, host) and (keep(p) or keep(t.name))]
+        jobs = {}
+        for t, p, kind in work[cfg.shard[0] - 1::cfg.shard[1]]:
+            built, refused = jobs.setdefault(t, ([], []))
+            if kind is None:
+                built.append(pool.submit(one_file, cfg, t, p, host, runner_of(t, host)[0]))
+            else:
+                refused.append(pool.submit(one_refusal, cfg, t, p, kind))
+        loads = [] if cfg.foreign else [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
+        loads += [] if cfg.foreign else [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
+        sequences = [] if cfg.foreign else [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
+        # the compilers held to the digests
+        entries = [t for t in targets if keep(t.name) or keep(ENTRY)]
+        wasi_idle = bool(cfg.wasi_mach) and not shutil.which('wasmtime')
+        hosts = {host: [cfg.mach]} if want is not None else {}
+        if cfg.wasi_mach and not wasi_idle:
+            # wasmtime gives the compiler the directory the build runs in, which holds the entry and the work directory
+            hosts['wasi'] = ['wasmtime', 'run', '--dir', '.', cfg.wasi_mach]
+        held = {h: [pool.submit(agrees, c, h, t, want) for t in entries] for h, c in hosts.items()}
+        written = {t.name: pool.submit(digest, [cfg.mach], host, t) for t in targets} if cfg.write_digests else {}
         # runs a target's tool could make, skipped on this host, apart from targets with no runner at all
         runs_skipped = 0
-        for j in jobs:
-            name, built, ran, idle, refused, f = j.result()
-            fails += f
+        for t, (files, mine) in jobs.items():
+            done, turned = [j.result() for j in files], [j.result() for j in mine]
+            built, refused = sum(ok for ok, _ in done), sum(ok for ok, _ in turned)
+            broke = [f for _, fs in done + turned for f in fs]
+            fails += broke
+            idle = runner_of(t, host)[1]
             if idle is None:
-                runs = f'{ran} ran'
+                runs = f'{built} ran'
             elif idle == 'no runner':
-                runs = 'no runner'
+                runs = idle
             else:
                 runs = f'{built} runs skipped ({idle})'
                 runs_skipped += built
-            print(f'{name}: {built} built, {runs}, {refused} refused, {len(f)} failed')
+            print(f'{t.name}: {built} built, {runs}, {refused} refused, {len(broke)} failed')
         failed = [why for why, _ in (j.result() for j in sequences) if why]
         skipped = [step for _, s in (j.result() for j in sequences) for step in s]
         fails += failed
         print(f'projects: {len(sequences) - len(failed)} passed, {len(failed)} failed, {len(skipped)} steps skipped')
         for step in skipped:
             print(f'  skipped {step}')
-        wasi_skipped = 0
-        if hosted:
-            refused = [why for why in (j.result() for j in wasi) if why]
-            fails += refused
-            if wasi_idle is None:
-                print(f'wasi compiler: {len(wasi) - len(refused)} targets built, {len(refused)} failed')
-            else:
-                print(f'wasi compiler: {len(hosted)} builds skipped ({wasi_idle})')
-                wasi_skipped = len(hosted)
+        for h, results in held.items():
+            broke = [why for why in (j.result() for j in results) if why]
+            fails += broke
+            print(f'{h} compiler: {len(results) - len(broke)} entries built, {len(broke)} failed')
+        wasi_skipped = len(entries) if wasi_idle else 0
+        if wasi_idle:
+            print(f'wasi compiler: {wasi_skipped} builds skipped (wasmtime is not on the path)')
+        if written:
+            digests = {name: j.result() for name, j in written.items()}
+            fails += [why for _, why in digests.values() if why]
+            with open(cfg.write_digests, 'w', encoding='utf-8') as f:
+                json.dump({name: d for name, (d, _) in digests.items() if d}, f, indent=4)
         print(f'runs: {runs_skipped} runs skipped')
         broken = [why for why in (j.result() for j in loads) if why]
         fails += broken

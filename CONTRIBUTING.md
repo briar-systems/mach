@@ -13,8 +13,7 @@ where a new module goes.
 Mach is self-hosting, so building it needs an existing Mach compiler. Install
 the latest [release](https://github.com/briar-systems/mach/releases) for your
 host and put `mach` on `PATH`. It has to be 8.19.1 or later, the oldest release
-the pinned std accepts. CI seeds from the release named by `SEED` at the top of
-`.github/workflows/ci.yml` and `cd.yml` (see [Fixpoint](#fixpoint)).
+the pinned std accepts. CI seeds from the latest release (see [Fixpoint](#fixpoint)).
 
 ```bash
 git clone https://github.com/briar-systems/mach.git
@@ -33,12 +32,11 @@ Linux x86_64 build writes `out/linux-x86_64/debug/bin/mach`.
 ## Fixpoint
 
 A change to the compiler has to reach the self-host fixpoint: the compiler it
-builds must build itself byte for byte. CI does not check it, so run it
-locally from the repository root:
+builds must build itself byte for byte. CI checks it on every host, and this
+checks it locally, from the repository root:
 
 ```bash
-seed=$(sed -n 's/^  SEED: //p' .github/workflows/ci.yml)
-MACH_VERSION=$seed MACH_INSTALL_DIR=$PWD/out/seed sh dist/install.sh
+MACH_INSTALL_DIR=$PWD/out/seed sh dist/install.sh
 out/seed/mach dep pull .
 out/seed/mach build . --profile debug -o a
 ./a dep pull .
@@ -47,9 +45,11 @@ out/seed/mach build . --profile debug -o a
 cmp b c
 ```
 
-These are the steps CI runs, plus `c`. The seed is the release `SEED` names,
-never whichever `mach` is on `PATH`, and the install script checks its archive
-against the release's `SHA256SUMS`. The seed builds `a` at the debug profile,
+The seed is the latest release, never whichever `mach` is on `PATH`, and the
+install script checks its archive against the release's `SHA256SUMS`. While the
+latest release cannot build the tree, `SEED` at the top of
+`.github/workflows/ci.yml` names the version CI seeds from, and `MACH_VERSION`
+names it to the script. The seed builds `a` at the debug profile,
 so no older compiler's optimiser compiles your tree. `a` builds `b` on two
 threads and `b` builds `c` on three, so the fixpoint also holds the output to
 being the same at every thread count. When `cmp` finds no difference, `c` is
@@ -57,13 +57,12 @@ the compiler. Use `--profile debug` for `b` and `c` to check the debug
 fixpoint.
 
 On Windows, install the seed with `pwsh -NoProfile -File dist/install.ps1` and
-the same two variables, and name the outputs `a.exe`, `b.exe` and `c.exe`. On
+the same variable, and name the outputs `a.exe`, `b.exe` and `c.exe`. On
 a Mac, run in a native shell: Rosetta 2 cannot host the compiler's worker
 threads.
 
 The compiler's own source uses only what the seed reads. A language feature
-reaches it once a release ships the feature and `SEED` moves to that release
-in both workflows.
+reaches it once a release ships the feature.
 
 `-o` names a canonical path inside the project root: relative, `/`-separated,
 with no `.` or `..` component. `-o ../a`, `-o ./a` and an absolute path are
@@ -103,19 +102,26 @@ target file names on a `local` line, such as `qemu-riscv64`, wherever that tool
 is installed. A run whose tool is missing is skipped, never passed: its
 target's line counts it, the summary gives `N runs skipped`, and the driver
 exits 77 when nothing failed but something was skipped. Exit 0 means every run
-happened and passed. `--host-only` runs only what the host runs natively, for a
-host with no emulators.
+happened and passed.
 
-`--wasi-mach` names a compiler built for `wasi-wasm32`, the `mach.wasm` the
-release ships. Under `wasmtime`, it builds `test/wasi/entry.mach` to an object
-with each target file's flags. A fault shows only in a compiler run on the host
-it was built for, such as one that reads static tables laid out for that host.
-This check catches it before a release does. With the filter `wasi/entry`,
-only this check runs:
+`--native` takes only the targets the host runs itself, with the projects and
+the manifests, and `--foreign` takes every other target. `--shard 1/3` takes the
+first of three equal parts of the files. Words after the options narrow a run to
+the files and targets whose names hold one.
+
+A compiler builds the same object on every host. `--write-digests` writes the
+digests of what it builds of `test/wasi/entry.mach` with each target file's
+flags, and `--digests` holds a compiler to them. `--wasi-mach` holds a second
+one, built for `wasi-wasm32` as the `mach.wasm` the release ships, which runs
+under `wasmtime`. A fault can show only in a compiler run on the host it was
+built for, such as one that reads static tables laid out for that host, and this
+finds it before a release does. With the filter `wasi/entry`, only this check
+runs:
 
 ```bash
 mach build . -p release -t wasi-wasm32 -o mach.wasm
-python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --wasi-mach mach.wasm wasi/entry
+python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --write-digests out/digests.json wasi/entry
+python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --wasi-mach mach.wasm --digests out/digests.json wasi/entry
 ```
 
 Unit tests are `test` blocks beside the code they cover, and `mach test` runs
@@ -128,10 +134,14 @@ or to `src/editor.mach`:
 python3 test/lsp/protocol.py a
 ```
 
-CI builds the compiler from the seed release and then with itself, and runs
-the unit tests and the corpus (`--host-only`) with what it built, on each host
-it builds on. It also builds `mach.wasm` as a release does, and runs the
-`--wasi-mach` check with it. It does not run the language server's suite.
+CI builds the compiler from the seed release on one linux runner and
+cross-compiles it for every host. Each host rebuilds its own, which must come out
+the same byte for byte, then runs the unit tests and the corpus with `--native`.
+Linux runners share the corpus's `--foreign` side, with qemu and wasmtime, and
+the `wasi-wasm32` compiler builds for every target. A pull request runs the linux
+hosts at the debug profile, and the merge queue all six hosts, at release when no
+tag names the version yet. A release runs it all at the release profile and
+publishes the compilers it tested. CI does not run the language server's suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
@@ -188,11 +198,9 @@ For example, `chore: update dependencies`.
 - Link the issue with `Closes #N`.
 - Leave `CHANGELOG.md` alone. The changelog is written from the merged
   commits when a release is cut.
-- Say briefly what changed. Every pull request builds the compiler from the
-  seed release on the linux runners. The windows, darwin and release lanes
-  run when the CI workflow is dispatched with a `lane`, which is worth doing
-  before a windows or darwin change reaches `main`, and `lane=all` runs green on
-  `main` before every release. Every other check is local, see
+- Say briefly what changed. The windows and darwin hosts run in the merge queue,
+  and earlier when the CI workflow is dispatched on the branch, which is worth
+  doing for a windows or darwin change. What CI leaves out is local, see
   [Local checks](#local-checks).
 - Squash merge, so the pull request title is the conventional commit and its
   body the explanation.
