@@ -226,13 +226,16 @@ its tests reach. No object is made for instances alone.
   **identity** in two parts. Its source is a digest of what it was made from:
   its mangled name and the source of every module its typing reads (its
   declarations and the bodies of its generic, comptime-value and pack
-  functions, the files it embeds and the same of every module it imports). Its
+  functions, the files it embeds and the same of every module it imports),
+  without comments and layout. Its
   settings are the profile's float relaxations (`relax`) and the target's
   instruction set and extensions (`ext`), the two settings that change what the
   code computes or where it can run. The compiler, the optimization setting, the
   run-time checks (`checks`), debug information and paths are left out. So two static
   libraries built from the same source and settings link together whatever
-  profile or compiler build made each. Two built from different source, such as
+  profile or compiler build made each, unless a compiler release between the two
+  changed what the digest is made of, which its notes say. Such a pair is refused
+  as built from different sources until both are rebuilt. Two built from different source, such as
   two versions of a dependency, are refused at link as built from different
   sources, with both inputs named, and the remedy is one version. Two built
   from the same source with a different `relax` or `ext` are refused as built
