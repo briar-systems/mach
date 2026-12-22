@@ -1,0 +1,668 @@
+# the debug information of the object being built: the types its records name, described once each and
+# keyed alike in every module, the scopes of source blocks, and the functions, locals and globals the
+# source declares
+
+use std.collections.map;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.text.string.str_dup_range;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_view;
+use std.types.view.View;
+
+use A: std.allocator;
+
+use mach.base.fail;
+use mach.base.float;
+use mach.base.intern;
+use base_source: mach.base.source;
+use mach.base.stack;
+use mach.front.ast;
+use ast_decl: mach.front.ast.decl;
+use ast_id:   mach.front.ast.id;
+use mach.front.resolve;
+use mach.front.sema.recipe;
+use mach.front.sema.typename;
+use mach.lower.builder;
+use lower_context: mach.lower.context;
+use mach.lower.irtype;
+use mach.lower.value;
+use mach.session.stores;
+use mach.type;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use type_prim:  mach.type.prim;
+use mach.type.query.expansive;
+use mach.type.query.subst;
+use mach.type.shape;
+use mink.model.symbol;
+use mirl_debug_entry: mirl.ir.debug.entry;
+use mirl_debug_place: mirl.ir.debug.place;
+use mirl_debug:       mirl.ir.debug.record;
+use mirl_debug_table: mirl.ir.debug.table;
+use mirl_module:      mirl.ir.module;
+use mirl.ir.type.table.Type;
+
+# the debug type a debug record names for source type `tid`. none when this lowering keeps
+# no debug information
+pub fun debug_type_of(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[opt[mirl_debug.Type], fail.Fail] {
+    val res_none: res[opt[mirl_debug.Type], fail.Fail] = res[opt[mirl_debug.Type], fail.Fail].ok{opt[mirl_debug.Type].none{}};
+    if (!lc.debug) { ret res_none; }
+    val rtid: type_kind.TypeId = type.strip_secret(lc.s.types, tid);
+    if (type_kind.is_nil(rtid) || type_kind.is_error(rtid)) { ret res_none; }
+    val res_made: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, debug_subject(lc, tid));
+    if (sel res_made.err) { ret res[opt[mirl_debug.Type], fail.Fail].err{res_made.err}; }
+    ret res[opt[mirl_debug.Type], fail.Fail].ok{opt[mirl_debug.Type].some{res_made.ok}};
+}
+
+# the type a debug record describes for source type `tid`: a secret scalar itself, which is described as a scalar named
+# with its `^`, the one thing a debugger can be told of its secrecy, as neither dwarf nor codeview has a qualifier for
+# it. any other secret type is described as its base, since a name is all a description could add and an aggregate's
+# names are its own
+fun debug_subject(lc: *lower_context.LowerContext, tid: type_kind.TypeId) type_kind.TypeId {
+    val rtid: type_kind.TypeId = type.strip_secret(lc.s.types, tid);
+    if (rtid == tid) { ret tid; }
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, rtid);
+    if (sel opt_types_entry.none)                                                          { ret rtid; }
+    if (type_prim.prim_desc(opt_types_entry.some.kind).class == type_prim.PRIM_CLASS_NONE) { ret rtid; }
+    ret tid;
+}
+
+# the bytes of a debug key: `mach.` and sixteen hex digits
+val DEBUG_KEY_LEN: usize = 21;
+
+# the key a source type is described under in every module: its identity, which the type
+# table keeps once worked out, spelled into `buf` of DEBUG_KEY_LEN bytes
+fun debug_key(lc: *lower_context.LowerContext, tid: type_kind.TypeId, buf: *u8) res[View, fail.Fail] {
+    val res_ident: res[u64, fail.Fail] = recipe.identity(lc.s, tid);
+    if (sel res_ident.err) { ret res[View, fail.Fail].err{res_ident.err}; }
+    buf[0] = 'm';
+    buf[1] = 'a';
+    buf[2] = 'c';
+    buf[3] = 'h';
+    buf[4] = '.';
+    var i: usize = 0;
+    for (i < 16) {
+        val nibble: u8 = ((res_ident.ok >> ((60 - 4 * i)::u64)) & 0xf)::u8;
+        if (nibble < 10) { buf[5 + i] = '0' + nibble; }
+        or               { buf[5 + i] = 'a' + nibble - 10; }
+        i = i + 1;
+    }
+    ret res[View, fail.Fail].ok{View{data: buf, len: DEBUG_KEY_LEN}};
+}
+
+# the bytes of a routine's debug key: a debug key and `.fn`
+val ROUTINE_KEY_LEN: usize = DEBUG_KEY_LEN + 3;
+
+# the key the functions of function type `tid` are described under, apart from the type's own key, which describes
+# its values, the pointers to them. spelled into `buf` of ROUTINE_KEY_LEN bytes
+fun routine_key(lc: *lower_context.LowerContext, tid: type_kind.TypeId, buf: *u8) res[View, fail.Fail] {
+    val res_key: res[View, fail.Fail] = debug_key(lc, tid, buf);
+    if (sel res_key.err) { ret res_key; }
+    buf[DEBUG_KEY_LEN]     = '.';
+    buf[DEBUG_KEY_LEN + 1] = 'f';
+    buf[DEBUG_KEY_LEN + 2] = 'n';
+    ret res[View, fail.Fail].ok{View{data: buf, len: ROUTINE_KEY_LEN}};
+}
+
+# state the build's directory on the module's debug table, which names it as the unit's compilation directory
+pub fun state_directory(m: *mirl_module.Module, s: *stores.Stores, directory: intern.StrId) err[fail.Fail] {
+    val opt_spelled: opt[View] = intern.bytes(s.interner, directory);
+    if (sel opt_spelled.none) { ret err[fail.Fail].err{fail.message("lower: the build's directory is not interned")}; }
+    val err_stated: err[mirl_debug_table.Error] = mirl_debug_place.state_directory(?m.debug, opt_spelled.some);
+    if (sel err_stated.ok) { ret err[fail.Fail].ok{}; }
+    val refused: mirl_debug_table.Error = err_stated.err;
+    if (sel refused.alloc) { ret err[fail.Fail].err{fail.refused(refused.alloc)}; }
+    ret err[fail.Fail].err{fail.message("lower: mirl's debug table refused the build's directory")};
+}
+
+# the failure a refusal of mirl's debug table is
+fun debug_failed(lc: *lower_context.LowerContext, e: mirl_debug_table.Error) fail.Fail {
+    if (sel e.alloc) { ret fail.refused(e.alloc); }
+    if (sel e.agree) { ret debug_disagreed(lc, e.agree); }
+    ret fail.message("lower: mirl's debug table refused a type lowering described");
+}
+
+# a member described other than its owner's field, naming the owner by its source
+# name, or by its key when it has none
+fun debug_disagreed(lc: *lower_context.LowerContext, d: mirl_debug_table.Disagree) fail.Fail {
+    val res_named: res[View, mirl_debug_table.Error] = mirl_debug_entry.name(?lc.m.debug, d.owner);
+    if (sel res_named.err) { ret debug_failed(lc, res_named.err); }
+    var shown: View = res_named.ok;
+    if (shown.len == 0) {
+        val res_keyed: res[View, mirl_debug_table.Error] = mirl_debug_entry.key(?lc.m.debug, d.owner);
+        if (sel res_keyed.err) { ret debug_failed(lc, res_keyed.err); }
+        shown = res_keyed.ok;
+    }
+    val res_text: res[str, A.Error] = str_dup_range(lc.s.alloc, shown.data, 0, shown.len);
+    if (sel res_text.err) { ret fail.refused(res_text.err); }
+    val f: fail.Fail = fail.formatted(lc.s.alloc, "lower: mirl's debug table refused a member of `{}` described other than field {} of its layout", res_text.ok, d.field::u64);
+    str_free(lc.s.alloc, res_text.ok);
+    ret f;
+}
+
+# declare `e` in the module's debug table
+fun declare_entry(lc: *lower_context.LowerContext, e: mirl_debug.Entry) res[mirl_debug.Declared, fail.Fail] {
+    val res_declare: res[mirl_debug.Declared, mirl_debug_table.Error] = mirl_debug_entry.declare(?lc.m.debug, ?lc.m.types, e);
+    if (sel res_declare.err) { ret res[mirl_debug.Declared, fail.Fail].err{debug_failed(lc, res_declare.err)}; }
+    ret res[mirl_debug.Declared, fail.Fail].ok{res_declare.ok};
+}
+
+# declare `e` as what describes the source type `tid`
+fun declare_debug(lc: *lower_context.LowerContext, tid: type_kind.TypeId, e: mirl_debug.Entry) res[mirl_debug.Declared, fail.Fail] {
+    val res_declare: res[mirl_debug.Declared, fail.Fail] = declare_entry(lc, e);
+    if (sel res_declare.err) { ret res_declare; }
+    val res_keyed: res[bool, A.Error] = map.insert[type_kind.TypeId, mirl_debug.Type](?lc.described.types, tid, declared_type(res_declare.ok));
+    if (sel res_keyed.err) { ret res[mirl_debug.Declared, fail.Fail].err{fail.refused(res_keyed.err)}; }
+    ret res_declare;
+}
+
+# declare the pointer the source type `tid` is, whose pointee `to` is keyed by `pointee` and described at the end
+fun declare_debug_pointer(lc: *lower_context.LowerContext, tid: type_kind.TypeId, key: View, pointee: View, to: lower_context.Pointee) res[mirl_debug.Type, fail.Fail] {
+    val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: key, name: str_view(nil),
+        head: mirl_debug.Head.pointer{pointee}, home: mirl_debug.Home.shared{}});
+    if (sel res_made.err) { ret res[mirl_debug.Type, fail.Fail].err{res_made.err}; }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[lower_context.Pointee](?lc.described.pointees, to);
+    if (sel res_pushed.err) { ret res[mirl_debug.Type, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret res[mirl_debug.Type, fail.Fail].ok{declared_type(res_made.ok)};
+}
+
+# give the declared debug type `ty` its shape
+fun define_debug(lc: *lower_context.LowerContext, ty: mirl_debug.Type, shape: mirl_debug.Shape) err[fail.Fail] {
+    val err_define: err[mirl_debug_table.Error] = mirl_debug_entry.define(?lc.m.debug, ?lc.m.types, ty, shape);
+    if (sel err_define.err) { ret err[fail.Fail].err{debug_failed(lc, err_define.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# a described type's source name, its spelling as a program writes it: an instance with
+# its arguments, so a debugger shows the instance it is
+fun debug_name(lc: *lower_context.LowerContext, t: *type.Type, tid: type_kind.TypeId) res[View, fail.Fail] {
+    val k: type_kind.TypeKind = t.kind;
+    if (k == type_kind.TYPE_INSTANCE || k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI || k == type_kind.TYPE_TAG) {
+        val res_named: res[str, fail.Fail] = typename.type_to_str(lc.s, tid);
+        if (sel res_named.err) { ret res[View, fail.Fail].err{res_named.err}; }
+        val res_kept: res[intern.StrId, A.Error] = intern.add(lc.s.interner, res_named.ok);
+        typename.type_str_free(lc.s, res_named.ok);
+        if (sel res_kept.err) { ret res[View, fail.Fail].err{fail.refused(res_kept.err)}; }
+        ret res[View, fail.Fail].ok{str_view(intern.text(lc.s.interner, res_kept.ok))};
+    }
+    ret res[View, fail.Fail].ok{str_view(type_prim.prim_name(k))};
+}
+
+# whether `t` is a record, union or tag a module declares by name, which the object
+# that emits its declaration describes for every other
+fun debug_declared(t: *type.Type) bool {
+    val k: type_kind.TypeKind = t.kind;
+    if (k != type_kind.TYPE_REC && k != type_kind.TYPE_UNI && k != type_kind.TYPE_TAG) { ret false; }
+    ret t.data.nominal.incarnation == 0;
+}
+
+# the types this object describes for every other: each record, union and tag the module
+# declares that the object emits the declaration of, the test object a `#[testing]` one
+# and the normal object any other. a generic is described by its instances, in every
+# module that names one
+pub fun debug_own_types(lc: *lower_context.LowerContext) err[fail.Fail] {
+    if (!lc.debug || lc.standalone) { ret err[fail.Fail].ok{}; }
+    val a:           *ast.Ast = lc.scope.a;
+    val test_object: bool     = lc.normal_object != nil;
+    var d:           u32      = 0;
+    for (d < a.decls.len::u32) {
+        val did: ast_id.DeclId = ast_id.decl(d);
+        d = d + 1;
+        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, did);
+        if (sel opt_decl.none) { cnt; }
+        val k:        ast_decl.DeclKind = opt_decl.some.kind;
+        var generics: u32               = 1;
+        if (k == ast_decl.DECL_KIND_REC)                        { generics = opt_decl.some.data.rec_.generics_len; }
+        or (k == ast_decl.DECL_KIND_UNI)                        { generics = opt_decl.some.data.uni_.generics_len; }
+        or (k == ast_decl.DECL_KIND_TAG)                        { generics = opt_decl.some.data.tag_.generics_len; }
+        if (generics != 0)                                      { cnt; }
+        if (resolve.declaration_testing(a, did) != test_object) { cnt; }
+        val tid: type_kind.TypeId = lower_context.decl_type_of(lc, did);
+        if (type_kind.is_nil(tid) || type_kind.is_error(tid)) { cnt; }
+        if (lc.described.owns.len == 0)                       { lc.described.owned_at = opt_decl.some.span; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?lc.described.owns, tid);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        val res_kept: res[bool, A.Error] = map.insert[type_kind.TypeId, bool](?lc.described.owned, tid, true);
+        if (sel res_kept.err) { ret err[fail.Fail].err{fail.refused(res_kept.err)}; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# describe the source type `tid` in the module's debug table, once. a record, union or tag
+# a module declares is described by the object that emits its declaration and named by
+# its key alone in every other. any other type is described alike by each module that
+# names it, as every type is when the objects are an archive's members, since a link of
+# an archive takes only the members it needs and the owner may not be one
+fun debug_describe(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[mirl_debug.Type, fail.Fail] {
+    val opt_found: opt[*mirl_debug.Type] = map.get[type_kind.TypeId, mirl_debug.Type](?lc.described.types, ?tid);
+    if (sel opt_found.some) { ret res[mirl_debug.Type, fail.Fail].ok{@opt_found.some}; }
+    if (stack.exhausted())  { ret res[mirl_debug.Type, fail.Fail].err{lower_context.refuse_type_nesting(lc)}; }
+
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_types_entry.none) { ret res[mirl_debug.Type, fail.Fail].err{fail.message("lower: a described type is not in the type table")}; }
+    var t:     *type.Type         = opt_types_entry.some;
+    var k:     type_kind.TypeKind = t.kind;
+    var named: View               = View{data: nil, len: 0};
+    if (k == type_kind.TYPE_SECRET) {
+        val res_spelled: res[str, fail.Fail] = typename.type_to_str(lc.s, tid);
+        if (sel res_spelled.err) { ret res[mirl_debug.Type, fail.Fail].err{res_spelled.err}; }
+        val res_kept: res[intern.StrId, A.Error] = intern.add(lc.s.interner, res_spelled.ok);
+        typename.type_str_free(lc.s, res_spelled.ok);
+        if (sel res_kept.err) { ret res[mirl_debug.Type, fail.Fail].err{fail.refused(res_kept.err)}; }
+        named = str_view(intern.text(lc.s.interner, res_kept.ok));
+        val opt_base: opt[*type.Type] = type.get(lc.s.types, t.data.secret.base);
+        if (sel opt_base.none) { ret res[mirl_debug.Type, fail.Fail].err{fail.message("lower: a described type is not in the type table")}; }
+        t = opt_base.some;
+        k = t.kind;
+    }
+
+    var keyed:   [DEBUG_KEY_LEN]u8;
+    val res_key: res[View, fail.Fail] = debug_key(lc, tid, ?keyed[0]);
+    if (sel res_key.err) { ret res[mirl_debug.Type, fail.Fail].err{res_key.err}; }
+    val res_layout: res[Type, fail.Fail] = irtype.lower_type(lc, tid);
+    if (sel res_layout.err) { ret res[mirl_debug.Type, fail.Fail].err{res_layout.err}; }
+    val shared: mirl_debug.Home = mirl_debug.Home.shared{};
+
+    val d: type_prim.PrimDesc = type_prim.prim_desc(k);
+    if (d.class != type_prim.PRIM_CLASS_NONE) {
+        var enc:   mirl_debug.Encoding = mirl_debug.Encoding.unsigned{};
+        var width: u32                 = d.bits;
+        if (d.class == type_prim.PRIM_CLASS_FLOAT) {
+            enc = mirl_debug.Encoding.float{};
+            # a debugger reads this format by its base type's name alone, a secret one's too
+            val known: str = float.row(d.format).debug;
+            if (known != nil) { named = str_view(known); }
+        }
+        or (d.class == type_prim.PRIM_CLASS_PTR) {
+            enc   = mirl_debug.Encoding.address{};
+            width = (builder.size_of(?lc.builder, res_layout.ok) * 8)::u32;
+        }
+        or (d.signed)       { enc = mirl_debug.Encoding.signed{}; }
+        if (width == 0)     { width = 8; }
+        if (named.len == 0) { named = str_view(type_prim.prim_name(k)); }
+        val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: named,
+            head: mirl_debug.Head.base{mirl_debug.Base{encoding: enc, width: width}}, home: shared});
+        if (sel res_made.err) { ret res[mirl_debug.Type, fail.Fail].err{res_made.err}; }
+        ret res[mirl_debug.Type, fail.Fail].ok{declared_type(res_made.ok)};
+    }
+
+    if (k == type_kind.TYPE_POINTER) {
+        val pointee:  type_kind.TypeId     = debug_subject(lc, t.data.pointer.base);
+        var pkeyed:   [DEBUG_KEY_LEN]u8;
+        val res_pkey: res[View, fail.Fail] = debug_key(lc, pointee, ?pkeyed[0]);
+        if (sel res_pkey.err) { ret res[mirl_debug.Type, fail.Fail].err{res_pkey.err}; }
+        ret declare_debug_pointer(lc, tid, res_key.ok, res_pkey.ok, lower_context.Pointee{type: pointee});
+    }
+
+    # a value of a function type is the address of a function, which the calls a debugger makes through it are typed by
+    if (k == type_kind.TYPE_FUN) {
+        var pkeyed:   [ROUTINE_KEY_LEN]u8;
+        val res_pkey: res[View, fail.Fail] = routine_key(lc, tid, ?pkeyed[0]);
+        if (sel res_pkey.err) { ret res[mirl_debug.Type, fail.Fail].err{res_pkey.err}; }
+        ret declare_debug_pointer(lc, tid, res_key.ok, res_pkey.ok, lower_context.Pointee{type: tid, routine: true});
+    }
+
+    if (k == type_kind.TYPE_ARRAY || k == type_kind.TYPE_RUNTIME_ARRAY || k == type_kind.TYPE_VECTOR) {
+        var elem_tid: type_kind.TypeId = t.data.array.base;
+        var count:    u64              = t.data.array.count::u64;
+        # a run-time array's length is the bound buffer's, so its description counts none
+        if (k == type_kind.TYPE_RUNTIME_ARRAY) {
+            elem_tid = t.data.runtime.base;
+            count    = 0;
+        }
+        if (k == type_kind.TYPE_VECTOR) {
+            val opt_lane: opt[type_kind.TypeId] = type.prim(lc.s.types, t.data.vector.element);
+            if (sel opt_lane.none) { ret res[mirl_debug.Type, fail.Fail].err{fail.message("lower: a vector's lane type is no primitive")}; }
+            elem_tid = opt_lane.some;
+            count    = t.data.vector.lanes::u64;
+        }
+        val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: str_view(nil), head: mirl_debug.Head.array{}, home: shared});
+        if (sel res_made.err)      { ret res[mirl_debug.Type, fail.Fail].err{res_made.err}; }
+        if (sel res_made.ok.known) { ret res[mirl_debug.Type, fail.Fail].ok{res_made.ok.known}; }
+        val res_elem: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, debug_subject(lc, elem_tid));
+        if (sel res_elem.err) { ret res_elem; }
+        val err_defined: err[fail.Fail] = define_debug(lc, res_made.ok.fresh, mirl_debug.Shape.array{mirl_debug.Array{element: res_elem.ok, count: count}});
+        if (sel err_defined.err) { ret res[mirl_debug.Type, fail.Fail].err{err_defined.err}; }
+        ret res[mirl_debug.Type, fail.Fail].ok{res_made.ok.fresh};
+    }
+
+    if (k != type_kind.TYPE_REC && k != type_kind.TYPE_UNI && k != type_kind.TYPE_TAG && k != type_kind.TYPE_INSTANCE) {
+        val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: str_view(type_prim.prim_name(k)),
+            head: mirl_debug.Head.base{mirl_debug.Base{encoding: mirl_debug.Encoding.unsigned{}, width: 8}}, home: shared});
+        if (sel res_made.err) { ret res[mirl_debug.Type, fail.Fail].err{res_made.err}; }
+        ret res[mirl_debug.Type, fail.Fail].ok{declared_type(res_made.ok)};
+    }
+
+    val is_tag:   bool            = type.is_tag(lc.s.types, tid);
+    val is_union: bool            = !is_tag && type.is_union(lc.s.types, tid);
+    var head:     mirl_debug.Head = mirl_debug.Head.structure{res_layout.ok};
+    if (is_tag)   { head = mirl_debug.Head.tagged{res_layout.ok}; }
+    or (is_union) { head = mirl_debug.Head.union{res_layout.ok}; }
+    var home: mirl_debug.Home = shared;
+    if (debug_declared(t) && !lc.standalone) {
+        if (!map.contains[type_kind.TypeId, bool](?lc.described.owned, ?tid)) {
+            val res_named: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: str_view(nil), head: head, home: mirl_debug.Home.outside{}});
+            if (sel res_named.err) { ret res[mirl_debug.Type, fail.Fail].err{res_named.err}; }
+            ret res[mirl_debug.Type, fail.Fail].ok{declared_type(res_named.ok)};
+        }
+        home = mirl_debug.Home.own{};
+    }
+    val res_name: res[View, fail.Fail] = debug_name(lc, t, tid);
+    if (sel res_name.err) { ret res[mirl_debug.Type, fail.Fail].err{res_name.err}; }
+    val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: res_name.ok, head: head, home: home});
+    if (sel res_made.err)      { ret res[mirl_debug.Type, fail.Fail].err{res_made.err}; }
+    if (sel res_made.ok.known) { ret res[mirl_debug.Type, fail.Fail].ok{res_made.ok.known}; }
+    val self: mirl_debug.Type = res_made.ok.fresh;
+
+    val n: u32 = type.field_count(lc.s.types, tid);
+    if (is_tag) {
+        var cases: collections_vector.Vector[mirl_debug.Case] = collections_vector.init[mirl_debug.Case](lc.s.alloc);
+        fin { collections_vector.dnit[mirl_debug.Case](?cases); }
+        val disc_tid: type_kind.TypeId                = type.tag_discriminator(lc.s.types, tid);
+        val res_disc: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, disc_tid);
+        if (sel res_disc.err) { ret res_disc; }
+        var i: u32 = 0;
+        for (i < n) {
+            val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, i);
+            if (sel opt_field_at.none) { ret res[mirl_debug.Type, fail.Fail].err{fail.message("lower: the case table of a described tag is missing an in-range case")}; }
+            var opt_payload: opt[mirl_debug.Carried] = opt[mirl_debug.Carried].none{};
+            if (!type_kind.is_nil(opt_field_at.some.ty)) {
+                val res_debug_describe: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, debug_subject(lc, opt_field_at.some.ty));
+                if (sel res_debug_describe.err) { ret res_debug_describe; }
+                val res_carried: res[shape.Carried, fail.Fail] = irtype.tag_carried(lc, tid, i);
+                if (sel res_carried.err) { ret res[mirl_debug.Type, fail.Fail].err{res_carried.err}; }
+                val member: mirl_debug.Member = mirl_debug.Member{name: str_view(intern.text(lc.s.interner, opt_field_at.some.name)), type: res_debug_describe.ok, field: res_carried.ok.member};
+                opt_payload = opt[mirl_debug.Carried].some{mirl_debug.Carried{union: res_carried.ok.area, member: member}};
+            }
+            val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_debug.Case](?cases, mirl_debug.Case{name: str_view(intern.text(lc.s.interner, opt_field_at.some.name)), value: i::u64, payload: opt_payload});
+            if (sel res_pushed.err) { ret res[mirl_debug.Type, fail.Fail].err{fail.refused(res_pushed.err)}; }
+            i = i + 1;
+        }
+        val described: mirl_debug.Shape = mirl_debug.Shape.tagged{mirl_debug.Tagged{
+            discriminant: mirl_debug.Member{name: str_view("tag"), type: res_disc.ok, field: shape.TAG_DISCRIMINANT},
+            cases:        Slice[mirl_debug.Case]{data: cases.data, size: cases.len},
+        }};
+        val err_defined: err[fail.Fail] = define_debug(lc, self, described);
+        if (sel err_defined.err) { ret res[mirl_debug.Type, fail.Fail].err{err_defined.err}; }
+        ret res[mirl_debug.Type, fail.Fail].ok{self};
+    }
+
+    var members: collections_vector.Vector[mirl_debug.Member] = collections_vector.init[mirl_debug.Member](lc.s.alloc);
+    fin { collections_vector.dnit[mirl_debug.Member](?members); }
+    var i: u32 = 0;
+    for (i < n) {
+        val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, i);
+        if (sel opt_field_at.none) { ret res[mirl_debug.Type, fail.Fail].err{fail.message("lower: the field table of a described type is missing an in-range field")}; }
+        val res_debug_describe: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, debug_subject(lc, opt_field_at.some.ty));
+        if (sel res_debug_describe.err) { ret res_debug_describe; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_debug.Member](?members, mirl_debug.Member{name: str_view(intern.text(lc.s.interner, opt_field_at.some.name)), type: res_debug_describe.ok, field: i});
+        if (sel res_pushed.err) { ret res[mirl_debug.Type, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        i = i + 1;
+    }
+    var shape: mirl_debug.Shape = mirl_debug.Shape.structure{Slice[mirl_debug.Member]{data: members.data, size: members.len}};
+    if (is_union) { shape = mirl_debug.Shape.union{Slice[mirl_debug.Member]{data: members.data, size: members.len}}; }
+    val err_defined: err[fail.Fail] = define_debug(lc, self, shape);
+    if (sel err_defined.err) { ret res[mirl_debug.Type, fail.Fail].err{err_defined.err}; }
+    ret res[mirl_debug.Type, fail.Fail].ok{self};
+}
+
+# the debug type a declaration names, new or already held
+fun declared_type(d: mirl_debug.Declared) mirl_debug.Type {
+    if (sel d.fresh) { ret d.fresh; }
+    ret d.known;
+}
+
+# describe the types this object owns, then every pointee left waiting, then link the
+# table. a pointee holding by value an instance of an expansive generic the module
+# describes no value of is not described past its pointer, since such a generic has
+# unboundedly many instances behind its pointers: a record, union, tag or instance is
+# named by its key alone, as another object describes it, and any other is opaque
+pub fun debug_types_finish(lc: *lower_context.LowerContext) err[fail.Fail] {
+    if (!lc.debug) { ret err[fail.Fail].ok{}; }
+    if (lc.described.owns.len > 0 && lc.m.debug.files.len == 0) {
+        val opt_stated: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, lc.described.owned_at));
+        if (sel opt_stated.none) { ret err[fail.Fail].err{fail.message("lower: the debug table refused the file of a module's own types")}; }
+    }
+    var i: usize = 0;
+    for (i < lc.described.owns.len) {
+        val res_owned: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, lc.described.owns.data[i]);
+        if (sel res_owned.err) { ret err[fail.Fail].err{res_owned.err}; }
+        i = i + 1;
+    }
+    i = 0;
+    for (i < lc.described.pointees.len) {
+        val waiting: type_kind.TypeId = lc.described.pointees.data[i].type;
+        val routine: bool             = lc.described.pointees.data[i].routine;
+        i = i + 1;
+        if (routine) {
+            val err_routine: err[fail.Fail] = debug_routine(lc, waiting);
+            if (sel err_routine.err) { ret err_routine; }
+            cnt;
+        }
+        if (map.contains[type_kind.TypeId, mirl_debug.Type](?lc.described.types, ?waiting)) { cnt; }
+        val res_describable: res[bool, fail.Fail] = debug_describable(lc, waiting);
+        if (sel res_describable.err) { ret err[fail.Fail].err{res_describable.err}; }
+        if (res_describable.ok) {
+            val res_described: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, waiting);
+            if (sel res_described.err) { ret err[fail.Fail].err{res_described.err}; }
+            cnt;
+        }
+        val err_opaque: err[fail.Fail] = debug_opaque(lc, waiting);
+        if (sel err_opaque.err) { ret err_opaque; }
+    }
+    val err_linked: err[mirl_debug_table.Error] = mirl_debug_entry.finish(?lc.m.debug);
+    if (sel err_linked.err) { ret err[fail.Fail].err{debug_failed(lc, err_linked.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# describe the functions of function type `tid` under their own key, by their parameters and result. one passing by
+# value what the module leaves undescribed is opaque, as a pointee holding it is
+fun debug_routine(lc: *lower_context.LowerContext, tid: type_kind.TypeId) err[fail.Fail] {
+    var keyed:   [ROUTINE_KEY_LEN]u8;
+    val res_key: res[View, fail.Fail] = routine_key(lc, tid, ?keyed[0]);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    val opt_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_entry.none) { ret err[fail.Fail].err{fail.message("lower: a described type is not in the type table")}; }
+    val signature: type.TypeFun = opt_entry.some.data.fn;
+
+    # what it passes by value, its result last
+    var passed: collections_vector.Vector[type_kind.TypeId] = collections_vector.init[type_kind.TypeId](lc.s.alloc);
+    fin { collections_vector.dnit[type_kind.TypeId](?passed); }
+    var i: u32 = 0;
+    for (i < signature.params_len) {
+        val opt_param: opt[type_kind.TypeId] = type.get_param(lc.s.types, signature.params_start + i);
+        if (sel opt_param.none) { ret err[fail.Fail].err{fail.message("lower: a described function type is missing an in-range parameter")}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?passed, debug_subject(lc, opt_param.some));
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        i = i + 1;
+    }
+    val returns: bool = !type_kind.is_nil(signature.ret_type);
+    if (returns) {
+        val res_pushed: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?passed, debug_subject(lc, signature.ret_type));
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+
+    # one of them left undescribed leaves the signature opaque
+    var bounded: bool  = true;
+    var at:      usize = 0;
+    for (at < passed.len && bounded) {
+        val res_bounded: res[bool, fail.Fail] = debug_describable(lc, passed.data[at]);
+        if (sel res_bounded.err) { ret err[fail.Fail].err{res_bounded.err}; }
+        bounded = res_bounded.ok;
+        at      = at + 1;
+    }
+    var head: mirl_debug.Head = mirl_debug.Head.function{};
+    if (!bounded) { head = mirl_debug.Head.base{mirl_debug.Base{encoding: mirl_debug.Encoding.unsigned{}, width: 8}}; }
+    val res_made: res[mirl_debug.Declared, fail.Fail] = declare_entry(lc, mirl_debug.Entry{key: res_key.ok, name: str_view(nil), head: head, home: mirl_debug.Home.shared{}});
+    if (sel res_made.err)                  { ret err[fail.Fail].err{res_made.err}; }
+    if (!bounded || sel res_made.ok.known) { ret err[fail.Fail].ok{}; }
+    val self: mirl_debug.Type = declared_type(res_made.ok);
+
+    var described: collections_vector.Vector[mirl_debug.Type] = collections_vector.init[mirl_debug.Type](lc.s.alloc);
+    fin { collections_vector.dnit[mirl_debug.Type](?described); }
+    at = 0;
+    for (at < passed.len) {
+        val res_type: res[mirl_debug.Type, fail.Fail] = debug_describe(lc, passed.data[at]);
+        if (sel res_type.err) { ret err[fail.Fail].err{res_type.err}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_debug.Type](?described, res_type.ok);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        at = at + 1;
+    }
+    val params: usize               = signature.params_len::usize;
+    var shape:  mirl_debug.Function = mirl_debug.Function{params: Slice[mirl_debug.Type]{data: described.data, size: params}};
+    if (returns) { shape.results = Slice[mirl_debug.Type]{data: ?described.data[params], size: 1}; }
+    ret define_debug(lc, self, mirl_debug.Shape.function{shape});
+}
+
+# a pointee left undescribed: a record, union, tag or instance named by its key alone,
+# and any other an opaque scalar under its key
+fun debug_opaque(lc: *lower_context.LowerContext, tid: type_kind.TypeId) err[fail.Fail] {
+    val opt_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_entry.none) { ret err[fail.Fail].err{fail.message("lower: a described type is not in the type table")}; }
+    var keyed:   [DEBUG_KEY_LEN]u8;
+    val res_key: res[View, fail.Fail] = debug_key(lc, tid, ?keyed[0]);
+    if (sel res_key.err) { ret err[fail.Fail].err{res_key.err}; }
+    val k:    type_kind.TypeKind = opt_entry.some.kind;
+    var head: mirl_debug.Head    = mirl_debug.Head.base{mirl_debug.Base{encoding: mirl_debug.Encoding.unsigned{}, width: 8}};
+    var home: mirl_debug.Home    = mirl_debug.Home.shared{};
+    if (k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI || k == type_kind.TYPE_TAG || k == type_kind.TYPE_INSTANCE) {
+        val res_layout: res[Type, fail.Fail] = irtype.lower_type(lc, tid);
+        if (sel res_layout.err) { ret err[fail.Fail].err{res_layout.err}; }
+        head = mirl_debug.Head.structure{res_layout.ok};
+        if (type.is_tag(lc.s.types, tid))   { head = mirl_debug.Head.tagged{res_layout.ok}; }
+        or (type.is_union(lc.s.types, tid)) { head = mirl_debug.Head.union{res_layout.ok}; }
+        home = mirl_debug.Home.outside{};
+    }
+    val res_made: res[mirl_debug.Declared, fail.Fail] = declare_debug(lc, tid, mirl_debug.Entry{key: res_key.ok, name: str_view(nil), head: head, home: home});
+    if (sel res_made.err) { ret err[fail.Fail].err{res_made.err}; }
+    ret err[fail.Fail].ok{};
+}
+
+# whether the module describes the source type `tid` past a pointer or a signature naming it: a type another object
+# describes is named by its key alone, and any other must hold no unbounded instance
+fun debug_describable(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[bool, fail.Fail] {
+    val opt_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_entry.none)                               { ret res[bool, fail.Fail].err{fail.message("lower: a described type is not in the type table")}; }
+    if (debug_declared(opt_entry.some) && !lc.standalone) { ret res[bool, fail.Fail].ok{true}; }
+    ret debug_pointee_bounded(lc, tid);
+}
+
+# whether every expansive instance `tid` holds by value is one this module describes
+fun debug_pointee_bounded(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[bool, fail.Fail] {
+    val base:            type_kind.TypeId = type.strip_secret(lc.s.types, tid);
+    val opt_types_entry: opt[*type.Type]  = type.get(lc.s.types, base);
+    if (sel opt_types_entry.none) { ret res[bool, fail.Fail].ok{true}; }
+    val k: type_kind.TypeKind = opt_types_entry.some.kind;
+    if (k == type_kind.TYPE_ARRAY)                                                                                     { ret debug_pointee_bounded(lc, opt_types_entry.some.data.array.base); }
+    if (k == type_kind.TYPE_RUNTIME_ARRAY)                                                                             { ret debug_pointee_bounded(lc, opt_types_entry.some.data.runtime.base); }
+    if (k != type_kind.TYPE_REC && k != type_kind.TYPE_UNI && k != type_kind.TYPE_TAG && k != type_kind.TYPE_INSTANCE) { ret res[bool, fail.Fail].ok{true}; }
+    if (k == type_kind.TYPE_INSTANCE) {
+        val opt_described: opt[*mirl_debug.Type] = map.get[type_kind.TypeId, mirl_debug.Type](?lc.described.types, ?base);
+        if (sel opt_described.some) { ret res[bool, fail.Fail].ok{true}; }
+        val res_unbounded: res[bool, fail.Fail] = expansive.instance_is(lc.s.types, lc.s.type_facts, base);
+        if (sel res_unbounded.err) { ret res[bool, fail.Fail].err{lower_context.refuse(lc, res_unbounded.err)}; }
+        if (res_unbounded.ok)      { ret res[bool, fail.Fail].ok{false}; }
+        val err_fields: err[fail.Fail] = subst.ensure_fields(lc.s.types, lc.s.type_facts, base);
+        if (sel err_fields.err) { ret res[bool, fail.Fail].err{lower_context.refuse(lc, err_fields.err)}; }
+    }
+    val n: u32 = type.field_count(lc.s.types, base);
+    var i: u32 = 0;
+    for (i < n) {
+        val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, base, i);
+        if (sel opt_field_at.some) {
+            val res_held: res[bool, fail.Fail] = debug_pointee_bounded(lc, opt_field_at.some.ty);
+            if (sel res_held.err) { ret res_held; }
+            if (!res_held.ok)     { ret res_held; }
+        }
+        i = i + 1;
+    }
+    ret res[bool, fail.Fail].ok{true};
+}
+
+# open the debug scope of a source block that declares a local, inside the one being built in, where this lowering
+# keeps debug information
+# ---
+# lc:  the lowering context, whose builder stands at the block's opening location
+# ret: nothing, or the refusal of mirl's debug table. the caller puts back the scope it found
+pub fun open_scope(lc: *lower_context.LowerContext) err[fail.Fail] {
+    if (!lc.debug) { ret err[fail.Fail].ok{}; }
+    val opt_opens: opt[mirl_debug.Location] = builder.location_of(?lc.builder, builder.current_loc(?lc.builder));
+    if (sel opt_opens.none) { ret err[fail.Fail].ok{}; }
+    val res_made: res[mirl_debug.Scope, mirl_debug_table.Error] = mirl_debug_place.scope(?lc.m.debug,
+        mirl_debug.Enclosure{parent: builder.current_scope(?lc.builder), kind: mirl_debug.Enclosing.block{mirl_debug.Lexical{opens: opt_opens.some}}});
+    if (sel res_made.err) { ret err[fail.Fail].err{debug_failed(lc, res_made.err)}; }
+    builder.set_scope(?lc.builder, opt[mirl_debug.Scope].some{res_made.ok});
+    ret err[fail.Fail].ok{};
+}
+
+# how the source declares the module's function `f`, which a debugger names it by, breaks on it by and reads its
+# result by. nothing when this lowering keeps no debug information
+# ---
+# lc:        the lowering context
+# f:         the function
+# name_span: where the source names it
+# result:    the source type of its result, TYPE_NIL for none
+# ret:       nothing, or the refusal of mirl's debug table or module
+pub fun describe_function(lc: *lower_context.LowerContext, f: u32, name_span: base_source.Span, result: type_kind.TypeId) err[fail.Fail] {
+    if (!lc.debug) { ret err[fail.Fail].ok{}; }
+    val opt_declared: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, name_span));
+    if (sel opt_declared.none) { ret err[fail.Fail].ok{}; }
+    val res_result: res[opt[mirl_debug.Type], fail.Fail] = debug_type_of(lc, result);
+    if (sel res_result.err) { ret err[fail.Fail].err{res_result.err}; }
+    val name:     View                                            = View{data: (?lc.scope.source[name_span.offset])::str, len: name_span.len};
+    val external: bool                                            = lc.m.functions.data[f].data.linkage.binding != ?symbol.LOCAL;
+    val res_made: res[mirl_debug.Routine, mirl_debug_table.Error] = mirl_debug_place.describe(?lc.m.debug,
+        mirl_debug.Subprogram{name: name, declared: opt_declared.some, result: res_result.ok, external: external});
+    if (sel res_made.err) { ret err[fail.Fail].err{debug_failed(lc, res_made.err)}; }
+    val err_described: err[mirl_module.Error] = mirl_module.describe_function(lc.m, f, opt[mirl_debug.Routine].some{res_made.ok});
+    if (sel err_described.err) { ret err[fail.Fail].err{builder.module_refusal(err_described.err, "lower: mirl refused a function's debug description")}; }
+    ret err[fail.Fail].ok{};
+}
+
+# a source variable named at `name_span` begins: one held in a stack slot is bound to the
+# slot, which describes it wherever it lives, and any other, a parameter, to its value
+# from here on. a local stands in the scope being built in, and a parameter in the function
+pub fun emit_dbg_birth(lc: *lower_context.LowerContext, name_span: base_source.Span, ty_sem: type_kind.TypeId, param: opt[u32], val_v: value.Value,
+    slot: opt[value.Value]) err[fail.Fail] {
+    val res_debug_type: res[opt[mirl_debug.Type], fail.Fail] = debug_type_of(lc, ty_sem);
+    if (sel res_debug_type.err)     { ret err[fail.Fail].err{res_debug_type.err}; }
+    if (sel res_debug_type.ok.none) { ret err[fail.Fail].ok{}; }
+    val opt_declared: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, name_span));
+    if (sel opt_declared.none) { ret err[fail.Fail].ok{}; }
+    var scope: opt[mirl_debug.Scope] = opt[mirl_debug.Scope].none{};
+    if (sel param.none) { scope = builder.current_scope(?lc.builder); }
+    val name:      View                                            = View{data: (?lc.scope.source[name_span.offset])::str, len: name_span.len};
+    val res_bound: res[mirl_debug.Binding, mirl_debug_table.Error] = mirl_debug_place.bind(?lc.m.debug,
+        mirl_debug.Variable{name: name, type: res_debug_type.ok.some, declared: opt_declared.some, parameter: param, scope: scope});
+    if (sel res_bound.err) { ret err[fail.Fail].err{debug_failed(lc, res_bound.err)}; }
+    if (sel slot.some)     { ret builder.bind_storage(?lc.builder, slot.some, res_bound.ok); }
+    builder.bind_value(?lc.builder, res_bound.ok, val_v);
+    ret builder.after_err_pub(?lc.builder);
+}
+
+# the source variable the module's global `g` is, named at `name_span` with source type
+# `ty_sem`, which a debugger reads its type and declaration line from. nothing when this
+# lowering keeps no debug information
+pub fun describe_global(lc: *lower_context.LowerContext, g: u32, name_span: base_source.Span, ty_sem: type_kind.TypeId) err[fail.Fail] {
+    val res_debug_type: res[opt[mirl_debug.Type], fail.Fail] = debug_type_of(lc, ty_sem);
+    if (sel res_debug_type.err)     { ret err[fail.Fail].err{res_debug_type.err}; }
+    if (sel res_debug_type.ok.none) { ret err[fail.Fail].ok{}; }
+    val opt_declared: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, name_span));
+    if (sel opt_declared.none) { ret err[fail.Fail].ok{}; }
+    val name:      View                                            = View{data: (?lc.scope.source[name_span.offset])::str, len: name_span.len};
+    val res_bound: res[mirl_debug.Binding, mirl_debug_table.Error] = mirl_debug_place.bind(?lc.m.debug,
+        mirl_debug.Variable{name: name, type: res_debug_type.ok.some, declared: opt_declared.some, parameter: opt[u32].none{}});
+    if (sel res_bound.err) { ret err[fail.Fail].err{debug_failed(lc, res_bound.err)}; }
+    val err_described: err[mirl_module.Error] = mirl_module.describe_global(lc.m, g, opt[mirl_debug.Binding].some{res_bound.ok});
+    if (sel err_described.err) { ret err[fail.Fail].err{builder.module_refusal(err_described.err, "lower: mirl refused a global's debug variable")}; }
+    ret err[fail.Fail].ok{};
+}

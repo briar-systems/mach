@@ -1,0 +1,442 @@
+# the functions and globals of the object being built: its definitions, its declarations of what others
+# define, their alignment and thread model, and its anonymous constants
+
+use std.collections.map;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_view;
+use std.types.view.View;
+
+use A: std.allocator;
+
+use mach.base.fail;
+use mach.base.intern;
+use base_source:    mach.base.source;
+use ast_id:         mach.front.ast.id;
+use sema_interface: mach.front.sema.interface;
+use mach.front.sema.typename;
+use mach.lower.builder;
+use lower_context: mach.lower.context;
+use mach.lower.irt;
+use mach.lower.linkage;
+use mach.lower.secrecy;
+use lower_signature: mach.lower.signature;
+use lower_symbol:    mach.lower.symbol;
+use lower_trust:     mach.lower.trust;
+use mach.lower.value;
+use mach.session.module;
+use mach.type;
+use type_kind: mach.type.kind;
+use mink.base.intern.Name;
+use mink.base.table.Id;
+use mink_arch: mink.catalog.arch;
+use mink.model.symbol;
+use mirl_slice:    mirl.base.slice;
+use mbuild:        mirl.build.builder;
+use mirl_function: mirl.ir.function;
+use mirl.ir.function.ConstantTime;
+use mirl.ir.function.FunctionData;
+use mirl.ir.function.NO_EXTENSIONS;
+use mirl.ir.function.NO_PROMISES;
+use mirl.ir.function.Promise;
+use mirl.ir.function.Subject;
+use mirl_global: mirl.ir.global;
+use mirl.ir.global.GlobalData;
+use mirl.ir.global.Section;
+use mirl.ir.id;
+use mirl.ir.linkage.Linkage;
+use mirl_module: mirl.ir.module;
+use mirl.ir.relaxation;
+use mirl.ir.type.table.Type;
+
+# add a function to the module with what mach declares of it
+pub fun add_function(lc: *lower_context.LowerContext, data: FunctionData, info: lower_context.FnInfo) res[u32, fail.Fail] {
+    val f: id.Function = mbuild.function(?lc.builder.mb, data);
+    if (builder.failed(?lc.builder)) {
+        val err_why: err[fail.Fail] = builder.done(?lc.builder);
+        if (sel err_why.err) { ret res[u32, fail.Fail].err{err_why.err}; }
+    }
+    for (lc.unit.fns.len < f::usize) {
+        val res_gap: res[usize, A.Error] = collections_vector.push[lower_context.FnInfo](?lc.unit.fns, lower_context.FnInfo{name: intern.STR_NIL, line: 0, test: false, noreturn: false, defined: false});
+        if (sel res_gap.err) { ret res[u32, fail.Fail].err{fail.refused(res_gap.err)}; }
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[lower_context.FnInfo](?lc.unit.fns, info);
+    if (sel res_pushed.err) { ret res[u32, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret res[u32, fail.Fail].ok{f};
+}
+
+# the module's definition of a function, whose name the source in scope writes at `span`: a
+# reference earlier in the module declared it, and the definition takes the declaration's place
+pub fun define_function(lc: *lower_context.LowerContext, data: FunctionData, info: lower_context.FnInfo, span: base_source.Span, what: lower_context.Defines) res[u32, fail.Fail] {
+    val err_meant: err[fail.Fail] = lower_symbol.hold_definition(lc, info.name, span, what);
+    if (sel err_meant.err) { ret res[u32, fail.Fail].err{err_meant.err}; }
+    var defined: lower_context.FnInfo = info;
+    defined.at = base_source.location(lc.scope.a.file_id, span);
+    val opt_found: opt[id.Symbol] = mirl_module.symbol_of(lc.m, data.name);
+    if (sel opt_found.none) { ret add_function(lc, data, defined); }
+    if (!sel opt_found.some.function) {
+        ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, mirl_module.name_of(lc.m, data.name), opt[base_source.Span].some{span})};
+    }
+    val f: u32 = opt_found.some.function;
+    if (lc.unit.fns.data[f].defined) {
+        ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, mirl_module.name_of(lc.m, data.name), opt[base_source.Span].some{span})};
+    }
+    val node:       *mirl_function.Node          = ?lc.m.functions.data[f];
+    val was_pure:   bool                         = mirl_function.pure(?node.data);
+    val res_stated: res[FunctionData, fail.Fail] = owned_function_data(lc.m.a, data);
+    if (sel res_stated.err) { ret res[u32, fail.Fail].err{res_stated.err}; }
+    val err_released: err[A.Error] = function_data_dnit(lc.m.a, node.data);
+    node.data = res_stated.ok;
+    if (sel err_released.err) { ret res[u32, fail.Fail].err{fail.refused(err_released.err)}; }
+    lc.unit.fns.data[f] = defined;
+    if (was_pure) {
+        val err_kept: err[fail.Fail] = promise_pure(lc, f);
+        if (sel err_kept.err) { ret res[u32, fail.Fail].err{err_kept.err}; }
+    }
+    ret res[u32, fail.Fail].ok{f};
+}
+
+# `data` with every list and name it borrows copied into `a`, as mirl owns the data of a function it
+# holds. every other field is `data`'s own, so whatever a definition states reaches the module
+# ---
+# a:    the allocator of the module that will hold it
+# data: what a declaration states
+# ret:  the owned copy, released with function_data_dnit, or the allocator's refusal, which owns nothing
+fun owned_function_data(a: *A.Allocator, data: FunctionData) res[FunctionData, fail.Fail] {
+    var out: FunctionData = data;
+    out.extensions = NO_EXTENSIONS;
+    out.section    = opt[Section].none{};
+    out.secrets    = Slice[mirl_global.Secrecy]{data: nil, size: 0};
+    out.result     = mirl_global.Secrecy.public{};
+    out.pointers   = Slice[u32]{data: nil, size: 0};
+    out.promises   = NO_PROMISES;
+    var done: bool = false;
+    fin {
+        if (!done) { function_data_dnit(a, out); }
+    }
+
+    val res_extensions: res[Slice[View], A.Error] = mirl_slice.copy_views(a, data.extensions);
+    if (sel res_extensions.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_extensions.err)}; }
+    out.extensions = res_extensions.ok;
+    if (sel data.section.some) {
+        val res_placed: res[View, A.Error] = mirl_slice.copy_view(a, data.section.some.name);
+        if (sel res_placed.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_placed.err)}; }
+        out.section = opt[Section].some{Section{name: res_placed.ok, kind: data.section.some.kind}};
+    }
+
+    val res_secrets: res[Slice[mirl_global.Secrecy], A.Error] = mirl_module.copy_secrets(a, data.secrets);
+    if (sel res_secrets.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_secrets.err)}; }
+    out.secrets = res_secrets.ok;
+    val res_result: res[mirl_global.Secrecy, A.Error] = mirl_module.copy_secrecy(a, data.result);
+    if (sel res_result.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_result.err)}; }
+    out.result = res_result.ok;
+    val res_pointers: res[Slice[u32], A.Error] = mirl_slice.copy[u32](a, data.pointers);
+    if (sel res_pointers.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_pointers.err)}; }
+    out.pointers = res_pointers.ok;
+    val res_promises: res[Slice[Promise], A.Error] = mirl_module.copy_promises(a, data.promises);
+    if (sel res_promises.err) { ret res[FunctionData, fail.Fail].err{fail.refused(res_promises.err)}; }
+    out.promises = res_promises.ok;
+
+    done = true;
+    ret res[FunctionData, fail.Fail].ok{out};
+}
+
+# release what the function data `data` a module holds owns, giving the allocator's first refusal
+fun function_data_dnit(a: *A.Allocator, data: FunctionData) err[A.Error] {
+    var err_first: err[A.Error] = mirl_slice.views_dnit(a, data.extensions);
+    keep_first(?err_first, mirl_module.secrets_dnit(a, data.secrets));
+    keep_first(?err_first, mirl_module.secrecy_dnit(a, data.result));
+    keep_first(?err_first, mirl_slice.free[u32](a, data.pointers));
+    keep_first(?err_first, mirl_module.promises_dnit(a, data.promises));
+    if (sel data.section.some) { keep_first(?err_first, mirl_slice.view_free(a, data.section.some.name)); }
+    ret err_first;
+}
+
+# `next` into `first` where `first` holds no refusal yet
+fun keep_first(first: *err[A.Error], next: err[A.Error]) {
+    if (!sel first.err) { @first = next; }
+}
+
+# state function `f` pure (`mirl.ir.function.Fact.pure`), as a function given to a pure function type is: mirl checks
+# the statement where `f`'s body is in the unit, refusing it with the effect that breaks it, and trusts it where the
+# body is another unit's
+pub fun promise_pure(lc: *lower_context.LowerContext, f: u32) err[fail.Fail] {
+    if (mirl_function.pure(?lc.m.functions.data[f].data)) { ret err[fail.Fail].ok{}; }
+    val err_added: err[mirl_module.Error] = mirl_module.add_promise(lc.m, f, Promise{fact: mirl_function.Fact.pure{}, at: Slice[u32]{data: nil, size: 0}, of: Subject.function{}});
+    if (sel err_added.err) { ret err[fail.Fail].err{fail.message("lower: mirl refused the statement that a function is pure")}; }
+    ret err[fail.Fail].ok{};
+}
+
+# the module's definition of the global `name`, in place of a declaration a reference made
+pub fun define_global(lc: *lower_context.LowerContext, name: intern.StrId, g: GlobalData, span: base_source.Span) res[u32, fail.Fail] {
+    val err_meant: err[fail.Fail] = lower_symbol.hold_definition(lc, name, span, lower_context.Defines.declaration{});
+    if (sel err_meant.err) { ret res[u32, fail.Fail].err{err_meant.err}; }
+    val opt_found: opt[id.Symbol] = mirl_module.symbol_of(lc.m, g.name);
+    if (sel opt_found.none) { ret add_global(lc, g); }
+    if (!sel opt_found.some.global) {
+        ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, mirl_module.name_of(lc.m, g.name), opt[base_source.Span].some{span})};
+    }
+    val at:      u32               = opt_found.some.global;
+    val node:    *mirl_global.Node = ?lc.m.globals.data[at];
+    val defined: bool              = sel node.data.initial.some;
+    if (defined) {
+        ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, mirl_module.name_of(lc.m, g.name), opt[base_source.Span].some{span})};
+    }
+    val res_stated: res[GlobalData, fail.Fail] = owned_global_data(lc.m.a, g);
+    if (sel res_stated.err) { ret res[u32, fail.Fail].err{res_stated.err}; }
+    val err_released: err[A.Error] = global_data_dnit(lc.m.a, node.data);
+    node.data = res_stated.ok;
+    if (sel err_released.err) { ret res[u32, fail.Fail].err{fail.refused(err_released.err)}; }
+    if (sel g.initial.some) {
+        val err_given: err[mirl_module.Error] = mirl_module.initialize(lc.m, at, g.initial.some);
+        if (sel err_given.err) { ret res[u32, fail.Fail].err{builder.module_refusal(err_given.err, "lower: mirl refused a global's initial value")}; }
+    }
+    ret res[u32, fail.Fail].ok{at};
+}
+
+# `g` without its initial value, its section name and secret ranges copied into `a`, as mirl owns the data
+# of a global it holds. every other field is `g`'s own, so whatever a definition states reaches the module
+# ---
+# a:   the allocator of the module that will hold it
+# g:   what a definition states
+# ret: the owned copy, released with global_data_dnit, or the allocator's refusal, which owns nothing
+fun owned_global_data(a: *A.Allocator, g: GlobalData) res[GlobalData, fail.Fail] {
+    var out: GlobalData = g;
+    out.initial = opt[id.Constant].none{};
+    val res_secret: res[mirl_global.Secrecy, A.Error] = mirl_module.copy_secrecy(a, g.secret);
+    if (sel res_secret.err) { ret res[GlobalData, fail.Fail].err{fail.refused(res_secret.err)}; }
+    out.secret = res_secret.ok;
+    if (sel g.section.some) {
+        val res_named: res[View, A.Error] = mirl_slice.copy_view(a, g.section.some.name);
+        if (sel res_named.err) {
+            mirl_module.secrecy_dnit(a, out.secret);
+            ret res[GlobalData, fail.Fail].err{fail.refused(res_named.err)};
+        }
+        out.section = opt[Section].some{Section{name: res_named.ok, kind: g.section.some.kind}};
+    }
+    ret res[GlobalData, fail.Fail].ok{out};
+}
+
+# release what the global data `g` a module holds owns, giving the allocator's first refusal
+fun global_data_dnit(a: *A.Allocator, g: GlobalData) err[A.Error] {
+    var err_first: err[A.Error] = mirl_module.secrecy_dnit(a, g.secret);
+    if (sel g.section.some) { keep_first(?err_first, mirl_slice.view_free(a, g.section.some.name)); }
+    ret err_first;
+}
+
+# the module's function `name`, declared here with `linkage` when another object defines it, with what its declaration
+# `trusted` states and the secret parameters and result its signature does, which are what a caller may trust of it
+pub fun ensure_extern_function(lc: *lower_context.LowerContext, name: intern.StrId, sig: lower_signature.FnSig, linkage: Linkage, trusted: lower_trust.Trusted) res[u32, fail.Fail] {
+    val opt_existing: opt[u32] = lower_symbol.function_named(lc, name);
+    if (sel opt_existing.some) { ret res[u32, fail.Fail].ok{opt_existing.some}; }
+    val opt_shared: opt[u32] = lower_symbol.global_named(lc, name);
+    if (sel opt_shared.some) { ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, lower_symbol.view_text(lc, name), opt[base_source.Span].none{})}; }
+    var secrets:  collections_vector.Vector[mirl_global.Secrecy] = collections_vector.init[mirl_global.Secrecy](lc.s.alloc);
+    var ranges:   collections_vector.Vector[mirl_global.Range]   = collections_vector.init[mirl_global.Range](lc.s.alloc);
+    var pointers: collections_vector.Vector[u32]                 = collections_vector.init[u32](lc.s.alloc);
+    fin {
+        collections_vector.dnit[mirl_global.Secrecy](?secrets);
+        collections_vector.dnit[mirl_global.Range](?ranges);
+        collections_vector.dnit[u32](?pointers);
+    }
+    var result:     mirl_global.Secrecy = mirl_global.Secrecy.public{};
+    val err_stated: err[fail.Fail]      = secrecy.declared_secrets(lc, sig, ?secrets, ?result, ?ranges, ?pointers);
+    if (sel err_stated.err) { ret res[u32, fail.Fail].err{err_stated.err}; }
+    var promised: lower_trust.Promising = lower_trust.promising_init(lc);
+    fin { lower_trust.promising_dnit(?promised); }
+    val err_promised: err[fail.Fail] = lower_trust.promising(lc, sig, trusted.promised, trusted.params, lower_trust.Own{pure: trusted.pure, relaxed: relaxation.EXACT}, ?promised);
+    if (sel err_promised.err) { ret res[u32, fail.Fail].err{err_promised.err}; }
+    ret add_function(lc, FunctionData{name: lower_symbol.symbol_name(lc, name), signature: sig.sig, linkage: linkage, constant_time: trusted.timed, extensions: NO_EXTENSIONS, alignment: opt[u64].none{}, section: opt[Section].none{}, secrets: Slice[mirl_global.Secrecy]{data: secrets.data, size: secrets.len}, result: result, pointers: Slice[u32]{data: pointers.data, size: pointers.len}, promises: lower_trust.promises(?promised), cold: trusted.cold},
+        lower_context.FnInfo{name: name, line: 0, test: false, noreturn: false, defined: false});
+}
+
+# the declaration a call through a value of the function type `tid` states its callee keeps, none for a type marked
+# with no constant-time mode and not pure: the type's mode, its purity, and the secret parameters, secret result and
+# public pointers a function of that signature declares, so the call is trusted as one naming such a function is. a value of the type holds only
+# a function declared so, which sema decides, and the declaration names no symbol
+pub fun stated_callee(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[opt[id.Stated], fail.Fail] {
+    val bare:  type_kind.TypeId = type.strip_secret(lc.s.types, tid);
+    val timed: u8               = type.timed_of(lc.s.types, bare);
+    val pure:  bool             = type.pure_of(lc.s.types, bare);
+    if (timed == type.TIMED_NONE && !pure) { ret res[opt[id.Stated], fail.Fail].ok{opt[id.Stated].none{}}; }
+    val opt_held: opt[*id.Stated] = map.get[type_kind.TypeId, id.Stated](?lc.stated, ?bare);
+    if (sel opt_held.some) { ret res[opt[id.Stated], fail.Fail].ok{opt[id.Stated].some{@opt_held.some}}; }
+    val res_sig: res[lower_signature.FnSig, fail.Fail] = lower_signature.fn_sig_of_type(lc, bare);
+    if (sel res_sig.err) { ret res[opt[id.Stated], fail.Fail].err{res_sig.err}; }
+    var secrets:  collections_vector.Vector[mirl_global.Secrecy] = collections_vector.init[mirl_global.Secrecy](lc.s.alloc);
+    var ranges:   collections_vector.Vector[mirl_global.Range]   = collections_vector.init[mirl_global.Range](lc.s.alloc);
+    var pointers: collections_vector.Vector[u32]                 = collections_vector.init[u32](lc.s.alloc);
+    fin {
+        collections_vector.dnit[mirl_global.Secrecy](?secrets);
+        collections_vector.dnit[mirl_global.Range](?ranges);
+        collections_vector.dnit[u32](?pointers);
+    }
+    var result:     mirl_global.Secrecy = mirl_global.Secrecy.public{};
+    val err_stated: err[fail.Fail]      = secrecy.declared_secrets(lc, res_sig.ok, ?secrets, ?result, ?ranges, ?pointers);
+    if (sel err_stated.err) { ret res[opt[id.Stated], fail.Fail].err{err_stated.err}; }
+    val res_spelled: res[str, fail.Fail] = typename.type_to_str(lc.s, bare);
+    if (sel res_spelled.err) { ret res[opt[id.Stated], fail.Fail].err{res_spelled.err}; }
+    val named: Id[Name] = mbuild.symbol_name(?lc.builder.mb, str_view(res_spelled.ok));
+    typename.type_str_free(lc.s, res_spelled.ok);
+    if (builder.failed(?lc.builder)) {
+        val err_why: err[fail.Fail] = builder.done(?lc.builder);
+        if (sel err_why.err) { ret res[opt[id.Stated], fail.Fail].err{err_why.err}; }
+    }
+    var mode: ConstantTime = ConstantTime.none{};
+    if (timed == type.TIMED_SOFT) { mode = ConstantTime.soft{}; }
+    or (timed == type.TIMED_HARD) { mode = ConstantTime.hard{}; }
+    var promised: lower_trust.Promising = lower_trust.promising_init(lc);
+    fin { lower_trust.promising_dnit(?promised); }
+    val err_promised: err[fail.Fail] = lower_trust.promising(lc, res_sig.ok, 0, lower_trust.NO_PARAMS, lower_trust.Own{pure: pure, relaxed: relaxation.EXACT}, ?promised);
+    if (sel err_promised.err) { ret res[opt[id.Stated], fail.Fail].err{err_promised.err}; }
+    val res_added: res[id.Stated, mirl_module.Error] = mirl_module.add_stated(lc.m, FunctionData{name: named, signature: res_sig.ok.sig, linkage: lower_symbol.external_linkage(), constant_time: mode, extensions: NO_EXTENSIONS, alignment: opt[u64].none{}, section: opt[Section].none{}, secrets: Slice[mirl_global.Secrecy]{data: secrets.data, size: secrets.len}, result: result, pointers: Slice[u32]{data: pointers.data, size: pointers.len}, promises: lower_trust.promises(?promised)});
+    if (sel res_added.err) { ret res[opt[id.Stated], fail.Fail].err{fail.message("lower: mirl refused the declaration a marked function type states")}; }
+    val res_kept: res[bool, A.Error] = map.insert[type_kind.TypeId, id.Stated](?lc.stated, bare, res_added.ok);
+    if (sel res_kept.err) { ret res[opt[id.Stated], fail.Fail].err{fail.refused(res_kept.err)}; }
+    ret res[opt[id.Stated], fail.Fail].ok{opt[id.Stated].some{res_added.ok}};
+}
+
+# the alignment every definition of a global of source type `sem` lowered as `ir` holds, and
+# so the one a declaration of it may assume: the alignment its `#[align]` states, `stated`, 0
+# for none, the type's, and the floor the target's convention states for an array variable of
+# its size, which a global `#[at]` places, `placed`, at the address its author states, keeps
+# no floor of
+pub fun global_align(lc: *lower_context.LowerContext, stated: u64, placed: bool, sem: type_kind.TypeId, ir: Type) res[u64, fail.Fail] {
+    var align: u64 = lower_context.storage_align(lc, ir);
+    if (stated > align) { align = stated; }
+    val convention: *mink_arch.Abi = lc.facts.convention;
+    if (convention == nil || placed) { ret res[u64, fail.Fail].ok{align}; }
+    val opt_t: opt[*type.Type] = type.get(lc.s.types, type.strip_secret(lc.s.types, sem));
+    if (sel opt_t.none)                          { ret res[u64, fail.Fail].ok{align}; }
+    if (opt_t.some.kind != type_kind.TYPE_ARRAY) { ret res[u64, fail.Fail].ok{align}; }
+    val res_size: res[u64, fail.Fail] = irt.size(?lc.builder.layout, ir, lower_context.host_space(lc));
+    if (sel res_size.err) { ret res[u64, fail.Fail].err{res_size.err}; }
+    val floor: u64 = mink_arch.array_align(convention, res_size.ok);
+    if (floor > align) { align = floor; }
+    ret res[u64, fail.Fail].ok{align};
+}
+
+# the alignment every definition of the module global `declaration` declares holds, of
+# source type `sem` lowered as `ir`, as its module's interface states it (`global_align`)
+pub fun declared_align(lc: *lower_context.LowerContext, declaration: *sema_interface.Declaration, sem: type_kind.TypeId, ir: Type) res[u64, fail.Fail] {
+    ret global_align(lc, declaration.align::u64, (declaration.flags & sema_interface.DECLARATION_PLACED) != 0, sem, ir);
+}
+
+# `declared_align` of the global `decl` of module `origin`
+pub fun origin_align(lc: *lower_context.LowerContext, origin: module.ModuleId, decl: ast_id.DeclId, sem: type_kind.TypeId, ir: Type) res[u64, fail.Fail] {
+    val res_found: res[lower_context.Declared, fail.Fail] = lower_context.declared_at(lc, origin, decl);
+    if (sel res_found.err) { ret res[u64, fail.Fail].err{res_found.err}; }
+    ret declared_align(lc, res_found.ok.declaration, sem, ir);
+}
+
+# the module's global `name` of `ty`, of source type `sem` (TYPE_NIL for bytes no source
+# type describes), declared here with `linkage` when another object defines it, which the
+# program never writes where `constant` holds, and which every definition holds at `align`,
+# stated where it passes the type's own
+pub fun ensure_extern_global(lc: *lower_context.LowerContext, name: intern.StrId, ty: Type, tls: opt[mirl_global.Tls], sem: type_kind.TypeId, linkage: Linkage, constant: bool, align: u64) res[u32, fail.Fail] {
+    val opt_existing: opt[u32] = lower_symbol.global_named(lc, name);
+    if (sel opt_existing.some) { ret res[u32, fail.Fail].ok{opt_existing.some}; }
+    val opt_shared: opt[u32] = lower_symbol.function_named(lc, name);
+    if (sel opt_shared.some) { ret res[u32, fail.Fail].err{lower_symbol.symbol_twice(lc, lower_symbol.view_text(lc, name), opt[base_source.Span].none{})}; }
+    var ranges: collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](lc.s.alloc);
+    fin { collections_vector.dnit[mirl_global.Range](?ranges); }
+    val res_secret: res[mirl_global.Secrecy, fail.Fail] = secrecy.global_secrecy(lc, sem, ty, ?ranges);
+    if (sel res_secret.err) { ret res[u32, fail.Fail].err{res_secret.err}; }
+    var g: GlobalData;
+    g.name      = lower_symbol.symbol_name(lc, name);
+    g.type      = ty;
+    g.initial   = opt[id.Constant].none{};
+    g.alignment = opt[u64].none{};
+    if (align > lower_context.storage_align(lc, ty)) { g.alignment = opt[u64].some{align}; }
+    g.section  = opt[Section].none{};
+    g.tls      = tls;
+    g.linkage  = linkage;
+    g.constant = constant;
+    g.secret   = res_secret.ok;
+    ret add_global(lc, g);
+}
+
+# how a thread-local of this lowering's image is reached: an executable's own block sits
+# at an offset the link fixes, and a shared library's at one its loader fixes at start,
+# so a library that loads after start has no static block to hold it (no general-dynamic
+# access is lowered). a thread-local another image may define is reached as a library's
+pub fun thread_model(lc: *lower_context.LowerContext, foreign_image: bool) opt[mirl_global.Tls] {
+    if (lc.shared_artifact || foreign_image) { ret opt[mirl_global.Tls].some{mirl_global.Tls.initial_exec{}}; }
+    ret opt[mirl_global.Tls].some{mirl_global.Tls.local_exec{}};
+}
+
+# the thread model a reference to the module binding `d` declares takes, none for one
+# that is not thread-local
+pub fun declared_thread(lc: *lower_context.LowerContext, d: lower_context.Declared) opt[mirl_global.Tls] {
+    if ((d.declaration.flags & sema_interface.DECLARATION_THREAD) == 0) { ret opt[mirl_global.Tls].none{}; }
+    ret thread_model(lc, (d.declaration.flags & sema_interface.DECLARATION_EXT) != 0);
+}
+
+# add a global to the module
+# ---
+# lc:  the lowering context
+# g:   what it is
+# ret: its index, or the builder's first failure, lowering's own before mirl's
+pub fun add_global(lc: *lower_context.LowerContext, g: GlobalData) res[u32, fail.Fail] {
+    val made: id.Global = mbuild.global(?lc.builder.mb, g);
+    if (builder.failed(?lc.builder)) {
+        val err_why: err[fail.Fail] = builder.done(?lc.builder);
+        if (sel err_why.err) { ret res[u32, fail.Fail].err{err_why.err}; }
+    }
+    ret res[u32, fail.Fail].ok{made};
+}
+
+# a read-only literal global of the module's own holding the constant `v`, whose address is the value, placed at its own
+# alignment as literal data is
+pub fun constant_global(lc: *lower_context.LowerContext, v: value.Value) res[value.Value, fail.Fail] {
+    val res_name: res[intern.StrId, fail.Fail] = anon_global_name(lc, lc.m.globals.len::u32);
+    if (sel res_name.err) { ret res[value.Value, fail.Fail].err{res_name.err}; }
+    val c:         id.Constant    = builder.constant_of(?lc.builder, v);
+    val err_built: err[fail.Fail] = lower_context.builder_state(lc);
+    if (sel err_built.err) { ret res[value.Value, fail.Fail].err{err_built.err}; }
+    var g: GlobalData;
+    g.name      = lower_symbol.symbol_name(lc, res_name.ok);
+    g.type      = v.ty;
+    g.initial   = opt[id.Constant].some{c};
+    g.alignment = opt[u64].none{};
+    g.section   = opt[Section].none{};
+    g.tls       = opt[mirl_global.Tls].none{};
+    g.linkage   = Linkage{binding: ?symbol.LOCAL, visibility: ?symbol.DEFAULT};
+    g.constant  = true;
+    g.literal   = true;
+    val res_added: res[u32, fail.Fail] = add_global(lc, g);
+    if (sel res_added.err) { ret res[value.Value, fail.Fail].err{res_added.err}; }
+    val space: u32 = builder.global_space(?lc.builder, res_added.ok);
+    ret res[value.Value, fail.Fail].ok{value.global(res_added.ok, builder.ptr_in(?lc.builder, space), space)};
+}
+
+# the name of the `n`th anonymous global, `.Lc.` and eight hexadecimal digits
+fun anon_global_name(lc: *lower_context.LowerContext, n: u32) res[intern.StrId, fail.Fail] {
+    var buf: [16]u8;
+    buf[0] = '.';
+    buf[1] = 'L';
+    buf[2] = 'c';
+    buf[3] = '.';
+    var len: usize = 4;
+    var d:   u32   = 0;
+    for (d < 8) {
+        val shift: u32 = (7 - d) * 4;
+        val nib:   u32 = (n >> shift) & 0xF;
+        var c:     u8  = nib::u8 + 0x30;
+        if (nib > 9) { c = nib::u8 - 10 + 0x61; }
+        buf[len] = c;
+        len      = len + 1;
+        d        = d + 1;
+    }
+    val res_name: res[intern.StrId, A.Error] = intern.bytes_add(lc.s.interner, (?buf[0])::str, len);
+    if (sel res_name.err) { ret res[intern.StrId, fail.Fail].err{fail.refused(res_name.err)}; }
+    ret res[intern.StrId, fail.Fail].ok{res_name.ok};
+}

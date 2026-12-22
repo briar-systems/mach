@@ -1,0 +1,207 @@
+# the mirl signature of a function: from its source type, a C-variadic call of it or a pack instance of it,
+# each parameter and result with the extension and convention the source states
+
+use collections_vector: std.collections.vector;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use A: std.allocator;
+
+use mach.base.fail;
+use ast_id:        mach.front.ast.id;
+use sema_instance: mach.front.sema.instance;
+use lower_context: mach.lower.context;
+use mach.lower.irt;
+use mach.lower.irtype;
+use mach.type;
+use type_kind: mach.type.kind;
+use type_prim: mach.type.prim;
+use mach.type.shape;
+use types_calling: mirl.ir.type.calling;
+use types:         mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl_convention: mirl.target.abi.convention;
+
+# the source result type of the function `did` declares
+# ---
+# lc:  the lowering context
+# did: the declaration
+# ret: the result type, TYPE_NIL for no result or a declaration that is no function
+pub fun decl_ret_sem(lc: *lower_context.LowerContext, did: ast_id.DeclId) type_kind.TypeId {
+    val fn_ty:           type_kind.TypeId = lower_context.decl_type_of(lc, did);
+    val opt_types_entry: opt[*type.Type]  = type.get(lc.s.types, fn_ty);
+    if (sel opt_types_entry.none) { ret type_kind.TYPE_NIL; }
+    val t: *type.Type = opt_types_entry.some;
+    if (t.kind != type_kind.TYPE_FUN) { ret type_kind.TYPE_NIL; }
+    ret t.data.fn.ret_type;
+}
+
+# a function's ir signature and the source types it was lowered from, each narrow integer of it
+# stating the extension its source type's signedness gives it
+# ---
+# sig:       its ir signature
+# sem:       the source function type, type_kind.TYPE_NIL for a signature no source type states, as a class copy's
+# fixed:     how many of its parameters are the source type's own
+# extra:     the source type of each parameter past those, a pack instance's element types
+# extra_len: how many there are
+# ret:       the source type of its result, type_kind.TYPE_NIL where no source type states it
+pub rec FnSig {
+    sig:       Type;
+    sem:       type_kind.TypeId;
+    fixed:     u32;
+    extra:     *type_kind.TypeId;
+    extra_len: u32;
+    ret:       type_kind.TypeId;
+}
+
+# the ir signature `sig` with no source types
+pub fun bare_sig(sig: Type) FnSig {
+    ret FnSig{sig: sig, sem: type_kind.TYPE_NIL, fixed: 0, extra: nil, extra_len: 0, ret: type_kind.TYPE_NIL};
+}
+
+# the ir signature `sig` whose source result is `result`, which is all a declaration reads of the source types beyond
+# its secrets
+pub fun returning(sig: Type, result: type_kind.TypeId) FnSig {
+    var out: FnSig = bare_sig(sig);
+    out.ret = result;
+    ret out;
+}
+
+# the signature of the function `did` declares
+pub fun lower_fn_sig(lc: *lower_context.LowerContext, did: ast_id.DeclId) res[FnSig, fail.Fail] {
+    ret fn_sig_of_type(lc, lower_context.decl_type_of(lc, did));
+}
+
+# the signature a value of the source function type `tid` is called through
+pub fun fn_sig_of_type(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[FnSig, fail.Fail] {
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, type.strip_secret(lc.s.types, tid));
+    if (sel opt_types_entry.none) { ret res[FnSig, fail.Fail].err{fail.message("lower: a signature asked of a type that is no function")}; }
+    val fn: *type.Type = opt_types_entry.some;
+    if (fn.kind != type_kind.TYPE_FUN) { ret res[FnSig, fail.Fail].err{fail.message("lower: a signature asked of a type that is no function")}; }
+    val res_made: res[FnSig, fail.Fail] = signature_of(lc, type.strip_secret(lc.s.types, tid), fn.data.fn.ret_type, fn, fn.data.fn.params_len, nil, 0);
+    if (sel res_made.err)       { ret res_made; }
+    if (!fn.data.fn.c_variadic) { ret res_made; }
+    # a C-variadic function is declared variadic, and each call states the signature of what it passes
+    val res_declared: res[Type, fail.Fail] = irt.variadic(?lc.m.types, res_made.ok.sig);
+    if (sel res_declared.err) { ret res[FnSig, fail.Fail].err{res_declared.err}; }
+    var variadic: FnSig = res_made.ok;
+    variadic.sig = res_declared.ok;
+    ret res[FnSig, fail.Fail].ok{variadic};
+}
+
+# the C-variadic function type `tid` stands for, none for any other type
+fun c_variadic_fn(lc: *lower_context.LowerContext, tid: type_kind.TypeId) opt[*type.Type] {
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, type.strip_secret(lc.s.types, tid));
+    if (sel opt_types_entry.none)                                                                    { ret opt_types_entry; }
+    if (opt_types_entry.some.kind != type_kind.TYPE_FUN || !opt_types_entry.some.data.fn.c_variadic) { ret opt[*type.Type].none{}; }
+    ret opt_types_entry;
+}
+
+# how many parameters the C-variadic function type `tid` names, none for any other type
+pub fun c_variadic_fixed(lc: *lower_context.LowerContext, tid: type_kind.TypeId) opt[u32] {
+    val opt_c_variadic_fn: opt[*type.Type] = c_variadic_fn(lc, tid);
+    if (sel opt_c_variadic_fn.none) { ret opt[u32].none{}; }
+    ret opt[u32].some{opt_c_variadic_fn.some.data.fn.params_len};
+}
+
+# the signature one call of the C-variadic function type `tid` is made through: its
+# named parameters and then the `tail_len` types at `tail` of the arguments it passes
+# unnamed, as mirl states a variadic call
+pub fun variadic_sig_of_type(lc: *lower_context.LowerContext, tid: type_kind.TypeId, tail: *type_kind.TypeId, tail_len: u32) res[FnSig, fail.Fail] {
+    val opt_c_variadic_fn: opt[*type.Type] = c_variadic_fn(lc, tid);
+    if (sel opt_c_variadic_fn.none) { ret res[FnSig, fail.Fail].err{fail.message("lower: a variadic signature asked of a type that is no C-variadic function")}; }
+    ret signature_of(lc, type.strip_secret(lc.s.types, tid), opt_c_variadic_fn.some.data.fn.ret_type, opt_c_variadic_fn.some, opt_c_variadic_fn.some.data.fn.params_len, tail, tail_len);
+}
+
+# the extension a convention gives an integer narrower than a register: its declared
+# signedness. a bool is a byte read unsigned
+pub fun ext_of(lc: *lower_context.LowerContext, sem: type_kind.TypeId) types.Extension {
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, type.strip_secret(lc.s.types, sem));
+    if (sel opt_types_entry.none) { ret types.Extension.none{}; }
+    val d: type_prim.PrimDesc = type_prim.prim_desc(opt_types_entry.some.kind);
+    if (d.class != type_prim.PRIM_CLASS_INT || d.bits >= 64) { ret types.Extension.none{}; }
+    if (d.signed)                                            { ret types.Extension.sext{}; }
+    ret types.Extension.zext{};
+}
+
+# a signature of `fixed` parameters of the function type `fn` and then the `extra` types a
+# pack expands to, returning `ret_sem`
+fun signature_of(lc: *lower_context.LowerContext, fn_ty: type_kind.TypeId, ret_sem: type_kind.TypeId, fn: *type.Type, fixed: u32, extra: *type_kind.TypeId, extra_len: u32) res[FnSig, fail.Fail] {
+    val total:  u32                                        = fixed + extra_len;
+    var params: collections_vector.Vector[Type]            = collections_vector.init[Type](lc.s.alloc);
+    var exts:   collections_vector.Vector[types.Extension] = collections_vector.init[types.Extension](lc.s.alloc);
+    fin {
+        collections_vector.dnit[Type](?params);
+        collections_vector.dnit[types.Extension](?exts);
+    }
+    var i: u32 = 0;
+    for (i < total) {
+        var p_sem: type_kind.TypeId = type_kind.TYPE_NIL;
+        if (i < fixed) {
+            val opt_param: opt[type_kind.TypeId] = type.get_param(lc.s.types, fn.data.fn.params_start + i);
+            if (sel opt_param.some) { p_sem = opt_param.some; }
+        }
+        or { p_sem = extra[i - fixed]; }
+        val res_param: res[Type, fail.Fail] = irtype.lower_type(lc, p_sem);
+        if (sel res_param.err) { ret res[FnSig, fail.Fail].err{res_param.err}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[Type](?params, res_param.ok);
+        if (sel res_pushed.err) { ret res[FnSig, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        val res_extended: res[usize, A.Error] = collections_vector.push[types.Extension](?exts, ext_of(lc, p_sem));
+        if (sel res_extended.err) { ret res[FnSig, fail.Fail].err{fail.refused(res_extended.err)}; }
+        i = i + 1;
+    }
+    val res_ret: res[Type, fail.Fail] = irtype.lower_type(lc, ret_sem);
+    if (sel res_ret.err) { ret res[FnSig, fail.Fail].err{res_ret.err}; }
+    var result:     Type            = res_ret.ok;
+    var result_ext: types.Extension = ext_of(lc, ret_sem);
+    # a tag states its case count, which mach's own convention reads to return a case of two in a flag
+    if (type.is_tag(lc.s.types, ret_sem)) {
+        val res_placed: res[shape.Placement, fail.Fail] = irtype.tag_placement(lc, ret_sem);
+        if (sel res_placed.err)            { ret res[FnSig, fail.Fail].err{res_placed.err}; }
+        if (res_placed.ok.cases.size >= 2) { result_ext = types.Extension.cases{res_placed.ok.cases.size::u32}; }
+    }
+    var rn: u32 = 1;
+    if (irt.is_none(result)) { rn = 0; }
+    val res_sig: res[Type, fail.Fail] = irt.signature(?lc.m.types, params.data, exts.data, total, ?result, ?result_ext, rn);
+    if (sel res_sig.err) { ret res[FnSig, fail.Fail].err{res_sig.err}; }
+    var sig:     Type                       = res_sig.ok;
+    val opt_own: opt[types_calling.Calling] = own_row(lc, fn);
+    if (sel opt_own.some) {
+        val res_own: res[Type, fail.Fail] = irt.convened(?lc.m.types, sig, opt_own.some);
+        if (sel res_own.err) { ret res[FnSig, fail.Fail].err{res_own.err}; }
+        sig = res_own.ok;
+    }
+    ret res[FnSig, fail.Fail].ok{FnSig{sig: sig, sem: fn_ty, fixed: fixed, extra: extra, extra_len: extra_len, ret: ret_sem}};
+}
+
+# the row mach's own convention calls a function of type `fn` by: the target's own row in mach's role where the
+# target states one, none for the platform's convention, which is the target's own row, and for a target with no
+# row of mach's, whose functions mach's convention calls by the platform's
+fun own_row(lc: *lower_context.LowerContext, fn: *type.Type) opt[types_calling.Calling] {
+    if (fn.data.fn.convention != type.CONVENTION_MACH || fn.data.fn.c_variadic) { ret opt[types_calling.Calling].none{}; }
+    val d: mirl_convention.Declared = lc.machine.target.convention;
+    if (!(sel d.rows)) { ret opt[types_calling.Calling].none{}; }
+    val row: *mirl_convention.Convention = d.rows.default;
+    if (sel row.internal.none) { ret opt[types_calling.Calling].none{}; }
+    ret opt[types_calling.Calling].some{types_calling.Calling{abi: row.abi, role: types_calling.Role.mach{}}};
+}
+
+# the signature of a pack instance of the function typed `fn_ty`: its fixed parameters, then
+# one per element of the pack
+pub fun pack_instance_sig(lc: *lower_context.LowerContext, fn_ty: type_kind.TypeId, elems: *type_kind.TypeId, elem_len: u32) res[FnSig, fail.Fail] {
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, type.strip_secret(lc.s.types, fn_ty));
+    if (sel opt_types_entry.none) { ret res[FnSig, fail.Fail].err{fail.message("lower: a pack instance's signature is not a function with a pack")}; }
+    val fn: *type.Type = opt_types_entry.some;
+    if (fn.kind != type_kind.TYPE_FUN || fn.data.fn.params_len == 0) {
+        ret res[FnSig, fail.Fail].err{fail.message("lower: a pack instance's signature is not a function with a pack")};
+    }
+    ret signature_of(lc, type.strip_secret(lc.s.types, fn_ty), fn.data.fn.ret_type, fn, fn.data.fn.params_len - 1, elems, elem_len);
+}
+
+# the signature an instance is referenced under: the one sema settled when it asked for it
+pub fun instance_ref_sig(lc: *lower_context.LowerContext, item: *sema_instance.Instance) res[FnSig, fail.Fail] {
+    val sig: type_kind.TypeId = lower_context.substitute_type(lc, item.sig);
+    if (item.kind == sema_instance.KIND_PACK) { ret pack_instance_sig(lc, sig, item.pack, item.pack_len); }
+    ret fn_sig_of_type(lc, sig);
+}
