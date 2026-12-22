@@ -221,7 +221,11 @@ val raw: ptr = args :~ ptr; # refused: a cast in either direction
 Each is `abi_type.opaque`: ``a `va_list` cannot be read, constructed or stored.
 receive it as a parameter and pass it to the C function that consumes it``. A
 union field, a tag payload, an array parameter and a secret parameter are refused
-the same way.
+the same way. So is a value of a type that stores one without spelling it in a
+declaration: an instance of a generic whose argument puts it in a field, as
+`Box[VaList]`, and an anonymous record. A generic function is held to the rules at
+its type arguments, so `forward[VaList](args)` may take one as a `T`, and an
+instance that returns a `T` may not.
 
 Reading one needs `va_arg`, and mach cannot have `va_arg`: it has no runtime
 variadics, so it has no callee that walks its own argument tail. That is not a gap
