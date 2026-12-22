@@ -69,8 +69,13 @@ val STATE_NEW:     State = 0;
 val STATE_LOADING: State = 1;
 val STATE_DONE:    State = 2;
 
-# a public constant a module binds in its build frame, exported to the gates of its importers
+# a constant a module exports, as one frame reads it
+# ---
+# frame: FRAME_BUILD or a union tuple
+# name:  the name it is exported under
+# value: what it evaluated to in that frame
 rec Const {
+    frame: u32;
     name:  intern.StrId;
     value: comptime_value.CTValue;
 }
@@ -157,7 +162,7 @@ pub rec Tuple {
 # lowers:       the modules it imports through a `use` or `fwd` not marked `#[testing]`, which a build
 #               that runs no tests emits along: a module reached only through `#[testing] use` is
 #               checked and emitted only in a test build
-# consts:       the public constants it exports to its importers' gates
+# consts:       the public constants it exports to its importers' gates, per frame
 # bindings:     one record per import declaration the walk reached
 # binders:      where a demand finds each name a declaration list binds, built once per syntax
 #               (see demand_index)
@@ -753,10 +758,13 @@ pub fun module_reload(l: *Loader, mid: module.ModuleId) res[bool, fail.Fail] {
     }
     val saved_artifact: intern.StrId = l.artifact;
     l.artifact = m.artifact;
-    val res_walk: res[comptime_gate.GateOutcome, fail.Fail] = walk_module_for_load(l, mid);
+    val res_walk:  res[comptime_gate.GateOutcome, fail.Fail] = walk_module_for_load(l, mid);
+    var err_asked: err[fail.Fail]                            = err[fail.Fail].ok{};
+    if (sel res_walk.ok) { err_asked = consts_redemand(l, mid, ?old_consts); }
     l.artifact = saved_artifact;
     state_set(l, mid, STATE_DONE);
-    if (sel res_walk.err) { ret res[bool, fail.Fail].err{res_walk.err}; }
+    if (sel res_walk.err)  { ret res[bool, fail.Fail].err{res_walk.err}; }
+    if (sel err_asked.err) { ret res[bool, fail.Fail].err{err_asked.err}; }
     m.outcome = res_walk.ok;
 
     if (module_count(l) != old_modules)        { ret res[bool, fail.Fail].ok{false}; }
@@ -798,13 +806,34 @@ fun same_ct_value(a: *comptime_value.CTValue, b: *comptime_value.CTValue) bool {
     ret false;
 }
 
+# a union tuple's frame holds only what importers asked it for, so a reloaded module is asked for
+# the same again before the two are compared
+fun consts_redemand(l: *Loader, mid: module.ModuleId, old: *collections_vector.Vector[Const]) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < old.len) {
+        val c: Const = old.data[i];
+        i = i + 1;
+        if (c.frame == FRAME_BUILD) { cnt; }
+        val res_asked: res[opt[comptime_value.CTValue], fail.Fail] = const_import(l, mid, c.name, c.frame);
+        if (sel res_asked.err) { ret err[fail.Fail].err{res_asked.err}; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# whether two modules export the same constants, in whatever order each bound them
 fun same_consts(a: *collections_vector.Vector[Const], b: *collections_vector.Vector[Const]) bool {
     if (a.len != b.len) { ret false; }
     var i: usize = 0;
     for (i < a.len) {
-        val x: *Const = ?a.data[i];
-        val y: *Const = ?b.data[i];
-        if (!intern.str_same(x.name, y.name) || !same_ct_value(?x.value, ?y.value)) { ret false; }
+        val x:     *Const = ?a.data[i];
+        var found: bool   = false;
+        var j:     usize  = 0;
+        for (j < b.len) {
+            val y: *Const = ?b.data[j];
+            if (x.frame == y.frame && intern.str_same(x.name, y.name)) { found = same_ct_value(?x.value, ?y.value); }
+            j = j + 1;
+        }
+        if (!found) { ret false; }
         i = i + 1;
     }
     ret true;
@@ -1023,16 +1052,11 @@ fun first_tuple_of(filter: *bool, count: u32) u32 {
 # decide a chain in one frame of a union build: the build target's, where a module a demand
 # reaches is reached under no tuple, or one tuple's, where it is reached under that tuple
 fun decide_in_frame(l: *Loader, mid: module.ModuleId, frame: u32, ci: *ast_decl.DeclComptimeIf, source: str) res[ChainChoice, fail.Fail] {
-    val m:            *Module             = module_at(l, mid);
-    val res_allocate: res[*bool, A.Error] = A.allocate[bool](l.alloc, l.tuple_count::usize + 1);
-    if (sel res_allocate.err) { ret res[ChainChoice, fail.Fail].err{fail.refused(res_allocate.err)}; }
-    val filter: *bool = res_allocate.ok;
+    val m:          *Module               = module_at(l, mid);
+    val res_filter: res[*bool, fail.Fail] = tuple_filter(l, frame);
+    if (sel res_filter.err) { ret res[ChainChoice, fail.Fail].err{res_filter.err}; }
+    val filter: *bool = res_filter.ok;
     fin { A.deallocate[bool](l.alloc, filter, l.tuple_count::usize + 1); }
-    var i: u32 = 0;
-    for (i < l.tuple_count) {
-        filter[i] = i == frame;
-        i         = i + 1;
-    }
     val saved_frame:  u32   = m.frame;
     val saved_filter: *bool = l.filter;
     m.frame  = frame;
@@ -1476,9 +1500,9 @@ fun demand_names(l: *Loader, mid: module.ModuleId, eid: ast_id.ExprId, walk: boo
             val opt_dep: opt[module.ModuleId] = res_dep.ok;
             if (v.kind != VERDICT_REFUSED) {
                 if (sel opt_dep.some) {
-                    val opt_exported: opt[*Const] = const_find(module_at(l, opt_dep.some), r.member);
+                    val opt_exported: opt[*Const] = const_find(module_at(l, opt_dep.some), m.frame, r.member);
                     if (sel opt_exported.none) {
-                        val res_demand_public: res[Verdict, fail.Fail] = demand_public(l, opt_dep.some, r.member);
+                        val res_demand_public: res[Verdict, fail.Fail] = demand_public(l, opt_dep.some, r.member, m.frame);
                         if (sel res_demand_public.err) { ret res_demand_public; }
                         v = res_demand_public.ok;
                     }
@@ -1501,14 +1525,42 @@ fun demand_name(l: *Loader, mid: module.ModuleId, name: intern.StrId, walk: bool
     ret res_demand_in_list;
 }
 
-# why a loaded module never bound a public constant an importer's gate reads
-fun demand_public(l: *Loader, dep: module.ModuleId, name: intern.StrId) res[Verdict, fail.Fail] {
-    val m:           *Module = module_at(l, dep);
-    val saved_frame: u32     = m.frame;
-    m.frame = FRAME_BUILD;
-    val res_demand_name: res[Verdict, fail.Fail] = demand_name(l, dep, name, false);
-    m.frame = saved_frame;
+# bring in the public constant `name` of a loaded module for an importer's gate in `frame`, or say
+# why it has none. the build frame was walked whole, so a demand there only explains, while a
+# union tuple's frame binds the constant now
+fun demand_public(l: *Loader, dep: module.ModuleId, name: intern.StrId, frame: u32) res[Verdict, fail.Fail] {
+    val m:      *Module = module_at(l, dep);
+    val walk:   bool    = frame != FRAME_BUILD;
+    var filter: *bool   = l.filter;
+    if (walk) {
+        val err_framed: err[fail.Fail] = ensure_tuple_frames(l, dep);
+        if (sel err_framed.err) { ret res[Verdict, fail.Fail].err{err_framed.err}; }
+        val res_filter: res[*bool, fail.Fail] = tuple_filter(l, frame);
+        if (sel res_filter.err) { ret res[Verdict, fail.Fail].err{res_filter.err}; }
+        filter = res_filter.ok;
+    }
+
+    val saved_frame:  u32   = m.frame;
+    val saved_filter: *bool = l.filter;
+    m.frame  = frame;
+    l.filter = filter;
+    val res_demand_name: res[Verdict, fail.Fail] = demand_name(l, dep, name, walk);
+    l.filter = saved_filter;
+    m.frame  = saved_frame;
+    if (walk) { A.deallocate[bool](l.alloc, filter, l.tuple_count::usize + 1); }
     ret res_demand_name;
+}
+
+# a filter admitting the one union tuple `frame`, none for the build frame, the caller's to release
+fun tuple_filter(l: *Loader, frame: u32) res[*bool, fail.Fail] {
+    val res_allocate: res[*bool, A.Error] = A.allocate[bool](l.alloc, l.tuple_count::usize + 1);
+    if (sel res_allocate.err) { ret res[*bool, fail.Fail].err{fail.refused(res_allocate.err)}; }
+    var i: u32 = 0;
+    for (i < l.tuple_count) {
+        res_allocate.ok[i] = i == frame;
+        i                  = i + 1;
+    }
+    ret res[*bool, fail.Fail].ok{res_allocate.ok};
 }
 
 # demand `name` in one declaration list: each chain before its binder whose selected arm may bind it first, then the binder itself
@@ -1769,7 +1821,7 @@ fun demand_import(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId, name: in
     if (sel opt_open.some) { ret res[Verdict, fail.Fail].ok{verdict(VERDICT_ABSENT)}; }
     val err_pushed: err[fail.Fail] = demand_push_through(l, mid, did);
     if (sel err_pushed.err) { ret res[Verdict, fail.Fail].err{err_pushed.err}; }
-    val res_followed: res[Verdict, fail.Fail] = demand_public(l, dep, member);
+    val res_followed: res[Verdict, fail.Fail] = demand_public(l, dep, member, m.frame);
     demand_pop(l);
     ret res_followed;
 }
@@ -1898,8 +1950,8 @@ fun bind_val(l: *Loader, mid: module.ModuleId, d: *ast_decl.Decl, source: str, n
     val err_bind: err[fail.Fail] = comptime_scope.bind(frame_ctx(m), name, v);
     if (sel err_bind.err) { ret res[Verdict, fail.Fail].err{err_bind.err}; }
 
-    if ((d.flags & ast_decl.DECL_FLAG_PUB) != 0 && m.frame == FRAME_BUILD) {
-        val err_added: err[fail.Fail] = const_add(l, m, name, v);
+    if ((d.flags & ast_decl.DECL_FLAG_PUB) != 0) {
+        val err_added: err[fail.Fail] = const_add(l, m, m.frame, name, v);
         if (sel err_added.err) { ret res[Verdict, fail.Fail].err{err_added.err}; }
     }
     ret res[Verdict, fail.Fail].ok{verdict(VERDICT_BOUND)};
@@ -2520,23 +2572,37 @@ fun testing_use(l: *Loader, mid: module.ModuleId, did: ast_id.DeclId) bool {
 # binds. a `fwd` (`forwards`) exports it on under that name
 fun const_merge(l: *Loader, mid: module.ModuleId, dep_mid: module.ModuleId, leaf: intern.StrId, name: intern.StrId,
     forwards: bool) err[fail.Fail] {
-    val opt_found: opt[*Const] = const_find(module_at(l, dep_mid), leaf);
-    if (sel opt_found.none) { ret err[fail.Fail].ok{}; }
-    val value: comptime_value.CTValue = opt_found.some.value;
+    val m:         *Module                                     = module_at(l, mid);
+    val res_found: res[opt[comptime_value.CTValue], fail.Fail] = const_import(l, dep_mid, leaf, m.frame);
+    if (sel res_found.err)     { ret err[fail.Fail].err{res_found.err}; }
+    if (sel res_found.ok.none) { ret err[fail.Fail].ok{}; }
+    val value: comptime_value.CTValue = res_found.ok.some;
 
-    val m:        *Module        = module_at(l, mid);
     val err_bind: err[fail.Fail] = comptime_scope.bind(frame_ctx(m), name, value);
-    if (sel err_bind.err)                    { ret err_bind; }
-    if (!forwards || m.frame != FRAME_BUILD) { ret err[fail.Fail].ok{}; }
-    ret const_add(l, m, name, value);
+    if (sel err_bind.err) { ret err_bind; }
+    if (!forwards)        { ret err[fail.Fail].ok{}; }
+    ret const_add(l, m, m.frame, name, value);
 }
 
-# the public constant `name` a loaded module exports to the gates of its importers
-fun const_find(m: *Module, name: intern.StrId) opt[*Const] {
+# the constant `dep` exports as `name` to an importer's gates in `frame`. the build frame's are all
+# bound by the module's walk, while a union tuple's frame binds one only when an importer asks
+fun const_import(l: *Loader, dep: module.ModuleId, name: intern.StrId, frame: u32) res[opt[comptime_value.CTValue], fail.Fail] {
+    var opt_held: opt[*Const] = const_find(module_at(l, dep), frame, name);
+    if (sel opt_held.none && frame != FRAME_BUILD) {
+        val res_demanded: res[Verdict, fail.Fail] = demand_public(l, dep, name, frame);
+        if (sel res_demanded.err) { ret res[opt[comptime_value.CTValue], fail.Fail].err{res_demanded.err}; }
+        opt_held = const_find(module_at(l, dep), frame, name);
+    }
+    if (sel opt_held.none) { ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].none{}}; }
+    ret res[opt[comptime_value.CTValue], fail.Fail].ok{opt[comptime_value.CTValue].some{opt_held.some.value}};
+}
+
+# the public constant `name` a loaded module has exported in `frame`
+fun const_find(m: *Module, frame: u32, name: intern.StrId) opt[*Const] {
     var i: usize = 0;
     for (i < m.consts.len) {
         val pc: *Const = ?m.consts.data[i];
-        if (intern.str_same(pc.name, name)) { ret opt[*Const].some{pc}; }
+        if (pc.frame == frame && intern.str_same(pc.name, name)) { ret opt[*Const].some{pc}; }
         i = i + 1;
     }
     ret opt[*Const].none{};
@@ -2641,7 +2707,7 @@ fun resolve_module_member_const_load(lc: *LoadMemberCtx, eid: ast_id.ExprId) res
     val opt_dep: opt[module.ModuleId] = res_dep.ok;
     if (sel opt_dep.none) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
 
-    val opt_const_find: opt[*Const] = const_find(module_at(l, opt_dep.some), node.data.member.name_id);
+    val opt_const_find: opt[*Const] = const_find(module_at(l, opt_dep.some), module_at(l, mid).frame, node.data.member.name_id);
     if (sel opt_const_find.none) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
     ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].some{opt_const_find.some.value}};
 }
@@ -3245,11 +3311,11 @@ fun non_integer_message(l: *Loader, name: intern.StrId, steps: *collections_vect
     ret res[intern.StrId, fail.Fail].ok{res_interned.ok};
 }
 
-# export `value` as `name`, once: an import is walked again under each union tuple
-fun const_add(l: *Loader, m: *Module, name: intern.StrId, value: comptime_value.CTValue) err[fail.Fail] {
-    val opt_held: opt[*Const] = const_find(m, name);
+# export `value` as `name` in `frame`, once: an import is walked again under each union tuple
+fun const_add(l: *Loader, m: *Module, frame: u32, name: intern.StrId, value: comptime_value.CTValue) err[fail.Fail] {
+    val opt_held: opt[*Const] = const_find(m, frame, name);
     if (sel opt_held.some) { ret err[fail.Fail].ok{}; }
-    val res_pushed: res[usize, A.Error] = collections_vector.push[Const](?m.consts, Const{name: name, value: value});
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Const](?m.consts, Const{frame: frame, name: name, value: value});
     if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret err[fail.Fail].ok{};
 }

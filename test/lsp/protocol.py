@@ -2577,6 +2577,38 @@ def run_worlds(server: Path, timeout: float) -> None:
             raise
 
 
+def run_target_constants(server: Path, timeout: float) -> None:
+    """A gate under another target reads an imported constant with that target's value."""
+    linux = ("linux-x86_64", "linux", "sysv64")
+    windows = ("windows-x86_64", "windows", "win64")
+    main = ('use gates.a.OS;\nuse relayed: gates.relay.OS;\n'
+            '$if ($mach.build.sys == $mach.sys.windows) {\n'
+            '    $if (OS != 2) { use gates.read_directly; }\n'
+            '    $if (relayed != 2) { use gates.read_forwarded; }\n'
+            '}\n'
+            'pub fun f() i32 { ret OS; }\n')
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-targets-") as directory:
+        root = write_worlds_project(Path(directory).resolve(), "gates", [linux, windows],
+                                    [("app", "static", "main.mach", ["*"])],
+                                    {"main.mach": main,
+                                     "a.mach": "$if ($mach.build.sys == $mach.sys.windows) { pub val OS: i32 = 2; }\n"
+                                               "$or { pub val OS: i32 = 1; }\n",
+                                     "relay.mach": "fwd gates.a.OS;\n"})
+        session = LspSession(server, root, timeout)
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            path = root / "src" / "main.mach"
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": path.as_uri(), "languageId": "mach", "version": 1, "text": main}})
+            found = session.diagnostics(path.as_uri(), 1)["params"]["diagnostics"]
+            require(found == [], f"a gate under windows read the linux constant: {found!r}")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+
 def run_embed_required_artifact(server: Path, timeout: float) -> None:
     """A non-default artifact's file embeds an output its own `need` requires.
 
@@ -8092,6 +8124,7 @@ def main() -> int:
         run_no_default_artifact(server, args.timeout)
         run_embed_required_artifact(server, args.timeout)
         run_worlds(server, args.timeout)
+        run_target_constants(server, args.timeout)
         run_position_encoding(server, args.timeout)
         run_option_deadline(server, args.timeout)
         run_deadline_spares_load(server, args.timeout)
