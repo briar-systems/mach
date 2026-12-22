@@ -532,7 +532,8 @@ same result:
 - riscv with `zfhmin`: `fcvt.s.h` and `fcvt.h.s`, and with `d` also `fcvt.d.h`
   and `fcvt.h.d`; with `zfh` the integer conversions (`fcvt.w.h`, `fcvt.h.w` and
   their unsigned and, on riscv64, 64-bit forms);
-- spirv with `Float16`: the core float conversions.
+- spirv with `Float16`: `OpFConvert` from `f16`. A cast to `f16` is integer code, since
+  Vulkan leaves the direction `OpFConvert` rounds in to the device.
 
 Every other conversion is inline integer code on the binary16 encoding, joined to
 the target's binary64 conversion for an integer, never a call. Vectors convert lane by lane with the
@@ -771,8 +772,7 @@ extend-then-multiply path where the vector register is 128 bits. x86-64 under
 32-byte product. Either path gives the same lanes.
 
 `f16` lanes realize per target as [types.md](types.md#simd-vectors) lists: packed
-on aarch64 with `fp16` and on spirv with `Float16`, through packed `f32` lanes on
-x86-64 with `f16c` (and for comparisons on aarch64 without `fp16`), as `f32` lanes of
+on spirv with `Float16`, as `f32` lanes of
 integer code on the lanes' encodings at the vector's width on spirv without `Float16`, and
 otherwise each lane's scalar `f16` operation
 ([Half-precision arithmetic](#half-precision-arithmetic)). Every form gives each

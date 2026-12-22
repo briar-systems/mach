@@ -9,6 +9,30 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.22.0] - 2026-12-22
+
+mach takes mirl 0.34.10, which fixes four ways a shader could give wrong results or ones the driver chose.
+
+A shader that gains from a driver fusing a product and a sum must now state `relax = ["float-contract"]` in its profile, or `#[relax("float-contract")]` on the function, or it may run slower.
+
+### Added
+
+- mirl 0.34.10: x86-64 converts between `f16` and `f32` by `vcvtph2ps` and `vcvtps2ph` under `f16c`, for a scalar and for 2, 4 and 8 lanes, and 16 with AVX-512F, where it took hundreds of instructions. Name it in `ext` or `#[extension("f16c")]`. `x86-64-v3` and up include it. `f64` to `f16` stays in software, as two roundings are not one (#5502).
+
+### Changed
+
+- mirl 0.34.10: on x86-64 a vector cast to narrower integer lanes, as `u32x8::u16x8`, is done in packed instructions, where it was split into scalar code and warned with `vector.scalarize`. It still truncates. 64-bit to 8-bit lanes below AVX2 stay scalar (briar-systems/mirl#1470).
+- mirl 0.34.10: on arm64 a vector multiply, or a fused multiply and add, by a scalar in every lane is one instruction that reads the scalar's lane, where it took a copy into every lane first. A loaded value is spread over every lane by one instruction where its address is in a register (briar-systems/mirl#1464).
+- mirl 0.34.10: in a shader, a cast to `f16` is computed in integers, about 25 to 45 instructions where it was one (briar-systems/mirl#1475).
+
+### Fixed
+
+- mirl 0.34.10: on x86-64 under `avx512_fp16`, a conversion between a scalar `f16` and a 32-bit integer was refused (briar-systems/mirl#1478).
+- mirl 0.34.10: in a shader, code after a loop could be placed inside it, a barrier included. Invocations that left the loop after different numbers of rounds then did not meet at the barrier, and a sum over a workgroup came out wrong. It showed in unoptimized shaders, and optimized ones could have it too (briar-systems/mirl#1483).
+- mirl 0.34.10: a Vulkan driver could fuse or regroup the products and sums of a shader that does not permit `float-contract`. Their results are now decorated `NoContraction` (briar-systems/mirl#1471).
+- mirl 0.34.10: in a shader, a cast to `f16` rounded in the direction the driver chose. It rounds to nearest with ties to even on every device (briar-systems/mirl#1475).
+- mirl 0.34.10: a cooperative matrix load or store of `#[gpu.shared]` memory or of a `"coherent"` buffer was not ordered by a barrier with the accesses of other invocations (briar-systems/mirl#1476).
+
 ## [8.21.0] - 2026-12-22
 
 mach takes mirl 0.34.9 and masc 0.9.8.

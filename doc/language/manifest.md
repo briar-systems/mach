@@ -1787,7 +1787,12 @@ too, and in a nan's sign alone. It contracts only where:
   in any function, nor does a value a volatile access reads.
 
 Absent, the build keeps exact semantics, as the default profiles of `mach init` do,
-and every product and sum rounds on its own. Code whose correctness depends on the
+and every product and sum rounds on its own. A SPIR-V module says so to the driver, which
+compiles it again: each float result of a function that does not permit the relaxation is
+decorated `NoContraction`. A function that permits it has no decoration, and a Vulkan
+driver may then regroup its products and sums as well as fuse them, since SPIR-V has the
+one decoration for both. A shader that gains from fusing, as a matrix product does, has to
+state the relaxation. Code whose correctness depends on the
 exact bit pattern of a float expression, such as a checksum, a reproducibility
 requirement or a comparison against a reference implementation, must not relax it.
 The relaxation is profile-wide, the caller's tolerance to decide as reassociation is.
