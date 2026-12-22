@@ -258,14 +258,14 @@ way the target realizes the shape:
 
 | target | `f16` lane arithmetic | `f16` lane comparisons |
 |---|---|---|
-| aarch64, x86-64, riscv64, riscv32 | each lane widened to `f32` as integer code on its encoding, computed by the scalar `f32` operation and narrowed back, with or without `fp16` or `f16c` | each lane widened to `f32` and compared there by the scalar comparison |
+| aarch64, x86-64, riscv64, riscv32 | each lane widened to `f32` as integer code on its encoding, computed by the scalar `f32` operation and narrowed back. x86-64 with `f16c` widens and narrows by instruction | each lane widened to `f32` and compared there by the scalar comparison |
 | spirv with `Float16` | the core float instructions on an `f16` vector | the same |
 | spirv without `Float16` | the lanes widened to `f32` lanes as integer code on their encodings, computed there and narrowed back, at the vector's width | the lanes widened to `f32` lanes and compared there |
 
 The widening and narrowing are the inline expansion (see
-[operators.md](operators.md#half-precision-arithmetic)), so no register target
-emits a half instruction or a packed conversion (`fcvtl`, `vcvtph2ps`) for a
-lane. A comparison makes no NaN and every widening is exact, so comparing in
+[operators.md](operators.md#half-precision-arithmetic)), except on x86-64 with
+`f16c`, where a cast of the whole vector to or from `f32` lanes is one
+`vcvtph2ps` or `vcvtps2ph` and arithmetic converts lane by lane with them. A comparison makes no NaN and every widening is exact, so comparing in
 `f32` gives the scalar mask. x86-64 has no packed `f16`
 arithmetic below AVX-512 FP16, and mach does not emit AVX-512 FP16.
 
