@@ -73,7 +73,7 @@ ROOT = os.path.dirname(HERE)
 def header(path):
     # the leading `# key: value` comment lines of a test file
     out = {}
-    for line in open(path, encoding='utf-8'):
+    for line in open(path, encoding='utf-8-sig'):
         m = re.match(r'#\s*([a-z]+):\s*(.*\S)\s*$', line)
         if not m:
             break
