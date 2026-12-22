@@ -1061,15 +1061,13 @@ host or another invocation can read, so the carrier cannot be observed. A vector
 carried lane by lane the same way, so a `u8x4`, `i16x4` or `u16x8` value, and
 without `Float16` an `f16x4`, needs no feature either, and its lanes are wrapped and
 extended at their own width where the program can tell, a reinterpret with `:~`
-included. A member of an aggregate keeps its declared width, since a pointer steps
-through an aggregate's members by their size and a carrier would show. So an 8-bit
-or 16-bit member, or a vector of them, in a local, in module memory or in
-`#[gpu.shared]` memory needs its feature. Without it the module is refused, naming
-it. A narrow array held in module memory, such as a module `[4]u8`, is refused this
-way whether or not its elements are addressed, the refusal naming the capability. So
-is a pointer stepped through a carried local or module value as bytes, whose
-carrier's bytes have no address of their own. Memory the host shares keeps its width
-too, under the storage feature below rather than `Int8` or `Int16`, and a load from
+included. An 8- or 16-bit integer member of an aggregate, or a vector of them, is held in
+32 bits the same way in a local, in module memory and in `#[gpu.shared]` memory, since a
+shader reaches it as a member and never by its byte, so a module `[4]u8` needs no feature.
+An `f16` member needs `Float16`. A pointer stepped through a carried value as bytes, or a
+read or write of one as another type of its bits, is refused, naming the capability, since
+the carrier's bytes are not the integer's. Memory the host shares keeps the declared
+width, under the storage feature below rather than `Int8` or `Int16`, and a load from
 it or a store to it converts to and from the wider integer the function computes in.
 Nothing carries a 64-bit type, so a module holding a `u64`, `i64` or `f64` anywhere
 needs `Int64` or `Float64`.
