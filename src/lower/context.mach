@@ -394,11 +394,13 @@ pub rec EachElement {
 # frame:    the frame sema typed the copy in
 # bindings: how many comptime bindings the copy sees
 # elements: how many `$each` array elements the copy sees
+# scope:    the debug scope of the source block that opened it
 pub rec Fin {
     body:     ast_id.StmtId;
     frame:    u32;
     bindings: u32;
     elements: usize;
+    scope:    opt[mirl_debug.Scope];
 }
 
 # what scope_enter hands back for the matching scope_leave
@@ -564,6 +566,9 @@ pub rec FunctionState {
     exit_set: bool;
     # the expression statement being lowered, whose value nothing reads
     discard_eid: ast_id.ExprId;
+    # the block whose locals a debugger reads beside the parameters: the function's body, or nil where a local of the
+    # body takes a parameter's name
+    beside: ast_id.StmtId;
 }
 
 # per-function collections retain capacity across the unit
@@ -587,7 +592,7 @@ fun function_state(index: u32, result: Type) FunctionState {
     ret FunctionState{
         index:         index, ir_result: result, signature: irt.NONE,
         source_result: type_kind.TYPE_NIL,
-        ret_slot:      value.none(), discard_eid: ast_id.EXPR_NIL,
+        ret_slot:      value.none(), discard_eid: ast_id.EXPR_NIL, beside: ast_id.STMT_NIL,
     };
 }
 
@@ -1733,7 +1738,7 @@ pub fun current_loop(lc: *LowerContext) *LoopFrame {
 # ret:  nothing, or the refusal when the stack cannot grow
 pub fun push_fin(lc: *LowerContext, body: ast_id.StmtId) err[fail.Fail] {
     val pushed: res[usize, A.Error] = collections_vector.push[Fin](?lc.buffers.fins,
-        Fin{body: body, frame: lc.scope.frame, bindings: comptime_scope.binding_count(lc.scope.ctx), elements: lc.elements.len});
+        Fin{body: body, frame: lc.scope.frame, bindings: comptime_scope.binding_count(lc.scope.ctx), elements: lc.elements.len, scope: builder.current_scope(?lc.builder)});
     if (sel pushed.err) { ret err[fail.Fail].err{fail.refused(pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
@@ -3625,9 +3630,49 @@ fun ast_source(s: *stores.Stores, a: *ast.Ast) res[str, fail.Fail] {
     ret res[str, fail.Fail].ok{opt_sources_entry.some.text};
 }
 
+# open the debug scope of a source block that declares a local, inside the one being built in, where this lowering
+# keeps debug information
+# ---
+# lc:  the lowering context, whose builder stands at the block's opening location
+# ret: nothing, or the refusal of mirl's debug table. the caller puts back the scope it found
+pub fun open_scope(lc: *LowerContext) err[fail.Fail] {
+    if (!lc.debug) { ret err[fail.Fail].ok{}; }
+    val opt_opens: opt[mirl_debug.Location] = builder.location_of(?lc.builder, builder.current_loc(?lc.builder));
+    if (sel opt_opens.none) { ret err[fail.Fail].ok{}; }
+    val res_made: res[mirl_debug.Scope, mirl_debug_table.Error] = mirl_debug_place.scope(?lc.m.debug,
+        mirl_debug.Enclosure{parent: builder.current_scope(?lc.builder), kind: mirl_debug.Enclosing.block{mirl_debug.Lexical{opens: opt_opens.some}}});
+    if (sel res_made.err) { ret err[fail.Fail].err{debug_failed(lc, res_made.err)}; }
+    builder.set_scope(?lc.builder, opt[mirl_debug.Scope].some{res_made.ok});
+    ret err[fail.Fail].ok{};
+}
+
+# how the source declares the module's function `f`, which a debugger names it by, breaks on it by and reads its
+# result by. nothing when this lowering keeps no debug information
+# ---
+# lc:        the lowering context
+# f:         the function
+# name_span: where the source names it
+# result:    the source type of its result, TYPE_NIL for none
+# ret:       nothing, or the refusal of mirl's debug table or module
+pub fun describe_function(lc: *LowerContext, f: u32, name_span: base_source.Span, result: type_kind.TypeId) err[fail.Fail] {
+    if (!lc.debug) { ret err[fail.Fail].ok{}; }
+    val opt_declared: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, name_span));
+    if (sel opt_declared.none) { ret err[fail.Fail].ok{}; }
+    val res_result: res[opt[mirl_debug.Type], fail.Fail] = debug_type_of(lc, result);
+    if (sel res_result.err) { ret err[fail.Fail].err{res_result.err}; }
+    val name:     View                                            = View{data: (?lc.scope.source[name_span.offset])::str, len: name_span.len};
+    val external: bool                                            = lc.m.functions.data[f].data.linkage.binding != ?symbol.LOCAL;
+    val res_made: res[mirl_debug.Routine, mirl_debug_table.Error] = mirl_debug_place.describe(?lc.m.debug,
+        mirl_debug.Subprogram{name: name, declared: opt_declared.some, result: res_result.ok, external: external});
+    if (sel res_made.err) { ret err[fail.Fail].err{debug_failed(lc, res_made.err)}; }
+    val err_described: err[mirl_module.Error] = mirl_module.describe_function(lc.m, f, opt[mirl_debug.Routine].some{res_made.ok});
+    if (sel err_described.err) { ret err[fail.Fail].err{builder.module_refusal(err_described.err, "lower: mirl refused a function's debug description")}; }
+    ret err[fail.Fail].ok{};
+}
+
 # a source variable named at `name_span` begins: one held in a stack slot is bound to the
 # slot, which describes it wherever it lives, and any other, a parameter, to its value
-# from here on
+# from here on. a local stands in the scope being built in, and a parameter in the function
 pub fun emit_dbg_birth(lc: *LowerContext, name_span: base_source.Span, ty_sem: type_kind.TypeId, param: opt[u32], val_v: value.Value,
     slot: opt[value.Value]) err[fail.Fail] {
     val res_debug_type: res[opt[mirl_debug.Type], fail.Fail] = debug_type_of(lc, ty_sem);
@@ -3635,9 +3680,11 @@ pub fun emit_dbg_birth(lc: *LowerContext, name_span: base_source.Span, ty_sem: t
     if (sel res_debug_type.ok.none) { ret err[fail.Fail].ok{}; }
     val opt_declared: opt[mirl_debug.Location] = builder.location_of(?lc.builder, base_source.location(lc.scope.a.file_id, name_span));
     if (sel opt_declared.none) { ret err[fail.Fail].ok{}; }
+    var scope: opt[mirl_debug.Scope] = opt[mirl_debug.Scope].none{};
+    if (sel param.none) { scope = builder.current_scope(?lc.builder); }
     val name:      View                                            = View{data: (?lc.scope.source[name_span.offset])::str, len: name_span.len};
     val res_bound: res[mirl_debug.Binding, mirl_debug_table.Error] = mirl_debug_place.bind(?lc.m.debug,
-        mirl_debug.Variable{name: name, type: res_debug_type.ok.some, declared: opt_declared.some, parameter: param});
+        mirl_debug.Variable{name: name, type: res_debug_type.ok.some, declared: opt_declared.some, parameter: param, scope: scope});
     if (sel res_bound.err) { ret err[fail.Fail].err{debug_failed(lc, res_bound.err)}; }
     if (sel slot.some)     { ret builder.bind_storage(?lc.builder, slot.some, res_bound.ok); }
     builder.bind_value(?lc.builder, res_bound.ok, val_v);

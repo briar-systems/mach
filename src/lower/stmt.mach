@@ -16,6 +16,7 @@ use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_len;
 use std.types.view.View;
+use std.types.view.view_eq;
 
 use A: std.allocator;
 
@@ -51,6 +52,7 @@ use masc_operand:  masc.core.operand;
 use mset:          masc.core.set;
 use masc_inline:   masc.inline;
 use mirl_assembly: mirl.ir.assembly;
+use mirl_debug:    mirl.ir.debug.record;
 use mirl_global:   mirl.ir.global;
 use mirl.ir.id;
 use mirl_types: mirl.ir.type.table;
@@ -94,7 +96,7 @@ fun lower_stmt_kind(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *as
         if (sel opt_waiting.some) { ret lower_binding(ctx, opt_waiting.some.decl, opt_waiting.some.init); }
         ret lower_expr_stmt(ctx, s);
     }
-    if (k == ast_stmt.STMT_KIND_BLOCK)         { ret lower_block(ctx, s); }
+    if (k == ast_stmt.STMT_KIND_BLOCK)         { ret lower_block(ctx, sid, s); }
     if (k == ast_stmt.STMT_KIND_IF)            { ret lower_if(ctx, s); }
     if (k == ast_stmt.STMT_KIND_FOR)           { ret lower_for(ctx, s); }
     if (k == ast_stmt.STMT_KIND_RET)           { ret lower_ret(ctx, s); }
@@ -424,12 +426,93 @@ fun lower_expr_stmt(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fai
     ret err[fail.Fail].ok{};
 }
 
-fun lower_block(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
-    val mark:  u32 = lower_context.fin_count(ctx);
-    val scope: u32 = lower_context.scope_count(ctx);
+# whether one of the `len` statements of the pool from `start` declares a local, itself and not in a block of its own
+fun declares_local(ctx: *lower_context.LowerContext, start: u32, len: u32) bool {
+    var i: u32 = 0;
+    for (i < len) {
+        val opt_name: opt[base_source.Span] = local_named(ctx, start + i);
+        if (sel opt_name.some) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# where the statement at `pool_ix` of the pool names the local it declares, none for any other statement
+fun local_named(ctx: *lower_context.LowerContext, pool_ix: u32) opt[base_source.Span] {
+    val none: opt[base_source.Span] = opt[base_source.Span].none{};
+    if (pool_ix::usize >= ctx.scope.a.stmt_ids.len) { ret none; }
+    val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, ctx.scope.a.stmt_ids.data[pool_ix]);
+    if (sel opt_stmt.none)                             { ret none; }
+    if (opt_stmt.some.kind != ast_stmt.STMT_KIND_DECL) { ret none; }
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(ctx.scope.a, opt_stmt.some.data.decl.decl);
+    if (sel opt_decl.none) { ret none; }
+    val k: ast_decl.DeclKind = opt_decl.some.kind;
+    if (k != ast_decl.DECL_KIND_VAL && k != ast_decl.DECL_KIND_VAR) { ret none; }
+    ret opt[base_source.Span].some{opt_decl.some.data.bind.name};
+}
+
+# lower the body of the function being built, whose block a debugger reads the locals of beside the parameters unless
+# one takes the name of a parameter it then hides
+# ---
+# ctx:   the lowering context
+# body:  the body's statement
+# start: the first of the function's parameters in the pool of typed names
+# len:   how many it has
+# ret:   ok, or the failure located at the statement
+pub fun lower_body(ctx: *lower_context.LowerContext, body: ast_id.StmtId, start: u32, len: u32) err[fail.Fail] {
+    if (ctx.debug && !hides_param(ctx, body, start, len)) { ctx.current.beside = body; }
+    ret lower_stmt(ctx, body);
+}
+
+# whether a local of the block `body` itself takes the name of one of the `len` typed names from `start`
+fun hides_param(ctx: *lower_context.LowerContext, body: ast_id.StmtId, start: u32, len: u32) bool {
+    val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, body);
+    if (sel opt_stmt.none)                              { ret false; }
+    if (opt_stmt.some.kind != ast_stmt.STMT_KIND_BLOCK) { ret false; }
+    val src: str = lower_context.module_source(ctx);
+    var i:   u32 = 0;
+    for (i < opt_stmt.some.data.block.stmts_len) {
+        val opt_name: opt[base_source.Span] = local_named(ctx, opt_stmt.some.data.block.stmts_start + i);
+        i = i + 1;
+        if (sel opt_name.none) { cnt; }
+        val name: base_source.Span = opt_name.some;
+        var p:    u32              = 0;
+        for (p < len) {
+            val other: base_source.Span = ctx.scope.a.typed_names.data[start + p].name;
+            if (view_eq(View{data: (?src[name.offset])::str, len: name.len}, View{data: (?src[other.offset])::str, len: other.len})) { ret true; }
+            p = p + 1;
+        }
+    }
+    ret false;
+}
+
+# open a debug scope for the source block of the `len` statements of the pool from `start` where it declares a local
+fun open_block(ctx: *lower_context.LowerContext, start: u32, len: u32) err[fail.Fail] {
+    if (!ctx.debug || !declares_local(ctx, start, len)) { ret err[fail.Fail].ok{}; }
+    ret lower_context.open_scope(ctx);
+}
+
+# lower the source block of the `len` statements of the pool from `start`, whose `fin` blocks the block around it runs
+fun lower_arm(ctx: *lower_context.LowerContext, start: u32, len: u32) err[fail.Fail] {
+    val outer: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
+    fin { builder.set_scope(?ctx.builder, outer); }
+    val err_opened: err[fail.Fail] = open_block(ctx, start, len);
+    if (sel err_opened.err) { ret err_opened; }
+    ret lower_stmt_list(ctx, start, len);
+}
+
+fun lower_block(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt.Stmt) err[fail.Fail] {
+    val mark:  u32                   = lower_context.fin_count(ctx);
+    val scope: u32                   = lower_context.scope_count(ctx);
+    val outer: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
     fin {
         lower_context.pop_fins_to(ctx, mark);
         lower_context.pop_scopes_to(ctx, scope);
+        builder.set_scope(?ctx.builder, outer);
+    }
+    if (!ast_id.stmt_same(sid, ctx.current.beside)) {
+        val err_opened: err[fail.Fail] = open_block(ctx, s.data.block.stmts_start, s.data.block.stmts_len);
+        if (sel err_opened.err) { ret err_opened; }
     }
     val err_body: err[fail.Fail] = lower_stmt_list(ctx, s.data.block.stmts_start, s.data.block.stmts_len);
     if (sel err_body.err)                    { ret err_body; }
@@ -706,9 +789,12 @@ fun replay_fins_from(ctx: *lower_context.LowerContext, floor: u32) err[fail.Fail
     ret err[fail.Fail].ok{};
 }
 
-# the body of the `fin` block `f`, read in the `$each` copy that opened it. an exit from a copy inside that one sets
-# aside what the inner copies bind
+# the body of the `fin` block `f`, in the debug scope of the block that opened it and read in the `$each` copy that did.
+# an exit from a copy inside that one sets aside what the inner copies bind
 fun lower_fin_body(ctx: *lower_context.LowerContext, f: lower_context.Fin) err[fail.Fail] {
+    val scope: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
+    fin { builder.set_scope(?ctx.builder, scope); }
+    builder.set_scope(?ctx.builder, f.scope);
     if (f.frame == ctx.scope.frame) { ret lower_stmt(ctx, f.body); }
 
     var elements: collections_vector.Vector[lower_context.EachElement] = collections_vector.init[lower_context.EachElement](ctx.s.alloc);
@@ -1127,7 +1213,7 @@ fun lower_comptime_if(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[f
         }
 
         if (active) {
-            ret lower_stmt_list(ctx, branch.body_start, branch.body_len);
+            ret lower_arm(ctx, branch.body_start, branch.body_len);
         }
         i = i + 1;
     }
@@ -1140,9 +1226,9 @@ fun lower_each_body(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, index:
     if (sel res_frame.err) { ret err[fail.Fail].err{res_frame.err}; }
     val saved: u32 = ctx.scope.frame;
     ctx.scope.frame = res_frame.ok;
-    val err_lower_stmt_list: err[fail.Fail] = lower_stmt_list(ctx, ce.body_start, ce.body_len);
+    val err_body: err[fail.Fail] = lower_arm(ctx, ce.body_start, ce.body_len);
     ctx.scope.frame = saved;
-    ret err_lower_stmt_list;
+    ret err_body;
 }
 
 # lower one copy of a `$each` body for each descriptor of its sequence: a type's fields or cases, a pack's elements or a

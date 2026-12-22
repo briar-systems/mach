@@ -36,7 +36,9 @@
 # several. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. a step `copy <from> | <to>` copies a
-# file of the copy over another, so the steps after it build an edited project. its
+# file of the copy over another, so the steps after it build an edited project. a step
+# `text <file> | <regex>` finds the regular expression in a text file the steps before it wrote, any
+# character of it matched by `.`, as `text out/ir/a.mirl | (s\d+).* in \1;`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
 # words or in a manifest of the copy is the copy's absolute path, and `file://{work}` its file URL,
 # `file:///D:/a/b` for `D:\a\b` on windows, and each `<name>.bundle` in the copy is cloned to a
@@ -506,7 +508,8 @@ def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
     # whether the text is one no line may hold, the tools it runs only under), and for a rule step
     # (line number, its verb, the file it dumps, its parts, None, the tools it runs only under), and
-    # for a copy step (line number, `copy`, the file it copies, where to, None, no tools)
+    # for a copy or text step (line number, `copy` or `text`, the file it reads, where to or the
+    # expression, None, no tools)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -522,10 +525,10 @@ def steps(path):
                 sys.exit(f'{path}/steps:{n}: a rule step is `[@<tool>] {words[0]} <file> | <parts>`')
             out.append((n, words[0], words[1], parts(text), None, tools))
             continue
-        if words and words[0] == 'copy' and not tools:
+        if words and words[0] in ('copy', 'text') and not tools:
             if len(words) != 2 or not text.strip():
-                sys.exit(f'{path}/steps:{n}: a copy step is `copy <from> | <to>`')
-            out.append((n, 'copy', words[1], text.strip(), None, tools))
+                sys.exit(f'{path}/steps:{n}: a {words[0]} step is `{words[0]} <file> | <{"to" if words[0] == "copy" else "regex"}>`')
+            out.append((n, words[0], words[1], text.strip(), None, tools))
             continue
         if len(words) < 2 or not words[0].isdigit():
             sys.exit(f'{path}/steps:{n}: a step is `[@<tool>] <exit> <subcommand> [args...]`')
@@ -585,6 +588,14 @@ def project_steps(cfg, path, skipped):
             text = text.replace('{sep}', os.sep) if text is not None else None
         if code == 'copy':
             shutil.copyfile(os.path.join(work, argv), os.path.join(work, text))
+            continue
+        if code == 'text':
+            try:
+                written = open(os.path.join(work, argv), encoding='utf-8').read()
+            except OSError as e:
+                return f'{rel} step {n} ({argv}) reads nothing: {e.strerror}'
+            if not re.search(text, written, re.DOTALL):
+                return f'{rel} step {n} ({argv}) holds nothing `{text}` matches'
             continue
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
