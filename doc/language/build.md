@@ -186,8 +186,8 @@ Nothing is rolled back.
 
 A cell that fails, or is not built because an artifact it needs failed, leaves
 nothing at its output path that could be taken for its product: the file there is
-removed, whether this build or an earlier one wrote it, though never a directory,
-and so is its artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
+removed where this build of the cell or an earlier one claimed the path (see below),
+though never a directory, and so is its artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
 when `--emit ir`, `--emit ir-opt` or `--emit asm` asked for them, since a refusal
 can come after a module's text was written. Another artifact's views stay. Its
 objects in `obj/` stay, as the object cache keys each one by everything that
@@ -214,9 +214,11 @@ it is a directory, or a file the build reads: a `mach.toml` or a module's source
 of the project or a dependency, the artifact's `icon` or `manifest`, a file the
 link takes, or a file a demanded step names in its `in`. A file a step takes only by
 a glob is not refused. A file a module embeds is refused once the load has read it.
-A build claims its output path once its load has found nothing the build reads there,
-and a build that fails, like `mach clean`, removes only a file at a claimed path, so
-a file mach did not write stays.
+
+A cell claims its output path once its load has found nothing the build reads there.
+A cell that fails, like `mach clean`, removes the file at its output path only where
+a build of that cell has claimed it. A build that fails before its modules load
+cannot tell what they embed, so it leaves a file no build has claimed.
 
 Artifacts cannot share an output path: a manifest whose expanded `out` templates
 collide is rejected before the build starts, and so is a selection spanning
