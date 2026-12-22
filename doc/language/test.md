@@ -344,6 +344,10 @@ exit status: `0` is a pass, `77` a skip, and any other status, a signal or a
 timeout a failure. Results render as the tests finish, each module's line once
 its last test has.
 
+Before a run, one that selects no test included, every file in `log/` named by
+digits and `.log` is removed, so what is there is this run's. Any other file
+stays.
+
 ## Which tests run
 
 `mach test` selects its cells with `-a`, `-t` and `-p` as every command does (see
