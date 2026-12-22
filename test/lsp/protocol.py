@@ -4329,15 +4329,16 @@ LOOSE_FILES: dict[str, str] = {
     # an instance whose body is refused
     "instance.mach": "fun add[T](a: T, b: T) T {\n    ret a + b;\n}\n\n"
                      "pub fun g(a: *u8) *u8 {\n    ret add[*u8](a, a);\n}\n",
-    # a stem no module can be named by
-    "not-an-id.mach": "pub fun g() i64 {\n    ret 1;\n}\n",
+    # a stem no project can be named by, which the command line asks a name for
+    "not-an-id.mach": "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
 }
+LOOSE_NAMED: dict[str, list[str]] = {"not-an-id.mach": ["--source", "loose=."]}
 
 
 def checked_keys(server: Path, directory: Path, name: str) -> list[str]:
     """The diagnostics `mach check <name>` prints, as sorted `level key` pairs."""
-    done = subprocess.run([str(server), "check", name], cwd=directory, capture_output=True,
-                          text=True, encoding="utf-8", timeout=60, check=False)
+    done = subprocess.run([str(server), "check", name, *LOOSE_NAMED.get(name, [])], cwd=directory,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     return sorted(" ".join(pair) for pair in
                   re.findall(r"^(error|warning)\[([a-z0-9_.]+)\]", done.stdout + done.stderr, re.M))
 
