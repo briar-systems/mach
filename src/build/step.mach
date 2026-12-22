@@ -24,7 +24,8 @@ use mach.host.listing;
 use mach.host.output;
 use mach.host.output.layout;
 use mach.host.subprocess;
-use host_walk:       mach.host.walk;
+use host_walk: mach.host.walk;
+use mach.manifest.expansion;
 use manifest_model:  mach.manifest.model;
 use manifest_plan:   mach.manifest.plan;
 use manifest_schema: mach.manifest.schema;
@@ -54,13 +55,10 @@ use std.types.result.res;
 use std.types.size.usize;
 use types_string: std.types.string;
 use std.types.string.str;
-use std.types.string.str_contains;
 use std.types.string.str_contains_char;
 use std.types.string.str_copy_slice;
 use std.types.string.str_equals;
-use std.types.string.str_is_empty;
 use std.types.string.str_len;
-use std.types.string.str_starts_with;
 
 # a step input glob, as its refusals name it
 val INPUT_GLOB: host_glob.Role = host_glob.Role{name: "build step input glob", entry: "the build step glob entry", directory: "the build step glob directory", walked: "build step input glob directory"};
@@ -71,11 +69,10 @@ fun collect_step_inputs(alloc: *A.Allocator, p: *project.Project, step: *manifes
     var v: template.Values = compile_closure.cell_tmpl_vars(p);
     var i: u32             = 0;
     for (i < step.in_count) {
-        val raw:                   str                      = intern.text(p.s.interner, step.in[i]);
-        val res_resolve_step_path: res[StepPath, fail.Fail] = resolve_step_path(alloc, raw, output_root, ?v, execution_root, output_root, "a build step input", true);
-        if (sel res_resolve_step_path.err) { ret err[fail.Fail].err{fail.at(res_resolve_step_path.err, manifest_model.site_of(step.in_at, i))}; }
-        var sp: StepPath = res_resolve_step_path.ok;
-        fin { step_path_dnit(alloc, ?sp); }
+        val res_placed: res[expansion.Path, fail.Fail] = expansion.input_path(alloc, p.s.interner, step, i, execution_root, output_root, ?v);
+        if (sel res_placed.err) { ret err[fail.Fail].err{res_placed.err}; }
+        var sp: expansion.Path = res_placed.ok;
+        fin { expansion.path_dnit(alloc, ?sp); }
         if (!str_contains_char(sp.rel, '*')) {
             val err_physical: err[fail.Fail] = host_walk.path_check(alloc, sp.root, sp.rel, host_walk.PHYSICAL_REGULAR, "build step input");
             if (sel err_physical.err) { ret err_physical; }
@@ -119,11 +116,6 @@ fun step_inputs_dnit(alloc: *A.Allocator, ins: *collections_vector.Vector[str]) 
     collections_vector.dnit[str](ins);
 }
 
-rec StepStrings {
-    items: **u8;
-    count: u32;
-}
-
 # a step's expanded command: what the child receives, and of its environment the
 # entries the step declares, which alone key it
 # ---
@@ -132,9 +124,18 @@ rec StepStrings {
 # keyed: the entries `env` declares, the target variables and the inherited
 #        variables `env_in` names, as the child receives them
 rec StepInvocation {
-    argv:  StepStrings;
+    argv:  expansion.Strings;
     env:   host_environment.Strings;
     keyed: host_environment.Strings;
+}
+
+fun step_paths_dnit(a: *A.Allocator, paths: *Vector[expansion.Path]) {
+    var i: usize = 0;
+    for (i < paths.len) {
+        expansion.path_dnit(a, ?paths.data[i]);
+        i = i + 1;
+    }
+    collections_vector.dnit[expansion.Path](paths);
 }
 
 # the child's environment and the declared projection of it that keys the step
@@ -143,181 +144,19 @@ rec StepEnvironment {
     keyed: host_environment.Strings;
 }
 
-rec StepPath {
-    root: str;
-    rel:  str;
-    abs:  str;
-}
-
-fun step_path_dnit(a: *A.Allocator, path: *StepPath) {
-    str_free(a, path.rel);
-    str_free(a, path.abs);
-    # nil, not "": str_free no-ops on nil and would hand a static empty literal
-    # to the allocator, so an empty reset makes a second free an invalid free
-    path.rel = nil;
-    path.abs = nil;
-}
-
-fun step_paths_dnit(a: *A.Allocator, paths: *Vector[StepPath]) {
-    var i: usize = 0;
-    for (i < paths.len) {
-        step_path_dnit(a, ?paths.data[i]);
-        i = i + 1;
-    }
-    collections_vector.dnit[StepPath](paths);
-}
-
-fun absolute_path_in_root(path: str, root: str, allow_root: bool) bool {
-    if (!types_path.is_abs(path) || !types_path.is_abs(root)) { ret false; }
-    if (str_equals(path, root))                               { ret allow_root; }
-    val rn: usize = str_len(root);
-    if (!str_starts_with(path, root) || str_len(path) <= rn) { ret false; }
-    ret types_path.is_separator(path[rn]);
-}
-
-fun step_path_error(a: *A.Allocator, field: str) fail.Fail {
-    ret fail.formatted_user(a, diagnostic_kind.STEP_PATH_OUTSIDE, "mach.toml: {} must expand to a canonical path under the step's execution root, or start with '{{project.work}}/' and stay under the output root", field);
-}
-
-# expand a declared step path and place it: a project path under `execution_root`, or one that
-# starts with `{project.work}` under `output_root`, where it must stay. the bare marker names the
-# output root itself and is allowed only with `allow_output_root`
-# ---
-# a:                 owns the placed path's strings and the refusal's text
-# raw:               the path as the manifest writes it
-# project_work:      what `{project.work}` expands to
-# v:                 the template values
-# execution_root:    the root a project path is under
-# output_root:       the root a `{project.work}` path is under
-# field:             what the path is, for the refusal
-# allow_output_root: whether the path may name `output_root` itself
-# ret:               the placed path, whose `rel` and `abs` the caller frees with `step_path_dnit`, or the refusal
-fun resolve_step_path(a: *A.Allocator, raw: str, project_work: str, v: *template.Values,
-    execution_root: str, output_root: str, field: str,
-    allow_output_root: bool) res[StepPath, fail.Fail] {
-    var empty:        StepPath            = StepPath{root: "", rel: "", abs: ""};
-    val res_expanded: res[str, fail.Fail] = template.expand(a, raw, template.CONTEXT_PATH, project_work, v);
-    if (sel res_expanded.err) { ret res[StepPath, fail.Fail].err{res_expanded.err}; }
-    val expanded:      str  = res_expanded.ok;
-    var expanded_kept: bool = false;
-    fin {
-        if (!expanded_kept) { str_free(a, expanded); }
-    }
-    val marker:          str  = "{project.work}";
-    val absolute_output: bool = types_path.is_abs(project_work) && str_contains(raw, marker);
-    if (!absolute_output && manifest_schema.is_project_path(expanded)) {
-        val res_abs: res[str, A.Error] = types_path.resolve(a, execution_root, expanded);
-        if (sel res_abs.err) { ret res[StepPath, fail.Fail].err{fail.refused(res_abs.err)}; }
-        expanded_kept = true;
-        ret res[StepPath, fail.Fail].ok{StepPath{root: execution_root, rel: expanded, abs: res_abs.ok}};
-    }
-
-    val mn: usize = str_len(marker);
-    val rn: usize = str_len(raw);
-    if (!types_path.is_abs(expanded) || !str_starts_with(raw, marker)
-        || (rn != mn && (rn <= mn || raw[mn] != '/'::u8))) {
-        ret res[StepPath, fail.Fail].err{step_path_error(a, field)};
-    }
-
-    var handed: bool = false;
-    var rel:    str  = nil;
-    fin {
-        if (!handed) { str_free(a, rel); }
-    }
-    if (rn == mn) {
-        if (!allow_output_root) { ret res[StepPath, fail.Fail].err{step_path_error(a, field)}; }
-        val res_rel: res[str, A.Error] = str_dup(a, ".");
-        if (sel res_rel.err) { ret res[StepPath, fail.Fail].err{fail.refused(res_rel.err)}; }
-        rel = res_rel.ok;
-    }
-    or {
-        val suffix:  str                 = ?raw[mn + 1];
-        val res_rel: res[str, fail.Fail] = template.path_expand(a, suffix, template.CONTEXT_PATH, "", v, field);
-        if (sel res_rel.err) { ret res[StepPath, fail.Fail].err{res_rel.err}; }
-        rel = res_rel.ok;
-    }
-
-    val res_joined: res[str, A.Error] = types_path.resolve(a, output_root, rel);
-    if (sel res_joined.err) { ret res[StepPath, fail.Fail].err{fail.refused(res_joined.err)}; }
-    val joined:    str               = res_joined.ok;
-    val res_clean: res[str, A.Error] = types_path.clean(a, joined);
-    str_free(a, joined);
-    if (sel res_clean.err) { ret res[StepPath, fail.Fail].err{fail.refused(res_clean.err)}; }
-    val clean: str = res_clean.ok;
-    fin {
-        if (!handed) { str_free(a, clean); }
-    }
-    val res_clean_root: res[str, A.Error] = types_path.clean(a, output_root);
-    if (sel res_clean_root.err) { ret res[StepPath, fail.Fail].err{fail.refused(res_clean_root.err)}; }
-    val clean_root: str = res_clean_root.ok;
-    fin { str_free(a, clean_root); }
-    if (!absolute_path_in_root(clean, clean_root, allow_output_root)) { ret res[StepPath, fail.Fail].err{step_path_error(a, field)}; }
-    empty  = StepPath{root: output_root, rel: rel, abs: clean};
-    handed = true;
-    ret res[StepPath, fail.Fail].ok{empty};
-}
-
-# release a list of strings. an empty list owns nothing
-fun step_strings_dnit(a: *A.Allocator, values: *StepStrings) {
-    if (values.items == nil) { ret; }
-    var i: u32 = 0;
-    for (i < values.count) {
-        str_free(a, values.items[i]::str);
-        i = i + 1;
-    }
-    A.deallocate[*u8](a, values.items, values.count::usize + 1);
-    values.items = nil;
-    values.count = 0;
-}
-
-# expand each of the `count` values at `ids`, written at `sites`. a refusal points at the value
-fun expand_step_strings(a: *A.Allocator, p: *project.Project, ids: *intern.StrId, sites: *base_source.Location,
-    count: u32, project_work: str, v: *template.Values) res[StepStrings, fail.Fail] {
-    var out: StepStrings;
-    out.items = nil;
-    out.count = 0;
-    if (count == 0) { ret res[StepStrings, fail.Fail].ok{out}; }
-
-    val res_allocate: res[**u8, A.Error] = A.allocate[*u8](a, count::usize + 1);
-    if (sel res_allocate.err) { ret res[StepStrings, fail.Fail].err{fail.refused(res_allocate.err)}; }
-    out.items = res_allocate.ok;
-    out.count = count;
-    var cleared: usize = 0;
-    for (cleared <= count::usize) {
-        out.items[cleared] = nil;
-        cleared            = cleared + 1;
-    }
-    var i: u32 = 0;
-    for (i < count) {
-        val res_expand: res[str, fail.Fail] = template.expand(a, intern.text(p.s.interner, ids[i]), template.CONTEXT_STEP_VALUE, project_work, v);
-        if (sel res_expand.err) {
-            step_strings_dnit(a, ?out);
-            ret res[StepStrings, fail.Fail].err{fail.at(res_expand.err, manifest_model.site_of(sites, i))};
-        }
-        out.items[i] = res_expand.ok::*u8;
-        i            = i + 1;
-    }
-    out.items[count] = nil;
-    out.count        = count;
-    ret res[StepStrings, fail.Fail].ok{out};
-}
-
 fun expand_step_invocation(a: *A.Allocator, p: *project.Project, step: *manifest_model.StepDef,
     project_work: str, v: *template.Values) res[StepInvocation, fail.Fail] {
     var invocation: StepInvocation;
-    invocation.argv  = StepStrings{items: nil, count: 0};
+    invocation.argv  = expansion.Strings{items: nil, count: 0};
     invocation.env   = host_environment.Strings{items: nil, count: 0};
     invocation.keyed = host_environment.Strings{items: nil, count: 0};
 
-    val res_argv: res[StepStrings, fail.Fail] = expand_step_strings(a, p, step.argv, step.argv_at, step.argv_count, project_work, v);
+    val res_argv: res[expansion.Strings, fail.Fail] = expansion.argv_expand(a, p.s.interner, step, project_work, v);
     if (sel res_argv.err) { ret res[StepInvocation, fail.Fail].err{res_argv.err}; }
     invocation.argv = res_argv.ok;
     var handed: bool = false;
     fin {
-        if (!handed) { step_strings_dnit(a, ?invocation.argv); }
-    }
-    if (invocation.argv.count == 0 || str_is_empty(invocation.argv.items[0]::str)) {
-        ret res[StepInvocation, fail.Fail].err{fail.user(diagnostic_kind.STEP_ARGV_EMPTY, "mach.toml: expanded build step argv[0] must name an executable")};
+        if (!handed) { expansion.strings_dnit(a, ?invocation.argv); }
     }
 
     val res_environment: res[StepEnvironment, fail.Fail] = expand_step_environment(a, p, step, project_work, v, system_os.Environment.inherit{});
@@ -337,14 +176,14 @@ fun expand_step_environment(a: *A.Allocator, p: *project.Project, step: *manifes
     var i: u32 = 0;
     for (i < step.env_count) {
         val key:          str                  = intern.text(p.s.interner, step.env_keys[i]);
-        val res_reserved: res[bool, fail.Fail] = is_target_env_key(a, key);
+        val res_reserved: res[bool, fail.Fail] = expansion.target_env_key(a, key);
         if (sel res_reserved.err) { ret res[StepEnvironment, fail.Fail].err{res_reserved.err}; }
         if (res_reserved.ok) {
             i = i + 1;
             cnt;
         }
-        val res_value: res[str, fail.Fail] = template.expand(a, intern.text(p.s.interner, step.env_values[i]), template.CONTEXT_STEP_VALUE, project_work, v);
-        if (sel res_value.err) { ret res[StepEnvironment, fail.Fail].err{fail.at(res_value.err, manifest_model.site_of(step.env_at, i))}; }
+        val res_value: res[str, fail.Fail] = expansion.env_value(a, p.s.interner, step, i, project_work, v);
+        if (sel res_value.err) { ret res[StepEnvironment, fail.Fail].err{res_value.err}; }
         val value:     str            = res_value.ok;
         val err_added: err[fail.Fail] = host_environment.put(?environment, key, value, true);
         str_free(a, value);
@@ -352,8 +191,8 @@ fun expand_step_environment(a: *A.Allocator, p: *project.Project, step: *manifes
         i = i + 1;
     }
     var ti: usize = 0;
-    for (ti < TARGET_ENV_N) {
-        val err_added: err[fail.Fail] = host_environment.put(?environment, TARGET_ENV_KEYS[ti], target_env_value(v, ti), true);
+    for (ti < expansion.TARGET_ENV_N) {
+        val err_added: err[fail.Fail] = host_environment.put(?environment, expansion.TARGET_ENV_KEYS[ti], target_env_value(v, ti), true);
         if (sel err_added.err) { ret res[StepEnvironment, fail.Fail].err{err_added.err}; }
         ti = ti + 1;
     }
@@ -367,8 +206,8 @@ fun expand_step_environment(a: *A.Allocator, p: *project.Project, step: *manifes
         i = i + 1;
     }
     ti = 0;
-    for (ti < TARGET_ENV_N) {
-        val err_kept: err[fail.Fail] = keep_entry(?environment, ?keyed, TARGET_ENV_KEYS[ti]);
+    for (ti < expansion.TARGET_ENV_N) {
+        val err_kept: err[fail.Fail] = keep_entry(?environment, ?keyed, expansion.TARGET_ENV_KEYS[ti]);
         if (sel err_kept.err) { ret res[StepEnvironment, fail.Fail].err{err_kept.err}; }
         ti = ti + 1;
     }
@@ -402,47 +241,29 @@ fun keep_entry(from: *host_environment.Environment, into: *host_environment.Envi
     ret host_environment.put_owned(into, res_copy.ok, false);
 }
 
-val TARGET_ENV_N:    usize             = 3;
-val TARGET_ENV_KEYS: [TARGET_ENV_N]str = [TARGET_ENV_N]str{
-    "MACH_TARGET_ARCH",
-    "MACH_TARGET_SYS",
-    "MACH_TARGET_ABI",
-};
-
 fun target_env_value(v: *template.Values, idx: usize) str {
     if (idx == 0) { ret v.arch; }
     if (idx == 1) { ret v.sys; }
     ret v.abi;
 }
 
-fun is_target_env_key(a: *A.Allocator, key: str) res[bool, fail.Fail] {
-    var i: usize = 0;
-    for (i < TARGET_ENV_N) {
-        val res_order: res[i32, env.EnvError] = env.compare_names(key, TARGET_ENV_KEYS[i]);
-        if (sel res_order.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.STEP_ENVIRONMENT, fail.Op{verb: "compare", role: "the environment variable name", path: key, given: true}, fail.Cause.env{res_order.err})}; }
-        if (res_order.ok == 0) { ret res[bool, fail.Fail].ok{true}; }
-        i = i + 1;
-    }
-    ret res[bool, fail.Fail].ok{false};
-}
-
 fun step_invocation_dnit(a: *A.Allocator, invocation: *StepInvocation) {
-    step_strings_dnit(a, ?invocation.argv);
+    expansion.strings_dnit(a, ?invocation.argv);
     host_environment.strings_dnit(a, ?invocation.env);
     host_environment.strings_dnit(a, ?invocation.keyed);
 }
 
-fun collect_step_outputs(a: *A.Allocator, p: *project.Project, step: *manifest_model.StepDef, execution_root: str, output_root: str, outputs: *Vector[StepPath]) err[fail.Fail] {
+fun collect_step_outputs(a: *A.Allocator, p: *project.Project, step: *manifest_model.StepDef, execution_root: str, output_root: str, outputs: *Vector[expansion.Path]) err[fail.Fail] {
     var v:  template.Values = compile_closure.cell_tmpl_vars(p);
     var oi: u32             = 0;
     for (oi < step.out_count) {
-        val res_resolve_step_path: res[StepPath, fail.Fail] = resolve_step_path(a, intern.text(p.s.interner, step.out[oi]), output_root, ?v, execution_root, output_root, "a build step output", false);
-        if (sel res_resolve_step_path.err) { ret err[fail.Fail].err{fail.at(res_resolve_step_path.err, manifest_model.site_of(step.out_at, oi))}; }
-        val sp:       StepPath            = res_resolve_step_path.ok;
-        val res_push: res[usize, A.Error] = collections_vector.push[StepPath](outputs, sp);
+        val res_placed: res[expansion.Path, fail.Fail] = expansion.output_path(a, p.s.interner, step, oi, execution_root, output_root, ?v);
+        if (sel res_placed.err) { ret err[fail.Fail].err{res_placed.err}; }
+        val sp:       expansion.Path      = res_placed.ok;
+        val res_push: res[usize, A.Error] = collections_vector.push[expansion.Path](outputs, sp);
         if (sel res_push.err) {
-            var lost: StepPath = sp;
-            step_path_dnit(a, ?lost);
+            var lost: expansion.Path = sp;
+            expansion.path_dnit(a, ?lost);
             ret err[fail.Fail].err{fail.refused(res_push.err)};
         }
         oi = oi + 1;
@@ -450,10 +271,10 @@ fun collect_step_outputs(a: *A.Allocator, p: *project.Project, step: *manifest_m
     ret err[fail.Fail].ok{};
 }
 
-fun step_make_output_dirs(a: *A.Allocator, outputs: *Vector[StepPath]) err[fail.Fail] {
+fun step_make_output_dirs(a: *A.Allocator, outputs: *Vector[expansion.Path]) err[fail.Fail] {
     var oi: usize = 0;
     for (oi < outputs.len) {
-        val sp:      *StepPath         = ?outputs.data[oi];
+        val sp:      *expansion.Path   = ?outputs.data[oi];
         val res_dir: res[str, A.Error] = types_path.parent(a, sp.rel);
         if (sel res_dir.err) { ret err[fail.Fail].err{fail.refused(res_dir.err)}; }
         val rel_dir:  str            = res_dir.ok;
@@ -718,7 +539,7 @@ fun check_step_left_obj_tree(a: *A.Allocator, before: *Vector[TreeFile], tree: s
     ret err_verdict;
 }
 
-fun step_paths_absolute(a: *A.Allocator, paths: *Vector[StepPath], out: *Vector[str]) err[fail.Fail] {
+fun step_paths_absolute(a: *A.Allocator, paths: *Vector[expansion.Path], out: *Vector[str]) err[fail.Fail] {
     var i: usize = 0;
     for (i < paths.len) {
         val res_dup: res[str, A.Error] = str_dup(a, paths.data[i].abs);
@@ -734,10 +555,10 @@ fun step_paths_absolute(a: *A.Allocator, paths: *Vector[StepPath], out: *Vector[
     ret err[fail.Fail].ok{};
 }
 
-fun step_paths_rel_for_root(a: *A.Allocator, paths: *Vector[StepPath], root: str, out: *Vector[str]) err[fail.Fail] {
+fun step_paths_rel_for_root(a: *A.Allocator, paths: *Vector[expansion.Path], root: str, out: *Vector[str]) err[fail.Fail] {
     var i: usize = 0;
     for (i < paths.len) {
-        val sp: *StepPath = ?paths.data[i];
+        val sp: *expansion.Path = ?paths.data[i];
         if (str_equals(sp.root, root)) {
             val res_dup: res[str, A.Error] = str_dup(a, sp.rel);
             if (sel res_dup.err) { ret err[fail.Fail].err{fail.refused(res_dup.err)}; }
@@ -827,25 +648,6 @@ fun also_failed(a: *A.Allocator, f: fail.Fail, what: str, later: fail.Fail) fail
     ret noted;
 }
 
-fun absolute_execution_root(a: *A.Allocator, root: str) res[str, fail.Fail] {
-    if (types_path.is_abs(root)) {
-        val res_str_dup: res[str, A.Error] = str_dup(a, root);
-        if (sel res_str_dup.err) { ret res[str, fail.Fail].err{fail.refused(res_str_dup.err)}; }
-        ret res[str, fail.Fail].ok{res_str_dup.ok};
-    }
-    val res_cwd: res[types_string.OwnedString, env.EnvError] = env.current_dir(a);
-    if (sel res_cwd.err) { ret res[str, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_CURRENT_DIR, CWD_OP, fail.Cause.env{res_cwd.err})}; }
-    var cwd:        types_string.OwnedString = res_cwd.ok;
-    val res_joined: res[str, A.Error]        = types_path.resolve(a, cwd.data, root);
-    types_string.owned_dnit(?cwd);
-    if (sel res_joined.err) { ret res[str, fail.Fail].err{fail.refused(res_joined.err)}; }
-    val joined:    str               = res_joined.ok;
-    val res_clean: res[str, A.Error] = types_path.clean(a, joined);
-    str_free(a, joined);
-    if (sel res_clean.err) { ret res[str, fail.Fail].err{fail.refused(res_clean.err)}; }
-    ret res[str, fail.Fail].ok{res_clean.ok};
-}
-
 val STEP_FP_SCHEMA: u8 = 1;
 
 fun digest_hex(a: *A.Allocator, digest: *u8, len: usize) res[str, fail.Fail] {
@@ -905,7 +707,7 @@ val STAMP_LINE: usize = 65;
 # in place: the fingerprint, then each output's content digest in declared
 # order, one per line. none when an output the path checks refuse is not in
 # place, and a compiler failure on the way is the failure
-fun stamp_text(a: *A.Allocator, hex: str, outputs: *Vector[StepPath]) res[opt[str], fail.Fail] {
+fun stamp_text(a: *A.Allocator, hex: str, outputs: *Vector[expansion.Path]) res[opt[str], fail.Fail] {
     val n:       usize             = outputs.len;
     val cap:     usize             = (n + 1) * STAMP_LINE + 1;
     val res_buf: res[*u8, A.Error] = A.allocate[u8](a, cap);
@@ -924,8 +726,8 @@ fun stamp_text(a: *A.Allocator, hex: str, outputs: *Vector[StepPath]) res[opt[st
     at      = at + 1;
     var i: usize = 0;
     for (i < n) {
-        val sp:        *StepPath      = ?outputs.data[i];
-        val err_check: err[fail.Fail] = host_walk.path_check(a, sp.root, sp.rel, host_walk.PHYSICAL_ENTRY, "build step output");
+        val sp:        *expansion.Path = ?outputs.data[i];
+        val err_check: err[fail.Fail]  = host_walk.path_check(a, sp.root, sp.rel, host_walk.PHYSICAL_ENTRY, "build step output");
         if (sel err_check.err) {
             if (fail.is_message(err_check.err)) { ret res[opt[str], fail.Fail].err{err_check.err}; }
             ret res[opt[str], fail.Fail].ok{opt[str].none{}};
@@ -994,7 +796,7 @@ fun put_step_file(s: *wire.Sink, a: *A.Allocator, path: str) err[fail.Fail] {
     ret err[fail.Fail].ok{};
 }
 
-fun put_step_strings(s: *wire.Sink, values: *StepStrings) {
+fun put_step_strings(s: *wire.Sink, values: *expansion.Strings) {
     put_step_count(s, values.count);
     var i: u32 = 0;
     for (i < values.count) {
@@ -1040,7 +842,7 @@ fun put_step_inputs(s: *wire.Sink, a: *A.Allocator, values: *Vector[str]) err[fa
 }
 
 fun put_step(s: *wire.Sink, a: *A.Allocator, target_s: str, profile_s: str, program: str,
-    argv: *StepStrings, env: *host_environment.Strings, prerequisites: *StepStrings,
+    argv: *expansion.Strings, env: *host_environment.Strings, prerequisites: *expansion.Strings,
     ins: *Vector[str], outputs: *Vector[str]) err[fail.Fail] {
     base_fingerprint.put_domain_str(s, base_fingerprint.DOMAIN_BUILD_STEP, STEP_FP_SCHEMA, target_s);
     base_fingerprint.put_domain_str(s, base_fingerprint.DOMAIN_BUILD_STEP, STEP_FP_SCHEMA, profile_s);
@@ -1056,7 +858,7 @@ fun put_step(s: *wire.Sink, a: *A.Allocator, target_s: str, profile_s: str, prog
 }
 
 fun step_fingerprint(a: *A.Allocator, target_s: str, profile_s: str, program: str,
-    argv: *StepStrings, env: *host_environment.Strings, prerequisites: *StepStrings,
+    argv: *expansion.Strings, env: *host_environment.Strings, prerequisites: *expansion.Strings,
     ins: *Vector[str], outputs: *Vector[str], digest: *u8) err[fail.Fail] {
     var s: wire.Sink = wire.grown(a);
     fin { wire.dnit(?s); }
@@ -1095,10 +897,10 @@ fun step_prepare_staging(a: *A.Allocator, output_root: str, staging_root: str, s
     ret host_walk.owned_directory_ensure(a, output_root, rel, "build step staging area");
 }
 
-fun step_make_staging_dirs(a: *A.Allocator, output_root: str, staging_root: str, outputs: *Vector[StepPath]) err[fail.Fail] {
+fun step_make_staging_dirs(a: *A.Allocator, output_root: str, staging_root: str, outputs: *Vector[expansion.Path]) err[fail.Fail] {
     var oi: usize = 0;
     for (oi < outputs.len) {
-        val sp: *StepPath = ?outputs.data[oi];
+        val sp: *expansion.Path = ?outputs.data[oi];
         if (str_equals(sp.root, output_root)) {
             val res_dir: res[str, A.Error] = types_path.parent(a, sp.rel);
             if (sel res_dir.err) { ret err[fail.Fail].err{fail.refused(res_dir.err)}; }
@@ -1112,10 +914,10 @@ fun step_make_staging_dirs(a: *A.Allocator, output_root: str, staging_root: str,
     ret err[fail.Fail].ok{};
 }
 
-fun step_paths_staged_absolute(a: *A.Allocator, output_root: str, staging_root: str, outputs: *Vector[StepPath], out: *Vector[str]) err[fail.Fail] {
+fun step_paths_staged_absolute(a: *A.Allocator, output_root: str, staging_root: str, outputs: *Vector[expansion.Path], out: *Vector[str]) err[fail.Fail] {
     var i: usize = 0;
     for (i < outputs.len) {
-        val sp: *StepPath = ?outputs.data[i];
+        val sp: *expansion.Path = ?outputs.data[i];
         if (str_equals(sp.root, output_root)) {
             val res_abs: res[str, A.Error] = types_path.resolve(a, staging_root, sp.rel);
             if (sel res_abs.err) { ret err[fail.Fail].err{fail.refused(res_abs.err)}; }
@@ -1157,10 +959,10 @@ fun published_output_clear(a: *A.Allocator, staged: str, published: str) err[fai
     ret err[fail.Fail].ok{};
 }
 
-fun publish_staged_outputs(a: *A.Allocator, staging_root: str, output_root: str, outputs: *Vector[StepPath]) err[fail.Fail] {
+fun publish_staged_outputs(a: *A.Allocator, staging_root: str, output_root: str, outputs: *Vector[expansion.Path]) err[fail.Fail] {
     var i: usize = 0;
     for (i < outputs.len) {
-        val sp: *StepPath = ?outputs.data[i];
+        val sp: *expansion.Path = ?outputs.data[i];
         if (str_equals(sp.root, output_root)) {
             val res_staged: res[str, A.Error] = types_path.resolve(a, staging_root, sp.rel);
             if (sel res_staged.err) { ret err[fail.Fail].err{fail.refused(res_staged.err)}; }
@@ -1181,7 +983,7 @@ fun publish_staged_outputs(a: *A.Allocator, staging_root: str, output_root: str,
 
 # whether the stamp records fingerprint `hex` and the bytes every declared
 # output holds now, so an output changed or replaced since the step ran runs it again
-fun step_current(a: *A.Allocator, stamp_path: str, hex: str, outputs: *Vector[StepPath]) res[bool, fail.Fail] {
+fun step_current(a: *A.Allocator, stamp_path: str, hex: str, outputs: *Vector[expansion.Path]) res[bool, fail.Fail] {
     val res_text: res[opt[str], fail.Fail] = stamp_text(a, hex, outputs);
     if (sel res_text.err) { ret res[bool, fail.Fail].err{res_text.err}; }
     val opt_text: opt[str] = res_text.ok;
@@ -1191,7 +993,7 @@ fun step_current(a: *A.Allocator, stamp_path: str, hex: str, outputs: *Vector[St
 }
 
 # the stamp of a step that ran, over the outputs it published
-fun stamp_outputs(a: *A.Allocator, root_project: str, root_out: str, stamp_path: str, hex: str, outputs: *Vector[StepPath]) err[fail.Fail] {
+fun stamp_outputs(a: *A.Allocator, root_project: str, root_out: str, stamp_path: str, hex: str, outputs: *Vector[expansion.Path]) err[fail.Fail] {
     val res_text: res[opt[str], fail.Fail] = stamp_text(a, hex, outputs);
     if (sel res_text.err) { ret err[fail.Fail].err{res_text.err}; }
     val opt_text: opt[str] = res_text.ok;
@@ -1230,7 +1032,7 @@ fun run_one_step(a: *A.Allocator, p: *project.Project, step: *manifest_model.Ste
     val program: str = res_program.ok;
     fin { str_free(a, program); }
 
-    var outputs: Vector[StepPath] = collections_vector.init[StepPath](a);
+    var outputs: Vector[expansion.Path] = collections_vector.init[expansion.Path](a);
     fin { step_paths_dnit(a, ?outputs); }
     val err_outputs: err[fail.Fail] = collect_step_outputs(a, p, step, execution_root, output_root, ?outputs);
     if (sel err_outputs.err) { ret err_outputs; }
@@ -1244,10 +1046,10 @@ fun run_one_step(a: *A.Allocator, p: *project.Project, step: *manifest_model.Ste
     val err_output_paths: err[fail.Fail] = step_paths_absolute(a, ?outputs, ?output_paths);
     if (sel err_output_paths.err) { ret err_output_paths; }
 
-    val res_prerequisites: res[StepStrings, fail.Fail] = expand_step_strings(a, p, step.need, step.need_at, step.need_count, home_out, ?v);
+    val res_prerequisites: res[expansion.Strings, fail.Fail] = expansion.need_expand(a, p.s.interner, step, home_out, ?v);
     if (sel res_prerequisites.err) { ret err[fail.Fail].err{res_prerequisites.err}; }
-    var prerequisites: StepStrings = res_prerequisites.ok;
-    fin { step_strings_dnit(a, ?prerequisites); }
+    var prerequisites: expansion.Strings = res_prerequisites.ok;
+    fin { expansion.strings_dnit(a, ?prerequisites); }
 
     var digest:  [32]u8;
     val err_fpr: err[fail.Fail] = step_fingerprint(a, v.target, v.profile, program, ?invocation.argv, ?invocation.keyed, ?prerequisites, ?ins, ?output_paths, ?digest[0]);
@@ -1369,7 +1171,7 @@ fun run_one_step(a: *A.Allocator, p: *project.Project, step: *manifest_model.Ste
 # ret: ok, or the failure of the first step that failed
 pub fun run(a: *A.Allocator, p: *project.Project) err[fail.Fail] {
     if (p.config.step_order_count == 0) { ret err[fail.Fail].ok{}; }
-    val res_abs_root: res[str, fail.Fail] = absolute_execution_root(a, intern.text(p.s.interner, p.config.project_root));
+    val res_abs_root: res[str, fail.Fail] = expansion.root_absolute(a, intern.text(p.s.interner, p.config.project_root));
     if (sel res_abs_root.err) { ret err[fail.Fail].err{res_abs_root.err}; }
     val abs_root: str = res_abs_root.ok;
     fin { str_free(a, abs_root); }
@@ -1567,7 +1369,7 @@ pub fun dependency_run(p: *project.Project, isa: intern.StrId, os: intern.StrId,
         val mfd:         *manifest_model.Manifest = ?p.config.deps[selected.dependency].manifest;
         val vendor_root: str                      = intern.text(p.s.interner, p.config.deps[selected.dependency].vendor_root);
         val dep_owner:   str                      = intern.text(p.s.interner, mfd.id);
-        val res_dep_abs: res[str, fail.Fail]      = absolute_execution_root(p.alloc, vendor_root);
+        val res_dep_abs: res[str, fail.Fail]      = expansion.root_absolute(p.alloc, vendor_root);
         if (sel res_dep_abs.err) { ret err[fail.Fail].err{res_dep_abs.err}; }
         val dep_abs:          str            = res_dep_abs.ok;
         val err_run_one_step: err[fail.Fail] = run_one_step(p.alloc, p, ?mfd.steps[selected.step], dep_abs, dep_home, dep_owner);
