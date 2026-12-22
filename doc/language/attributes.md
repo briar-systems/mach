@@ -1147,7 +1147,9 @@ A select costs both arms on every path and makes what follows wait on the
 condition, where a branch the processor predicts well lets what follows start
 early. The default stays a select, since nothing static tells which one a
 branch's data favours: a search over a table indexed by random keys is faster as
-a select, and one whose lookups are skewed is faster as a branch. Mark the
+a select, and one whose lookups are skewed is faster as a branch. The one
+exception needs no attribute: a branch that chooses where a dispatch loop, such
+as an interpreter's, loads its next instruction from always stays a branch. Mark the
 function whose branches measure faster as branches. An `ifconvert("never")`
 function is never expanded into a caller, so the statement never moves into an
 unflagged one. Calls inside it are expanded as anywhere else, and a callee's
