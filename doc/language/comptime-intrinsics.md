@@ -108,9 +108,11 @@ var i: u64 = 0;
 for (i < $length_of(LOGO)) { ... }
 ```
 
-The binding is any `val` or `var` at file scope, a local, or a parameter, and
+The binding is any `val` or `var` at file scope, a local, a parameter, or a
+`$each` variable that stands for an element of a pack or of a constant array, and
 the answer is its type's whatever gave it that type: a written length, an array
-literal, a string literal or an `#[embed]` behind `[_]`. It folds wherever the
+literal, a string literal, an `#[embed]` behind `[_]` or the element of the
+iteration. It folds wherever the
 intrinsic does, so a binding's length is an array length, a `$if` condition and
 a loop bound:
 
@@ -133,6 +135,8 @@ What the operand may be:
 - A dotted path is read as a module-qualified type, so a field path such as
   `r.t` is refused (`module.alias_expected`). Name the field's type, or bind
   the field first.
+- A `$fields` or `$cases` variable is a descriptor, not a value, so it is refused
+  (`name.not_type`). The field's type is its `f.type`.
 - An expression (`A[0, 2]`, a call) is refused as no type
   (`syntax.expected_type`).
 - `$type_of(A)` is not a type constructor and is refused where a type is
@@ -155,7 +159,7 @@ to where it is measured makes no difference:
 | `val` / `var` initializer | yes |
 | global `align` | yes |
 | record / union type `align` | yes |
-| array length `[N]T` | yes |
+| array length `[N]T` | yes, of a type parameter only in a function body |
 | `$if` / `$or` condition, in a function body | yes |
 | `$if` / `$or` condition, in declaration scope | only when no arm of the chain declares anything |
 
@@ -202,6 +206,47 @@ in a `fun f[T]()` body is not decided against the template's placeholder. The ga
 is deferred and re-folded once for each instantiation with `T` substituted, so
 `f[SomeRecord]` and `f[u64]` take different arms from one template. A template that
 is never instantiated has no instance to answer for and reports nothing.
+
+A layout intrinsic is answered per instantiation too. One that measures `T`, or a
+value whose type mentions it, sizes an array in the body of each instance, and a
+member of a `$each` descriptor sizes one in each iteration:
+
+```mach
+use std.runtime;
+
+rec Mixed { a: u32; b: u64; }
+
+fun bytes[T]() u64 {
+    var raw: [$size_of(T)]u8;
+    ret $length_of(raw);
+}
+
+fun each_field() u64 {
+    var n: u64 = 0;
+    $each f in $fields(Mixed) {
+        var raw: [$size_of(f.type) + f.offset]u8;
+        n = n * 100 + $length_of(raw);
+    }
+    ret n;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    if (bytes[u32]() != 4 || bytes[Mixed]() != 16) { ret 1; }
+    if (each_field() != 416)                       { ret 2; }
+    ret 0;
+}
+```
+
+Such a length belongs to a body. In a parameter, a return type or a field of a
+generic record, union or tag it is refused as `array.length_not_const`, unless the
+answer is the same for every `T`, as `$size_of(*T)` is:
+
+```mach error the layout of a type parameter sizes an array only in the body of a function
+rec Raw[T] {
+    bytes: [$size_of(T)]u8;
+}
+```
 
 **Cycles are refused, not resolved.** A measurement whose answer is one of its own
 inputs, such as `#[align($size_of(Self))]` or two types each aligned to the other's size,

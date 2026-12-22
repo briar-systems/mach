@@ -158,15 +158,16 @@ pub val SYM_FLAG_REACHED: u8 = 16;
 # what it holds changes in part where nothing stores to it whole
 pub val SYM_FLAG_WRITTEN: u8 = 32;
 
-# a function whose body spells a type one of its comptime parameters or its pack's count sizes,
-# so each value or pack instance types the body afresh
+# a function whose body spells a type one of its comptime parameters, its pack's count or the
+# layout of one of its type parameters sizes, so each instance types the body afresh
 pub val SYM_FLAG_VALUE_SIZED: u8 = 64;
 
 # a variadic pack parameter
 pub val SYM_FLAG_PACK: u8 = 128;
 
-# how a type node reads a comptime parameter or `$each` loop variable: not at all, in a body,
-# where each frame that binds them resolves it afresh, or in a signature, where it is refused
+# how a type node reads a comptime parameter, a `$each` loop variable or a type parameter that
+# sizes an array: not at all, in a body, where each frame that binds them resolves it afresh, or in
+# a signature, where it is refused
 pub def TypeFrame: u8;
 pub val TYPE_FRAME_NONE:    TypeFrame = 0;
 pub val TYPE_FRAME_BODY:    TypeFrame = 1;
@@ -410,10 +411,15 @@ rec ResolveContext {
     # type node compares across its own binding
     local_reads: u32;
     param_reads: u32;
+    # reads of a type parameter bound so far, each parameter or local whose type may mention one
+    # included, which an array length compares across its own binding
+    generic_reads: u32;
     # binding a function's parameter and return types
     in_signature: bool;
-    syntax_clean: bool;
-    # the function body being bound has a type a comptime parameter sizes
+    # binding the body of a function with type parameters
+    in_generic_body: bool;
+    syntax_clean:    bool;
+    # the function body being bound has a type a parameter each instance binds sizes
     value_sized: bool;
 }
 
@@ -1140,7 +1146,9 @@ fun init_context(
     rc.type_frames        = nil;
     rc.local_reads        = 0;
     rc.param_reads        = 0;
+    rc.generic_reads      = 0;
     rc.in_signature       = false;
+    rc.in_generic_body    = false;
     rc.value_sized        = false;
 
     var handed: bool = false;
@@ -3057,8 +3065,10 @@ fun bind_fun(rc: *ResolveContext, f: *ast_decl.DeclFun, decl_id: ast_id.DeclId) 
     rc.in_signature = false;
 
     if (!ast_id.stmt_is_nil(f.body)) {
-        rc.value_sized = false;
+        rc.value_sized     = false;
+        rc.in_generic_body = f.generics_len != 0;
         val err_bind_stmt: err[fail.Fail] = bind_stmt(rc, f.body);
+        rc.in_generic_body = false;
         if (sel err_bind_stmt.err) {
             rc.current_scope = saved_scope;
             ret err_bind_stmt;
@@ -4066,8 +4076,7 @@ fun bind_type_node(rc: *ResolveContext, tid: ast_id.TypeId) err[fail.Fail] {
         var head: ast_type.Type = res_head.ok;
         val sid:  SymbolId      = resolve_type_path(rc, ?head.data.named, t.span);
         if (rc.type_resolved != nil) { rc.type_resolved[ast_id.type_index(tid)] = sid; }
-        # an operand naming a binding measures the binding's type, resolved per frame where the type is
-        if (t.data.named.operand && binding_per_frame(rc, sid)) { rc.local_reads = rc.local_reads + 1; }
+        note_type_name(rc, sid, t.data.named.operand);
         var ai: u32 = 0;
         for (ai < t.data.named.args_len) {
             val arg_id:        ast_id.TypeId  = rc.a.type_ids.data[t.data.named.args_start + ai];
@@ -4113,12 +4122,18 @@ fun bind_type_node(rc: *ResolveContext, tid: ast_id.TypeId) err[fail.Fail] {
     if (t.kind == ast_type.TYPE_KIND_ARRAY) {
         if (!ast_id.expr_is_nil(t.data.array.length)) {
             val params:        u32            = rc.param_reads;
+            val generics:      u32            = rc.generic_reads;
             val err_bind_expr: err[fail.Fail] = bind_expr(rc, t.data.array.length);
             if (sel err_bind_expr.err) { ret err_bind_expr; }
             if (rc.in_signature && rc.param_reads != params) {
                 val err_refused: err[fail.Fail] = report(rc, diagnostic_kind.ARRAY_LENGTH_NOT_CONST, t.span,
                     "a comptime parameter or a pack's `.len` sizes a type only in the body of its function, never in a parameter or return type");
                 if (sel err_refused.err) { ret err_refused; }
+            }
+            # a type parameter has a layout only in an instance, so its layout sizes the array there
+            if (rc.in_generic_body && rc.generic_reads != generics) {
+                rc.local_reads = rc.local_reads + 1;
+                rc.value_sized = true;
             }
         }
         ret bind_type(rc, t.data.array.element);
@@ -4158,6 +4173,20 @@ fun bind_type_node(rc: *ResolveContext, tid: ast_id.TypeId) err[fail.Fail] {
     }
     if (t.kind == ast_type.TYPE_KIND_PACK || t.kind == ast_type.TYPE_KIND_ERROR) { ret err[fail.Fail].ok{}; }
     ret unknown_kind(rc, "AstTypeKind", t.kind::u32);
+}
+
+# notes what a type name bound to `sid` reads of the frame that types it: a type parameter, or, for
+# a type operand that names a binding, the type of that binding
+fun note_type_name(rc: *ResolveContext, sid: SymbolId, operand: bool) {
+    if (symbol_is_sentinel(sid) || symbol_index(sid) >= rc.sym_len) { ret; }
+    val sym: *Symbol = ?rc.symbols[symbol_index(sid)];
+    if (sym.kind == SYM_GENERIC)                        { rc.generic_reads = rc.generic_reads + 1; }
+    if (!operand || (sym.flags & SYM_FLAG_MODULE) != 0) { ret; }
+
+    if (sym.kind == SYM_PARAM || sym.kind == SYM_VAL || sym.kind == SYM_VAR) { rc.generic_reads = rc.generic_reads + 1; }
+    # a `$each` element has the type its iteration binds it, and a local the type its own node resolves to
+    if (sym.kind == SYM_VAL && symbol_is_comptime_local(sym)) { rc.local_reads = rc.local_reads + 1; }
+    or (binding_per_frame(rc, sid))                           { rc.local_reads = rc.local_reads + 1; }
 }
 
 fun resolve_type_path(rc: *ResolveContext, named: *ast_type.TypeNamed, full: base_source.Span) SymbolId {
