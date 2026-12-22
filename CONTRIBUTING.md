@@ -106,7 +106,7 @@ happened and passed.
 
 `--native` takes only the targets the host runs itself, with the projects and
 the manifests, and `--foreign` takes every other target. `--shard 1/3` takes the
-first of three equal parts of the files. Words after the options narrow a run to
+first of three equal parts of the files, projects and manifests. Words after the options narrow a run to
 the files and targets whose names hold one.
 
 A compiler builds the same object on every host. `--write-digests` writes the
@@ -134,14 +134,15 @@ or to `src/editor.mach`:
 python3 test/lsp/protocol.py a
 ```
 
-CI builds the compiler from the seed release on one linux runner and
-cross-compiles it for every host. Each host rebuilds its own, which must come out
-the same byte for byte, then runs the unit tests and the corpus with `--native`.
+CI builds the compiler from the seed release on one linux runner, and one linux
+runner per host cross-compiles it for that host. Each host rebuilds its own, which
+must come out the same byte for byte, then runs the unit tests and the corpus with
+`--native`, in two shards side by side.
 Linux runners share the corpus's `--foreign` side, with qemu and wasmtime, and
 the `wasi-wasm32` compiler builds for every target. A pull request runs the linux
 hosts at the debug profile, and the merge queue all six hosts, at release when no
-tag names the version yet. A release runs it all at the release profile and
-publishes the compilers it tested. CI does not run the language server's suite.
+tag names the version yet. A release publishes the compilers the queue tested on
+that commit, and tests them itself only when the queue has not. CI does not run the language server's suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
