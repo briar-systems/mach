@@ -1692,6 +1692,34 @@ def run_version(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_loose_document_hints(server: Path, timeout: float) -> None:
+    """A buffer in no project names the arguments of its own functions."""
+    text = ("fun take(count: i64, flag: i64) i64 { ret count + flag; }\n"
+            "pub fun call() i64 { ret take(3, 1); }\n")
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-loose-") as directory:
+        path = Path(directory).resolve() / "loose.mach"
+        path.write_text(text, encoding="utf-8")
+        session = LspSession(server, path.parent, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": path.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            hints = session.request("textDocument/inlayHint", {
+                "textDocument": {"uri": path.as_uri()},
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": {"line": 2, "character": 0}}}).get("result")
+            labels = [hint.get("label") for hint in hints or []]
+            require(labels == ["count:", "flag:"],
+                    f"a buffer outside a project offered hints {labels!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_path_launch(server: Path, timeout: float) -> None:
     """The server answers when it is started through PATH by its bare name.
 
@@ -8636,6 +8664,7 @@ def run_closed_stdout(server: Path, timeout: float) -> None:
 SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
     run_version,
     run_path_launch,
+    run_loose_document_hints,
     run_settings,
     run_manifest_notes,
     run_manifest_document,
@@ -8747,6 +8776,7 @@ def main() -> int:
     exit_code, message_count = smoke
     print(f"protocol smoke: PASS ({message_count} messages, exit {exit_code})")
     print("  a request is answered while a project rebuild is still running")
+    print("  a buffer outside a project gets parameter hints for its own functions")
     print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
     print("  an embed of an artifact output resolves in the project's requirement scope")
     print("  an opened mach.toml is the manifest: opening, changing, replaying and closing it publish nothing")
