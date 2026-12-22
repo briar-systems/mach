@@ -6553,20 +6553,30 @@ def run_cancellation(server: Path, timeout: float) -> None:
             )
             session.diagnostics(main.as_uri(), 1)
 
-            # the cancellation is sent FIRST so this does not race the worker.
-            # Against a fixture this small the queue drains faster than a second
-            # message arrives, and cancelling work already in progress is
-            # best-effort by design; what is under test is that a request found
-            # withdrawn when the worker reaches it is answered, not dropped.
             doc = {"textDocument": {"uri": main.as_uri()}}
-            first = session.next_id
-            session.notify("$/cancelRequest", {"id": first})
-            session._send({"jsonrpc": "2.0", "id": first,
-                           "method": "textDocument/documentSymbol", "params": doc})
-            session.next_id += 1
+            busy = "".join(f"pub fun filler{i}(n: i32) i32 {{ ret n * {i} + 1; }}\n"
+                           for i in range(3000))
 
-            answer = session.wait_for(
-                lambda item: item.get("id") == first, f"a response for request {first}")
+            def cancelled(version: int, new_text: str) -> dict[str, Any]:
+                """Withdraw a request the worker has not reached.
+
+                An edit of a large buffer goes first, so the worker is still at
+                it when the reading thread has seen both the request and its
+                cancellation. What is under test is that a request found
+                withdrawn when the worker reaches it is answered, not dropped.
+                """
+                session.notify("textDocument/didChange",
+                               {"textDocument": {"uri": main.as_uri(), "version": version},
+                                "contentChanges": [{"text": new_text}]})
+                ident = session.next_id
+                session.next_id += 1
+                session._send({"jsonrpc": "2.0", "id": ident,
+                               "method": "textDocument/documentSymbol", "params": doc})
+                session.notify("$/cancelRequest", {"id": ident})
+                return session.wait_for(
+                    lambda item: item.get("id") == ident, f"a response for request {ident}")
+
+            answer = cancelled(2, text + busy)
             require("error" in answer,
                     f"a cancelled request was answered normally: {answer!r}")
             require(answer["error"].get("code") == -32800,
@@ -6582,6 +6592,23 @@ def run_cancellation(server: Path, timeout: float) -> None:
             reused = session.request("textDocument/documentSymbol", doc)
             require(isinstance(reused.get("result"), list),
                     f"a consumed cancellation still applied: {reused!r}")
+
+            # cancellations that crossed their answers name requests that are
+            # over. however many a session sends, none is remembered, so a late
+            # one neither withdraws a request that reuses its id nor costs a
+            # queued request its cancellation
+            for ident in range(5000, 5200):
+                session.notify("$/cancelRequest", {"id": ident})
+            session.request("textDocument/documentSymbol", doc)
+            session._send({"jsonrpc": "2.0", "id": 5000,
+                           "method": "textDocument/documentSymbol", "params": doc})
+            answer = session.wait_for(
+                lambda item: item.get("id") == 5000, "a response for request 5000")
+            require("result" in answer,
+                    f"a cancellation outlived the request it named: {answer!r}")
+            answer = cancelled(3, text + busy + "pub fun last() i32 { ret 0; }\n")
+            require((answer.get("error") or {}).get("code") == -32800,
+                    f"stale cancellations cost a queued request its own: {answer!r}")
 
             session.finish()
             finished = True
