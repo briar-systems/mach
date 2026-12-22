@@ -263,6 +263,7 @@ fun run(dst: *u32, src: *u32, n: u64) {
 | Refusal | Meaning |
 |---|---|
 | `comptime.argument_not_constant` | a run-time value passed to a `$` parameter |
+| `comptime.parameter_type` | a `$` parameter of record, union, tag, array or vector type. Pass each part as a parameter of its own |
 | `address.comptime_param` | `?mode`: a comptime parameter has no storage |
 | `comptime.param_fn_value` | the function used as a value. It is a template and can only be called |
 | `comptime.overflow` | the argument does not fit the parameter's type |
