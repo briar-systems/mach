@@ -36,7 +36,7 @@ val SEVEN: i64 = 7;
 # wrong: val SEVEN: i64 = seven();   -> global.init_not_constant
 ```
 
-**Conditional compilation is `$if` / `$or`, not `#ifdef` or `$else`.** `$or (cond)` chains, a bare `$or { }` is the fallback. `$else` and `$elif` do not exist (`$else` is a syntax error, `syntax.expected_token`). There is no `$assert` or `static_assert`: write `$if (!cond) { $error("msg"); }`. In a body `$assert(...)` is refused, but a `$name(...)` statement at module scope is currently accepted without a diagnostic and checks nothing, so never write one.
+**Conditional compilation is `$if` / `$or`, not `#ifdef` or `$else`.** `$or (cond)` chains, a bare `$or { }` is the fallback. `$else` and `$elif` do not exist (`$else` is a syntax error, `syntax.expected_token`). There is no `$assert` or `static_assert`: write `$if (!cond) { $error("msg"); }`. `$assert(...)` is refused in a body, and at module scope as every `$name(...)` statement but `$error` is (`syntax.expected_decl`).
 
 ```mach
 rec Header {
