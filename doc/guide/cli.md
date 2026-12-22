@@ -102,7 +102,7 @@ mach run . -- one two
 | `--runner <cmd>` | Launch the program through a command, such as `wine` |
 | `--timeout <duration>` | Stop the program after a duration such as `30s` |
 
-Under `--timeout` the program runs in its own process group, so that stopping it stops what it started too, and interrupting `mach` stops it as well. A program in that group cannot read from the terminal.
+Under `--timeout` the program runs in its own process group, so that stopping it stops what it started too. That group has the terminal while the program runs: the program can read it, and Ctrl-C and Ctrl-Z there reach the program and not `mach`. A signal sent to `mach` itself stops the program as well.
 
 ## `test`
 
