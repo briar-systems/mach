@@ -183,7 +183,8 @@ A shift's result has the left operand's type, and its count is any integer
 type. `<<` shifts zeros in from the right; `>>` on an unsigned operand shifts
 zeros in from the left and on a signed operand copies the sign bit in. A count
 at or above the left operand's width **saturates**: `<<` and an unsigned `>>`
-answer `0`, a signed `>>` answers the sign fill (`0` or `-1`). A count that is
+answer `0`, a signed `>>` answers the sign fill (`0` or `-1`). A negative run-time count
+saturates the same way, whatever its type's width. A count that is
 a compile-time constant at or above the width, or negative, is a compile
 error, since a program never means the saturated value by it:
 
