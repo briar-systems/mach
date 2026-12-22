@@ -200,6 +200,10 @@ adds nothing to remove and `mach clean` does not refuse it. A step output may no
 name a path inside `obj/<project.id>/`, `.cache/` or `.stage/` (see
 [build steps](#stepname--build-steps)).
 
+`mach clean` removes nothing from the source root or `dep/`. A work directory that
+puts one of the trees above inside either of them, or over it, is refused with
+`clean.path_invalid` before anything is removed.
+
 ### Compiler range
 
 `mach` states which compilers a project builds with, and every command that
