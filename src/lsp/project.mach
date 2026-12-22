@@ -222,35 +222,34 @@ pub rec Splits {
 
 # project roots and the standalone-editor fallback
 # ---
-# s:             fallback Session for documents outside projects
-# alloc:         workspace allocator
-# roots:         movable Root slots. each Root.s itself has a stable allocation
-# root_cap:      roots allocation length
-# load_epoch:    successful snapshot build counter
-# sema_epoch:    semantic snapshot build counter
-# docs:          borrowed live document store
-# builder:       the worker rebuilds run on, one build at a time
-# building:      a build is in flight or finished and uncollected
-# building_root: index of the root being built. Root slots move, so the build
-#                is tied to an index rather than a pointer
-# target:        owned name of the target a project's own world reads when its
-#                manifest declares it, nil for mach's own selection
-# max_worlds:    how many worlds of another target stay loaded
-# remarks:       the remark file each project's last build that asked for mirl's report wrote
+# s:          fallback Session for documents outside projects
+# alloc:      workspace allocator
+# roots:      one pointer per slot, each Root allocated on its own, so a
+#             *Root stays valid until `free_root` releases it
+# root_cap:   how many slots `roots` holds
+# load_epoch: successful snapshot build counter
+# sema_epoch: semantic snapshot build counter
+# docs:       borrowed live document store
+# builder:    the worker rebuilds run on, one build at a time
+# building:   the root whose build is in flight or finished and
+#             uncollected, or nil
+# target:     owned name of the target a project's own world reads when its
+#             manifest declares it, nil for mach's own selection
+# max_worlds: how many worlds of another target stay loaded
+# remarks:    the remark file each project's last build that asked for mirl's report wrote
 pub rec Workspace {
-    s:             *sess.Session;
-    alloc:         *Allocator;
-    roots:         *Root;
-    root_cap:      u32;
-    load_epoch:    u32;
-    sema_epoch:    u32;
-    docs:          *documents.Store;
-    builder:       build.Builder;
-    building:      bool;
-    building_root: u32;
-    target:        str;
-    max_worlds:    i64;
-    remarks:       lsp_remarks.Store;
+    s:          *sess.Session;
+    alloc:      *Allocator;
+    roots:      **Root;
+    root_cap:   u32;
+    load_epoch: u32;
+    sema_epoch: u32;
+    docs:       *documents.Store;
+    builder:    build.Builder;
+    building:   *Root;
+    target:     str;
+    max_worlds: i64;
+    remarks:    lsp_remarks.Store;
 }
 
 # construct an empty workspace over the server's sessions
@@ -260,18 +259,17 @@ pub rec Workspace {
 # ret:   an empty, rootless Workspace
 pub fun init(s: *sess.Session, alloc: *Allocator) Workspace {
     var w: Workspace;
-    w.s             = s;
-    w.alloc         = alloc;
-    w.roots         = nil;
-    w.root_cap      = 0;
-    w.load_epoch    = 0;
-    w.sema_epoch    = 0;
-    w.docs          = nil;
-    w.building      = false;
-    w.building_root = 0;
-    w.target        = nil;
-    w.max_worlds    = 0;
-    w.remarks       = lsp_remarks.init(alloc);
+    w.s          = s;
+    w.alloc      = alloc;
+    w.roots      = nil;
+    w.root_cap   = 0;
+    w.load_epoch = 0;
+    w.sema_epoch = 0;
+    w.docs       = nil;
+    w.building   = nil;
+    w.target     = nil;
+    w.max_worlds = 0;
+    w.remarks    = lsp_remarks.init(alloc);
     build.init(?w.builder, run_build, nil, nil);
     ret w;
 }
@@ -360,10 +358,11 @@ pub fun dnit(w: *Workspace) {
     if (w.roots != nil) {
         var i: u32 = 0;
         for (i < w.root_cap) {
-            if (w.roots[i].path != nil) { free_root(w, ?w.roots[i]); }
+            if (w.roots[i].path != nil) { free_root(w, w.roots[i]); }
+            deallocate[Root](w.alloc, w.roots[i], 1);
             i = i + 1;
         }
-        deallocate[Root](w.alloc, w.roots, w.root_cap::usize);
+        deallocate[*Root](w.alloc, w.roots, w.root_cap::usize);
     }
     w.roots    = nil;
     w.root_cap = 0;
@@ -605,7 +604,7 @@ fun find_world(w: *Workspace, root_path: str, target: str, lead: str) *Root {
     if (w.roots == nil) { ret nil; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && str_equals(r.path, root_path) && same_name(r.target, target) && same_name(r.lead, lead)) { ret r; }
         i = i + 1;
     }
@@ -643,8 +642,6 @@ fun world_for(w: *Workspace, own: *Root, uri: str, load: bool) *Root {
     }
     if (!load) { ret own; }
 
-    # claiming a slot may move every slot, so `own` is found again by index
-    val at:   u32 = root_index(w, own);
     val path: str = dup_str(w.alloc, own.path);
     val name: str = dup_str(w.alloc, target);
     if (path == nil || name == nil) {
@@ -658,12 +655,11 @@ fun world_for(w: *Workspace, own: *Root, uri: str, load: bool) *Root {
         world.used_ns = trace.now_ns();
         ret world;
     }
-    ret ?w.roots[at];
+    ret own;
 }
 
 # load every world, besides the document's own, that checks the document `d` as
-# another artifact and is not tracked yet. loading moves Root slots, so this
-# runs before anything holds a Root for the request
+# another artifact and is not tracked yet
 pub fun load_splits(w: *Workspace, d: *documents.Document) {
     val own: *Root = root_for(w, d.uri);
     if (own == nil) { ret; }
@@ -692,19 +688,16 @@ fun split_worlds(w: *Workspace, own: *Root, d: *documents.Document, out: **Root,
     val sp: Splits = own.mod_splits[opt_module_for_norm.some];
     if (sp.len == 0) { ret 0; }
 
-    # loading a world may move every slot, so the own world is found again by index
-    val at: u32 = root_index(w, own);
-    var n:  u32 = 0;
-    var k:  u32 = 0;
+    var n: u32 = 0;
+    var k: u32 = 0;
     for (k < sp.len) {
-        val home: *Root = ?w.roots[at];
-        val lead: str   = home.mod_splits[opt_module_for_norm.some].names[k];
+        val lead: str = sp.names[k];
         k = k + 1;
-        var world: *Root = find_world(w, home.path, home.read_target, lead);
+        var world: *Root = find_world(w, own.path, own.read_target, lead);
         if (world == nil && !load) { cnt; }
         if (world == nil) {
-            val path:   str = dup_str(w.alloc, home.path);
-            val target: str = dup_str(w.alloc, home.read_target);
+            val path:   str = dup_str(w.alloc, own.path);
+            val target: str = dup_str(w.alloc, own.read_target);
             val led:    str = dup_str(w.alloc, lead);
             if (path == nil || target == nil || led == nil) {
                 if (path != nil)   { strutil.str_free(w.alloc, path); }
@@ -755,7 +748,7 @@ fun containing_root(w: *Workspace, uri: str, doc_root: str) *Root {
     var found: *Root = nil;
     var i:     u32   = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.target == nil && r.loaded
             && (doc_root == nil || !str_equals(r.path, doc_root))
             && has_module_for_norm(module_for_norm(r, norm))) {
@@ -786,7 +779,7 @@ fun containing_root_loaded(w: *Workspace, uri: str) *Root {
     var found: *Root = nil;
     var i:     u32   = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.target == nil && r.loaded
             && has_module_for_norm(module_for_norm(r, norm))
             && (found == nil || str_len(r.path) < str_len(found.path))) {
@@ -927,35 +920,41 @@ fun reset_slot(r: *Root) {
     r.wins_len           = 0;
 }
 
-# a reusable dead slot, growing the array when every slot is
-# tracked. nil on allocation failure
+# a reusable dead slot, adding one when every slot is tracked. the Root itself
+# never moves, only the array of pointers to them. nil on allocation failure
 fun alloc_slot(w: *Workspace) *Root {
     var i: u32 = 0;
     for (i < w.root_cap) {
-        if (w.roots[i].path == nil) { ret ?w.roots[i]; }
+        if (w.roots[i].path == nil) { ret w.roots[i]; }
         i = i + 1;
     }
-    val old_cap: u32 = w.root_cap;
-    var new_cap: u32 = old_cap;
-    if (new_cap == 0) { new_cap = 4; }
-    or                { new_cap = new_cap * 2; }
+
+    val res_slot: res[*Root, allocator.Error] = allocate[Root](w.alloc, 1);
+    if (sel res_slot.err) { ret nil; }
+    val slot: *Root = res_slot.ok;
+    reset_slot(slot);
+
+    val cap: u32 = w.root_cap + 1;
     if (w.roots == nil) {
-        val res_allocate: res[*Root, allocator.Error] = allocate[Root](w.alloc, new_cap::usize);
-        if (sel res_allocate.err) { ret nil; }
+        val res_allocate: res[**Root, allocator.Error] = allocate[*Root](w.alloc, cap::usize);
+        if (sel res_allocate.err) {
+            deallocate[Root](w.alloc, slot, 1);
+            ret nil;
+        }
         w.roots = res_allocate.ok;
     }
     or {
-        val res_reallocate: res[*Root, allocator.Error] = reallocate[Root](w.alloc, w.roots, old_cap::usize, new_cap::usize);
-        if (sel res_reallocate.err) { ret nil; }
+        val res_reallocate: res[**Root, allocator.Error] = reallocate[*Root](w.alloc, w.roots, w.root_cap::usize, cap::usize);
+        if (sel res_reallocate.err) {
+            deallocate[Root](w.alloc, slot, 1);
+            ret nil;
+        }
         w.roots = res_reallocate.ok;
     }
-    var z: u32 = old_cap;
-    for (z < new_cap) {
-        reset_slot(?w.roots[z]);
-        z = z + 1;
-    }
-    w.root_cap = new_cap;
-    ret ?w.roots[old_cap];
+
+    w.roots[w.root_cap] = slot;
+    w.root_cap          = cap;
+    ret slot;
 }
 
 # everything one project analysis reads, captured on the analysis thread
@@ -1496,7 +1495,7 @@ fun try_load(w: *Workspace, r: *Root) bool {
 # and `pump` schedules it again once the slot frees.
 # ---
 # warmup: build the input the snapshot already covers, to warm the spare
-fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
+fun schedule_build(w: *Workspace, r: *Root, warmup: bool) bool {
     if (build.busy(?w.builder)) { ret false; }
     r.dirty = false;
     val in: *BuildInput = capture_input(w, r);
@@ -1506,8 +1505,7 @@ fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
         free_build_input(in);
         ret false;
     }
-    w.building      = true;
-    w.building_root = index;
+    w.building = r;
     if (warmup) { trace.logf("project: warming the spare session of {} off the analysis thread", r.path); }
     or          { trace.logf("project: rebuilding {} off the analysis thread", r.path); }
     ret true;
@@ -1556,26 +1554,26 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
 
     val done: ptr = build.take(?w.builder);
     if (done != nil) {
-        val idx:    u32  = w.building_root;
-        val warmup: bool = (done::*BuildOutput).warmup;
-        w.building = false;
-        if (idx < w.root_cap && w.roots[idx].path != nil) {
-            if (apply_build(w, ?w.roots[idx], done::*BuildOutput) && !warmup) { moved = PUMP_SWAPPED; }
+        val r:      *Root = w.building;
+        val warmup: bool  = (done::*BuildOutput).warmup;
+        w.building = nil;
+        if (r != nil && r.path != nil) {
+            if (apply_build(w, r, done::*BuildOutput) && !warmup) { moved = PUMP_SWAPPED; }
         }
         or { free_build_output(done::*BuildOutput); }
     }
     or {
         # a run that produced nothing frees the slot without a result
-        if (w.building && !build.busy(?w.builder)) { w.building = false; }
+        if (w.building != nil && !build.busy(?w.builder)) { w.building = nil; }
     }
 
     trim_worlds(w);
     if (w.roots == nil || build.busy(?w.builder)) { ret moved; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && r.loaded && snapshot_stale(r)) {
-            if (schedule_build(w, r, i, false)) { ret moved; }
+            if (schedule_build(w, r, false)) { ret moved; }
         }
         i = i + 1;
     }
@@ -1586,9 +1584,9 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
     # later one. the result swaps in like any other, and reports nothing
     i = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && r.loaded && r.spare_cold) {
-            if (schedule_build(w, r, i, true)) { ret moved; }
+            if (schedule_build(w, r, true)) { ret moved; }
         }
         i = i + 1;
     }
@@ -1608,17 +1606,16 @@ fun trim_worlds(w: *Workspace) {
         var oldest: u32 = w.root_cap;
         var i:      u32 = 0;
         for (i < w.root_cap) {
-            val r: *Root = ?w.roots[i];
+            val r: *Root = w.roots[i];
             if (r.path != nil && r.target != nil) {
                 held = held + 1;
-                val busy: bool = w.building && w.building_root == i;
-                if (!busy && (oldest == w.root_cap || r.used_ns < w.roots[oldest].used_ns)) { oldest = i; }
+                if (w.building != r && (oldest == w.root_cap || r.used_ns < w.roots[oldest].used_ns)) { oldest = i; }
             }
             i = i + 1;
         }
         if (held <= bound || oldest == w.root_cap) { ret; }
         trace.logf("project: releasing the world of {} under {}", w.roots[oldest].path, w.roots[oldest].target);
-        free_root(w, ?w.roots[oldest]);
+        free_root(w, w.roots[oldest]);
     }
 }
 
@@ -1900,7 +1897,7 @@ pub fun retry_failed(w: *Workspace) bool {
     var any: bool = false;
     var i:   u32  = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && !r.loaded && r.dirty) {
             try_load(w, r);
             any = true;
@@ -1922,21 +1919,11 @@ pub fun retry_failed(w: *Workspace) bool {
 fun refresh_inputs(w: *Workspace, r: *Root) res[bool, str] {
     if (!snapshot_stale(r)) { ret res[bool, str].ok{r.loaded}; }
     if (r.loaded) {
-        schedule_build(w, r, root_index(w, r), false);
+        schedule_build(w, r, false);
         ret res[bool, str].ok{true};
     }
     try_load(w, r);
     ret res[bool, str].ok{r.loaded};
-}
-
-# a root's slot index, or root_cap when it is not one of ours
-fun root_index(w: *Workspace, r: *Root) u32 {
-    var i: u32 = 0;
-    for (i < w.root_cap) {
-        if (?w.roots[i] == r) { ret i; }
-        i = i + 1;
-    }
-    ret w.root_cap;
 }
 
 # mirror a changed document into every already-tracked root it belongs to and
@@ -1945,7 +1932,7 @@ pub fun document_changed(w: *Workspace, d: *documents.Document) res[bool, str] {
     if (d == nil || d.path == nil || w.roots == nil) { ret res[bool, str].ok{true}; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
             r.input_revision = d.revision;
         }
@@ -1960,7 +1947,7 @@ pub fun document_closed(w: *Workspace, d: *documents.Document) {
     if (d == nil || d.path == nil || w.roots == nil) { ret; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
             r.input_revision = d.revision;
         }
@@ -1983,7 +1970,7 @@ pub fun invalidate_uri(w: *Workspace, uri: str) {
 
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && (root_covers(w, norm, r.path)
             || has_module_for_norm(module_for_norm(r, norm)))) {
             # the snapshot is kept, not dropped: it is what answers requests
@@ -2465,7 +2452,7 @@ pub fun document_behind(w: *Workspace, d: *documents.Document) bool {
 pub fun catch_up(w: *Workspace, uri: str) {
     val root: *Root = root_for_loaded(w, uri);
     if (root == nil || !root.loaded || !snapshot_stale(root)) { ret; }
-    schedule_build(w, root, root_index(w, root), false);
+    schedule_build(w, root, false);
 }
 
 # whether a request on `uri` that needs a current root can wait for one: the root
@@ -2480,7 +2467,7 @@ pub fun current_pending(w: *Workspace, uri: str) bool {
     val root: *Root = root_for_loaded(w, uri);
     if (root == nil || root_current(root)) { ret false; }
     if (snapshot_stale(root))              { ret true; }
-    ret w.building && w.building_root == root_index(w, root);
+    ret w.building == root;
 }
 
 # the view `document_view` answers, of the document `d` in the loaded `root`
@@ -3010,7 +2997,7 @@ pub fun root_session(r: *Root) *sess.Session {
 
 # how many root slots the workspace holds
 #
-# Slots are stable addresses, so an index is a durable handle across a walk.
+# Slots are never removed, so an index is a durable handle across a walk.
 # some slots are empty and some hold roots that failed to load.
 pub fun root_count(w: *Workspace) u32 {
     ret w.root_cap;
@@ -3020,7 +3007,7 @@ pub fun root_count(w: *Workspace) u32 {
 # another target, whose modules its own world holds too
 pub fun root_at(w: *Workspace, i: u32) *Root {
     if (w.roots == nil || i >= w.root_cap) { ret nil; }
-    val r: *Root = ?w.roots[i];
+    val r: *Root = w.roots[i];
     if (r.path == nil || r.s == nil || r.target != nil) { ret nil; }
     ret r;
 }
