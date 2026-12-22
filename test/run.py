@@ -4,7 +4,9 @@
 # the diagnostic it names, a manifest among them (a `mach.toml` whose header names it, checked
 # as a project manifest is and refused with exit 1), every artifact holds to its target's rules, every project under
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
-# package's under dep/ and any under test/) loads.
+# package's under dep/ and any under test/) loads. every error kind the compiler has is named by a
+# refuse/ file or by a project step asserting `error[<kind>]`, or is listed in uncovered_kinds, which
+# only shrinks: a kind that gains a case leaves it.
 #
 #   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [filter...]
 #
@@ -69,6 +71,8 @@ if os.name == 'posix':
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+# the error kinds no case names yet
+UNCOVERED = 'uncovered_kinds'
 
 
 def header(path):
@@ -468,6 +472,27 @@ def one_refusal(cfg, target, path, kind):
     return True, []
 
 
+def kind_coverage(root, refused):
+    # why uncovered_kinds does not hold, and the error kinds no case names. a kind is covered by a refuse/ file
+    # or by a project step asserting `error[<kind>]`, and every other one is listed, so the list only shrinks
+    kfile = os.path.join(root, 'src', 'base', 'diagnostic', 'kind.mach')
+    if not os.path.isfile(kfile):
+        return [], []
+    kinds = re.findall(r'key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read())
+    covered = set(refused)
+    for path in projects():
+        for step in steps(path):
+            text = step[3]
+            if isinstance(text, str) and not text.startswith('!'):
+                covered.update(re.findall(r'error\[([a-z0-9_.]+)\]', text))
+    listed = [l.strip() for l in open(os.path.join(HERE, UNCOVERED), encoding='utf-8') if l.strip() and not l.startswith('#')]
+    uncovered = [k for k in kinds if k not in covered]
+    print(f'error kinds: {len(kinds)}, with a case: {len(kinds) - len(uncovered)}, listed without one: {len(listed)}')
+    fails = [f'{k}: no refuse/ file or project step names it, and {UNCOVERED} does not list it' for k in uncovered if k not in listed]
+    fails += [f'{UNCOVERED} lists {k}, which has a case or is no live error kind, so remove the line' for k in listed if k not in uncovered]
+    return fails, uncovered
+
+
 def projects():
     # each directory under project/ that holds a `steps` file
     top = os.path.join(HERE, 'project')
@@ -606,7 +631,7 @@ def main():
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    ap.add_argument('--kinds', action='store_true', help='list the error kinds no refuse/ file names')
+    ap.add_argument('--kinds', action='store_true', help='list the error kinds no case names')
     ap.add_argument('filter', nargs='*')
     cfg = ap.parse_args()
     # the builds run in test/, so a tool named by a path is named from anywhere
@@ -712,14 +737,10 @@ def main():
         fails += broken
         print(f'manifests: {len(loads) - len(broken)} loaded or refused, {len(broken)} failed')
 
-    kfile = os.path.join(cfg.root, 'src', 'base', 'diagnostic', 'kind.mach')
-    kinds = re.findall(r'key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read()) if os.path.isfile(kfile) else []
-    named = {k for _, k in refusals}
-    unnamed = [k for k in kinds if k not in named]
-    if kinds:
-        print(f'error kinds: {len(kinds)}, with a refuse/ file: {len(kinds) - len(unnamed)}')
+    kinds_fails, uncovered = kind_coverage(cfg.root, {k for _, k in refusals})
+    fails += kinds_fails
     if cfg.kinds:
-        print('\n'.join(unnamed))
+        print('\n'.join(uncovered))
     for f in fails:
         print('FAIL ' + f)
     if fails:

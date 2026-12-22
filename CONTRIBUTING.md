@@ -83,7 +83,8 @@ out/linux-x86_64/debug/bin/mach check .
 The compiler's tests are a corpus under `test/`, one program a file, with no
 project around any of them but those under `project/`. A file under `run/` builds for every target and
 exits 0 where the host can run it. A file under `refuse/` is refused with the
-diagnostic kind its first line names. A file under `gpu/` builds for the shader
+diagnostic kind its first line names, and every error kind is either named by such
+a file or a project step, or listed in `test/uncovered_kinds`, which only shrinks. A file under `gpu/` builds for the shader
 targets. A file under `reactor/` builds as a WebAssembly module its host calls only
 through its exports. A directory under `project/` is a small project and its `steps` file,
 the commands run in order in one fresh work directory, each with the exit code it
