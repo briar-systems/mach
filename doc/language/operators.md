@@ -143,11 +143,13 @@ for its rounding.
 
 `+ - * / %`, unary `-` and the comparisons on `bf16` follow the rules of `f16`
 above, with the result correctly rounded to bfloat16, to nearest with ties to
-even, on every target. The operands widen exactly to binary32, the operation runs
+even, on every CPU target. The operands widen exactly to binary32, the operation runs
 there once and the result is narrowed once. binary32's 24 significand bits are
 more than twice bfloat16's 8 plus two, and its exponent range is the same, so that
-one rounding is the correct one, subnormal results included. `%` is exact, as it
-is at every float type. Unary `-` flips the sign bit and converts nothing.
+one rounding is the correct one, subnormal results included. On spirv the binary32
+operation is only as precise as Vulkan holds a device to, which lets it miss a
+quotient's last bit and flush a subnormal to zero. `%` is exact, as it is at every
+float type. Unary `-` flips the sign bit and converts nothing.
 
 ```mach
 use std.runtime;
@@ -585,6 +587,11 @@ same rule ([types.md](types.md#simd-vectors)).
   ([Float to integer](#float-to-integer)).
 - **`:~`** reads a `bf16`'s bits as a `u16`, an `i16` or an `f16` and back, exactly.
 
+aarch64 with `bf16` narrows an `f32` by `bfcvt`, and riscv with `zfbfmin` converts by
+`fcvt.bf16.s` and `fcvt.s.bf16`. x86-64 uses no instruction, since `vcvtneps2bf16`
+flushes subnormals to zero. Every other conversion is inline integer code on the
+encodings, spirv's included, so a driver chooses no rounding there.
+
 ```mach
 use std.runtime;
 
@@ -834,12 +841,13 @@ extend-then-multiply path where the vector register is 128 bits. x86-64 under
 `pmullw` beside `pmulhw` over the operands, interleaved by `vpunpcklwd` into the
 32-byte product. Either path gives the same lanes.
 
-`bf16` lanes compute as `f32` lanes on every target and are narrowed back. `f16` lanes realize per target as [types.md](types.md#simd-vectors) lists: packed
-on spirv with `Float16`, as `f32` lanes of
-integer code on the lanes' encodings at the vector's width on spirv without `Float16`, and
-otherwise each lane's scalar `f16` operation
-([Half-precision arithmetic](#half-precision-arithmetic)). Every form gives each
-lane the bits of the scalar operation.
+`f16` lanes realize per target as [types.md](types.md#simd-vectors) lists: packed
+on spirv with `Float16`, as `f32` lanes with integer code on the lanes' encodings
+at the vector's width on spirv without `Float16`, and otherwise each lane's scalar
+`f16` operation ([Half-precision arithmetic](#half-precision-arithmetic)). `bf16`
+lanes realize as `f16` lanes do on spirv without `Float16`, with or without it, and
+as each lane's scalar `bf16` operation elsewhere. Every form gives each lane the
+bits of the scalar operation.
 
 A project that cannot afford a scalar expansion sets `simd = "require"` in its
 profile (see [manifest.md](manifest.md)), which turns the shortfall into a
