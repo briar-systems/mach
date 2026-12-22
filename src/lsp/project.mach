@@ -32,7 +32,6 @@
 # has nothing to serve, so its FIRST build still runs inline.
 
 use lalloc:  mach.base.alloc;
-use lfail:   mach.base.fail;
 use lsrc:    mach.base.source;
 use lmodule: mach.session.module;
 use std.types.bool.bool;
@@ -174,6 +173,7 @@ rec SourceFingerprint {
 # manifest_notes:    what the client was last shown on this root's mach.toml
 # failure:           owned text of the load failure the client was last told,
 #                    nil once a build has loaded
+# refusal:           what kept the last build from loading, zero once one has
 # last_disk_scan_ns: last fallback fingerprint scan time
 # wins:              per module, where the snapshot's text differs from the open
 #                    buffer holding that module. valid for `wins_rev`, released
@@ -210,6 +210,7 @@ pub rec Root {
     attempted_revision: u64;
     manifest_notes:     notes.Notes;
     failure:            str;
+    refusal:            editor.Envelope;
     last_disk_scan_ns:  i64;
     wins:               *textdiff.Windows;
     wins_rev:           *u64;
@@ -1051,6 +1052,7 @@ fun reset_slot(r: *Root) {
     r.attempted_revision = 0;
     r.manifest_notes     = notes.empty();
     r.failure            = nil;
+    r.refusal            = editor.Envelope{};
     r.last_disk_scan_ns  = 0;
     r.wins               = nil;
     r.wins_rev           = nil;
@@ -1172,6 +1174,7 @@ rec BuildInput {
 # warmup:           the build repeated the serving snapshot's input to warm the
 #                   spare, so nothing it says is news to the client
 # message:          owned failure text, nil on success
+# refusal:          what kept the project from loading, zero on success
 # manifest_notes:   what this build says about the project rather than a file
 rec BuildOutput {
     alloc:            *Allocator;
@@ -1193,6 +1196,7 @@ rec BuildOutput {
     revision:         u64;
     warmup:           bool;
     message:          str;
+    refusal:          editor.Envelope;
     manifest_notes:   notes.Notes;
 }
 
@@ -1336,6 +1340,7 @@ pub fun free_build_output(o: *BuildOutput) {
     free_splits(alloc, o.mod_splits, o.mod_path_count);
     if (o.read_target != nil) { strutil.str_free(alloc, o.read_target); }
     if (o.message != nil)     { strutil.str_free(alloc, o.message); }
+    editor.envelope_dnit(?o.refusal);
     notes.dnit(alloc, ?o.manifest_notes);
     deallocate[BuildOutput](alloc, o, 1);
 }
@@ -1375,10 +1380,11 @@ fun run_build(arg: ptr) ptr {
     o.revision         = in.revision;
     o.warmup           = in.warmup;
     o.message          = nil;
+    o.refusal          = editor.Envelope{};
     o.manifest_notes   = notes.empty();
 
     if (o.s == nil) {
-        o.message = dup_str(alloc, "project: no session to build into");
+        refuse(o, fail.message("project: no session to build into"), nil);
         free_build_input(in);
         ret (o)::ptr;
     }
@@ -1391,7 +1397,7 @@ fun run_build(arg: ptr) ptr {
         in.has_stale_snap = false;
         val err_project_dnit: err[fail.Fail] = editor.project_dnit(?in.stale_snap);
         if (sel err_project_dnit.err) {
-            o.message   = dup_str(alloc, fail.describe(err_project_dnit.err));
+            refuse(o, err_project_dnit.err, o.s.stores.sources);
             o.stale     = in.stale_snap;
             o.has_stale = true;
             free_build_input(in);
@@ -1418,7 +1424,7 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     if (in.doc_count > 0) {
         val res_allocate: res[*editor.ProjectBuffer, allocator.Error] = allocate[editor.ProjectBuffer](alloc, in.doc_count::usize);
         if (sel res_allocate.err) {
-            o.message = dup_str(alloc, lalloc.text(res_allocate.err));
+            refuse(o, fail.refused(res_allocate.err), nil);
             ret;
         }
         buffers = res_allocate.ok;
@@ -1448,8 +1454,9 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     val res_opened: res[editor.ProjectSnapshot, fail.Fail] = editor.project_init(sn, ?req);
     if (buffers != nil) { deallocate[editor.ProjectBuffer](alloc, buffers, in.doc_count::usize); }
     if (sel res_opened.err) {
-        var f: fail.Fail = res_opened.err;
-        refuse(o, ?f, sn.stores.sources, manifest);
+        val f: fail.Fail = res_opened.err;
+        refuse(o, f, sn.stores.sources);
+        if (!fail.is_reported(f)) { o.manifest_notes = notes.refusal(alloc, f, sn.stores.sources, o.message, manifest); }
         fail.dnit(sn.alloc, f);
         ret;
     }
@@ -1458,12 +1465,15 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     o.manifest_notes = notes.capture(alloc, ?snap, sn.stores.sources, manifest);
     if (!snap.loaded) {
         o.message = dup_str(alloc, snapshot_message(?snap));
-        if (sel snap.failure.some) {
-            if (!fail.is_reported(snap.failure.some)) {
+        if (sel snap.envelope.failure.some) {
+            if (!fail.is_reported(snap.envelope.failure.some)) {
                 notes.dnit(alloc, ?o.manifest_notes);
-                o.manifest_notes = notes.refusal(alloc, snap.failure.some, sn.stores.sources, o.message, manifest);
+                o.manifest_notes = notes.refusal(alloc, snap.envelope.failure.some, sn.stores.sources, o.message, manifest);
             }
         }
+        # the envelope outlives the snapshot, whose session the next build takes
+        o.refusal     = snap.envelope;
+        snap.envelope = editor.Envelope{};
         park_snapshot(o, ?snap);
         ret;
     }
@@ -1472,7 +1482,7 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
 
     val res_snapshot_mod_paths: res[bool, str] = snapshot_mod_paths(alloc, sn, in, ?snap, o);
     if (sel res_snapshot_mod_paths.err) {
-        o.message = dup_str(alloc, res_snapshot_mod_paths.err);
+        refuse(o, fail.message(res_snapshot_mod_paths.err), nil);
         park_snapshot(o, ?snap);
         ret;
     }
@@ -1492,15 +1502,20 @@ fun park_snapshot(o: *BuildOutput, snap: *editor.ProjectSnapshot) {
 
 # the text to show for a snapshot that could not load its project
 fun snapshot_message(snap: *editor.ProjectSnapshot) str {
-    if (snap.message != nil && str_len(snap.message) > 0) { ret snap.message; }
+    if (snap.envelope.message != nil && str_len(snap.envelope.message) > 0) { ret snap.envelope.message; }
     ret "the project does not compile; see the diagnostics on its source files";
 }
 
-# record why a load was refused: the text the server reports, and, unless the
-# detail already went to located diagnostics, a note for the manifest
-fun refuse(o: *BuildOutput, f: *lfail.Fail, sources: *src.SourceMap, manifest: str) {
+# record why a load was refused before a snapshot could say so: the text the
+# server reports, and the refusal its open documents show
+# ---
+# o:       the build
+# f:       why, borrowed for the call
+# sources: the source map its places index, nil for one with no place
+fun refuse(o: *BuildOutput, f: fail.Fail, sources: *src.SourceMap) {
     o.message = dup_str(o.alloc, fail_message(f));
-    if (!lfail.is_reported(@f)) { o.manifest_notes = notes.refusal(o.alloc, @f, sources, o.message, manifest); }
+    val res_refusal: res[editor.Envelope, fail.Fail] = editor.envelope_refused(o.alloc, f, sources);
+    if (sel res_refusal.ok) { o.refusal = res_refusal.ok; }
 }
 
 # the owned uri of the manifest at `root_path`, or nil
@@ -1544,6 +1559,9 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
     if (!o.ok) {
         # the previous snapshot keeps serving. only the attempt is recorded
         if (o.message != nil) { report_load_failure(w, r, o.message); }
+        editor.envelope_dnit(?r.refusal);
+        r.refusal = o.refusal;
+        o.refusal = editor.Envelope{};
         free_build_output(o);
         ret false;
     }
@@ -1582,6 +1600,7 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
         strutil.str_free(w.alloc, r.failure);
         r.failure = nil;
     }
+    editor.envelope_dnit(?r.refusal);
     w.load_epoch = w.load_epoch + 1;
     w.sema_epoch = w.sema_epoch + 1;
 
@@ -2230,6 +2249,7 @@ fun free_root(w: *Workspace, r: *Root) {
     if (r.lead != nil)        { strutil.str_free(w.alloc, r.lead); }
     if (r.read_target != nil) { strutil.str_free(w.alloc, r.read_target); }
     if (r.failure != nil)     { strutil.str_free(w.alloc, r.failure); }
+    editor.envelope_dnit(?r.refusal);
     notes.dnit(w.alloc, ?r.manifest_notes);
     reset_slot(r);
 }
@@ -2680,14 +2700,7 @@ pub fun current_pending(w: *Workspace, uri: str) bool {
 # ret: the reason, borrowed, or nil
 pub fun refusal(w: *Workspace, uri: str) str {
     var root: *Root = root_for_loaded(w, uri);
-    if (root == nil) {
-        # a project whose first load was refused holds its failure in a slot that never loaded
-        val path: str = document_root(w, uri);
-        if (path != nil) {
-            root = find_root(w, path);
-            strutil.str_free(w.alloc, path);
-        }
-    }
+    if (root == nil) { root = unloaded_root(w, uri); }
     if (root == nil) { ret "the document's project is not loaded"; }
     if (root_current(root)) {
         val doc: *documents.Document = documents.find(w.docs, uri);
@@ -2703,6 +2716,28 @@ pub fun refusal(w: *Workspace, uri: str) str {
     if (sel res_text.err) { ret "the project does not load"; }
     w.refused = res_text.ok;
     ret w.refused;
+}
+
+# the tracked root of the project holding `uri`, for a project no loaded root answers for: one whose
+# first load was refused holds its failure in a slot that never loaded. nil when it was never tried
+fun unloaded_root(w: *Workspace, uri: str) *Root {
+    val path: str = document_root(w, uri);
+    if (path == nil) { ret nil; }
+    fin { strutil.str_free(w.alloc, path); }
+    ret find_root(w, path);
+}
+
+# what kept the project of the document at `uri` from loading, whose own analysis nothing stands in for
+# ---
+# w:   the workspace
+# uri: a document inside a project
+# ret: the refusal, borrowed until the project is built again, or nil when a loaded root answers for the
+#      document or no load of its project has been refused
+pub fun load_refusal(w: *Workspace, uri: str) *editor.Envelope {
+    if (root_for_loaded(w, uri) != nil) { ret nil; }
+    val root: *Root = unloaded_root(w, uri);
+    if (root == nil || root.refusal.alloc == nil) { ret nil; }
+    ret ?root.refusal;
 }
 
 # the view `document_view` answers, of the document `d` in the loaded `root`
@@ -3268,7 +3303,7 @@ pub fun module_uri(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str 
 # ret:  its snapshot's diagnostics, or nil
 pub fun diagnostics_of(root: *Root) *diag.DiagnosticStore {
     if (root == nil || !root.loaded) { ret nil; }
-    ret root.snap.diagnostics;
+    ret root.snap.envelope.diagnostics;
 }
 
 # the session a root's types and interners belong to
@@ -3468,14 +3503,14 @@ pub fun has_project(w: *Workspace, uri: str) bool {
 
 # the text to show for a build-layer `Fail`.
 #
-# `lfail.Fail` carries a message only when the failure was NOT already filed
+# `fail.Fail` carries a message only when the failure was NOT already filed
 # as a located diagnostic. a reported failure leaves `message` empty because the
 # compiler's own render step would have printed the diagnostics. the lsp has no
 # render step for a project load, so an empty message would surface as a blank
 # warning, so it names the channel the detail actually went to instead
-fun fail_message(f: *lfail.Fail) str {
+fun fail_message(f: fail.Fail) str {
     if (sel f.message) { ret "internal compiler error while loading the project"; }
-    val opt_text: opt[str] = lfail.text(@f);
+    val opt_text: opt[str] = fail.text(f);
     if (sel opt_text.some) { ret opt_text.some; }
     ret "the project does not compile; see the diagnostics on its source files";
 }

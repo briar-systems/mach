@@ -2269,6 +2269,62 @@ def run_manifest_document_requests(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_refused_project_document(server: Path, timeout: float) -> None:
+    """A source document of a project that does not load shows why.
+
+    What it shows is the refusal of the load that failed, beside the document's
+    own syntax errors, so a failure in the project is never read as a clean file.
+    It goes once a load succeeds.
+    """
+    linux = ("linux-x86_64", "linux", "sysv64")
+    clean = "pub fun one() i32 { ret 1; }\n"
+    broken = "pub fun one() i32 { ret 1 }\n"
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-refused-") as directory:
+        root = write_worlds_project(Path(directory).resolve(), "refused", [linux],
+                                    [("app", "static", "app.mach", ["linux-x86_64"])], {"app.mach": clean})
+        app = root / "src" / "app.mach"
+        manifest = root / "mach.toml"
+        valid = manifest.read_text(encoding="utf-8")
+        over = published_on(app.as_uri())
+
+        manifest.write_text(valid.replace(COMPILER_RANGE, 'mach = "^99"', 1), encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": app.as_uri(), "languageId": "mach", "version": 1, "text": clean}})
+            found = session.diagnostics(app.as_uri(), 1)["params"]["diagnostics"]
+            require(len(found) == 1 and "does not accept it" in found[0]["message"],
+                    f"a refused manifest is not on its document: {found!r}")
+            require(found[0]["range"]["start"] == {"line": 0, "character": 0},
+                    f"the refusal is not at the start of the document: {found!r}")
+            related = [uri_file(r["location"]["uri"]) for r in found[0].get("relatedInformation", [])]
+            require(related == [uri_file(manifest.as_uri())], f"the refusal does not lead to mach.toml: {found!r}")
+
+            session.notify("textDocument/didChange", {"textDocument": {"uri": app.as_uri(), "version": 2},
+                                                      "contentChanges": [{"text": broken}]})
+            found = session.diagnostics(app.as_uri(), 2)["params"]["diagnostics"]
+            require(len(found) == 2 and str(found[0].get("code", "")).startswith("syntax.")
+                    and "does not accept it" in found[1]["message"],
+                    f"the syntax error and the refusal do not stand side by side: {found!r}")
+
+            session.notify("textDocument/didChange", {"textDocument": {"uri": app.as_uri(), "version": 3},
+                                                      "contentChanges": [{"text": clean}]})
+            manifest.write_text(valid, encoding="utf-8")
+            session.notify("workspace/didChangeWatchedFiles",
+                           {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+            session.wait_for(lambda item: over(item) and item["params"]["diagnostics"] == [],
+                             "the refusal cleared from the document once the project loaded")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_unreadable_entry(server: Path, timeout: float) -> None:
     """An artifact whose entry cannot be read leaves the rest of the project served.
 
@@ -8520,6 +8576,7 @@ SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
     run_manifest_document_keeps_refusal,
     run_replaced_worker_releases_refusal,
     run_manifest_document_requests,
+    run_refused_project_document,
     run_unreadable_entry,
     run_no_default_artifact,
     run_embed_required_artifact,
@@ -8627,6 +8684,7 @@ def main() -> int:
     print("  an embed of an artifact output resolves in the project's requirement scope")
     print("  an opened mach.toml is the manifest: opening, changing, replaying and closing it publish nothing")
     print("  a refusal a load published on mach.toml outlives the client's buffer of it")
+    print("  a document of a project that does not load shows why, beside its own syntax errors")
     print("  every request on a mach.toml answers null, and formatting leaves it alone")
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")
