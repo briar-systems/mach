@@ -141,8 +141,8 @@ must come out the same byte for byte, then runs the unit tests and the corpus wi
 Linux runners share the corpus's `--foreign` side, with qemu and wasmtime, and
 the `wasi-wasm32` compiler builds for every target. A pull request runs the linux
 hosts at the debug profile, and the merge queue all six hosts, at release when no
-tag names the version yet. A release runs it all at the release profile and
-publishes the compilers it tested. CI does not run the language server's suite.
+tag names the version yet. A release publishes the compilers the queue tested on
+that commit, and tests them itself only when the queue has not. CI does not run the language server's suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).

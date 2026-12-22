@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.20.3] - 2026-12-22
+
+mach takes mirl 0.34.7.
+
+### Fixed
+
+- mirl 0.34.7: an optimized x86-64 build could read a value narrowed to 32 bits with garbage in its upper half, where a register ran short and the narrowed value was reloaded, and so index or address wrongly. Nothing was reported. Building with mach 8.18.0 to 8.20.2 is affected, and mink 0.10.9 and 0.10.10 crash on every PE file because of it (briar-systems/mirl#1456).
+
+### Changed
+
+- CI cross-compiles every host's compiler once on linux, and each host tests those files. A release publishes the files the merge queue tested (#5494, #5498).
+
 ## [8.20.2] - 2026-12-21
 
 mach takes mirl 0.34.6, mink 0.10.10 and std 10.22.0.
