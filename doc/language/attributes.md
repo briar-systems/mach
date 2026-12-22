@@ -524,7 +524,8 @@ is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
 `vectorize("require")`, `ifconvert("never")`, exported from a
 shared image, run by the loader or marked `#[extension]`, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
-promotion, and whose body names neither a string literal nor a generic instance.
+promotion, and whose body names no string literal. A generic instance the body
+names is carried with it.
 A function that fails one of these is called across modules as before. A private
 function never keeps a body out of the offer: naming follows the offer, so every
 private function an offered body names, and every one those name in turn, is
@@ -532,8 +533,8 @@ compiled as one other modules may call, and is offered too where it passes the
 rules. An `inline("always")` function is therefore expanded across modules
 whatever its body calls, and a call it makes of an `inline("never")` helper stays
 a call in each copy. A chain of calls through other modules is followed sixteen
-modules on, and a call past that stays a call unless its function is
-`inline("always")`. A private function no offered body names stays private to
+modules on. Past that, only a call of an `inline("always")` function is sure to
+be expanded. A private function no offered body names stays private to
 its module. A generic instance
 is never offered: each module that uses one compiles its own copy, which the
 link folds or, where constant-time code calls it, keeps local. An offered
