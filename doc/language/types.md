@@ -761,7 +761,7 @@ as an array's in a storage block is, and refused at the first index or step wher
 `p[i]` is refused and `p.b` is not: pad the record to 32 bytes, or raise it with `#[align(16)]`. A record that reaches itself through
 pointers, like `Node` above, is a recursive type, and so is a set of records that
 reach each other. A tag behind one is held as it is in a storage buffer, its
-discriminant first and its payload as its largest case. An 8- or 16-bit scalar or an `f16`
+discriminant first and its payloads in the bytes they share (see [tag.md](tag.md#tags-in-shaders)). An 8- or 16-bit scalar or an `f16`
 behind one needs the storage feature of its width, as in a storage buffer, and the width's own
 feature (`Int8`, `Int16` or `Float16`) as well, since the module makes the pointer to it with
 `OpBitcast`, and the storage features make a pointer to such a type only as the result of a

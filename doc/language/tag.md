@@ -444,6 +444,28 @@ and rounds total size without repacking nested payloads. Packed value access
 uses legal unaligned operations. A typed payload pointer must not promise
 stronger alignment than its storage provides.
 
+### Tags in shaders
+
+On a SPIR-V target a tag has the layout above wherever the host sees it: in a storage,
+uniform or push-constant block and behind a physical pointer. `$size_of`, `$align_of` and
+`$offset_of` answer with that layout. SPIR-V has no memory that two payloads share, so the
+module declares the shared bytes as an array of integers and builds a payload from them as
+it is read. In a shader's own memory (locals, module variables, `#[gpu.shared]` variables,
+parameters and results) each payload is a member of its own, one after another, so a tag
+takes the room of all of them there. Assigning a tag between the two converts it.
+
+- A discriminator of 8 or 16 bits, as `opt`, `res` and `err` have, needs the storage feature
+  of its width in a block, `StorageBuffer8BitAccess` for a `u8` in a storage buffer. In a
+  shader's own memory it is held in 32 bits and needs nothing.
+- Every payload must be of a type a shader holds a value of. A function type, a vector of
+  more than four lanes and an array of no elements are not, and a tag that carries one is
+  refused with `spirv.unsupported`. A type that needs a feature the target does not select
+  is refused with `spirv.capability`: a pointer without `PhysicalStorageBufferAddresses`,
+  an integer of 64 bits or more without `Int64`, an `f64` without `Float64` and an `f16`
+  without `Float16`. Either message names the case and the type.
+- A payload in a block is refused where the rules of the block do not place it, as any
+  member is (see [attributes.md](attributes.md)).
+
 Debug information describes a tag as a structure laid out the same way. Its
 first member, `tag`, holds the discriminator as an enumeration that names every
 case by its code, and each case with a payload follows as a member named for the
