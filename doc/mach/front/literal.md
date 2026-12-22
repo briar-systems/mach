@@ -19,8 +19,8 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Functions | |
 | :--- | :--- |
 | [`int_scan`](#int_scan) | the value and suffix of an integer literal, decimal or prefixed `0x`, `0b` or `0o`, with `_` separators skipped |
-| [`float_scan`](#float_scan) | a literal's value at the width its suffix names, binary64 when it has none |
-| [`float_at`](#float_at) | a literal rounded once its type is known: at its suffix's width when it has one, else at `w`, the width its context gives it |
+| [`float_scan`](#float_scan) | a literal's value in the format its suffix names, binary64 when it has none |
+| [`float_at`](#float_at) | a literal rounded once its type is known: in its suffix's format when it has one, else in `fmt`, the format its context gives it |
 | [`float_spells`](#float_spells) | true when the literal's significant digits, leading and trailing zeros and exponent spelling aside, are exactly the shortest decimal that rounds back to `s` |
 | [`char_scan`](#char_scan) | the byte a character literal names |
 | [`str_multiline`](#str_multiline) | whether the string literal `text` is the multiline form: lines each led by `\\` |
@@ -66,7 +66,7 @@ a float literal's value and suffix
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `value` | `f64` | the value rounded at its suffix's width, binary64 when it has none |
+| `value` | `f64` | the value rounded in its suffix's format, binary64 when it has none |
 | `suffix` | `mach.type.kind.TypeKind` | the type its suffix names, LIT_SUFFIX_NONE when it has none |
 
 ### Refusal
@@ -120,23 +120,23 @@ the value and suffix of an integer literal, decimal or prefixed `0x`, `0b` or `0
 pub fun float_scan(source: str, span: mach.base.source.Span) res[Float, Refusal]
 ```
 
-a literal's value at the width its suffix names, binary64 when it has none
+a literal's value in the format its suffix names, binary64 when it has none
 
 ### float_at
 
 ```mach
-pub fun float_at(source: str, span: mach.base.source.Span, w: mach.base.float.FloatWidth) res[mach.base.float.Rounded, mach.base.fail.Fail]
+pub fun float_at(source: str, span: mach.base.source.Span, fmt: mach.base.float.Format) res[mach.base.float.Rounded, mach.base.fail.Fail]
 ```
 
-a literal rounded once its type is known: at its suffix's width when it has one, else at
-`w`, the width its context gives it. every consumer of a literal's value, the parser, the
+a literal rounded once its type is known: in its suffix's format when it has one, else in
+`fmt`, the format its context gives it. every consumer of a literal's value, the parser, the
 comptime evaluator, lowering, and the rule sema applies, reads it from here
 
 | Parameter | |
 | :--- | :--- |
 | `source` | the text the span indexes |
 | `span` | the literal's token |
-| `w` | the width of the literal's type |
+| `fmt` | the format of the literal's type |
 | **returns** | the rounded value and how it fit, or the scan's refusal |
 
 ### float_spells

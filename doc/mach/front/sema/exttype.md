@@ -5,11 +5,12 @@
 the types an `ext fun` takes and returns
 
 a foreign function is called by the target's C convention, so each parameter and the result must
-be a type C has: an integer of up to 64 bits, or 128 where the convention states one, a float, a
-pointer, a function, a vector, an `#[abi_type]`, or a record or union of those. a tag has no C
-meaning, nor has an integer wider than the convention states, and C passes no array by value, so
-each is refused at the declaration. an array is a C member of a record, so it is refused only as
-the parameter or result itself
+be a type C has: an integer of up to 64 bits, or 128 where the convention states one, a float, of
+16 bits where C has one there, a pointer, a function, a vector, an `#[abi_type]`, or a record or
+union of those. a tag has no C meaning, nor has an integer wider than the convention states or a
+16-bit float where C has none, and C passes no array by value, so each is refused at the
+declaration. an array is a C member of a record, so it is refused only as the parameter or result
+itself
 
 Source: [`src/front/sema/exttype.mach`](../../../../src/front/sema/exttype.mach)
 

@@ -1050,6 +1050,14 @@ computes in binary32 on 32-bit integers, so it needs neither `Int64` nor
 varying as it does an `f32` one, and only an integer or 64-bit fragment input is
 `Flat`.
 
+A `bf16` is held as its 16 bits and computed in binary32, as an `f16` is without
+`Float16`, so arithmetic on it needs no feature. `BFloat16TypeKHR` with its extension
+`SPV_KHR_bfloat16` is `VK_KHR_shader_bfloat16`'s `shaderBFloat16Type`: SPIR-V's own
+bfloat16 type, which the extension admits to loads, stores, conversions, constants
+and `OpDot` but to no arithmetic or comparison.
+`BFloat16CooperativeMatrixKHR` is `shaderBFloat16CooperativeMatrix`, for a
+cooperative matrix of `bf16`.
+
 Under `Int8` and `Int16` an integer of that width computes at its own width. Without
 the feature, an integer of that width is carried in a 32-bit integer, which needs no
 capability: a `u8`, `i8`, `u16` or `i16` value, and a `bool`, is wrapped and

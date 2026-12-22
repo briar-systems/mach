@@ -133,7 +133,7 @@ fun bump() u32 {
 }
 ```
 
-Each parameter and the result must be a type with a C meaning, or the declaration is refused with `ext.type`: a tag, a record or union holding one, an integer wider than the target's C convention states (`u256` and up everywhere, `u128` where the convention states no `__int128`: Win64, arm64ec and wasm) and an array by value. A pointer to any of them is fine. Past that the declaration is the author's word: write each C type as the Mach type of the same size and kind.
+Each parameter and the result must be a type with a C meaning, or the declaration is refused with `ext.type`: a tag, a record or union holding one, an integer wider than the target's C convention states (`u256` and up everywhere, `u128` where the convention states no `__int128`: Win64, arm64ec and wasm), `f16` or `bf16` on wasm, whose C has neither, and an array by value. A pointer to any of them is fine. Past that the declaration is the author's word: write each C type as the Mach type of the same size and kind.
 
 | C | Mach |
 |---|---|
@@ -141,7 +141,7 @@ Each parameter and the result must be a type with a C meaning, or the declaratio
 | `int` / `unsigned`, `short`, `char` | `i32` / `u32`, `i16`, `u8` |
 | `long` | `i64` on linux and darwin, `i32` on windows |
 | `size_t`, `uintptr_t`, `ssize_t`, `intptr_t` | `usize`, `isize` from `std.types.size` |
-| `float`, `double`, `_Float16` | `f32`, `f64`, `f16` |
+| `float`, `double`, `_Float16`, `__bf16` | `f32`, `f64`, `f16`, `bf16` |
 | `__int128`, `unsigned __int128` | `i128`, `u128` (16 bytes, 16-aligned, each convention's C placement), refused where the convention states none |
 | `char *`, `const char *` | `*u8` (std's `str`) |
 | `void *` | `ptr` |
@@ -265,7 +265,7 @@ Passing and returning by value follows the C convention on every edge. The calle
 | Type | Boundary rule |
 |---|---|
 | `i128`/`u128` | `__int128`: register pair on System V, AAPCS64 and RISC-V. Refused in an `ext fun` on Win64, arm64ec and wasm, whose conventions state none |
-| `f16` | `_Float16` as clang places it. GCC for Windows places a scalar `_Float16` as an integer, so declare the C side `float` there |
+| `f16`, `bf16` | `_Float16`, `__bf16` as clang places them. GCC for Windows places a scalar one as an integer, so declare the C side `float` there |
 | 16-byte vector (`f32x4`) | `__m128`/`float32x4_t`: a vector register, by reference on Win64 |
 | wider vector (`i32x8`) | the C `vector_size` rule: MEMORY on System V without `avx`, one `ymm` with `avx`, a caller copy on AAPCS64, RISC-V and Win64 |
 | odd-sized vector (`f32x3`) | no C type exists, Mach passes a pointer to its storage. On Win64 its carrier is `struct { unsigned char bytes[12]; }` |
@@ -584,7 +584,7 @@ Without the `flush`, the line is lost whenever `stdout` is not a terminal.
 | `variadic.no_fixed_param` | `...` with no fixed parameter, in a declaration or a function type |
 | `syntax.expected_name` | a bare `...` on a Mach function |
 | `pack.bodyless` | a pack `va: ...` on an `ext fun` |
-| `call.c_variadic_promotion` | a narrow integer, `f16` or `f32` in a variadic tail: cast it |
+| `call.c_variadic_promotion` | a narrow integer, `f16`, `bf16` or `f32` in a variadic tail: cast it |
 | `call.arity` | fewer arguments than the fixed parameters |
 | `secret.variadic` | a `^T` in a variadic tail |
 | `type.mismatch` | a callback or function value whose type differs, `...` included |

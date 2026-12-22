@@ -7,14 +7,14 @@ target's data layout and never by mach
 
 Source: [`src/lower/irt.mach`](../../../src/lower/irt.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md).
 
 | Functions | |
 | :--- | :--- |
 | [`is_none`](#is_none) | whether `t` is NONE, the type of what gives nothing |
 | [`same`](#same) | whether two interned types are the same type |
 | [`int`](#int) | a signless integer of `bits`, rounded up to a width mirl holds |
-| [`float`](#float) | a float of `bits` |
+| [`float_of`](#float_of) | a float of `fmt` |
 | [`ptr`](#ptr) | a pointer into the default address space |
 | [`ptr_in`](#ptr_in) | a pointer into the address space `space` |
 | [`vector`](#vector) | a vector of `lanes` lanes of `element` |
@@ -28,6 +28,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`is_int`](#is_int) | whether `ty` is an integer |
 | [`int_width`](#int_width) | an integer's width, 0 for any other type |
 | [`is_float`](#is_float) | whether `ty` is a float |
+| [`float_format`](#float_format) | a float's format, FORMAT_NONE for any other type |
 | [`float_width`](#float_width) | a float's width, 0 for any other type |
 | [`space_of`](#space_of) | the address space a pointer type points into, the default space for any other type |
 | [`is_ptr`](#is_ptr) | whether `ty` is a pointer |
@@ -103,19 +104,19 @@ pub fun int(t: *mirl.ir.type.table.Table, bits: u32) res[Type, mach.base.fail.Fa
 
 a signless integer of `bits`, rounded up to a width mirl holds
 
-### float
+### float_of
 
 ```mach
-pub fun float(t: *mirl.ir.type.table.Table, bits: u32) res[Type, mach.base.fail.Fail]
+pub fun float_of(t: *mirl.ir.type.table.Table, fmt: mach.base.float.Format) res[Type, mach.base.fail.Fail]
 ```
 
-a float of `bits`
+a float of `fmt`
 
 | Parameter | |
 | :--- | :--- |
 | `t` | the module's type table |
-| `bits` | the float width in bits |
-| **returns** | the interned type, or a failure when mirl has no format of that width or the table refuses it |
+| `fmt` | the float format |
+| **returns** | the interned type, or the table's refusal of a format mirl has no row for |
 
 ### ptr
 
@@ -259,6 +260,14 @@ whether `ty` is a float
 | `t` | the module's type table |
 | `ty` | the type to test |
 | **returns** | true for a float, false for any other type or NONE |
+
+### float_format
+
+```mach
+pub fun float_format(t: *mirl.ir.type.table.Table, ty: Type) mach.base.float.Format
+```
+
+a float's format, FORMAT_NONE for any other type
 
 ### float_width
 

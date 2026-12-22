@@ -43,8 +43,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`prepare_gates`](#prepare_gates) | size the scope's own gate decisions for a module tree of `expr_count` expressions |
 | [`gate_state`](#gate_state) | the decision on a gate: the scope's own, else the latest stage's below it that made one |
 | [`set_gate_state`](#set_gate_state) | record the scope's own decision on a gate |
-| [`defer_float_width`](#defer_float_width) | record in the scope's own bindings that `name`'s float width is read only by type checking |
-| [`float_width_deferred`](#float_width_deferred) | whether the scope or a stage below it deferred the float width of `name` |
+| [`defer_float_format`](#defer_float_format) | record in the scope's own bindings that `name`'s float format is read only by type checking |
+| [`float_format_deferred`](#float_format_deferred) | whether the scope or a stage below it deferred the float format of `name` |
 | [`bind`](#bind) | bind the constant `name` to `value` innermost in the scope's own bindings, shadowing any binding of the name |
 | [`bind_local`](#bind_local) | bind the comptime parameter or `$each` loop variable `name` in the open frame |
 | [`frame_begin`](#frame_begin) | open a frame of the scope's own bindings, inside the frame open now |
@@ -226,7 +226,7 @@ what one stage binds over one module, which that stage alone writes and every la
 | `entries` | `*NamedConst` | its constants, innermost last |
 | `shadows` | `*u32` | per entry, one past the index of the entry of its name it shadows, 0 where none |
 | `latest` | `std.collections.map.Map[mach.base.intern.StrId, u32]` | by name, one past the index of its innermost entry |
-| `deferred` | `*mach.base.intern.StrId` | the names whose float width only type checking can read |
+| `deferred` | `*mach.base.intern.StrId` | the names whose float format only type checking can read |
 | `gate_states` | `*GateState` | the gates it decided, by condition |
 | `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each attribute argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
 | `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument; only the load records them |
@@ -449,13 +449,13 @@ scope with none, records nothing
 | `eid` | the gate's condition |
 | `state` | the decision |
 
-### defer_float_width
+### defer_float_format
 
 ```mach
-pub fun defer_float_width(c: *ComptimeCtx, name: mach.base.intern.StrId) err[mach.base.fail.Fail]
+pub fun defer_float_format(c: *ComptimeCtx, name: mach.base.intern.StrId) err[mach.base.fail.Fail]
 ```
 
-record in the scope's own bindings that `name`'s float width is read only by type checking
+record in the scope's own bindings that `name`'s float format is read only by type checking
 
 | Parameter | |
 | :--- | :--- |
@@ -463,13 +463,13 @@ record in the scope's own bindings that `name`'s float width is read only by typ
 | `name` | the deferred name |
 | **returns** | ok, or the failure when the list cannot grow |
 
-### float_width_deferred
+### float_format_deferred
 
 ```mach
-pub fun float_width_deferred(c: *ComptimeCtx, name: mach.base.intern.StrId) bool
+pub fun float_format_deferred(c: *ComptimeCtx, name: mach.base.intern.StrId) bool
 ```
 
-whether the scope or a stage below it deferred the float width of `name`
+whether the scope or a stage below it deferred the float format of `name`
 
 | Parameter | |
 | :--- | :--- |

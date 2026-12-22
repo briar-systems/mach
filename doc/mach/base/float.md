@@ -4,8 +4,9 @@
 
 binary floating point as the compiler computes it: formats, rounding, NaNs and decimals
 
-comptime folds and float literals are computed in f64 and rounded once to the format of their
-width, which is exact for every narrower format. a NaN is carried bit-exactly, and what a target
+a float type names a row of the format table and nothing else, so a new format is a new row.
+comptime folds and float literals are computed in f64 and rounded once to their format, which is
+exact for every narrower format. a NaN is carried bit-exactly, and what a target
 makes of one is its `Nans` rule in mach.target.facts. a decimal is parsed with its fit reported,
 and a value is printed back as the shortest decimal that rounds to it in its own format.
 
@@ -13,30 +14,30 @@ Source: [`src/base/float.mach`](../../../src/base/float.mach)
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`FloatWidth`](#floatwidth) | `def` |  |
-| [`Format`](#format) | `rec` | a binary interchange format: its significand precision, the hidden bit counted, and the width of its exponent field |
+| [`Format`](#format) | `def` | a row of the format table, named by its index |
+| [`Row`](#row) | `rec` | one float format: a sign bit, a biased exponent field and a significand with a hidden leading bit, whose exponent field of all ones holds the infinities and the NaNs |
 | [`Fit`](#fit) | `def` |  |
 | [`Rounded`](#rounded) | `rec` | a decimal rounded to one format: the value, carried exactly in an f64, and how it fit |
 | [`Shortest`](#shortest) | `rec` | the shortest decimal that rounds back to a value in its format: digit values 0..9, and the exponent that places them, value = 0.d1 d2 . |
 
 | Functions | |
 | :--- | :--- |
-| [`width_name`](#width_name) | the float type a width names, as its source spelling |
-| [`width_of_bits`](#width_of_bits) | the width of a float `bits` wide, FLOAT_W_NONE for a width no float type has |
+| [`row`](#row-1) | the row of a format |
+| [`interchange`](#interchange) | the interchange format ieee 754 names of a width, for a table that states a float by its width |
+| [`holds`](#holds) | whether every value of one format is a value of another, so that a conversion is exact |
+| [`common`](#common) | the narrowest format that holds every value of two others: one of the two where it holds the other, else a wider one, as binary32 is for binary16 and bfloat16 |
 | [`f64_bits`](#f64_bits) | the binary64 encoding of `f` |
 | [`bits_f64`](#bits_f64) | the f64 a binary64 encoding holds |
 | [`f64_neg`](#f64_neg) | `f` with its sign bit flipped, a NaN and a zero included |
 | [`f64_signbit`](#f64_signbit) | whether the sign bit of `f` is set, as it is for -0 and a negative NaN |
-| [`f64_to_f32_bits`](#f64_to_f32_bits) | the binary32 encoding of binary64 bits that carry a binary32 value: rounded to nearest even, a NaN keeping every bit binary32 has |
-| [`f32_bits_to_f64_bits`](#f32_bits_to_f64_bits) | a binary32 encoding as the binary64 bits of the same value: exact, a subnormal normalised and a NaN keeping every bit it has |
-| [`round_at`](#round_at) | `f` rounded once, to nearest with ties to even, to the format of `w`, and carried back exactly in an f64 |
-| [`bits_at`](#bits_at) | the encoding at `w` of `v`, a value already representable at `w`: the bits `:~` reads |
-| [`value_of_bits`](#value_of_bits) | the value an encoding at `w` holds, carried exactly in an f64: the value `:~` makes |
-| [`widths_agree`](#widths_agree) | whether two widths can meet: equal, or one of them FLOAT_W_NONE |
-| [`unify_width`](#unify_width) | the width two agreeing widths meet at: `a`, or `b` when `a` is FLOAT_W_NONE |
-| [`parse_decimal`](#parse_decimal) | the decimal `s`, its first `len` bytes, rounded once to nearest with ties to even at `w` by std's parse and carried exactly in an f64, none when the parse refuses the text |
+| [`round_at`](#round_at) | `f` rounded once, to nearest with ties to even, to a format, and carried back exactly in an f64 |
+| [`bits_at`](#bits_at) | the encoding in a format of `v`, a value it holds: the bits `:~` reads |
+| [`value_of_bits`](#value_of_bits) | the value an encoding in a format holds, carried exactly in an f64: the value `:~` makes |
+| [`formats_agree`](#formats_agree) | whether two formats can meet: equal, or one of them FORMAT_NONE |
+| [`unify_formats`](#unify_formats) | the format two agreeing formats meet at: `a`, or `b` when `a` is FORMAT_NONE |
+| [`parse_decimal`](#parse_decimal) | the decimal `s`, its first `len` bytes, rounded once to nearest with ties to even in a format by std's parse and carried exactly in an f64, none when the parse refuses the text |
 | [`fit_of`](#fit_of) | how the decimal mant * 10^exp10 fit `value`, the value it was rounded to: exact when the two are equal, an overflow when it rounded to infinity and an underflow when a nonzero decimal rounded to zero |
-| [`shortest`](#shortest-1) | the shortest round-trip decimal of a positive finite nonzero value representable in the format of `w`, by exact bignum arithmetic (Steele and White's dragon4) over that format's own neighbours, ties read the way round-to-nearest-even reads them back |
+| [`shortest`](#shortest-1) | the shortest round-trip decimal of a positive finite nonzero value representable in the format, by exact bignum arithmetic (Steele and White's dragon4) over that format's own neighbours, ties read the way round-to-nearest-even reads them back |
 | [`shortest_text`](#shortest_text) | the shortest digits spelled as a float literal, positional for a modest exponent and in scientific form otherwise, terminated, in a SHORTEST_TEXT_CAP buffer |
 
 ---
@@ -45,10 +46,12 @@ Source: [`src/base/float.mach`](../../../src/base/float.mach)
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `FLOAT_W_NONE` | `FloatWidth` | `0` |  |
-| `FLOAT_W_16` | `FloatWidth` | `16` |  |
-| `FLOAT_W_32` | `FloatWidth` | `32` |  |
-| `FLOAT_W_64` | `FloatWidth` | `64` |  |
+| `FORMAT_NONE` | `Format` | `0` | no format stated, as for a literal with no suffix, computed as binary64 |
+| `BINARY16` | `Format` | `1` | ieee 754 binary16, the f16 type |
+| `BINARY32` | `Format` | `2` | ieee 754 binary32, the f32 type |
+| `BINARY64` | `Format` | `3` | ieee 754 binary64, the f64 type |
+| `BFLOAT16` | `Format` | `4` | bfloat16, the bf16 type: binary32 with only the top 7 bits of its stored significand |
+| `FORMAT_COUNT` | `u32` | `5` | the number of rows, FORMAT_NONE's included |
 | `FIT_EXACT` | `Fit` | `0` |  |
 | `FIT_INEXACT` | `Fit` | `1` |  |
 | `FIT_OVERFLOW` | `Fit` | `2` |  |
@@ -57,23 +60,38 @@ Source: [`src/base/float.mach`](../../../src/base/float.mach)
 
 ## Types
 
-### FloatWidth
-
-```mach
-pub def FloatWidth: u8
-```
-
 ### Format
 
 ```mach
-pub rec Format {
-    precision: u32;
-    exp_bits:  u32;
+pub def Format: u8
+```
+
+a row of the format table, named by its index
+
+### Row
+
+```mach
+pub rec Row {
+    name:        str;
+    bits:        u32;
+    precision:   u32;
+    exp_bits:    u32;
+    interchange: bool;
+    debug:       str;
 }
 ```
 
-a binary interchange format: its significand precision, the hidden bit counted, and the
-width of its exponent field. every width a float type can take has one row in format_of
+one float format: a sign bit, a biased exponent field and a significand with a hidden leading
+bit, whose exponent field of all ones holds the infinities and the NaNs
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `name` | `str` | the float type's source spelling |
+| `bits` | `u32` | the width of an encoding |
+| `precision` | `u32` | the significand's bits, the hidden one counted |
+| `exp_bits` | `u32` | the width of the exponent field, whose bias is half its range |
+| `interchange` | `bool` | whether ieee 754 names it the interchange format of its width, which a width alone then states |
+| `debug` | `str` | the name debuggers tell its base type by, nil where they read it by its width |
 
 ### Fit
 
@@ -108,21 +126,55 @@ exponent that places them, value = 0.d1 d2 .. dn * 10^exp10
 
 ## Functions
 
-### width_name
+### row
 
 ```mach
-pub fun width_name(w: FloatWidth) str
+pub fun row(fmt: Format) Row
 ```
 
-the float type a width names, as its source spelling
+the row of a format
 
-### width_of_bits
+### interchange
 
 ```mach
-pub fun width_of_bits(bits: u32) FloatWidth
+pub fun interchange(bits: u32) Format
 ```
 
-the width of a float `bits` wide, FLOAT_W_NONE for a width no float type has
+the interchange format ieee 754 names of a width, for a table that states a float by its width
+
+| Parameter | |
+| :--- | :--- |
+| `bits` | the width |
+| **returns** | its format, FORMAT_NONE for a width with none |
+
+### holds
+
+```mach
+pub fun holds(wide: Format, narrow: Format) bool
+```
+
+whether every value of one format is a value of another, so that a conversion is exact
+
+| Parameter | |
+| :--- | :--- |
+| `wide` | the format converted to |
+| `narrow` | the format converted from |
+| **returns** | true when it is, a format of itself included |
+
+### common
+
+```mach
+pub fun common(a: Format, b: Format) Format
+```
+
+the narrowest format that holds every value of two others: one of the two where it holds the
+other, else a wider one, as binary32 is for binary16 and bfloat16
+
+| Parameter | |
+| :--- | :--- |
+| `a` | one format |
+| `b` | the other |
+| **returns** | the format both convert to exactly |
 
 ### f64_bits
 
@@ -156,74 +208,56 @@ pub fun f64_signbit(f: f64) bool
 
 whether the sign bit of `f` is set, as it is for -0 and a negative NaN
 
-### f64_to_f32_bits
-
-```mach
-pub fun f64_to_f32_bits(d: u64) u32
-```
-
-the binary32 encoding of binary64 bits that carry a binary32 value: rounded to
-nearest even, a NaN keeping every bit binary32 has
-
-### f32_bits_to_f64_bits
-
-```mach
-pub fun f32_bits_to_f64_bits(s: u32) u64
-```
-
-a binary32 encoding as the binary64 bits of the same value: exact, a subnormal normalised
-and a NaN keeping every bit it has
-
 ### round_at
 
 ```mach
-pub fun round_at(f: f64, w: FloatWidth) f64
+pub fun round_at(f: f64, fmt: Format) f64
 ```
 
-`f` rounded once, to nearest with ties to even, to the format of `w`, and carried back
-exactly in an f64. binary64 holds every narrower format exactly with more than twice its
-precision plus two bits, so a `+ - * /` of two values at `w` computed in f64 and rounded
-here is the correctly rounded result at `w`
+`f` rounded once, to nearest with ties to even, to a format, and carried back exactly in an
+f64. binary64 holds every narrower format exactly with more than twice its precision plus two
+bits, so a `+ - * /` of two of its values computed in f64 and rounded here is the correctly
+rounded result in it
 
 ### bits_at
 
 ```mach
-pub fun bits_at(v: f64, w: FloatWidth) u64
+pub fun bits_at(v: f64, fmt: Format) u64
 ```
 
-the encoding at `w` of `v`, a value already representable at `w`: the bits `:~` reads
+the encoding in a format of `v`, a value it holds: the bits `:~` reads
 
 ### value_of_bits
 
 ```mach
-pub fun value_of_bits(bits: u64, w: FloatWidth) f64
+pub fun value_of_bits(bits: u64, fmt: Format) f64
 ```
 
-the value an encoding at `w` holds, carried exactly in an f64: the value `:~` makes
+the value an encoding in a format holds, carried exactly in an f64: the value `:~` makes
 
-### widths_agree
+### formats_agree
 
 ```mach
-pub fun widths_agree(a: FloatWidth, b: FloatWidth) bool
+pub fun formats_agree(a: Format, b: Format) bool
 ```
 
-whether two widths can meet: equal, or one of them FLOAT_W_NONE
+whether two formats can meet: equal, or one of them FORMAT_NONE
 
-### unify_width
+### unify_formats
 
 ```mach
-pub fun unify_width(a: FloatWidth, b: FloatWidth) FloatWidth
+pub fun unify_formats(a: Format, b: Format) Format
 ```
 
-the width two agreeing widths meet at: `a`, or `b` when `a` is FLOAT_W_NONE
+the format two agreeing formats meet at: `a`, or `b` when `a` is FORMAT_NONE
 
 ### parse_decimal
 
 ```mach
-pub fun parse_decimal(s: str, len: usize, w: FloatWidth) opt[f64]
+pub fun parse_decimal(s: str, len: usize, fmt: Format) opt[f64]
 ```
 
-the decimal `s`, its first `len` bytes, rounded once to nearest with ties to even at `w` by
+the decimal `s`, its first `len` bytes, rounded once to nearest with ties to even in a format by
 std's parse and carried exactly in an f64, none when the parse refuses the text
 
 ### fit_of
@@ -239,17 +273,17 @@ zero. `trunc` says a nonzero digit past mant was dropped, so the decimal is neve
 ### shortest
 
 ```mach
-pub fun shortest(v: f64, w: FloatWidth) Shortest
+pub fun shortest(v: f64, fmt: Format) Shortest
 ```
 
 the shortest round-trip decimal of a positive finite nonzero value representable in the
-format of `w`, by exact bignum arithmetic (Steele and White's dragon4) over that format's
+format, by exact bignum arithmetic (Steele and White's dragon4) over that format's
 own neighbours, ties read the way round-to-nearest-even reads them back
 
 | Parameter | |
 | :--- | :--- |
 | `v` | the value, carried in an f64 |
-| `w` | the width whose neighbours bound the round trip |
+| `fmt` | the format whose neighbours bound the round trip |
 | **returns** | its shortest digits and their exponent |
 
 ### shortest_text

@@ -48,7 +48,7 @@ C widens narrow variadic arguments and Mach converts nothing implicitly, so the 
 | Argument | Cast |
 |---|---|
 | An integer narrower than 32 bits, a character literal included | `::i32` or `::u32` |
-| `f16` or `f32` | `::f64` |
+| `f16`, `bf16` or `f32` | `::f64` |
 
 Wider integers, `f64` and pointers pass as written.
 

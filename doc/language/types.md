@@ -12,7 +12,7 @@ are stdlib `def`s, and a module that does not import one cannot spell it.
 | Truth value | `u1` |
 | Unsigned int | `u8`, `u16`, `u32`, `u64`, `u128`, `u256`, `u512` |
 | Signed int | `i8`, `i16`, `i32`, `i64`, `i128`, `i256`, `i512` |
-| Float | `f16`, `f32`, `f64` |
+| Float | `f16`, `bf16`, `f32`, `f64` |
 | Untyped pointer | `ptr` |
 
 These names are the complete set of compiler-seeded primitive types.
@@ -72,9 +72,46 @@ the result is the same bits either way, is on
 [SIMD vectors](#simd-vectors) below, and the calling conventions on
 [ext-fun.md](ext-fun.md#f16-and-_float16).
 
+### bfloat16
+
+`bf16` is bfloat16: a sign bit, 8 exponent bits and 7 significand bits, the top
+half of an `f32`. `$size_of` and `$align_of` are 2, which is what C's `__bf16`
+has. It has the range of `f32` at the precision of about two decimal digits: its
+largest finite value is about 3.39e38, its smallest normal 2^-126 and its
+smallest subnormal 2^-133. Infinities, NaNs and subnormals are as in the other
+floats, and no operation flushes a subnormal to zero except on spirv, where a
+Vulkan device may flush an `f32` subnormal and with it a `bf16` one.
+
+It behaves as `f16` does. `$is_float(bf16)` holds, every float operator applies
+with the result correctly rounded to bfloat16, literals take the `bf16` suffix,
+`bf16xN` is a vector, and compile-time evaluation gives the bits of the emitted
+code:
+
+```mach
+use std.runtime;
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    val a:   bf16 = 1.5;
+    val b:   bf16 = a * 2.0 + 0.25bf16;  # 3.25
+    val big: bf16 = 3.0e38;              # far past the largest f16
+    val inf: bf16 = big + big;           # overflows to infinity
+    if (b:~u16 != 0x4050 || inf:~u16 != 0x7F80)      { ret 1; }
+    if ($size_of(bf16) != 2 || $align_of(bf16) != 2) { ret 2; }
+    ret 0;
+}
+```
+
+`bf16` and `f16` are different types of one size. `::` converts between them and
+rounds, `:~` moves the bits, and neither happens implicitly. Every target realizes
+`bf16`: the arithmetic is on
+[operators.md](operators.md#bfloat16-arithmetic), the conversions on
+[operators.md](operators.md#bf16-conversions) and the calling conventions on
+[ext-fun.md](ext-fun.md#bf16-and-__bf16).
+
 ### Floats on a target with no float unit
 
-`f16`, `f32` and `f64` and every float operator are available on every target,
+`f16`, `bf16`, `f32` and `f64` and every float operator are available on every target,
 whatever unit its instruction set selects. Where the selection computes a width
 in no unit, as a RISC-V selection without `f` and `d` (`rv32imc` or `rv32imac`
 under `ilp32`, `rv64imac` under `lp64`) computes every width, or one with `f`
@@ -167,12 +204,12 @@ followed by `x` and a lane count.
 On a 128-bit target the spellings that fill one vector register are:
 
 ```mach fragment
-f16x8  f32x4  f64x2             # float lanes
+f16x8  bf16x8  f32x4  f64x2     # float lanes
 i8x16  i16x8  i32x4  i64x2      # signed integer lanes
 u8x16  u16x8  u32x4  u64x2      # unsigned integer lanes
 ```
 
-The spelling is `<u|i|f><width>x<count>` with a **single** `x`. A name like
+The spelling is `<u|i|f|bf><width>x<count>` with a **single** `x`. A name like
 `f32x4x4` is not a vector type (it resolves as an ordinary identifier). A matrix
 is an algorithm over vectors and belongs in a library over vector elements, not
 the language.
@@ -248,7 +285,7 @@ vector keeps its secrecy on every piece.
 
 `ptr` is not a lane element: its width is target-defined rather than a scalar bit
 count, so `ptrx2` is not a vector spelling. A lane is an integer of 8 to 64 bits,
-an `f16`, an `f32` or an `f64`.
+an `f16`, a `bf16`, an `f32` or an `f64`.
 
 **`f16` lanes.** `f16xN` is a vector like any other: `+ - * /` and the
 comparisons apply lane-wise, a comparison gives a `u16xN` mask, `::` converts each
@@ -269,6 +306,11 @@ The widening and narrowing are the inline expansion (see
 `f32` gives the scalar mask. x86-64 has no packed `f16`
 arithmetic below AVX-512 FP16, and mach does not emit AVX-512 FP16.
 
+**`bf16` lanes.** `bf16xN` has the operators of `f16xN`, a comparison gives a
+`u16xN` mask and `:~` reads the bits (`bf16x8:~u16x8`). On every target the lanes
+are widened to `f32`, computed or compared there and narrowed back once, so each
+is bit for bit what the scalar operation gives.
+
 ### Size and alignment
 
 `$size_of` is **lane-derived**: the lanes are packed, `lanes x element size`
@@ -280,8 +322,8 @@ to 16 and is 32 bytes.
 
 | type | `$size_of` | `$align_of` |
 |---|---|---|
-| `f16x4` | 8 | 2 |
-| `f16x8` | 16 | 16 |
+| `f16x4`, `bf16x4` | 8 | 2 |
+| `f16x8`, `bf16x8` | 16 | 16 |
 | `f32x2` | 8 | 4 |
 | `f32x3` | 12 | 4 |
 | `f32x4` | 16 | 16 |

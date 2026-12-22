@@ -220,7 +220,7 @@ $is_union(T)            # T is a union  (or an instance of one)
 $is_tag(T)              # T is a tagged value (or an instance of one)
 $is_pointer(T)          # T is a reference: the raw `ptr` or a typed `*U`
 $is_integer(T)          # T is an integer primitive, signed or unsigned, of any width
-$is_float(T)            # T is a float primitive, f16, f32 or f64
+$is_float(T)            # T is a float primitive, f16, bf16, f32 or f64
 $is_secret(T)           # T is `^`-qualified at the outermost level
 $holds_secret(T)        # any byte of T is secret
 ```

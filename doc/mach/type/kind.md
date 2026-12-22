@@ -66,7 +66,8 @@ Source: [`src/type/kind.mach`](../../../src/type/kind.mach)
 | `TYPE_I512` | `TypeKind` | `31` |  |
 | `TYPE_U1` | `TypeKind` | `32` |  |
 | `TYPE_RUNTIME_ARRAY` | `TypeKind` | `33` | an array whose element count the program sets at run time, `[]T`, appended like the 128-bit integers |
-| `TYPE_KIND_COUNT` | `u32` | `TYPE_RUNTIME_ARRAY::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
+| `TYPE_BF16` | `TypeKind` | `34` | bfloat16, appended like the 128-bit integers |
+| `TYPE_KIND_COUNT` | `u32` | `TYPE_BF16::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
 
 ## Types
 

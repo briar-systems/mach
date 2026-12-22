@@ -22,14 +22,14 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`reject_formatted`](#reject_formatted) | the refusal `diag` with a message formatted on the allocator of `itn`, interned so it outlives the evaluation while the formatted copy is freed |
 | [`awaiting`](#awaiting) | an evaluation failure of any kind as an evaluation result |
 | [`cast_int`](#cast_int) | an integer value of a given type: the bits cut to `width` and extended back by its sign |
-| [`nan_unspecified`](#nan_unspecified) | the refusal of a float operation whose result is a NaN at width `w` on the instruction set `arch_id`, whose rule `nans` gives no defined NaN for it: no constant has that value |
+| [`nan_unspecified`](#nan_unspecified) | the refusal of a float operation whose result is a NaN in `fmt` on the instruction set `arch_id`, whose rule `nans` gives no defined NaN for it: no constant has that value |
 | [`cast_scalar`](#cast_scalar) | a numeric conversion folds through mirl's conversion rows |
 | [`is_descriptor`](#is_descriptor) | whether a value is a field or case descriptor |
 | [`apply_declared_int_type`](#apply_declared_int_type) | an integer value typed by the integer type its declaration spells a named primitive integer types it at that width and sign, and any other name leaves it untyped |
 | [`cast_to_int`](#cast_to_int) | an integer cast as a scalar cast computes it: a typed operand is read at its own width and sign, an untyped one as it stands, then the result is cut or extended to the destination |
 | [`width_held`](#width_held) | the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit carrier, and untyped past it, exact to 128 bits with every overflow refused |
 | [`typed_int`](#typed_int) | a value with its integer sign and width replaced |
-| [`float_width_unread`](#float_width_unread) | whether a float value's width is not read yet |
+| [`float_format_unread`](#float_format_unread) | whether a float value's format is not read yet |
 | [`ct_is_negative`](#ct_is_negative) | whether a value is a negative integer |
 | [`ct_int_u64`](#ct_int_u64) | an integer value that is neither negative nor above u64, read as a u64 |
 | [`ct_int_text`](#ct_int_text) | the decimal text of an integer value in a wide.FORMAT_CAP buffer |
@@ -41,10 +41,10 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`int_wide_make`](#int_wide_make) | an untyped integer value of 128 bits |
 | [`int_value`](#int_value) | an untyped signed integer value |
 | [`ct_negate`](#ct_negate) | -x over the untyped 128-bit range: the signed minimum negates to its own magnitude, which only reads as unsigned; an unsigned magnitude past it has no negation |
-| [`float_negated`](#float_negated) | the negation of a float at width `w`, folded |
+| [`float_negated`](#float_negated) | the negation of a float in `fmt`, folded |
 | [`complement`](#complement) | the bitwise complement of an integer, folded at comptime's width |
-| [`float_value`](#float_value) | a float value as an evaluation result, rounded to its width |
-| [`ct_float`](#ct_float) | a float value rounded to its width |
+| [`float_value`](#float_value) | a float value as an evaluation result, rounded to its format |
+| [`ct_float`](#ct_float) | a float value rounded to its format |
 | [`u1_value`](#u1_value) | a u1 truth value as an evaluation result |
 | [`str_value`](#str_value) | a string value as an evaluation result |
 | [`type_value`](#type_value) | a type value as an evaluation result |
@@ -108,7 +108,7 @@ pub rec CTValue {
     kind:         CTKind;
     int_unsigned: bool;
     int_width:    u8;
-    float_width:  mach.base.float.FloatWidth;
+    float_format: mach.base.float.Format;
     # the constant's declared type holds a secret: it has no compile-time value but under `:>`
     secret: bool;
     data:   uni {
@@ -201,10 +201,10 @@ an integer value of a given type: the bits cut to `width` and extended back by i
 ### nan_unspecified
 
 ```mach
-pub fun nan_unspecified(itn: *mach.base.intern.Interner, arch_id: u32, nans: mach.target.facts.Nans, w: mach.base.float.FloatWidth) res[CTValue, mach.front.comptime.failure.EvalFail]
+pub fun nan_unspecified(itn: *mach.base.intern.Interner, arch_id: u32, nans: mach.target.facts.Nans, fmt: mach.base.float.Format) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-the refusal of a float operation whose result is a NaN at width `w` on the instruction
+the refusal of a float operation whose result is a NaN in `fmt` on the instruction
 set `arch_id`, whose rule `nans` gives no defined NaN for it: no constant has that value.
 a rule stated unspecified is the target model's, and one not stated is a gap of mirl's
 
@@ -218,7 +218,7 @@ pub fun cast_scalar(types: *mach.type.TypeInterner, itn: *mach.base.intern.Inter
 a numeric conversion folds through mirl's conversion rows. a float to int cast
 whose value is NaN or truncates outside the integer's range is refused, so the
 saturation mirl's row gives such a value is never folded. a NaN converted to
-another float width is made by the target's rule `nans` for the format it is
+another float format is made by the target's rule `nans` for the format it is
 converted to, and where the rule leaves it unknown it is refused, naming the
 target's instruction set `arch_id`
 
@@ -287,18 +287,18 @@ a value with its integer sign and width replaced
 | `width` | its width in bits, 0 for untyped |
 | **returns** | the retyped value, its bits untouched |
 
-### float_width_unread
+### float_format_unread
 
 ```mach
-pub fun float_width_unread(v: CTValue) bool
+pub fun float_format_unread(v: CTValue) bool
 ```
 
-whether a float value's width is not read yet
+whether a float value's format is not read yet
 
 | Parameter | |
 | :--- | :--- |
 | `v` | the value |
-| **returns** | true for a float of FLOAT_W_NONE |
+| **returns** | true for a float of FORMAT_NONE |
 
 ### ct_is_negative
 
@@ -429,10 +429,10 @@ negation
 ### float_negated
 
 ```mach
-pub fun float_negated(x: f64, w: mach.base.float.FloatWidth) f64
+pub fun float_negated(x: f64, fmt: mach.base.float.Format) f64
 ```
 
-the negation of a float at width `w`, folded
+the negation of a float in `fmt`, folded
 
 ### complement
 
@@ -445,29 +445,29 @@ the bitwise complement of an integer, folded at comptime's width
 ### float_value
 
 ```mach
-pub fun float_value(f: f64, w: mach.base.float.FloatWidth) res[CTValue, mach.front.comptime.failure.EvalFail]
+pub fun float_value(f: f64, fmt: mach.base.float.Format) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-a float value as an evaluation result, rounded to its width
+a float value as an evaluation result, rounded to its format
 
 | Parameter | |
 | :--- | :--- |
 | `f` | the value |
-| `w` | its width, FLOAT_W_NONE when not yet read |
+| `fmt` | its format, FORMAT_NONE when not yet read |
 | **returns** | the value, never a failure |
 
 ### ct_float
 
 ```mach
-pub fun ct_float(f: f64, w: mach.base.float.FloatWidth) CTValue
+pub fun ct_float(f: f64, fmt: mach.base.float.Format) CTValue
 ```
 
-a float value rounded to its width
+a float value rounded to its format
 
 | Parameter | |
 | :--- | :--- |
 | `f` | the value |
-| `w` | its width, FLOAT_W_NONE when not yet read |
+| `fmt` | its format, FORMAT_NONE when not yet read |
 | **returns** | the value |
 
 ### u1_value

@@ -38,7 +38,9 @@ float literal. No suffix names `u256`, `i256`, `u512` or `i512`, since a
 literal's value is held in 128 bits (see
 [types.md](types.md#primitive-scalars), and the `int-suffix` and `float-suffix`
 productions of [grammar.md](grammar.md#integer-literals)). It works with every radix
-and with digit separators (`0xFFu8`, `0b1010u16`, `1_000_000u32`, `1.5e2f32`, `0.25f16`).
+and with digit separators (`0xFFu8`, `0b1010u16`, `1_000_000u32`, `1.5e2f32`, `0.25f16`,
+`0.25bf16`). In a hexadecimal literal `b` and `f` are digits, so `0x1bf16` is an integer, as
+`0x1f16` is.
 
 A suffixed literal *is* that type, in the same way a variable of that type
 is. It is not a hint, and it is never silently retyped:
@@ -115,7 +117,7 @@ The rule is the same at every float width, and it matters most for `f16`,
 whose 11 significant bits hold about three decimal digits. `0.1` in `f16` is
 quiet, since it stores 0.0999755859375 and `0.1` is how that value is written,
 while `3.14159` in `f16` warns that the value stored is `3.14`, which is
-3.140625.
+3.140625. `bf16` has 8 significant bits, about two decimal digits.
 
 A literal that rounds to infinity in its type, or whose nonzero value
 rounds to zero, is an error:

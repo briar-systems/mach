@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.23.0] - 2026-12-22
+
+mach takes mirl 0.34.11 and has a new float type, `bf16`. mach-std 10.24.0 formats, parses and hashes one.
+
+`bf16` is now the name of a built-in type, so a declaration that uses it as a type name is refused.
+
+### Added
+
+- `bf16` is bfloat16, the format of machine learning weights: a sign, the 8 exponent bits of `f32` and 7 stored significand bits, so it has the range of `f32` in 16 bits and about two decimal digits. It behaves as `f16` does: operators, comparisons, `::` and `:~`, literals (`0.25bf16`), vectors, comptime and debug information. Every result on a CPU is rounded once, to nearest with ties to even, with subnormals kept. An `f16` and a `bf16` meet in `f32` in a comparison (#5503).
+- `bf16` is C's `__bf16` in an `ext fun` (#5503).
+- A cooperative matrix may have `bf16` components, under `BFloat16CooperativeMatrixKHR` and `SPV_KHR_bfloat16`. Elsewhere in a shader a `bf16` is held as its 16 bits, so a load of one needs only 16-bit storage (#5503).
+- mirl 0.34.11: `f32` narrows to `bf16` by `bfcvt` and `bfcvtn` on arm64 under `bf16`, and the two convert by `fcvt.bf16.s` and `fcvt.s.bf16` on RISC-V under `zfbfmin`. x86-64 converts in integer code, as its instruction flushes subnormals (briar-systems/mirl#1481).
+
+### Fixed
+
+- An `ext fun` on wasm that takes or returns an `f16`, or a record, union or vector holding one, is refused with `ext.type`. C has no 16-bit float there, so no C code could match it. Pass the bits as a `u16` or the value as an `f32` (#5505).
+- mirl 0.34.11: in a shader built without `Float16`, an instruction such as `Sqrt` on an `f16` wrote an invalid module. It is refused (briar-systems/mirl#1481).
+
 ## [8.22.0] - 2026-12-22
 
 mach takes mirl 0.34.10, which fixes four ways a shader could give wrong results or ones the driver chose.

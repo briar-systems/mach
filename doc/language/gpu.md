@@ -928,6 +928,12 @@ Every invocation of the scope reaches a load, a store and a multiply together, s
 moves one across control flow. The program keeps its side: a matrix chosen or assigned
 under a condition that differs between the invocations of the scope has no defined value.
 
+The component is any number type the device multiplies, `bf16` included. A `bf16` component
+needs `"BFloat16CooperativeMatrixKHR"`, which brings `"BFloat16TypeKHR"`, and the extension
+`"SPV_KHR_bfloat16"` in `ext`, the pointer a load or a store takes is a `*bf16`, whose
+memory is a 16-bit integer to SPIR-V and needs what a `u16` there does, and the accumulator
+and the result may be `bf16` or `f32`.
+
 A cooperative matrix has no fields, no indexing, no literal and no operator, and neither
 `$size_of` nor `$align_of` answers for one, since only the driver knows how it is held. It
 is refused with `handle.storage` as a module binding, a field, a payload or an array
