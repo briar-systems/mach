@@ -10,9 +10,12 @@ use std.types.bool.true;
 use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
+use std.types.size.usize;
 use std.types.string.str;
 
-use A: std.allocator;
+use A:                  std.allocator;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
 
 use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.fail;
@@ -23,14 +26,37 @@ use mach.type;
 use type_kind: mach.type.kind;
 use type_scan: mach.type.scan;
 
-# the cached facts: whether each decided generic is expansive, and whether each nominal's
-# fields mention a type parameter. a lookup under a later generation drops them first. a store is
+# the cached facts: whether each decided generic is expansive, whether each nominal's fields
+# mention a type parameter, and the length each open length came to, with the lengths being worked
+# out and the rule they are worked out by. a lookup under a later generation drops them first. a store is
 # shared by the tables over one base, the session's or the one lent to the thread a layer works on,
 # so it keeps facts only of the types every such table names alike (type.memo_keyed)
 pub rec Facts {
     generation: u64;
     expansive:  map.Map[type_kind.TypeId, bool];
     mentions:   map.Map[type_kind.TypeId, bool];
+    lengths:    map.Map[type_kind.TypeId, u32];
+    counting:   Vector[type_kind.TypeId];
+    rule:       LengthRule;
+}
+
+# how an open array's length is worked out at an instance, which takes a layout and the operators of
+# a compile-time evaluation, both above this module. mach.front.sema.length states it, and a cache
+# whose build opened no target has none
+# ---
+# stores: the stores whose types are measured, which only `count` reads
+# laying: what the build lays its types out by, which only `count` reads
+# count:  the length an open length comes to, none while it waits for a type parameter or with the
+#         query refused
+# reader: what `ready` works with, set while a module is being typed
+# ready:  elaborates what measuring a type reads, false when its layout is still being decided. nil
+#         once every module is typed
+pub rec LengthRule {
+    stores: ptr;
+    laying: ptr;
+    count:  fun(*LengthRule, *Query, type_kind.TypeId) opt[u32];
+    reader: ptr;
+    ready:  fun(ptr, type_kind.TypeId) bool;
 }
 
 # an empty fact cache
@@ -38,7 +64,8 @@ pub rec Facts {
 # a:   the allocator its maps are held in
 # ret: the cache, released by facts_dnit
 pub fun facts_init(a: *A.Allocator) Facts {
-    ret Facts{generation: 0, expansive: map.init[type_kind.TypeId, bool](a), mentions: map.init[type_kind.TypeId, bool](a)};
+    ret Facts{generation: 0, expansive: map.init[type_kind.TypeId, bool](a), mentions: map.init[type_kind.TypeId, bool](a),
+        lengths: map.init[type_kind.TypeId, u32](a), counting: collections_vector.init[type_kind.TypeId](a)};
 }
 
 # release a fact cache
@@ -47,6 +74,8 @@ pub fun facts_init(a: *A.Allocator) Facts {
 pub fun facts_dnit(f: *Facts) {
     map.dnit[type_kind.TypeId, bool](?f.expansive);
     map.dnit[type_kind.TypeId, bool](?f.mentions);
+    map.dnit[type_kind.TypeId, u32](?f.lengths);
+    collections_vector.dnit[type_kind.TypeId](?f.counting);
 }
 
 # one question put to the store: what it reads, the facts it may consult and record, and
@@ -59,9 +88,15 @@ pub rec Query {
     # the query has no answer and refuses the input (`nesting`), which the node that asked
     # reports
     nested: bool;
-    # a walk needed the fields of a nominal that is still being decided, which refuses the
-    # query as a layout cycle
-    pending: bool;
+    # what a walk met that refuses the input for any other reason, as an array's length at an
+    # instance no array can have, which the node that asked reports too
+    refusal: opt[fail.Fail];
+}
+
+# whether the query has no answer, for nesting, a refusal of the input or an internal failure, so
+# a walk under it has nothing left to do
+pub fun ended(q: *Query) bool {
+    ret q.nested || sel q.refusal.some || sel q.status.kind.internal;
 }
 
 # whether a walk that builds types may descend another level: false once the stack has no
@@ -91,7 +126,7 @@ val PENDING_MSG: str = "measuring a tag here needs the fields of a type whose ow
 pub fun answer[T](q: *Query, value: T) res[T, fail.Fail] {
     if (sel q.status.kind.internal) { ret res[T, fail.Fail].err{q.status.kind.internal}; }
     if (q.nested)                   { ret res[T, fail.Fail].err{nesting()}; }
-    if (q.pending)                  { ret res[T, fail.Fail].err{pending_fields()}; }
+    if (sel q.refusal.some)         { ret res[T, fail.Fail].err{q.refusal.some}; }
     ret res[T, fail.Fail].ok{value};
 }
 
@@ -99,7 +134,7 @@ pub fun answer[T](q: *Query, value: T) res[T, fail.Fail] {
 pub fun settled(q: *Query) err[fail.Fail] {
     if (sel q.status.kind.internal) { ret err[fail.Fail].err{q.status.kind.internal}; }
     if (q.nested)                   { ret err[fail.Fail].err{nesting()}; }
-    if (q.pending)                  { ret err[fail.Fail].err{pending_fields()}; }
+    if (sel q.refusal.some)         { ret err[fail.Fail].err{q.refusal.some}; }
     ret err[fail.Fail].ok{};
 }
 
@@ -126,11 +161,11 @@ pub fun inherit(q: *Query, f: fail.Fail) {
         q.nested = true;
         ret;
     }
-    if (fail.kind_of(f) == diagnostic_kind.LAYOUT_CYCLE) {
-        q.pending = true;
+    if (fail.kind_of(f) == diagnostic_kind.NONE || fail.kind_of(f) == diagnostic_kind.COMPILER_INTERNAL) {
+        failed(q, f);
         ret;
     }
-    failed(q, f);
+    q.refusal = opt[fail.Fail].some{f};
 }
 
 # opens `scan` over the store; false, with the failure recorded, when it cannot
@@ -167,6 +202,7 @@ fun facts_follow(q: *Query) {
     if (q.facts.generation == now) { ret; }
     map.clear[type_kind.TypeId, bool](?q.facts.expansive);
     map.clear[type_kind.TypeId, bool](?q.facts.mentions);
+    map.clear[type_kind.TypeId, u32](?q.facts.lengths);
     q.facts.generation = now;
 }
 
@@ -215,4 +251,46 @@ pub fun mentions_set(q: *Query, nominal: type_kind.TypeId, mentions: bool) {
     if (!type.memo_keyed(q.types, nominal)) { ret; }
     facts_follow(q);
     fact_set(q, ?q.facts.mentions, nominal, mentions);
+}
+
+# the refusal of an open length that measures a type holding the array it is the length of
+pub val LENGTH_CYCLE_MSG: str = "an array length measures a type whose own layout holds the array. break the cycle with a literal length";
+
+val LENGTH_UNRULED_MSG: str = "an array length measures a type, and the build opened no target to lay types out by";
+
+# the length an open length comes to at the types it measures, worked out once per projection
+# ---
+# q:      the query, refused when no array can have the length
+# length: the instance of a formula an open array's length is
+# ret:    the length, none while it waits for a type parameter or once the query ended
+pub fun length_count(q: *Query, length: type_kind.TypeId) opt[u32] {
+    facts_follow(q);
+    val opt_known: opt[*u32] = map.get[type_kind.TypeId, u32](?q.facts.lengths, ?length);
+    if (sel opt_known.some) { ret opt[u32].some{@opt_known.some}; }
+    if (q.facts.rule.count == nil) {
+        q.refusal = opt[fail.Fail].some{fail.user(diagnostic_kind.LAYOUT_UNAVAILABLE, LENGTH_UNRULED_MSG)};
+        ret opt[u32].none{};
+    }
+
+    # a length met again while it is being worked out measures itself
+    var i: usize = 0;
+    for (i < q.facts.counting.len) {
+        if (type_kind.same(q.facts.counting.data[i], length)) {
+            q.refusal = opt[fail.Fail].some{fail.user(diagnostic_kind.LAYOUT_CYCLE, LENGTH_CYCLE_MSG)};
+            ret opt[u32].none{};
+        }
+        i = i + 1;
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?q.facts.counting, length);
+    if (sel res_pushed.err) {
+        refused(q, res_pushed.err);
+        ret opt[u32].none{};
+    }
+    val opt_count: opt[u32] = q.facts.rule.count(?q.facts.rule, q, length);
+    collections_vector.truncate[type_kind.TypeId](?q.facts.counting, q.facts.counting.len - 1);
+    if (sel opt_count.none)                { ret opt_count; }
+    if (!type.memo_keyed(q.types, length)) { ret opt_count; }
+    val res_put: res[bool, A.Error] = map.insert[type_kind.TypeId, u32](?q.facts.lengths, length, opt_count.some);
+    if (sel res_put.err) { refused(q, res_put.err); }
+    ret opt_count;
 }

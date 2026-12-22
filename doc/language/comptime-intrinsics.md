@@ -158,7 +158,7 @@ to where it is measured makes no difference:
 | `val` / `var` initializer | yes |
 | global `align` | yes |
 | record / union type `align` | yes |
-| array length `[N]T` | yes, of a type parameter only in a function body |
+| array length `[N]T` | yes |
 | `$if` / `$or` condition, in a function body | yes |
 | `$if` / `$or` condition, in declaration scope | only when no arm of the chain declares anything |
 
@@ -237,21 +237,49 @@ fun main(argc: i64, argv: **u8) i64 {
 }
 ```
 
-Such a length belongs to a body. In a parameter, a return type or a field of a
-generic record, union or tag it is refused as `array.length_not_const`, unless the
-answer is the same for every `T`, as `$size_of(*T)` is:
+A length that measures a type parameter is written wherever a type is, so in the
+fields of a generic record, union or tag, in a parameter and in a return type too.
+Each instance has its own:
 
-```mach error the layout of a type parameter sizes an array only in the body of a function
+```mach
+use std.runtime;
+
 rec Raw[T] {
     bytes: [$size_of(T)]u8;
+    align: [$align_of(T) * 2]u8;
 }
+
+fun first[T](raw: *[$size_of(T)]u8) u8 { ret raw[0][0]; }
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var raw: Raw[u32] = Raw[u32]{bytes: [4]u8{0, 7, 0, 0}};
+    if ($size_of(Raw[u64]) != 24 || first[u32](?raw.bytes) != 0) { ret 1; }
+    ret 0;
+}
+```
+
+There it reads what an instance's types answer and constants: the layout
+intrinsics, the type predicates, numbers, operators and casts. `$type_name`, a comptime
+parameter and a pack's `.len` size an array only in a body. An instance whose
+length is no integer from 0 to 4294967295, or has no value, is refused as
+`array.length_value` where the instance is spelled, with the length spelled at its
+types:
+
+```mach error the array length `8 / ($size_of(u8) - 1)` has no value
+rec Split[T] { parts: [8 / ($size_of(T) - 1)]T; }
+
+val BYTES: Split[u8] = Split[u8]{};
 ```
 
 **Cycles are refused, not resolved.** A measurement whose answer is one of its own
 inputs, such as `#[align($size_of(Self))]` or two types each aligned to the other's size,
 is reported as a layout cycle naming the type that closes it. A pointer field does
 not create one: it stores an address of fixed width, so `rec Node { next: *Node; }`
-measures normally.
+measures normally. An array length is one of its record's inputs, so one that
+measures a type holding the array is refused the same way, whether the generic names
+itself, as in `rec R[T] { raw: [$size_of(R[T])]u8; }`, or an instance closes the
+circle, as `rec Loop { held: Raw[Loop]; }` does.
 
 ## Type predicates
 

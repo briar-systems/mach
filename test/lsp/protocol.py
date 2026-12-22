@@ -7578,6 +7578,72 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                 s.abort()
 
 
+def run_open_lengths(server: Path, timeout: float) -> None:
+    """A length over a type parameter is spelled as written in a generic, and as its number at an instance."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-len-") as directory:
+        root = Path(directory).resolve()
+        main, defs, _ = write_project(root, "len", 1)
+        generics = defs.read_text(encoding="utf-8") + (
+            "pub rec Raw[T] { bytes: [8 / ($size_of(T) - 1)]u8; }\n"
+            "pub fun view[T](raw: *[$size_of(T) * 2 + 1]u8) u8 { ret (raw)[0][0]; }\n")
+        defs.write_text(generics, encoding="utf-8")
+        text = ("use len.defs;\n\n"
+                "pub fun main() i32 {\n"
+                "    var r: defs.Raw[u16];\n"
+                "    var b: [5]u8;\n"
+                "    ret (r.bytes)[7]::i32 + defs.view[u16](?b)::i32;\n"
+                "}\n")
+        main.write_text(text, encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+
+        def hover(path: Path, source: str, within: str, needle: str) -> str:
+            lines = source.splitlines()
+            line = next(i for i, v in enumerate(lines) if within in v)
+            response = session.request(
+                "textDocument/hover",
+                {"textDocument": {"uri": path.as_uri()},
+                 "position": {"line": line, "character": lines[line].index(needle)}})
+            return json.dumps(response.get("result"))
+
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            for path, source in ((main, text), (defs, generics)):
+                session.notify("textDocument/didOpen",
+                               {"textDocument": {"uri": path.as_uri(), "languageId": "mach",
+                                                 "version": 1, "text": source}})
+                assert_diagnostics(session.diagnostics(path.as_uri(), 1), nonempty=False, version=1)
+            shown = hover(defs, generics, "pub fun view", "(raw)[0]")
+            require("*[$size_of(T) * 2 + 1]u8" in shown,
+                    f"a generic's length is not spelled as its formula: {shown}")
+            shown = hover(main, text, "ret (r.bytes)", "(r.bytes)")
+            require("[8]u8" in shown, f"an instance's length is not its number: {shown}")
+
+            # an instance no array fits is refused where it is spelled
+            broken = text.replace("defs.Raw[u16]", "defs.Raw[u8]")
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": main.as_uri(), "version": 2},
+                            "contentChanges": [{"text": broken}]})
+            # the edit publishes what the buffer alone says first, and the project's answer after it
+            refused = session.wait_for(
+                lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                              and item["params"].get("uri") == main.as_uri()
+                              and item["params"].get("version") == 2
+                              and bool(item["params"].get("diagnostics"))),
+                "the refusal of an instance whose length has no value")
+            assert_diagnostics(refused, nonempty=True, version=2)
+            items = refused["params"]["diagnostics"]
+            require(len(items) == 1 and "8 / ($size_of(u8) - 1)" in items[0]["message"]
+                    and items[0]["range"]["start"]["line"] == 3,
+                    f"a length with no value is not refused once at its annotation: {items!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_failed_rebuild_keeps_serving(server: Path, timeout: float) -> None:
     """A rebuild that fails must leave the previous snapshot answering.
 
@@ -8635,6 +8701,7 @@ SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
     run_incremental_sync,
     run_code_actions,
     run_hover_presentation,
+    run_open_lengths,
     run_doc_structure,
     run_doc_components,
     run_same_fqn_reverse,
@@ -8715,6 +8782,7 @@ def main() -> int:
     print("  codeAction offers the compiler's own fixes as applicable edits")
     print("  hover renders headers, expression types, and the client's format")
     print("  a hover header ends at its declaration's last byte, in markdown and unfenced")
+    print("  an array length over a type parameter is spelled as written, and as its number at an instance")
     print("  a doc comment's lists and paragraphs survive into the hover")
     print("  doc components are named by kind, and each part carries its own line")
     print("  clean EOF after shutdown: exit 0")
