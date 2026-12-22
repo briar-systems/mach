@@ -261,7 +261,8 @@ into `doc/<project id>/` (`<dir>/<project id>/` with `-o <dir>`, where `<dir>` i
 a relative path inside the project root with no `.` or `..` component), a directory
 it owns: a page it did not write in the run, such as one whose file is gone,
 is removed, and so is a directory left empty. Nothing outside that directory
-is written.
+is written, and a directory that lies in the source root or holds it is refused
+with `output.path_invalid` before any file is read or written.
 
 - **The project page**, `doc/<id>/README.md`: the project's id and version,
   its artifacts with their kinds and entry modules, its top-level directories
