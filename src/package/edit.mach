@@ -9,6 +9,7 @@ use fs:         std.filesystem;
 use std_format: std.format;
 use io_error:   std.io.error;
 use system_os:  std.system.os;
+use std.text.string.str_dup;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -37,6 +38,7 @@ use mach.session;
 
 use manifest_load:      mach.manifest.load;
 use manifest_operation: mach.manifest.operation;
+use manifest_schema:    mach.manifest.schema;
 use manifest_version:   mach.manifest.version;
 use mach.package;
 use package_closure: mach.package.closure;
@@ -338,7 +340,8 @@ fun chosen_range(op: *package_closure.Operation, mt_path: str, text: str, spec: 
 # spec:    the table to add, or the name to remove
 # name:    the dependency identity
 # adding:  add the table, false removes it
-# purge:   on remove, delete dep/<name> as well
+# purge:   on remove, delete dep/<name> and the directory of every dependency that leaves the
+#          closure with it
 # quiet:   report no results
 # realize: realize the closure, false only writes the table
 # offline: fetch nothing
@@ -421,6 +424,14 @@ pub fun apply(edit: *Edit, op: *package_closure.Operation, spec: *manifest_opera
         if ((sel res_is_symlink.ok && res_is_symlink.ok)) { ret err[fail.Fail].err{fail.user(diagnostic_kind.DEP_DESTINATION_EXISTS, "the dependency destination already exists and was left in place")}; }
     }
 
+    # what the removed dependency brought is read while dep/ still holds it as it was
+    var brought: Vector[str] = collections_vector.init[str](a);
+    fin { ids_dnit(a, ?brought); }
+    if (!adding && purge) {
+        val err_brought: err[fail.Fail] = brought_by(op, name, ?brought);
+        if (sel err_brought.err) { ret err_brought; }
+    }
+
     # the dependency added is the one the command moves, and its pin the one it writes
     var moves: str = nil;
     if (adding) { moves = name; }
@@ -428,8 +439,8 @@ pub fun apply(edit: *Edit, op: *package_closure.Operation, spec: *manifest_opera
     val err_settled: err[fail.Fail] = settle(op, mt_path, candidate, false, moves, moves, false, false, offline, quiet, ?settled);
     if (sel err_settled.err) { ret err_settled; }
     if (!adding && purge) {
-        val res_removed: res[usize, fail.Fail] = purge_beneath(op.a, edit.root_fd, name);
-        if (sel res_removed.err) { ret err[fail.Fail].err{res_removed.err}; }
+        val err_purged: err[fail.Fail] = purge_left(op, edit.root_fd, mt_path, settled, ?brought, quiet, ?walk);
+        if (sel err_purged.err) { ret err_purged; }
     }
     ret publish(op, mt_path, settled, name, adding, quiet);
 }
@@ -465,6 +476,106 @@ fun publish(op: *package_closure.Operation, mt_path: str, text: str, name: str, 
         if (adding)            { report.said(op.rep, layout.ADDED, res_table.ok, nil, 0); }
         or                     { report.said(op.rep, layout.REMOVED, res_table.ok, nil, 0); }
     }
+    ret err[fail.Fail].ok{};
+}
+
+# `name` and every identity the manifests under dep/ declare from it, followed through, into
+# `out`, each a copy owned by `op.a`
+fun brought_by(op: *package_closure.Operation, name: str, out: *Vector[str]) err[fail.Fail] {
+    val a:           *A.Allocator   = op.a;
+    val err_started: err[fail.Fail] = id_add(a, out, name);
+    if (sel err_started.err) { ret err_started; }
+
+    var i: usize = 0;
+    for (i < out.len) {
+        val res_dep_full: res[str, fail.Fail] = package.dep_full_of(a, op.root, out.data[i]);
+        i = i + 1;
+        if (sel res_dep_full.err) { ret err[fail.Fail].err{res_dep_full.err}; }
+        val dep_full: str = res_dep_full.ok;
+        fin { str_free(a, dep_full); }
+        val res_file: res[str, A.Error] = types_path.join(a, dep_full, manifest_load.MANIFEST_FILE);
+        if (sel res_file.err) { ret err[fail.Fail].err{fail.refused(res_file.err)}; }
+        val file: str = res_file.ok;
+        fin { str_free(a, file); }
+
+        # a dependency that was never realized brought nothing to disk past itself
+        val res_present: res[bool, io_error.Error] = fs.exists(file);
+        if (!(sel res_present.ok && res_present.ok)) { cnt; }
+        val res_doc: res[manifest_load.Doc, fail.Fail] = package_closure.parse_file(a, op.s.sources, file);
+        if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+        var doc: manifest_load.Doc = res_doc.ok;
+        fin { manifest_load.doc_dnit(a, ?doc); }
+
+        val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?doc.table, "dep");
+        if (sel opt_deps.none) { cnt; }
+        var k: usize = 0;
+        for (k < toml_lookup.table_len(opt_deps.some)) {
+            val opt_key: opt[str] = toml_lookup.table_key(opt_deps.some, k);
+            k = k + 1;
+            if (sel opt_key.none)                             { brk; }
+            if (!manifest_schema.is_project_id(opt_key.some)) { cnt; }
+
+            val err_added: err[fail.Fail] = id_add(a, out, opt_key.some);
+            if (sel err_added.err) { ret err_added; }
+        }
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+# append a copy of `id` to `ids` unless it is there already
+fun id_add(a: *A.Allocator, ids: *Vector[str], id: str) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < ids.len) {
+        if (str_equals(ids.data[i], id)) { ret err[fail.Fail].ok{}; }
+        i = i + 1;
+    }
+    val res_copy: res[str, A.Error] = str_dup(a, id);
+    if (sel res_copy.err) { ret err[fail.Fail].err{fail.refused(res_copy.err)}; }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[str](ids, res_copy.ok);
+    if (sel res_pushed.err) {
+        str_free(a, res_copy.ok);
+        ret err[fail.Fail].err{fail.refused(res_pushed.err)};
+    }
+
+    ret err[fail.Fail].ok{};
+}
+
+fun ids_dnit(a: *A.Allocator, ids: *Vector[str]) {
+    var i: usize = 0;
+    for (i < ids.len) {
+        str_free(a, ids.data[i]);
+        i = i + 1;
+    }
+    collections_vector.dnit[str](ids);
+}
+
+# remove dep/<id> for every identity of `brought` that the closure of the manifest `text` no
+# longer reaches
+fun purge_left(op: *package_closure.Operation, root_fd: usize, mt_path: str, text: str, brought: *Vector[str], quiet: bool,
+    walk: *package_closure.Walk) err[fail.Fail] {
+    val a:       *A.Allocator                      = op.a;
+    val res_doc: res[manifest_load.Doc, fail.Fail] = manifest_load.doc_parse(a, op.s.sources, mt_path, text);
+    if (sel res_doc.err) { ret err[fail.Fail].err{res_doc.err}; }
+    var doc: manifest_load.Doc = res_doc.ok;
+    fin { manifest_load.doc_dnit(a, ?doc); }
+
+    var left: Vector[package_closure.Request] = collections_vector.init[package_closure.Request](a);
+    fin { package_closure.requests_dnit(a, ?left); }
+    val err_walked: err[fail.Fail] = package_closure.preflight(op, ?doc, ?left, walk);
+    if (sel err_walked.err) { ret err_walked; }
+
+    var i: usize = 0;
+    for (i < brought.len) {
+        val id: str = brought.data[i];
+        i = i + 1;
+        if (package_closure.index(?left, id) >= 0) { cnt; }
+
+        val res_removed: res[usize, fail.Fail] = purge_beneath(a, root_fd, id);
+        if (sel res_removed.err)          { ret err[fail.Fail].err{res_removed.err}; }
+        if (!quiet && res_removed.ok > 0) { report.notef(op.rep, a, "removed dep/{}", id); }
+    }
+
     ret err[fail.Fail].ok{};
 }
 

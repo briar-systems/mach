@@ -595,6 +595,9 @@ names, the way `mach dep update <path> <id>` moves it, so `add` never leaves a
 dependency that `mach dep verify` refuses. A dependency added by `version` is
 moved to the release resolution picks the same way. `mach dep remove` keeps
 the pin of an identity the closure still reaches, as a table of the pin alone.
+It leaves every directory under `dep/` in place, where `--purge` deletes the
+removed dependency's and that of each dependency the closure reaches no longer
+without it.
 
 A path dependency has no pin, so `mach dep pull` syncs its `dep/<id>` with the
 declared `path` every time, and `mach dep update` does the same, once per
