@@ -175,7 +175,7 @@ targets = ["linux-x86_64"]
 need    = ["artifact.shader.*"]
 ```
 
-- `entry` is a glob under `src`, ending in `.mach`. A wildcard is allowed only in the last segment, after an optional `**`. Any other shape is `glob.shape`.
+- `entry` is a glob under `src`, ending in `.mach`. A wildcard is allowed only in the last segment, right after an optional `**` segment. Any other shape is `glob.shape`.
 - A member's path is the source path below the glob root, without `.mach`. `src/shader/post/tint.mach` is member `shader.post/tint`, built to `.../shader/post/tint.spv`.
 - `out` must name `{member}`. A family takes every artifact key except `export`, and its `need` is every member's.
 - New files join with no manifest edit. Errors: an entry that matches nothing, a family and an artifact with the same name, and a member path segment outside ASCII letters, digits, `_` and `-`.

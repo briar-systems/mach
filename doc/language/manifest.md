@@ -2236,7 +2236,7 @@ project of many shaders needs one module of each. It takes every key an
 
 | Key     | Required | Meaning |
 |---------|----------|---------|
-| `entry` | yes | A glob of entry sources, relative to the project `src` dir, ending in `.mach`. A wildcard may appear only in its last segment, after an optional `**` segment that descends into every directory below it, as in `shader/*.mach` or `shader/**/*.mach`. Anything else is refused as `glob.shape`. |
+| `entry` | yes | A glob of entry sources, relative to the project `src` dir, ending in `.mach`. A wildcard may appear only in its last segment, right after an optional `**` segment that descends into every directory below it, as in `shader/*.mach` or `shader/**/*.mach`. Anything else is refused as `glob.shape`. |
 | `out`   | every kind but `object` | Each member's output path. It must name `{member}`, so that no two members write one file, as in `{project.work}/shader/{member}.spv`. |
 
 ```toml
@@ -2697,7 +2697,7 @@ file.
 | `argv` | yes | Nonempty array of strings, spawned directly with no shell. `argv[0]` names the executable, by path or resolved on the planner `PATH`. Templates expand in every element. To use a shell, spell it: `["sh", "-c", "…"]`. |
 | `env`  | absent: nothing added | Table of string values added to the step process's environment. |
 | `env_in` | absent: none | Declared input variable list: names of inherited environment variables the step reads, such as `CC`. Each name is nonempty, holds no `=`, and is distinct from every other under the rules for `env` names. |
-| `in`   | yes | Declared input file list. Accepts globs (`*`, `**`), expanded sorted for a stable fingerprint; a glob that matches nothing is a hard error. |
+| `in`   | yes | Declared input file list. Accepts globs, whose wildcards are only in the last segment, right after an optional `**` segment, as in `dir/*.c` or `dir/**/*.c` (anything else is `glob.shape`), expanded sorted for a stable fingerprint; a glob that matches nothing is a hard error. |
 | `out`  | yes | Declared output file list. Concrete paths only — a glob here is an error, since the demand match and cache key expand `out` verbatim. |
 | `need` | absent: needs nothing | Array of `step.<name>` requirements or `step.<pattern>` globs this step must run after. Steps may require only steps. Cycles are manifest errors. |
 | `timeout` | absent: no limit | Duration string (`"30ms"`, `"30s"`, `"5m"`, `"1h"`) after which the step's process group is terminated and the build fails. Omit for an unbounded step. |
