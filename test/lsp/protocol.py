@@ -2665,6 +2665,19 @@ def run_worlds(server: Path, timeout: float) -> None:
             session.abort()
             raise
 
+        # past `maxWorlds` the artifacts after the first are left out, rather than loaded and
+        # released again on every publish
+        session, path, found = opened(root, "shared.mach", {"maxWorlds": 1})
+        try:
+            until(session, path, found, sorted([("mach", "unresolved identifier `missing_everywhere`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b_generic`")]),
+                  "the diagnostics within `maxWorlds`")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
 
 def run_target_constants(server: Path, timeout: float) -> None:
     """A gate under another target reads an imported constant with that target's value."""

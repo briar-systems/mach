@@ -35,7 +35,7 @@ The server reads its configuration once, from the `initialize` request. Each set
 - A key the server does not know, or a value it cannot use, is ignored and noted in the trace. Configuration never fails `initialize`.
 - `workspace/didChangeConfiguration` is ignored.
 - `requestDeadlineMs` bounds how long the worker may spend on one message while a request waits for it. Past it, every waiting request is answered `ServerCancelled` and the worker is replaced. Loading a project does not count against it. Once the editor closes the server's input, a worker that makes no progress for that long is ended, loading or not.
-- `maxWorlds` bounds how many targets besides the selected one keep the project loaded at a time. The server loads one for an open file only that target checks, and for a field rename or reference list. With `0` it loads none, and refuses a field rename it would need one for.
+- `maxWorlds` bounds how many targets besides the selected one keep the project loaded at a time. The server loads one for an open file only that target checks, and for a field rename or reference list. A module that reads `$bin` is also checked under each other artifact that reaches it, for at most `maxWorlds` of them, taken in the same order every time, and the rest are not reported. With `0` it loads none, and refuses a field rename it would need one for.
 
 ## Tracing
 
