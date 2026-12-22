@@ -11,11 +11,13 @@ use std.types.bool.true;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_equals;
 use std.types.string.str_len;
 
 use std.allocator.Allocator;
 use std.allocator.allocate;
 use std.allocator.deallocate;
+use std.allocator.page;
 
 use io_error: std.io.error;
 use mem:      std.memory;
@@ -64,7 +66,7 @@ pub fun message_free(alloc: *Allocator, msg: *Message) {
 
 # whether any response write has failed during this process
 # ---
-# ret: true after the first failed allocation or stdout write
+# ret: true after the first failed stdout write
 pub fun write_failed() bool {
     ret WRITE_FAILED;
 }
@@ -103,7 +105,7 @@ pub fun read_message_from(handle: usize, msg: *Message, alloc: *Allocator) ReadS
             ret READ_MALFORMED;
         }
         var c: u8;
-        val n: i64 = read_retry_fd(handle, ?c, 1);
+        val n: i64 = read_retry(handle, ?c, 1);
         if (n == 0) {
             deallocate[u8](alloc, header, HEADER_MAX);
             if (header_len == 0) { ret READ_EOF; }
@@ -136,7 +138,7 @@ pub fun read_message_from(handle: usize, msg: *Message, alloc: *Allocator) ReadS
 
     var got: usize = 0;
     for (got < body_len) {
-        val n: i64 = read_retry_fd(handle, (body::usize + got)::*u8, body_len - got);
+        val n: i64 = read_retry(handle, (body::usize + got)::*u8, body_len - got);
         if (n == 0) {
             deallocate[u8](alloc, body, body_len + 1);
             ret READ_MALFORMED;
@@ -153,86 +155,70 @@ pub fun read_message_from(handle: usize, msg: *Message, alloc: *Allocator) ReadS
     ret READ_OK;
 }
 
-# frame and write `body`
+# frame `body` and write it to stdout
 # ---
-# body:  nil-terminated JSON payload
-# alloc: allocator for the combined header/body frame
-# ret:   true when fully written, false on allocation or stdout failure
-pub fun send_message(body: str, alloc: *Allocator) bool {
+# body: nil-terminated JSON payload
+# ret:  true when fully written, false when this or an earlier write to stdout failed
+pub fun send_message(body: str) bool {
     if (WRITE_FAILED)                      { ret false; }
     if (body == nil || str_len(body) == 0) { ret true; }
     val body_len: usize = str_len(body);
 
-    var digits:      [20]u8;
-    val digit_len:   usize = usize_to_buf(?digits[0], 20, body_len);
-    val digit_start: usize = 20 - digit_len;
-    val prefix_len:  usize = str_len(HEADER_PREFIX);
-    val sep_len:     usize = str_len(CRLF_CRLF);
-    # the response body is server-owned and bounded by available address space;
-    # guard the two fixed-size additions before allocating the frame
-    val fixed:     usize = prefix_len + digit_len + sep_len;
-    val usize_max: usize = ~(0::usize);
-    if (body_len > usize_max - fixed) {
-        WRITE_FAILED = true;
-        ret false;
-    }
-    val total: usize = fixed + body_len;
-
-    val res_allocate: res[*u8, allocator.Error] = allocate[u8](alloc, total);
-    if (sel res_allocate.err) {
-        WRITE_FAILED = true;
-        ret false;
-    }
-    val buf: *u8   = res_allocate.ok;
-    var off: usize = 0;
-    mem.raw_copy((buf::usize + off)::ptr, HEADER_PREFIX::ptr, prefix_len);
-    off = off + prefix_len;
-    mem.raw_copy((buf::usize + off)::ptr, (?digits[digit_start])::ptr, digit_len);
-    off = off + digit_len;
-    mem.raw_copy((buf::usize + off)::ptr, CRLF_CRLF::ptr, sep_len);
-    off = off + sep_len;
-    mem.raw_copy((buf::usize + off)::ptr, body::ptr, body_len);
-
     trace.frame("send:", body, body_len);
-    val ok: bool = write_all(buf, total);
-    deallocate[u8](alloc, buf, total);
+    val ok: bool = write_frame_to(os.stdout(), body, body_len);
     if (!ok) { WRITE_FAILED = true; }
     ret ok;
 }
 
-# write exactly `len`, accepting short writes. os.write retries EINTR on every
-# supported backend; a zero/negative result is a terminal output failure
-fun write_all(buf: *u8, len: usize) bool {
-    var off: usize = 0;
-    for (off < len) {
-        val n: i64 = write_retry((buf::usize + off)::*u8, len - off);
-        if (n <= 0) { ret false; }
-        off = off + n::usize;
-    }
-    ret true;
+# write one `Content-Length` frame to `handle`, without the stdout write-failure latch, which
+# belongs to the client stream alone
+# ---
+# handle: descriptor to write to
+# body:   message body
+# len:    body length in bytes
+# ret:    true when the whole frame was written, or `body` is nil
+pub fun write_frame_to(handle: usize, body: str, len: usize) bool {
+    if (body == nil) { ret true; }
+
+    # the header is built on the stack, so it goes out in one write ahead of the body
+    var digits:     [20]u8;
+    val digit_len:  usize = usize_to_buf(?digits[0], 20, len);
+    val prefix_len: usize = str_len(HEADER_PREFIX);
+    val sep_len:    usize = str_len(CRLF_CRLF);
+
+    var header: [40]u8;
+    mem.raw_copy((?header[0])::ptr, HEADER_PREFIX::ptr, prefix_len);
+    mem.raw_copy((?header[prefix_len])::ptr, (?digits[20 - digit_len])::ptr, digit_len);
+    mem.raw_copy((?header[prefix_len + digit_len])::ptr, CRLF_CRLF::ptr, sep_len);
+
+    if (!write_all(handle, ?header[0], prefix_len + digit_len + sep_len)) { ret false; }
+    ret write_all(handle, body::*u8, len);
 }
 
-# std.system.os retries EINTR internally with a bounded guard. If signals exhaust
-# that guard, retry the operation rather than turning an interruption into an LSP
-# transport failure
-fun read_retry(buf: *u8, len: usize) i64 {
-    ret read_retry_fd(os.stdin(), buf, len);
-}
-
-fun read_retry_fd(handle: usize, buf: *u8, len: usize) i64 {
+fun read_retry(handle: usize, buf: *u8, len: usize) i64 {
     var n: i64 = os.read(handle, buf, len);
     for (interrupted(n)) { n = os.read(handle, buf, len); }
     ret n;
 }
 
-fun write_retry(buf: *u8, len: usize) i64 {
-    var n: i64 = os.write(os.stdout(), buf, len);
-    for (interrupted(n)) { n = os.write(os.stdout(), buf, len); }
-    ret n;
-}
-
+# std.system.os retries EINTR internally with a bounded guard. If signals exhaust
+# that guard, retry the operation rather than turning an interruption into an LSP
+# transport failure
 fun interrupted(n: i64) bool {
     ret n < 0 && os.error_kind(n) == io_error.INTERRUPTED;
+}
+
+# write exactly `len`, accepting short writes. a zero or negative result is a
+# terminal output failure
+fun write_all(handle: usize, buf: *u8, len: usize) bool {
+    var off: usize = 0;
+    for (off < len) {
+        var n: i64 = os.write(handle, (buf::usize + off)::*u8, len - off);
+        for (interrupted(n)) { n = os.write(handle, (buf::usize + off)::*u8, len - off); }
+        if (n <= 0) { ret false; }
+        off = off + n::usize;
+    }
+    ret true;
 }
 
 # parse exactly one decimal Content-Length, rejecting duplicate fields, trailing
@@ -329,35 +315,22 @@ test parse_content_length__bounded_strict_decimal {
     ret 0;
 }
 
-# write one Content-Length frame to `fd`
-#
-# The supervisor's counterpart to `send_message`: same framing, but to a child's
-# input rather than this process's stdout, and without the process-wide
-# write-failure latch, which belongs to the client stream alone.
-# ---
-# handle: descriptor to write to
-# body:   message body
-# len:    body length in bytes
-# ret:    true when the whole frame was written
-pub fun write_frame_to(handle: usize, body: str, len: usize) bool {
-    if (body == nil) { ret true; }
-    var digits:      [20]u8;
-    val digit_len:   usize = usize_to_buf(?digits[0], 20, len);
-    val digit_start: usize = 20 - digit_len;
-
-    if (!write_all_fd(handle, HEADER_PREFIX::*u8, str_len(HEADER_PREFIX))) { ret false; }
-    if (!write_all_fd(handle, ?digits[digit_start], digit_len))            { ret false; }
-    if (!write_all_fd(handle, CRLF_CRLF::*u8, str_len(CRLF_CRLF)))         { ret false; }
-    ret write_all_fd(handle, body::*u8, len);
-}
-
-fun write_all_fd(handle: usize, buf: *u8, len: usize) bool {
-    var off: usize = 0;
-    for (off < len) {
-        var n: i64 = os.write(handle, (buf::usize + off)::*u8, len - off);
-        for (interrupted(n)) { n = os.write(handle, (buf::usize + off)::*u8, len - off); }
-        if (n <= 0) { ret false; }
-        off = off + n::usize;
+test write_frame_to__a_frame_reads_back_whole {
+    var alloc:     Allocator;
+    var read_end:  usize = 0;
+    var write_end: usize = 0;
+    page.make(?alloc);
+    if (os.pipe(?read_end, ?write_end) != 0) { ret 1; }
+    fin {
+        os.close(read_end);
+        os.close(write_end);
     }
-    ret true;
+
+    val body: str = "{\"id\":1}";
+    if (!write_frame_to(write_end, body, str_len(body))) { ret 2; }
+
+    var msg: Message;
+    if (read_message_from(read_end, ?msg, ?alloc) != READ_OK) { ret 3; }
+    fin { message_free(?alloc, ?msg); }
+    if (!str_equals(msg.body, body)) { ret 4; }
 }
