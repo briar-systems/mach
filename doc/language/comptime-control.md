@@ -58,8 +58,8 @@ gate with `gate.const_not_integer`, in a message naming the chain. A `def` decla
 read this way: a declaring gate on a constant typed through one is decided once
 types are checked.
 
-A comptime comparison or arithmetic relates the **mathematical values** of its
-operands, exactly as the runtime operators do (see
+A comptime comparison relates the **mathematical values** of its operands,
+exactly as the runtime operators do (see
 [operators.md](operators.md)). A constant in `2^63 .. 2^64-1` is its true
 unsigned magnitude, so `$if (0xFFFFFFFFFFFFFFFFu64 > 0)` is taken and a cross-sign
 comparison agrees with the runtime `if`: `$if (X < Y)` never selects a branch
