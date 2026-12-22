@@ -50,8 +50,8 @@
 # `local` line (an emulator, or a validator for a module) wherever that tool is installed.
 # --native takes only the targets the host runs itself, with the projects, the manifests and the
 # refusals no target line aims. --foreign takes every other target and nothing else, so the two
-# together are the whole corpus. --shard <i>/<n> takes every n-th file from the i-th, counted from 1,
-# so n runs side by side are one. a run or a project step whose tool is absent is skipped and
+# together are the whole corpus. --shard <i>/<n> takes every n-th file, project, manifest and digest from
+# the i-th, counted from 1, so n runs side by side are one. a run or a project step whose tool is absent is skipped and
 # counted on its target's line or under the projects and in the summary, never reported as passing. a
 # target whose file names no tool has no runner, and its line says so.
 # --write-digests writes the digest of the object the compiler builds of wasi/entry.mach with each
@@ -592,7 +592,7 @@ def main():
     side = ap.add_mutually_exclusive_group()
     side.add_argument('--native', action='store_true', help='take only the targets the host runs itself, the projects and the manifests')
     side.add_argument('--foreign', action='store_true', help='take only the targets the host does not run itself')
-    ap.add_argument('--shard', type=shard, default=(1, 1), metavar='<i>/<n>', help='take every n-th file of the targets from the i-th')
+    ap.add_argument('--shard', type=shard, default=(1, 1), metavar='<i>/<n>', help='take every n-th file, project, manifest and digest from the i-th')
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
@@ -634,6 +634,10 @@ def main():
     want = json.load(open(cfg.digests, encoding='utf-8')) if cfg.digests else None
     tested = [t for t in targets if native(t, host) and not cfg.foreign or not native(t, host) and not cfg.native]
 
+    def mine_of(work):
+        # this shard's part of a list of work
+        return work[cfg.shard[0] - 1::cfg.shard[1]]
+
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
         # every file of every target, then this shard's
         work = []
@@ -641,17 +645,17 @@ def main():
             work += [(t, p, None) for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
             work += [(t, p, k) for p, k in refusals if p.endswith('.mach') and aimed(p, t.name, host) and (keep(p) or keep(t.name))]
         jobs = {}
-        for t, p, kind in work[cfg.shard[0] - 1::cfg.shard[1]]:
+        for t, p, kind in mine_of(work):
             built, refused = jobs.setdefault(t, ([], []))
             if kind is None:
                 built.append(pool.submit(one_file, cfg, t, p, host, runner_of(t, host)[0]))
             else:
                 refused.append(pool.submit(one_refusal, cfg, t, p, kind))
-        loads = [] if cfg.foreign else [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
-        loads += [] if cfg.foreign else [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
-        sequences = [] if cfg.foreign else [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
+        loads = [] if cfg.foreign else [pool.submit(manifest_loads, cfg, m) for m in mine_of([m for m in manifests() if keep(m)])]
+        loads += [] if cfg.foreign else [pool.submit(manifest_refused, cfg, p, k) for p, k in mine_of([r for r in refusals if r[0].endswith('.toml') and keep(r[0])])]
+        sequences = [] if cfg.foreign else [pool.submit(one_project, cfg, p) for p in mine_of([p for p in projects() if keep(p)])]
         # the compilers held to the digests
-        entries = [t for t in targets if keep(t.name) or keep(ENTRY)]
+        entries = mine_of([t for t in targets if keep(t.name) or keep(ENTRY)])
         wasi_idle = bool(cfg.wasi_mach) and not shutil.which('wasmtime')
         hosts = {host: [cfg.mach]} if want is not None else {}
         if cfg.wasi_mach and not wasi_idle:
