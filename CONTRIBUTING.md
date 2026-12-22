@@ -90,7 +90,8 @@ through its exports. A directory under `project/` is a small project and its `st
 the commands run in order in one fresh work directory, each with the exit code it
 expects and, after `|`, text a line of its output must hold, for what only a
 sequence of commands shows. Each file under `target/` names a target's flags and states what
-`mink dump` must show of every artifact built for it. One driver runs it all
+`mink dump` must show of every artifact built for it. Each has an `-optimized` file beside it,
+or a line in `test/target/unoptimized` saying why not. One driver runs it all
 through the compiler you just built, with the `mink` on `PATH` unless `--mink`
 names another:
 

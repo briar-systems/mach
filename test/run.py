@@ -6,7 +6,8 @@
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
 # package's under dep/ and any under test/) loads. every error kind the compiler has is named by a
 # refuse/ file or by a project step asserting `error[<kind>]`, or is listed in uncovered_kinds, which
-# only shrinks: a kind that gains a case leaves it.
+# only shrinks: a kind that gains a case leaves it. every target file has an -optimized one beside
+# it, or a line in target/unoptimized saying why not.
 #
 #   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [filter...]
 #
@@ -655,6 +656,13 @@ def main():
     for name in listed:
         if name not in declined and not any(t.system == name for t in targets):
             fails.append(f'{name}: the compiler lists it, and no file of test/target builds for it or declines it')
+
+    # every target is built optimized too, or says why not
+    names = {t.name for t in targets}
+    single = {l.split()[0] for l in open(os.path.join(tdir, 'unoptimized'), encoding='utf-8') if l.strip() and not l.startswith('#')}
+    lone = {n for n in names if not n.endswith('-optimized') and n + '-optimized' not in names}
+    fails += [f'{n}: no {n}-optimized.target, and test/target/unoptimized does not list it' for n in sorted(lone - single)]
+    fails += [f'test/target/unoptimized lists {n}, which has an optimized leg or is no target, so remove the line' for n in sorted(single - lone)]
 
     refusals = []
     rtop = os.path.join(HERE, 'refuse')
