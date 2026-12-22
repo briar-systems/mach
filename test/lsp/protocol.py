@@ -6467,6 +6467,43 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_semantic_tokens_tag(server: Path, timeout: float) -> None:
+    """A tag's generic parameters and case names are classed as a record's members are."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-semtag-") as directory:
+        root = Path(directory).resolve()
+        main, _, _ = write_project(root, "semtag", 5)
+        text = "pub tag Choice[T] {\n    taken: T;\n    refused;\n}\n"
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            legend = session.request(
+                "initialize", {"rootUri": root.as_uri(), "capabilities": {}}
+            )["result"]["capabilities"]["semanticTokensProvider"]["legend"]
+            types = legend["tokenTypes"]
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+
+            data = session.request(
+                "textDocument/semanticTokens/full", {"textDocument": {"uri": main.as_uri()}}
+            )["result"]["data"]
+            lines = text.splitlines()
+            found = [(lines[row][col:col + length], types[kind])
+                     for row, col, length, kind, _ in decode_semantic_tokens(data)]
+            for want in (("T", "typeParameter"), ("taken", "property"), ("refused", "property")):
+                require(want in found, f"a tag has no {want!r} token: {found!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_cancellation(server: Path, timeout: float) -> None:
     """A withdrawn request is answered RequestCancelled, never dropped."""
     with tempfile.TemporaryDirectory(prefix="mach-lsp-cancel-") as directory:
@@ -8099,6 +8136,7 @@ def main() -> int:
         run_signature_help(server, args.timeout)
         run_inlay_hints(server, args.timeout)
         run_semantic_tokens(server, args.timeout)
+        run_semantic_tokens_tag(server, args.timeout)
         run_cancellation(server, args.timeout)
         run_incremental_sync(server, args.timeout)
         run_code_actions(server, args.timeout)
