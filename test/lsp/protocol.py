@@ -3245,17 +3245,20 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
     """Prove a request is ANSWERED while a project rebuild is still running.
 
     This is the contract the off-thread rebuild exists for, so it is asserted by
-    ordering rather than by a clock: the edit's own diagnostics arrive first, the
-    request is answered next, and only then does the republish that follows the
-    swap appear. If the rebuild still owned the analysis thread, the request
-    could not be answered until it finished, and the republish could not arrive
-    after an answer that never came before it.
+    ordering rather than by a clock: a gate holds the finished rebuild, the edit's
+    own diagnostics and the request's answer arrive while it is held, and only
+    releasing it lets the republish that follows the swap appear. If the rebuild
+    still owned the analysis thread, the request could not be answered at all.
     """
+    if os.name != "posix":
+        print("  rebuild concurrency: skipped (rebuild gate needs flock)")
+        return
     with tempfile.TemporaryDirectory(prefix="mach-lsp-rebuild-") as directory:
         root = Path(directory).resolve()
         main, text = write_wide_project(root, "wide", 48)
         builds = BuildLog(root / "trace.log")
-        session = LspSession(server, root, timeout, builds.env())
+        gate = RebuildGate(root)
+        session = LspSession(server, root, timeout, {**builds.env(), **gate.env})
         finished = False
         try:
 
@@ -3269,6 +3272,7 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
             session.diagnostics(main.as_uri(), 1)
             builds.settle(0, "the initial load to quiesce")
 
+            gate.hold()
             edited = text + "\n# one edit, one rebuild\n"
             session.notify(
                 "textDocument/didChange",
@@ -3283,18 +3287,19 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
                 "textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
             require(isinstance(symbols.get("result"), list) and symbols["result"],
                     f"a request during a rebuild was not answered: {symbols!r}")
-            # nothing republished while that request was outstanding, so the
-            # rebuild had not finished when it was answered
+            # the gate still holds the rebuild, so nothing has republished
             early = [item for item in session.pending if session.source_diagnostics(item)]
             require(not early,
-                    f"the rebuild finished before the request was answered: {early!r}")
+                    f"a held rebuild republished anyway: {early!r}")
 
             # and the rebuild does land, republishing the document it moved
+            gate.release()
             session.diagnostics(main.as_uri(), 2)
             builds.settle(0, "the rebuild to quiesce")
 
             # a burst of edits during a build coalesces into ONE follow-up build,
             # not one per edit. counted from the server's own log, not timed.
+            gate.hold()
             before = builds.scheduled()
             version = 2
             for _ in range(12):
@@ -3305,6 +3310,9 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
                      "contentChanges": [{"text": text + f"\n# edit {version}\n"}]},
                 )
             session.diagnostics(main.as_uri(), version)
+            # a round trip, so every edit is handled while the first build is held
+            session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
+            gate.release()
             builds.settle(0, "the burst's rebuilds to quiesce")
             after = builds.scheduled()
             require(after - before <= 2,
@@ -3315,6 +3323,7 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
         finally:
             if not finished:
                 session.abort()
+            gate.close()
 
 
 def run_import_navigation(server: Path, timeout: float) -> None:
@@ -8470,6 +8479,97 @@ def run_rename_after_disk_change(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_closed_stdout(server: Path, timeout: float) -> None:
+    """A closed stdout ends the server with status 1, with SIGPIPE suppressed or not."""
+    closed_stdout_status = probe_closed_stdout(server, timeout, True)
+    suppressed_status = probe_closed_stdout(server, timeout, False)
+    require(suppressed_status == 1, f"suppressed SIGPIPE: expected exit 1, got {suppressed_status}")
+    require(closed_stdout_status == 1, f"closed stdout reader: expected exit 1, got {closed_stdout_status}")
+
+
+# every scenario after the smoke session, each independent of the others
+SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
+    run_version,
+    run_path_launch,
+    run_settings,
+    run_manifest_notes,
+    run_manifest_document,
+    run_manifest_document_keeps_refusal,
+    run_replaced_worker_releases_refusal,
+    run_manifest_document_requests,
+    run_unreadable_entry,
+    run_no_default_artifact,
+    run_embed_required_artifact,
+    run_worlds,
+    run_target_constants,
+    run_position_encoding,
+    run_option_deadline,
+    run_deadline_spares_load,
+    run_spare_warmup_after_idle,
+    run_cross_module_references,
+    run_rename_validation,
+    run_rename_qualified_types,
+    run_rename_aliases,
+    run_rename_every_target,
+    run_rename_fields_every_target,
+    run_rebuild_concurrency,
+    run_stale_hover,
+    run_stale_fast_features,
+    run_stale_strict_requests,
+    run_stale_incoming_calls,
+    run_stale_held_release,
+    run_stale_refresh,
+    run_stale_diagnostics,
+    run_disk_change_during_build,
+    run_failed_rebuild_keeps_serving,
+    run_active_watcher_fallback,
+    run_load_failure_announced_once,
+    run_rename_after_disk_change,
+    run_response_envelopes,
+    run_import_navigation,
+    run_document_symbol_hierarchy,
+    run_document_symbol_kinds,
+    run_folding_range,
+    run_gated_declarations,
+    run_selection_range,
+    run_loose_file,
+    run_type_definition,
+    run_call_hierarchy,
+    run_syntax_only_buffer_answers,
+    run_completion_context,
+    run_completion_freshness,
+    run_completion_alias_while_behind,
+    run_completion_past_unresolved_use,
+    run_completion_dependency_alias_while_behind,
+    run_completion_type_position_and_imported_members,
+    run_completion_fwd_reexport_members,
+    run_completion_behind_from_snapshot,
+    run_completion_members_from_ahead_document,
+    run_document_highlight,
+    run_workspace_symbol,
+    run_signature_help,
+    run_inlay_hints,
+    run_semantic_tokens,
+    run_semantic_tokens_tag,
+    run_cancellation,
+    run_incremental_sync,
+    run_code_actions,
+    run_hover_presentation,
+    run_doc_structure,
+    run_doc_components,
+    run_same_fqn_reverse,
+    run_clean_eof,
+    run_exit_paths,
+    run_crash_containment,
+    run_crash_loop_on_replay,
+    run_hung_worker,
+    run_progress_reporting,
+    run_trace_policy,
+    run_transport_regressions,
+    run_closed_stdout,
+)
+
+
 def main() -> int:
     """Run the suite and print what it covered."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -8481,92 +8581,23 @@ def main() -> int:
         parser.error(f"server is not executable: {server}")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    try:
-        exit_code, message_count = run_smoke(server, args.timeout)
-        run_version(server, args.timeout)
-        run_path_launch(server, args.timeout)
-        run_settings(server, args.timeout)
-        run_manifest_notes(server, args.timeout)
-        run_manifest_document(server, args.timeout)
-        run_manifest_document_keeps_refusal(server, args.timeout)
-        run_replaced_worker_releases_refusal(server, args.timeout)
-        run_manifest_document_requests(server, args.timeout)
-        run_unreadable_entry(server, args.timeout)
-        run_no_default_artifact(server, args.timeout)
-        run_embed_required_artifact(server, args.timeout)
-        run_worlds(server, args.timeout)
-        run_target_constants(server, args.timeout)
-        run_position_encoding(server, args.timeout)
-        run_option_deadline(server, args.timeout)
-        run_deadline_spares_load(server, args.timeout)
-        run_spare_warmup_after_idle(server, args.timeout)
-        run_cross_module_references(server, args.timeout)
-        run_rename_validation(server, args.timeout)
-        run_rename_qualified_types(server, args.timeout)
-        run_rename_aliases(server, args.timeout)
-        run_rename_every_target(server, args.timeout)
-        run_rename_fields_every_target(server, args.timeout)
-        run_rebuild_concurrency(server, args.timeout)
-        run_stale_hover(server, args.timeout)
-        run_stale_fast_features(server, args.timeout)
-        run_stale_strict_requests(server, args.timeout)
-        run_stale_incoming_calls(server, args.timeout)
-        run_stale_held_release(server, args.timeout)
-        run_stale_refresh(server, args.timeout)
-        run_stale_diagnostics(server, args.timeout)
-        run_disk_change_during_build(server, args.timeout)
-        run_failed_rebuild_keeps_serving(server, args.timeout)
-        run_active_watcher_fallback(server, args.timeout)
-        run_load_failure_announced_once(server, args.timeout)
-        run_rename_after_disk_change(server, args.timeout)
-        run_response_envelopes(server, args.timeout)
-        run_import_navigation(server, args.timeout)
-        run_document_symbol_hierarchy(server, args.timeout)
-        run_document_symbol_kinds(server, args.timeout)
-        run_folding_range(server, args.timeout)
-        run_gated_declarations(server, args.timeout)
-        run_selection_range(server, args.timeout)
-        run_loose_file(server, args.timeout)
-        run_type_definition(server, args.timeout)
-        run_call_hierarchy(server, args.timeout)
-        run_syntax_only_buffer_answers(server, args.timeout)
-        run_completion_context(server, args.timeout)
-        run_completion_freshness(server, args.timeout)
-        run_completion_alias_while_behind(server, args.timeout)
-        run_completion_past_unresolved_use(server, args.timeout)
-        run_completion_dependency_alias_while_behind(server, args.timeout)
-        run_completion_type_position_and_imported_members(server, args.timeout)
-        run_completion_fwd_reexport_members(server, args.timeout)
-        run_completion_behind_from_snapshot(server, args.timeout)
-        run_completion_members_from_ahead_document(server, args.timeout)
-        run_document_highlight(server, args.timeout)
-        run_workspace_symbol(server, args.timeout)
-        run_signature_help(server, args.timeout)
-        run_inlay_hints(server, args.timeout)
-        run_semantic_tokens(server, args.timeout)
-        run_semantic_tokens_tag(server, args.timeout)
-        run_cancellation(server, args.timeout)
-        run_incremental_sync(server, args.timeout)
-        run_code_actions(server, args.timeout)
-        run_hover_presentation(server, args.timeout)
-        run_doc_structure(server, args.timeout)
-        run_doc_components(server, args.timeout)
-        run_same_fqn_reverse(server, args.timeout)
-        run_clean_eof(server, args.timeout)
-        run_exit_paths(server, args.timeout)
-        run_crash_containment(server, args.timeout)
-        run_crash_loop_on_replay(server, args.timeout)
-        run_hung_worker(server, args.timeout)
-        run_progress_reporting(server, args.timeout)
-        run_trace_policy(server, args.timeout)
-        run_transport_regressions(server, args.timeout)
-        closed_stdout_status = probe_closed_stdout(server, args.timeout, True)
-        suppressed_status = probe_closed_stdout(server, args.timeout, False)
-        require(suppressed_status == 1, f"suppressed SIGPIPE: expected exit 1, got {suppressed_status}")
-        require(closed_stdout_status == 1, f"closed stdout reader: expected exit 1, got {closed_stdout_status}")
-    except Exception as error:
-        print(f"protocol smoke: FAIL: {error}", file=sys.stderr)
+    failed: list[str] = []
+    def scenario(name: str, run: Callable[[], Any]) -> Any:
+        try:
+            return run()
+        except Exception as error:
+            failed.append(name)
+            print(f"protocol smoke: FAIL {name}: {error}", file=sys.stderr, flush=True)
+            return None
+
+    smoke = scenario("run_smoke", lambda: run_smoke(server, args.timeout))
+    for run in SCENARIOS:
+        scenario(run.__name__, lambda: run(server, args.timeout))
+    if failed or smoke is None:
+        print(f"protocol smoke: FAIL: {len(failed)} of {len(SCENARIOS) + 1} scenarios: {', '.join(failed)}",
+              file=sys.stderr)
         return 1
+    exit_code, message_count = smoke
     print(f"protocol smoke: PASS ({message_count} messages, exit {exit_code})")
     print("  a request is answered while a project rebuild is still running")
     print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
