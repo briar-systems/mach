@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.20.2] - 2026-12-21
+
+mach takes mirl 0.34.6, mink 0.10.10 and std 10.22.0.
+
+### Fixed
+
+- mirl 0.34.6: an optimized build could miscompile a store of an address to that same address, as in `n.self = ?n.self`, writing whatever a register happened to hold instead of the address. Nothing was reported. x86-64, aarch64 and riscv64 were all affected (#5492).
+- mirl 0.34.6: reading one lane of a float vector comparison wider than the target's vectors, as of an `f64x4` one on x86-64 without AVX or on aarch64, failed at the `select` step with "no rule matches" (#5488).
+- mink 0.10.10: on windows-aarch64, a program using a DLL import as a function value failed to link with "an absolute reference narrower than an address cannot be made position independent" (#5487).
+
+### Changed
+
+- Building mach from source needs mach 8.19.1 or later, which std 10.22.0 requires. CI and CD seed from 8.20.1.
+
 ## [8.20.1] - 2026-12-21
 
 ### Fixed
