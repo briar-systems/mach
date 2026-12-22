@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.21.0] - 2026-12-22
+
+mach takes mirl 0.34.9 and masc 0.9.8.
+
+### Added
+
+- Shaders can use cooperative matrices (`SPV_KHR_cooperative_matrix`). `#[handle("spirv", "cooperative_matrix", f32, scope, rows, columns, use)]` names a matrix type whose handles are values: a local holds one, `=` assigns it, a function takes and returns it, and a `var` with no initializer is zero. The load, multiply and store instructions are declared with `#[intrinsic]`. A target names `"CooperativeMatrixKHR"` and `"SPV_KHR_cooperative_matrix"` in `ext`. Whole-matrix arithmetic and conversions, matrices at module scope and sizes from specialization constants are not supported yet. See `doc/language/gpu.md` (#5497).
+- An intrinsic's declaration is held to the kind of handle its instruction takes, and a matrix multiply to the sizes, uses and scope of its matrices, with `op.signature` naming the operand at fault. Any handle passed before (#5497).
+
+### Changed
+
+- A refusal for a SPIR-V capability that an extension brings names the extension (#5497).
+
+### Fixed
+
+- mirl 0.34.9: an optimized shader could copy a loop holding a barrier for each way of a branch the loop does not change, so invocations of one workgroup that went different ways waited at different barriers. Such a loop is now left whole (briar-systems/mirl#1465).
+
 ## [8.20.4] - 2026-12-22
 
 mach takes mirl 0.34.8.
