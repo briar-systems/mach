@@ -1,8 +1,8 @@
 # the analysis surface a language server builds on
 #
 # an `EditorSession` serves the open buffers of a caller's session one request at a time: a
-# buffer is opened and updated, then analyzed to parse, resolve or sema, inside its project or
-# standalone. `project_init` analyzes a whole project with the open buffers read in place of
+# buffer is opened and updated, then analyzed to parse, resolve or sema inside its project, which
+# for a file no project holds is the one its file alone makes. `project_init` analyzes a whole project with the open buffers read in place of
 # their files, and `parse_text` parses a text with no session at all. a result is an owned
 # envelope that outlives later edits, while the trees and tables it lends borrow the session.
 # `mach.lsp`, the language server `mach lsp` runs, is what reaches this module.
@@ -11,7 +11,6 @@ use std.allocator.arena;
 use std.collections.sort;
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
-use std.memory;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
@@ -39,26 +38,20 @@ use mach.base.intern;
 use base_source:    mach.base.source;
 use source_overlay: mach.base.source.provider.overlay;
 use mach.compile;
-use mach.compile.backend;
 use mach.compile.context;
-use mach.compile.demand;
+use compile_entry: mach.compile.entry;
 use mach.compile.frontend;
 use compile_load: mach.compile.load;
 use mach.compile.passes;
 use mach.compile.project;
-use mach.compile.request;
 use mach.front.ast;
-use mach.front.attribute;
-use comptime_capability: mach.front.comptime.capability;
-use comptime_scope:      mach.front.comptime.scope;
-use front_lexer:         mach.front.lexer;
-use front_load:          mach.front.load;
-use front_parser:        mach.front.parser;
+use comptime_scope: mach.front.comptime.scope;
+use front_lexer:    mach.front.lexer;
+use front_load:     mach.front.load;
+use front_parser:   mach.front.parser;
 use mach.front.parser.state;
 use mach.front.resolve;
-use sema_instance: mach.front.sema.instance;
-use sema_module:   mach.front.sema.module;
-use sema_product:  mach.front.sema.product;
+use sema_product: mach.front.sema.product;
 use mach.front.token;
 use manifest_artifact: mach.manifest.artifact;
 use manifest_model:    mach.manifest.model;
@@ -68,26 +61,19 @@ use mach.session;
 use mach.session.module;
 use mach.session.query;
 use mach.session.retention;
-use mach_target:     mach.target;
-use target_resolved: mach.target.resolved;
 
-# one reusable slot for a currently open file
+# one reusable slot for a currently open file. `owned` says the tree is the slot's own, from a parse of
+# the buffer alone, and not its project's
 rec Buffer {
-    file_id:       base_source.FileId;
-    in_use:        bool;
-    owned:         bool;
-    a:             *ast.Ast;
-    parse_status:  report_phase.PhaseStatus;
-    context_ready: bool;
-    rr:            *resolve.ResolveResult;
-    sr:            *sema_product.SemaResult;
-    # the buffer's own load scope: a standalone buffer has no load, so it records its attributes here
-    ctx: comptime_scope.ComptimeCtx;
-    # the scope a typed definition of the buffer is read in, over its own and resolve's and sema's
-    view: comptime_scope.ComptimeCtx;
-    # a standalone buffer's back end, which lays its types out and states its target's facts.
-    # none for a buffer of a project, whose build opens one
-    back: backend.Back;
+    file_id:      base_source.FileId;
+    in_use:       bool;
+    owned:        bool;
+    a:            *ast.Ast;
+    parse_status: report_phase.PhaseStatus;
+    rr:           *resolve.ResolveResult;
+    sr:           *sema_product.SemaResult;
+    # the module its project analyzed it as, nil for a buffer only parsed
+    module: module.StableModuleId;
 }
 
 # the selection a loaded project's request was composed from. the strings are owned copies,
@@ -100,7 +86,8 @@ rec ProjKey {
     profile:  str;
 }
 
-# the retainer a project root's modules are held under while an open buffer belongs to the root
+# the retainer a project's modules are held under while an open buffer belongs to it. `root` is the
+# project's directory, or the file itself for the project one file makes
 rec RootRetainer {
     root: str;
     id:   retention.RetainerId;
@@ -108,49 +95,40 @@ rec RootRetainer {
 
 # one serial facade over a borrowed session, with compact open-buffer slots
 pub rec EditorSession {
-    s:                 *session.Session;
-    alloc:             *A.Allocator;
-    buffers:           *Buffer;
-    buf_len:           u32;
-    view_generation:   u64;
-    active_request:    *AnalysisRequest;
-    operation_failure: opt[fail.Fail];
+    s:               *session.Session;
+    alloc:           *A.Allocator;
+    buffers:         *Buffer;
+    buf_len:         u32;
+    view_generation: u64;
+    analyzing:       bool;
 
-    proj_arena:      arena.Arena;
-    proj_alloc:      A.Allocator;
-    proj_loaded:     bool;
-    proj:            project.Project;
-    proj_root:       str;
-    proj_dirty:      bool;                                           # the closure itself is stale: a reload is due
-    proj_edited:     collections_vector.Vector[base_source.FileId];  # buffers whose text changed since the project loaded
-    proj_loads:      u64;                                            # closure loads performed, so a caller can see a reload happen
-    proj_refreshes:  u64;                                            # in-place refreshes performed, so a caller can see an edit stay cheap
-    proj_phase:      compile.FrontendPhase;
-    proj_key:        ProjKey;
-    proj_roots:      *intern.StrId;
-    proj_root_count: u32;
-    proj_root_cap:   u32;
+    proj_arena:     arena.Arena;
+    proj_alloc:     A.Allocator;
+    proj_loaded:    bool;
+    proj:           project.Project;
+    proj_root:      str;                                            # the directory the loaded project's paths start from
+    proj_file:      str;                                            # the one file the loaded project is made of, nil for a mach.toml's
+    proj_dirty:     bool;                                           # the closure itself is stale: a reload is due
+    proj_edited:    collections_vector.Vector[base_source.FileId];  # buffers whose text changed since the project loaded
+    proj_loads:     u64;                                            # closure loads performed, so a caller can see a reload happen
+    proj_refreshes: u64;                                            # in-place refreshes performed, so a caller can see an edit stay cheap
+    proj_phase:     compile.FrontendPhase;
+    proj_key:       ProjKey;
 
     root_retainers: Vector[RootRetainer];
 }
 
 # what one analyze call asks for
 # ---
-# file:              an open buffer's FileId, the root of the analysis
-# phase:             how far the frontend runs, compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA
-# selection:         the overrides of mach's selection for a file under a project's src, empty for
-#                    none. its request is composed from the manifest as a project snapshot's is
-# standalone_target: for a file under no manifest, a borrowed resolved target. nil selects
-#                    the host target.
-#                    a project's target selection is never replaced by it
-# standalone_build:  for a file under no manifest, the options it is analyzed with, since no profile
-#                    composes them. a project's are never taken from it
+# file:      an open buffer's FileId, the root of the analysis
+# phase:     how far the frontend runs, compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA
+# selection: the overrides of mach's selection for the project, empty for none. a file no project
+#            holds is analyzed as `mach check` checks an entry file, whose target it names as `-t`
+#            does, and no artifact or profile
 pub rec AnalysisRequest {
-    file:              base_source.FileId;
-    phase:             compile.FrontendPhase;
-    selection:         ProjectSelection;
-    standalone_target: *target_resolved.Target;
-    standalone_build:  request.BuildRequest;
+    file:      base_source.FileId;
+    phase:     compile.FrontendPhase;
+    selection: ProjectSelection;
 }
 
 rec AnalysisTarget {
@@ -180,8 +158,8 @@ rec AnalysisSource {
 # failure:          an operational project failure with its fail.Fail category, absent when the
 #                   frontend ran
 # target:           the target metadata the analysis ran under, read only when target_available
-# target_available: false when the requested target context was not acquired. host
-#                   metadata is never substituted
+# target_available: false when no project was analyzed, as for a parse. host metadata is never
+#                   substituted
 # diagnostics:      the owned store, with related locations, fix edits and lost-diagnostic evidence
 # sources:          the owned source versions every diagnostic location refers to. analysis_source
 #                   finds one by FileId
@@ -215,8 +193,7 @@ pub rec AnalysisResult {
 
 # a request for one buffer at one phase on mach's own selection
 pub fun analysis_request(file: base_source.FileId, phase: compile.FrontendPhase) AnalysisRequest {
-    ret AnalysisRequest{file: file, phase: phase, selection: ProjectSelection{artifact: "", target: "", profile: ""},
-        standalone_build: request.defaults()};
+    ret AnalysisRequest{file: file, phase: phase, selection: ProjectSelection{artifact: "", target: "", profile: ""}};
 }
 
 # release an analysis result and everything it owns. a zero result is a no-op. this
@@ -329,6 +306,19 @@ pub fun sema_of(result: *AnalysisResult) res[*sema_product.SemaResult, fail.Fail
     if (sel res_buffer.err)                    { ret res[*sema_product.SemaResult, fail.Fail].err{res_buffer.err}; }
     if (result.phase != compile.FRONTEND_SEMA) { ret res[*sema_product.SemaResult, fail.Fail].err{fail.message("analysis did not request type checking")}; }
     ret res[*sema_product.SemaResult, fail.Fail].ok{res_buffer.ok.sr};
+}
+
+# the module the analyzed buffer is, whose identity the origins of its symbols and types carry. the
+# lifetime rules are ast_of's
+# ---
+# result: the envelope
+# ret:    the module's stable identity, or the expired-view error, or an error for a parse, which
+#         names no module
+pub fun module_of(result: *AnalysisResult) res[module.StableModuleId, fail.Fail] {
+    val res_buffer: res[*Buffer, fail.Fail] = result_buffer(result);
+    if (sel res_buffer.err)                         { ret res[module.StableModuleId, fail.Fail].err{res_buffer.err}; }
+    if (module.stable_is_nil(res_buffer.ok.module)) { ret res[module.StableModuleId, fail.Fail].err{fail.message("editor analysis names no module")}; }
+    ret res[module.StableModuleId, fail.Fail].ok{res_buffer.ok.module};
 }
 
 # copy the current text of `file` into `sources`, once for each file, so a diagnostic outlives the buffer it is in
@@ -478,11 +468,6 @@ fun snapshot_analysis(es: *EditorSession, req: *AnalysisRequest, status: report_
     if (sel err_copied.err) { ret res[AnalysisResult, fail.Fail].err{err_copied.err}; }
     val err_diagnosed: err[fail.Fail] = snapshot_diagnostics(es.alloc, es.s, ?result.diagnostics, ?result.sources);
     if (sel err_diagnosed.err) { ret res[AnalysisResult, fail.Fail].err{err_diagnosed.err}; }
-    val b: *Buffer = slot_live(es, req.file);
-    if (b.context_ready) {
-        result.target           = target_snapshot(?b.ctx.env);
-        result.target_available = true;
-    }
     if (es.proj_loaded) {
         val res_config: res[query.QueryOutput, fail.Fail] = context.capture_build_config(?es.proj, es.alloc);
         if (sel res_config.err) { ret res[AnalysisResult, fail.Fail].err{res_config.err}; }
@@ -536,7 +521,7 @@ pub fun analyze(es: *EditorSession, req: *AnalysisRequest) res[AnalysisResult, f
     if (req == nil || req.phase > compile.FRONTEND_SEMA || slot_live(es, req.file) == nil) {
         ret res[AnalysisResult, fail.Fail].err{fail_owned(es, fail.user(diagnostic_kind.EDITOR_NO_BUFFER, "analysis requires an open buffer and a valid phase"))};
     }
-    if (es.active_request != nil || es.s.queries.operation_active || es.s.queries.presentation_pending) {
+    if (es.analyzing || es.s.queries.operation_active || es.s.queries.presentation_pending) {
         ret res[AnalysisResult, fail.Fail].err{fail_owned(es, fail.message("editor analysis cannot nest active query use"))};
     }
     if (es.view_generation == ~(0::u64) || es.s.view_generation == ~(0::u64)) {
@@ -544,46 +529,25 @@ pub fun analyze(es: *EditorSession, req: *AnalysisRequest) res[AnalysisResult, f
     }
     es.view_generation = es.view_generation + 1;
     views_dnit(es);
-    es.active_request    = req;
-    es.operation_failure = opt[fail.Fail].none{};
-    fin {
-        es.active_request    = nil;
-        es.operation_failure = opt[fail.Fail].none{};
-    }
+    es.analyzing = true;
+    fin { es.analyzing = false; }
     var err_work: err[fail.Fail] = err[fail.Fail].ok{};
     if (req.phase == compile.FRONTEND_PARSE) {
         val res_parsed: res[*ast.Ast, fail.Fail] = parse_buffer(es, req.file);
         if (sel res_parsed.err) { err_work = err[fail.Fail].err{res_parsed.err}; }
     }
-    or (req.phase == compile.FRONTEND_RESOLVE) {
-        val res_resolved: res[*resolve.ResolveResult, fail.Fail] = resolve_buffer(es, req.file);
-        if (sel res_resolved.err) { err_work = err[fail.Fail].err{res_resolved.err}; }
-    }
-    or {
-        val res_analyzed: res[*sema_product.SemaResult, fail.Fail] = analyze_buffer(es, req.file);
-        if (sel res_analyzed.err) { err_work = err[fail.Fail].err{res_analyzed.err}; }
-    }
-    val b: *Buffer = slot_live(es, req.file);
-    if (b.owned && req.phase == compile.FRONTEND_PARSE) {
-        val err_seeded: err[fail.Fail] = ctx_seed(es, b);
-        val work_ok:    bool           = sel err_work.ok;
-        if (work_ok) { err_work = err_seeded; }
-    }
+    or { err_work = project_buffer(es, req); }
+    val b:      *Buffer                  = slot_live(es, req.file);
     var status: report_phase.PhaseStatus = b.parse_status;
-    if (req.phase >= compile.FRONTEND_RESOLVE && b.rr != nil) { report_phase.merge(?status, b.rr.status); }
-    if (req.phase == compile.FRONTEND_SEMA && b.sr != nil)    { report_phase.merge(?status, b.sr.status); }
-    # a buffer the project analyzed stands with its project: the tolerant load
-    # keeps a rejected project, so its standing is read here, not from a load failure
-    if (!b.owned && es.proj_loaded) { report_phase.merge(?status, frontend.frontend_status(?es.proj)); }
-    var opt_failure: opt[fail.Fail] = es.operation_failure;
+    # a buffer its project analyzed stands with it: the tolerant load keeps a rejected project, so
+    # its standing is read here, not from a load failure
+    if (req.phase >= compile.FRONTEND_RESOLVE && es.proj_loaded) { report_phase.merge(?status, frontend.frontend_status(?es.proj)); }
+    var opt_failure: opt[fail.Fail] = opt[fail.Fail].none{};
     if (sel err_work.err) {
-        val failure_none: bool = sel opt_failure.none;
-        if (failure_none) { opt_failure = opt[fail.Fail].some{err_work.err}; }
-        if (sel opt_failure.some) {
-            val f: fail.Fail = opt_failure.some;
-            if (sel f.reported || sel f.user) { report_phase.reject(?status); }
-            or                                { report_phase.internal(?status, f); }
-        }
+        val f: fail.Fail = err_work.err;
+        opt_failure = opt[fail.Fail].some{f};
+        if (sel f.reported || sel f.user) { report_phase.reject(?status); }
+        or                                { report_phase.internal(?status, f); }
     }
     if (es.s.view_generation == ~(0::u64)) {
         ret res[AnalysisResult, fail.Fail].err{fail_owned(es, fail.message("editor view generation exhausted"))};
@@ -1077,16 +1041,16 @@ pub fun project_module_is_root(snap: *ProjectSnapshot, index: u32) res[bool, fai
 # s: the Session and its allocator, both owned by the caller
 pub fun init(s: *session.Session) EditorSession {
     var es: EditorSession;
-    es.s                 = s;
-    es.alloc             = s.alloc;
-    es.buffers           = nil;
-    es.buf_len           = 0;
-    es.view_generation   = 1;
-    es.active_request    = nil;
-    es.operation_failure = opt[fail.Fail].none{};
+    es.s               = s;
+    es.alloc           = s.alloc;
+    es.buffers         = nil;
+    es.buf_len         = 0;
+    es.view_generation = 1;
+    es.analyzing       = false;
 
     es.proj_loaded      = false;
     es.proj_root        = nil;
+    es.proj_file        = nil;
     es.proj_dirty       = false;
     es.proj_edited      = collections_vector.init[base_source.FileId](s.alloc);
     es.proj_loads       = 0;
@@ -1095,9 +1059,6 @@ pub fun init(s: *session.Session) EditorSession {
     es.proj_key.valid   = false;
     es.proj_key.target  = nil;
     es.proj_key.profile = nil;
-    es.proj_roots       = nil;
-    es.proj_root_count  = 0;
-    es.proj_root_cap    = 0;
     es.root_retainers   = collections_vector.init[RootRetainer](s.alloc);
     ret es;
 }
@@ -1152,7 +1113,7 @@ pub fun open(es: *EditorSession, path: str, text: str) res[base_source.FileId, f
     if (source_overlay.commit(?overlay)) { session.expire_views(es.s); }
     val b: *Buffer = ?es.buffers[index];
     if (!b.in_use) {
-        @b = Buffer{file_id: fid, in_use: true, owned: true, parse_status: report_phase.accepted()};
+        @b = Buffer{file_id: fid, in_use: true, owned: true, parse_status: report_phase.accepted(), module: module.STABLE_MODULE_NIL};
     }
     if (changed) { es.view_generation = es.view_generation + 1; }
     ret res[base_source.FileId, fail.Fail].ok{fid};
@@ -1245,7 +1206,6 @@ fun retire_buffers(es: *EditorSession, fid: base_source.FileId, all: bool) err[f
         @slot_live(es, closed) = Buffer{};
         j                      = j + 1;
     }
-    es.proj_root_count = 0;
     es.view_generation = es.view_generation + 1;
     if (sel err_commit_retirement.err) { ret err_commit_retirement; }
     ret release_roots(es, false);
@@ -1292,12 +1252,8 @@ pub fun dnit(es: *EditorSession) err[fail.Fail] {
         str_free(es.alloc, es.proj_root);
         es.proj_root = nil;
     }
-    if (es.proj_roots != nil && es.proj_root_cap > 0) {
-        A.deallocate[intern.StrId](es.alloc, es.proj_roots, es.proj_root_cap::usize);
-    }
-    es.proj_roots      = nil;
-    es.proj_root_count = 0;
-    es.proj_root_cap   = 0;
+    str_free(es.alloc, es.proj_file);
+    es.proj_file = nil;
     var i: usize = 0;
     for (i < es.root_retainers.len) {
         str_free(es.alloc, es.root_retainers.data[i].root);
@@ -1437,175 +1393,40 @@ fun parse_buffer(es: *EditorSession, fid: base_source.FileId) res[*ast.Ast, fail
     ret parse_inner(es, fid);
 }
 
-# resolve names in an open buffer, best effort: unresolved names become diagnostics and
-# SYMBOL_REJECTED expression slots. resets the session diagnostics first. a buffer inside a project returns
-# the project's resolve result for that module. a standalone buffer is parsed if needed and
-# resolved with no dependencies, so every `use` binds to SYMBOL_NIL
+# analyze an open buffer's project to the request's phase and lend the buffer the products of its
+# module. resets the session diagnostics first. where the project cannot be loaded the buffer keeps
+# its own parse, so its syntax errors stand beside the refusal
 # ---
 # es:  the editor session
-# fid: the buffer's FileId
-# ret: the side tables, cached until the next update, or the buffer-not-open, parse, or
-#      resolve error
-fun resolve_buffer(es: *EditorSession, fid: base_source.FileId) res[*resolve.ResolveResult, fail.Fail] {
+# req: the request, past FRONTEND_PARSE
+# ret: ok with the buffer's products filled, or what kept the project or the module from them
+fun project_buffer(es: *EditorSession, req: *AnalysisRequest) err[fail.Fail] {
     diags_reset(es);
 
-    val b: *Buffer = slot_live(es, fid);
-    if (b == nil) { ret res[*resolve.ResolveResult, fail.Fail].err{fail.message("editor: buffer not open")}; }
-
-    val res_proj_ensure: res[opt[*project.ModuleEntry], fail.Fail] = proj_ensure(es, fid);
-    if (sel res_proj_ensure.err) {
-        ret res[*resolve.ResolveResult, fail.Fail].err{res_proj_ensure.err};
+    val res_loaded: res[*project.ModuleEntry, fail.Fail] = proj_ensure(es, req);
+    if (sel res_loaded.err) {
+        # the refusal is what the analysis answers with, and a parse that fails too is in the diagnostics
+        parse_inner(es, req.file);
+        ret err[fail.Fail].err{res_loaded.err};
     }
-    val opt_pe_r: opt[*project.ModuleEntry] = res_proj_ensure.ok;
-    if (sel opt_pe_r.some) {
-        val m:         *project.ModuleEntry       = opt_pe_r.some;
-        val opt_shown: opt[frontend.ParsedModule] = frontend.parsed(?es.proj, m);
-        val rr:        *resolve.ResolveResult     = frontend.resolved(?es.proj, m);
-        if (sel opt_shown.none) { ret res[*resolve.ResolveResult, fail.Fail].err{project_product_missing(es, "editor: project module has no resolve result")}; }
-        if (rr == nil)          { ret res[*resolve.ResolveResult, fail.Fail].err{project_product_missing(es, "editor: project module has no resolve result")}; }
-        buffer_analysis_dnit(es, b);
-        b.owned        = false;
-        b.a            = opt_shown.some.a;
-        b.parse_status = opt_shown.some.status;
-        b.rr           = rr;
-        ret res[*resolve.ResolveResult, fail.Fail].ok{b.rr};
-    }
+    val m:         *project.ModuleEntry       = res_loaded.ok;
+    val opt_shown: opt[frontend.ParsedModule] = frontend.parsed(?es.proj, m);
+    val rr:        *resolve.ResolveResult     = frontend.resolved(?es.proj, m);
+    if (sel opt_shown.none) { ret err[fail.Fail].err{project_product_missing(es, "editor: project module has no resolve result")}; }
+    if (rr == nil)          { ret err[fail.Fail].err{project_product_missing(es, "editor: project module has no resolve result")}; }
 
-    if (b.a == nil || !b.owned) {
-        val res_parse: res[*ast.Ast, fail.Fail] = parse_inner(es, fid);
-        if (sel res_parse.err) {
-            ret res[*resolve.ResolveResult, fail.Fail].err{res_parse.err};
-        }
-    }
+    val b: *Buffer = slot_live(es, req.file);
+    buffer_analysis_dnit(es, b);
+    b.owned        = false;
+    b.a            = opt_shown.some.a;
+    b.parse_status = opt_shown.some.status;
+    b.rr           = rr;
+    b.module       = m.stable_id;
+    if (req.phase == compile.FRONTEND_RESOLVE) { ret err[fail.Fail].ok{}; }
 
-    var deps: resolve.ResolveDeps;
-    deps.entries = nil;
-    deps.count   = 0;
-    ret buffer_resolve(es, b, ?deps);
-}
-
-# resolve, then type-check an open buffer
-# a buffer inside a project returns the project's sema result for that module. a standalone
-# buffer is registered as its own module and checked with no dependencies
-# ---
-# es:  the editor session
-# fid: the buffer's FileId
-# ret: the sema result, cached until the next update, or the resolve, registration, sema,
-#      or allocation error
-fun analyze_buffer(es: *EditorSession, fid: base_source.FileId) res[*sema_product.SemaResult, fail.Fail] {
-    val res_resolve: res[*resolve.ResolveResult, fail.Fail] = resolve_buffer(es, fid);
-    if (sel res_resolve.err) {
-        ret res[*sema_product.SemaResult, fail.Fail].err{res_resolve.err};
-    }
-    val rr: *resolve.ResolveResult = res_resolve.ok;
-
-    val b: *Buffer = slot_live(es, fid);
-    if (b == nil) { ret res[*sema_product.SemaResult, fail.Fail].err{fail.message("editor: buffer not open")}; }
-
-    if (!b.owned) {
-        val res_proj_ensure: res[opt[*project.ModuleEntry], fail.Fail] = proj_ensure(es, fid);
-        if (sel res_proj_ensure.err) {
-            ret res[*sema_product.SemaResult, fail.Fail].err{res_proj_ensure.err};
-        }
-        val opt_pe_r: opt[*project.ModuleEntry] = res_proj_ensure.ok;
-        if (sel opt_pe_r.none) { ret res[*sema_product.SemaResult, fail.Fail].err{fail.message("editor: project module no longer available")}; }
-        val m:  *project.ModuleEntry     = opt_pe_r.some;
-        val sr: *sema_product.SemaResult = frontend.typed(?es.proj, m);
-        if (sr == nil) { ret res[*sema_product.SemaResult, fail.Fail].err{project_product_missing(es, "editor: project module has no sema result")}; }
-        b.sr = sr;
-        ret res[*sema_product.SemaResult, fail.Fail].ok{b.sr};
-    }
-
-    sema_dnit(es, b);
-
-    var deps: sema_product.SemaDeps = sema_product.SemaDeps{};
-    deps.definitions = sema_product.reader_init(es::ptr, buffer_definition, es.alloc);
-    fin { sema_product.reader_dnit(?deps.definitions); }
-    deps.entries = nil;
-    deps.count   = 0;
-
-    val res_mid: res[module.ModuleId, fail.Fail] = buffer_module(b);
-    if (sel res_mid.err) { ret res[*sema_product.SemaResult, fail.Fail].err{res_mid.err}; }
-    val res_sema: res[sema_product.SemaResult, fail.Fail] = sema_module.sema(es.s, b.a, rr, ?deps, ?b.ctx, res_mid.ok, ?es.s.diags);
-    if (sel res_sema.err) {
-        es.operation_failure = opt[fail.Fail].some{res_sema.err};
-        ret res[*sema_product.SemaResult, fail.Fail].err{res_sema.err};
-    }
-
-    val res_sr_slot: res[*sema_product.SemaResult, A.Error] = A.allocate[sema_product.SemaResult](es.alloc, 1);
-    if (sel res_sr_slot.err) {
-        var sr_owned: sema_product.SemaResult = res_sema.ok;
-        sema_product.result_dnit(?sr_owned);
-        if (sel res_sr_slot.err) { ret res[*sema_product.SemaResult, fail.Fail].err{fail.refused(res_sr_slot.err)}; }
-        ret res[*sema_product.SemaResult, fail.Fail].ok{res_sr_slot.ok};
-    }
-    val sr: *sema_product.SemaResult = res_sr_slot.ok;
-    @sr  = res_sema.ok;
-    b.sr = sr;
-    val err_instanced: err[fail.Fail] = buffer_instances(es, sr);
-    if (sel err_instanced.err) {
-        es.operation_failure = opt[fail.Fail].some{err_instanced.err};
-        ret res[*sema_product.SemaResult, fail.Fail].err{err_instanced.err};
-    }
-    ret res[*sema_product.SemaResult, fail.Fail].ok{sr};
-}
-
-# the typing a standalone buffer's instances got, each read against the buffer alone, held until
-# their reports are placed
-rec BufferInstances {
-    es:    *EditorSession;
-    typed: Vector[*sema_product.InstanceResult];
-}
-
-# every instance a standalone buffer's code asks for, closed and typed as a build's module's are,
-# its reports placed in the session's store. one that does not type check rejects the buffer
-fun buffer_instances(es: *EditorSession, sr: *sema_product.SemaResult) err[fail.Fail] {
-    var held: BufferInstances = BufferInstances{es: es, typed: collections_vector.init[*sema_product.InstanceResult](es.alloc)};
-    var reg:  demand.Registry = demand.registry_init(es.alloc);
-    var d:    demand.Demand   = demand.init(es.alloc);
-    fin {
-        var i: usize = 0;
-        for (i < held.typed.len) {
-            sema_product.instance_dnit(held.typed.data[i]);
-            A.deallocate[sema_product.InstanceResult](es.alloc, held.typed.data[i], 1);
-            i = i + 1;
-        }
-        collections_vector.dnit[*sema_product.InstanceResult](?held.typed);
-        demand.dnit(?d);
-        demand.registry_dnit(?reg);
-    }
-    val err_offered: err[fail.Fail] = demand.offer_module(?d, ?reg, es.s, ?sr.instances, demand.GrowthWatch{ctx: nil, expanded: nil});
-    if (sel err_offered.err) { ret err_offered; }
-    val err_closed: err[fail.Fail] = demand.close(?d, ?reg, es.s, demand.Typer{ctx: (?held)::ptr, typed: buffer_instance_typed}, demand.GrowthWatch{ctx: nil, expanded: nil});
-    if (sel err_closed.err) { ret err_closed; }
-    val err_reported: err[fail.Fail] = demand.report(?d, es.s, ?es.s.diags);
-    if (sel err_reported.err) { ret err_reported; }
-    if (d.rejected)           { report_phase.reject(?sr.status); }
+    b.sr = frontend.typed(?es.proj, m);
+    if (b.sr == nil) { ret err[fail.Fail].err{project_product_missing(es, "editor: project module has no sema result")}; }
     ret err[fail.Fail].ok{};
-}
-
-# type check the instance `item` for a standalone buffer and keep its result in the `BufferInstances` at `raw`
-fun buffer_instance_typed(raw: ptr, name: intern.StrId, item: *sema_instance.Instance) res[*sema_product.InstanceResult, fail.Fail] {
-    val held: *BufferInstances      = raw::*BufferInstances;
-    var deps: sema_product.SemaDeps = sema_product.SemaDeps{};
-    deps.definitions = sema_product.reader_init(held.es::ptr, buffer_definition, held.es.alloc);
-    fin { sema_product.reader_dnit(?deps.definitions); }
-    val res_typed: res[sema_product.InstanceResult, fail.Fail] = sema_module.instance_sema(held.es.s, item, ?deps);
-    if (sel res_typed.err) { ret res[*sema_product.InstanceResult, fail.Fail].err{res_typed.err}; }
-    val res_boxed: res[*sema_product.InstanceResult, A.Error] = A.allocate[sema_product.InstanceResult](held.es.alloc, 1);
-    if (sel res_boxed.err) {
-        var kept: sema_product.InstanceResult = res_typed.ok;
-        sema_product.instance_dnit(?kept);
-        ret res[*sema_product.InstanceResult, fail.Fail].err{fail.refused(res_boxed.err)};
-    }
-    @res_boxed.ok = res_typed.ok;
-    val res_pushed: res[usize, A.Error] = collections_vector.push[*sema_product.InstanceResult](?held.typed, res_boxed.ok);
-    if (sel res_pushed.err) {
-        sema_product.instance_dnit(res_boxed.ok);
-        A.deallocate[sema_product.InstanceResult](held.es.alloc, res_boxed.ok, 1);
-        ret res[*sema_product.InstanceResult, fail.Fail].err{fail.refused(res_pushed.err)};
-    }
-    ret res[*sema_product.InstanceResult, fail.Fail].ok{res_boxed.ok};
 }
 
 val OOM_FAIL_MESSAGE: str = "out of memory";
@@ -1631,47 +1452,6 @@ pub fun fail_dnit(es: *EditorSession, f: *fail.Fail) {
 fun diags_reset(es: *EditorSession) {
     diagnostic.store_dnit(?es.s.diags);
     es.s.diags = diagnostic.store_init(es.alloc);
-}
-
-fun proj_roots_has(es: *EditorSession, fqn: intern.StrId) bool {
-    var i: u32 = 0;
-    for (i < es.proj_root_count) {
-        if (intern.str_same(es.proj_roots[i], fqn)) { ret true; }
-        i = i + 1;
-    }
-    ret false;
-}
-
-# name the module of every open buffer the project at `root` holds, the roots its load starts from
-fun proj_roots_rebuild(es: *EditorSession, root: str, id_text: str, src_text: str) err[fail.Fail] {
-    val res_allocated: res[*intern.StrId, A.Error] = A.allocate[intern.StrId](es.alloc, es.buf_len::usize);
-    if (sel res_allocated.err) { ret err[fail.Fail].err{fail.refused(res_allocated.err)}; }
-    val roots:    *intern.StrId = res_allocated.ok;
-    var complete: bool          = false;
-    fin {
-        if (!complete) { A.deallocate[intern.StrId](es.alloc, roots, es.buf_len::usize); }
-    }
-    var count: u32 = 0;
-    var i:     u32 = 0;
-    for (i < es.buf_len) {
-        if (es.buffers[i].in_use) {
-            val opt_file: opt[*base_source.SourceFile] = base_source.get(es.s.sources, es.buffers[i].file_id);
-            if (sel opt_file.none) { ret err[fail.Fail].err{fail.message("open editor buffer has no source identity")}; }
-            val res_name: res[opt[intern.StrId], fail.Fail] = compile.file_module(es.alloc, es.s.interner, opt_file.some.path, root, id_text, src_text);
-            if (sel res_name.err) { ret err[fail.Fail].err{res_name.err}; }
-            if (sel res_name.ok.some) {
-                roots[count] = res_name.ok.some;
-                count        = count + 1;
-            }
-        }
-        i = i + 1;
-    }
-    if (es.proj_roots != nil) { A.deallocate[intern.StrId](es.alloc, es.proj_roots, es.proj_root_cap::usize); }
-    es.proj_roots      = roots;
-    es.proj_root_count = count;
-    es.proj_root_cap   = es.buf_len;
-    complete           = true;
-    ret err[fail.Fail].ok{};
 }
 
 fun views_dnit(es: *EditorSession) {
@@ -1753,7 +1533,9 @@ fun proj_refresh_edited(es: *EditorSession) res[bool, fail.Fail] {
             val mid:         module.ModuleId = opt_mod.some;
             val prior_build: *A.Allocator    = es.s.build_alloc;
             es.s.build_alloc = ?es.proj_alloc;
-            val res_holder: res[retention.RetainerId, fail.Fail] = root_retainer(es, es.proj_root);
+            var held: str = es.proj_root;
+            if (es.proj_file != nil) { held = es.proj_file; }
+            val res_holder: res[retention.RetainerId, fail.Fail] = root_retainer(es, held);
             if (sel res_holder.err) {
                 es.s.build_alloc = prior_build;
                 ret res[bool, fail.Fail].err{res_holder.err};
@@ -1807,12 +1589,14 @@ fun root_retainer(es: *EditorSession, root: str) res[retention.RetainerId, fail.
     ret res_opened;
 }
 
+# whether an open buffer belongs to the project `root`, a project's directory or the one file of its own
 fun root_has_buffer(es: *EditorSession, root: str) res[bool, fail.Fail] {
     var i: u32 = 0;
     for (i < es.buf_len) {
         if (es.buffers[i].in_use) {
             val opt_file: opt[*base_source.SourceFile] = base_source.get(es.s.sources, es.buffers[i].file_id);
-            if (sel opt_file.none) { ret res[bool, fail.Fail].err{fail.message("editor: an open buffer names no source file")}; }
+            if (sel opt_file.none)                    { ret res[bool, fail.Fail].err{fail.message("editor: an open buffer names no source file")}; }
+            if (str_equals(opt_file.some.path, root)) { ret res[bool, fail.Fail].ok{true}; }
             val res_owner: res[opt[str], fail.Fail] = compile.project_root_of(es.alloc, opt_file.some.path);
             if (sel res_owner.err) { ret res[bool, fail.Fail].err{res_owner.err}; }
             if (sel res_owner.ok.some) {
@@ -1849,18 +1633,6 @@ fun release_roots(es: *EditorSession, all: bool) err[fail.Fail] {
     ret retention.retire(?es.s.retention, ?es.s.queries);
 }
 
-# the buffer's project could not be loaded before its frontend ran (an
-# unreadable manifest, a refused load): the failure is recorded for the
-# analysis envelope and the buffer is analyzed standalone, as one outside
-# any project is. a project its own frontend rejected is not this case, the
-# tolerant load keeps it
-fun proj_unavailable(es: *EditorSession, root: str, failure: fail.Fail) res[opt[*project.ModuleEntry], fail.Fail] {
-    proj_dnit(es);
-    str_free(es.alloc, root);
-    es.operation_failure = opt[fail.Fail].some{failure};
-    ret res[opt[*project.ModuleEntry], fail.Fail].ok{opt[*project.ModuleEntry].none{}};
-}
-
 # the paths of the open buffers, borrowed from the session's sources
 fun buffer_paths(es: *EditorSession) res[Vector[str], fail.Fail] {
     var out: Vector[str] = collections_vector.init[str](es.alloc);
@@ -1883,185 +1655,204 @@ fun buffer_paths(es: *EditorSession) res[Vector[str], fail.Fail] {
     ret res[Vector[str], fail.Fail].ok{out};
 }
 
-# the module entry of the buffer `fid` in the project that holds it, that project loaded, reloaded or refreshed in place
-# as far as the buffers have changed since. none for a file of no project, or one the project does not reach
-fun proj_ensure(es: *EditorSession, fid: base_source.FileId) res[opt[*project.ModuleEntry], fail.Fail] {
-    val opt_file: opt[*base_source.SourceFile] = base_source.get(es.s.sources, fid);
-    if (sel opt_file.none) { ret res[opt[*project.ModuleEntry], fail.Fail].ok{opt[*project.ModuleEntry].none{}}; }
-    val file_path: str = opt_file.some.path;
+# the project an open buffer is a module of
+# ---
+# root:     the project's directory, owned
+# file:     the buffer's path when its file alone makes the project, borrowed. nil when a mach.toml at
+#           `root` declares it
+# read:     whether `manifest` was read, which it is unless the session holds the project loaded
+# manifest: the project's manifest, owned by the session's build allocator
+rec Home {
+    root:     str;
+    file:     str;
+    read:     bool;
+    manifest: manifest_model.Manifest;
+}
 
-    val res_discovered: res[opt[str], fail.Fail] = compile.project_root_of(es.alloc, file_path);
-    if (sel res_discovered.err) { ret res[opt[*project.ModuleEntry], fail.Fail].err{res_discovered.err}; }
-    val opt_root: opt[str] = res_discovered.ok;
-    if (sel opt_root.none) { ret res[opt[*project.ModuleEntry], fail.Fail].ok{opt[*project.ModuleEntry].none{}}; }
-    val root:        str  = opt_root.some;
-    var root_handed: bool = false;
-    fin {
-        if (!root_handed) { str_free(es.alloc, root); }
-    }
+fun home_dnit(es: *EditorSession, home: *Home) {
+    if (home.read) { manifest_model.dnit(es.s.build_alloc, ?home.manifest); }
+    str_free(es.alloc, home.root);
+    @home = Home{};
+}
 
-    val root_changed: bool = es.proj_root == nil || !str_equals(es.proj_root, root);
-    if (root_changed) {
-        proj_dnit(es);
-        if (es.proj_root != nil) {
-            str_free(es.alloc, es.proj_root);
-            es.proj_root = nil;
-        }
-        es.proj_root_count = 0;
-    }
+# whether the project the session holds loaded is `home`
+fun home_loaded(es: *EditorSession, home: *Home) bool {
+    if (!es.proj_loaded || !str_equals(es.proj_root, home.root)) { ret false; }
+    if (es.proj_file == nil || home.file == nil)                 { ret es.proj_file == home.file; }
+    ret str_equals(es.proj_file, home.file);
+}
 
-    # the module names come from the manifest until a project of the root is loaded, then from its config
-    val need_manifest: bool = root_changed || !es.proj_loaded;
-    var id_text:       str  = nil;
-    var src_text:      str  = nil;
-    # the manifest read here, handed on to a reload so the project reads it once
-    var manifest:       manifest_model.Manifest;
-    var held:           *manifest_model.Manifest = nil;
-    val manifest_alloc: *A.Allocator             = es.s.build_alloc;
-    fin {
-        if (held != nil) { manifest_model.dnit(manifest_alloc, held); }
+# the project the buffer at `path` is analyzed in: the one whose source directory holds it, or, for a
+# file no project holds, the one it makes alone
+# ---
+# es:   the editor session
+# path: the buffer's path
+# out:  receives the project, released with home_dnit
+# ret:  err as an enclosing manifest cannot be read
+fun home_find(es: *EditorSession, path: str, out: *Home) err[fail.Fail] {
+    val res_owner: res[opt[str], fail.Fail] = compile.project_root_of(es.alloc, path);
+    if (sel res_owner.err) { ret err[fail.Fail].err{res_owner.err}; }
+    if (sel res_owner.ok.some) {
+        out.root = res_owner.ok.some;
+        val res_held: res[bool, fail.Fail] = home_holds(es, out, path);
+        if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
+        if (res_held.ok)      { ret err[fail.Fail].ok{}; }
+        home_dnit(es, out);
     }
-    if (need_manifest) {
-        val res_load_manifest: res[manifest_model.Manifest, fail.Fail] = compile.load_manifest(es.s, root);
-        if (sel res_load_manifest.err) {
-            root_handed = true;
-            ret proj_unavailable(es, root, res_load_manifest.err);
-        }
-        manifest = res_load_manifest.ok;
-        held     = ?manifest;
-        val opt_interner_entry: opt[str] = intern.get(es.s.interner, manifest.id);
-        val opt_src:            opt[str] = intern.get(es.s.interner, manifest.src);
-        if (sel opt_interner_entry.none) {
-            ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.message("editor: manifest project id or src dir not interned")};
-        }
-        if (sel opt_src.none) {
-            ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.message("editor: manifest project id or src dir not interned")};
-        }
-        id_text  = opt_interner_entry.some;
-        src_text = opt_src.some;
+    val res_parent: res[str, A.Error] = types_path.parent(es.alloc, path);
+    if (sel res_parent.err) { ret err[fail.Fail].err{fail.refused(res_parent.err)}; }
+    out.root = res_parent.ok;
+    out.file = path;
+    ret err[fail.Fail].ok{};
+}
+
+# whether the source directory of the project a mach.toml at `home.root` declares holds the file at
+# `path`. the directory comes from the manifest until the project is loaded, then from its config
+fun home_holds(es: *EditorSession, home: *Home, path: str) res[bool, fail.Fail] {
+    val loaded: bool = home_loaded(es, home);
+    if (!loaded) {
+        val err_read: err[fail.Fail] = home_read(es, home, "");
+        if (sel err_read.err) { ret res[bool, fail.Fail].err{err_read.err}; }
     }
+    var id:  intern.StrId = home.manifest.id;
+    var src: intern.StrId = home.manifest.src;
+    if (loaded) {
+        id  = es.proj.config.id;
+        src = es.proj.config.dir_src;
+    }
+    val res_under: res[opt[intern.StrId], fail.Fail] = compile.module_under(es.alloc, es.s.interner, path, home.root,
+        intern.text(es.s.interner, id), intern.text(es.s.interner, src));
+    if (sel res_under.err) { ret res[bool, fail.Fail].err{res_under.err}; }
+    ret res[bool, fail.Fail].ok{sel res_under.ok.some};
+}
+
+# read the manifest of `home`, once: the mach.toml's, or the one an entry file states on the
+# command line of `mach check`, for the target `target`, the host's where that is ""
+fun home_read(es: *EditorSession, home: *Home, target: str) err[fail.Fail] {
+    if (home.read) { ret err[fail.Fail].ok{}; }
+    var res_manifest: res[manifest_model.Manifest, fail.Fail];
+    if (home.file == nil) { res_manifest = compile.load_manifest(es.s, home.root); }
     or {
-        val opt_interner_entry: opt[str] = intern.get(es.s.interner, es.proj.config.id);
-        val opt_src:            opt[str] = intern.get(es.s.interner, es.proj.config.dir_src);
-        if (sel opt_interner_entry.none) {
-            ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.message("editor: cached project id or src dir not interned")};
-        }
-        if (sel opt_src.none) {
-            ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.message("editor: cached project id or src dir not interned")};
-        }
-        id_text  = opt_interner_entry.some;
-        src_text = opt_src.some;
+        var stated: compile_entry.EntryRequest = compile_entry.EntryRequest{
+            entry: types_path.filename(home.file), kind: "bin", debug: true
+        };
+        if (str_len(target) > 0) { stated.target = target; }
+        res_manifest = compile_entry.entry_manifest(es.s, ?stated);
+    }
+    if (sel res_manifest.err) { ret err[fail.Fail].err{res_manifest.err}; }
+    home.manifest = res_manifest.ok;
+    home.read     = true;
+    ret err[fail.Fail].ok{};
+}
+
+# the buffer's module in its project, loaded, refreshed in place or left as it is
+# ---
+# es:  the editor session
+# req: the request, whose selection and phase the project is loaded to
+# ret: the module, or what kept the project from loading or the project from holding it
+fun proj_ensure(es: *EditorSession, req: *AnalysisRequest) res[*project.ModuleEntry, fail.Fail] {
+    val opt_file: opt[*base_source.SourceFile] = base_source.get(es.s.sources, req.file);
+    if (sel opt_file.none) { ret res[*project.ModuleEntry, fail.Fail].err{fail.message("open editor buffer has no source identity")}; }
+    var home: Home = Home{};
+    fin { home_dnit(es, ?home); }
+    val err_found: err[fail.Fail] = home_find(es, opt_file.some.path, ?home);
+    if (sel err_found.err) {
+        proj_dnit(es);
+        ret res[*project.ModuleEntry, fail.Fail].err{err_found.err};
     }
 
-    val res_under: res[opt[intern.StrId], fail.Fail] = compile.module_under(es.alloc, es.s.interner, file_path, root, id_text, src_text);
-    if (sel res_under.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{res_under.err};
-    }
-    if (sel res_under.ok.none) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].ok{opt[*project.ModuleEntry].none{}};
-    }
-    if (es.active_request != nil && es.active_request.standalone_target != nil) {
-        es.operation_failure = opt[fail.Fail].some{fail.user(diagnostic_kind.EDITOR_TARGET_SELECTION, "project analysis selects its target through the build request")};
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.message("project analysis selects its target through the build request")};
-    }
-    val fqn: intern.StrId = res_under.ok.some;
-
-    var want_selection: ProjectSelection      = ProjectSelection{artifact: "", target: "", profile: ""};
-    var want_phase:     compile.FrontendPhase = compile.FRONTEND_SEMA;
-    if (es.active_request != nil) {
-        want_selection = es.active_request.selection;
-        want_phase     = es.active_request.phase;
-    }
-
-    # a loaded project answers only for the phase it was loaded to and the selection its request
-    # was composed from: a deeper phase has no products and a different request has other ones
-    val has_root:    bool = proj_roots_has(es, fqn);
-    var need_reload: bool = root_changed || es.proj_dirty || !es.proj_loaded || !has_root
-        || want_phase > es.proj_phase || !proj_key_matches(?es.proj_key, ?want_selection);
-
-    if (!need_reload && es.proj_edited.len > 0) {
+    # a loaded project answers only for the phase it was loaded to, the selection its request was
+    # composed from: a deeper phase has no products there, and another request has other ones. a
+    # buffer opened since has dropped it, and an edit is refreshed in place where the load survives it
+    var current: bool = home_loaded(es, ?home) && !es.proj_dirty && req.phase <= es.proj_phase && proj_key_matches(?es.proj_key, ?req.selection);
+    if (current && es.proj_edited.len > 0) {
         val res_refreshed: res[bool, fail.Fail] = proj_refresh_edited(es);
-        if (sel res_refreshed.err) {
-            ret res[opt[*project.ModuleEntry], fail.Fail].err{res_refreshed.err};
-        }
-        need_reload = !res_refreshed.ok;
+        if (sel res_refreshed.err) { ret res[*project.ModuleEntry, fail.Fail].err{res_refreshed.err}; }
+        current = res_refreshed.ok;
+    }
+    if (!current) {
+        val err_loaded: err[fail.Fail] = proj_load(es, ?home, req);
+        if (sel err_loaded.err) { ret res[*project.ModuleEntry, fail.Fail].err{err_loaded.err}; }
     }
 
-    if (!need_reload) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].ok{project.module_by_fqn(?es.proj, fqn)};
-    }
+    val opt_module: opt[module.ModuleId] = project.module_by_file(?es.proj, req.file);
+    if (sel opt_module.none) { ret res[*project.ModuleEntry, fail.Fail].err{project_product_missing(es, "editor: the buffer's project holds no module of it")}; }
+    ret res[*project.ModuleEntry, fail.Fail].ok{project.module_at(?es.proj, module.index(opt_module.some))};
+}
 
-    var key:          ProjKey        = ProjKey{valid: false, target: nil, profile: nil};
-    val err_captured: err[fail.Fail] = proj_key_capture(es.alloc, ?want_selection, ?key);
-    if (sel err_captured.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{err_captured.err};
-    }
-    var key_committed: bool = false;
-    fin {
-        if (!key_committed) { proj_key_dnit(es.alloc, ?key); }
-    }
+# load the project `home` in place of the one the session holds, to the request's phase and under its
+# selection, with the open buffers it holds beside its artifacts. err leaves no project loaded
+fun proj_load(es: *EditorSession, home: *Home, req: *AnalysisRequest) err[fail.Fail] {
+    proj_dnit(es);
 
-    val err_rebuilt: err[fail.Fail] = proj_roots_rebuild(es, root, id_text, src_text);
-    if (sel err_rebuilt.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{err_rebuilt.err};
+    val err_read: err[fail.Fail] = home_read(es, home, req.selection.target);
+    if (sel err_read.err) { ret err_read; }
+
+    # the project one file makes has one artifact, target and profile, all of them its manifest's
+    var key: ProjKey = ProjKey{};
+    fin { proj_key_dnit(es.alloc, ?key); }
+    val err_captured: err[fail.Fail] = proj_key_capture(es.alloc, ?req.selection, ?key);
+    if (sel err_captured.err) { ret err_captured; }
+    var chosen: ProjKey = key;
+    var held:   str     = home.root;
+    if (home.file != nil) {
+        chosen = ProjKey{valid: true, artifact: "", target: intern.text(es.s.interner, home.manifest.targets[0].name), profile: ""};
+        held   = home.file;
     }
 
     val res_listed: res[Vector[str], fail.Fail] = buffer_paths(es);
-    if (sel res_listed.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{res_listed.err};
-    }
+    if (sel res_listed.err) { ret err[fail.Fail].err{res_listed.err}; }
     var files: Vector[str] = res_listed.ok;
     fin { collections_vector.dnit[str](?files); }
+    if (home.file != nil) { files.len = 0; }
 
-    val res_holder: res[retention.RetainerId, fail.Fail] = root_retainer(es, root);
-    if (sel res_holder.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{res_holder.err};
+    var file:      str  = nil;
+    var committed: bool = false;
+    fin {
+        if (!committed) { str_free(es.alloc, file); }
     }
-
-    proj_dnit(es);
+    if (home.file != nil) {
+        val res_file: res[str, types_string.StrError] = str_copy(es.alloc, home.file);
+        if (sel res_file.err) { ret err[fail.Fail].err{fail.str_refused(res_file.err)}; }
+        file = res_file.ok;
+    }
+    val res_holder: res[retention.RetainerId, fail.Fail] = root_retainer(es, held);
+    if (sel res_holder.err) { ret err[fail.Fail].err{res_holder.err}; }
 
     val err_init: err[A.Error] = arena.init(?es.proj_arena, es.s.backing, 0);
-    if (sel err_init.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.refused(err_init.err)};
-    }
-    var arena_handed: bool = false;
+    if (sel err_init.err) { ret err[fail.Fail].err{fail.refused(err_init.err)}; }
     fin {
-        if (!arena_handed) { arena.dnit(?es.proj_arena); }
+        if (!committed) { arena.dnit(?es.proj_arena); }
     }
     val err_allocator: err[A.Error] = arena.allocator(?es.proj_alloc, ?es.proj_arena);
-    if (sel err_allocator.err) {
-        ret res[opt[*project.ModuleEntry], fail.Fail].err{fail.refused(err_allocator.err)};
-    }
+    if (sel err_allocator.err) { ret err[fail.Fail].err{fail.refused(err_allocator.err)}; }
 
-    val prior_build: *A.Allocator = es.s.build_alloc;
-    es.s.build_alloc = ?es.proj_alloc;
-
+    # the project is made in its own arena and its modules are held for the buffers of its root
+    val prior_build:    *A.Allocator         = es.s.build_alloc;
     val prior_retainer: retention.RetainerId = es.s.retention.active;
+    es.s.build_alloc      = ?es.proj_alloc;
     es.s.retention.active = res_holder.ok;
-    val res_root_analyze: res[project.Project, fail.Fail] = root_analyze(es.s, root, held, ?key, files.data, files.len::u32, want_phase);
+    val res_analyzed: res[project.Project, fail.Fail] = root_analyze(es.s, home.root, ?home.manifest, ?chosen, files.data, files.len::u32, req.phase);
     es.s.build_alloc      = prior_build;
     es.s.retention.active = prior_retainer;
+    if (sel res_analyzed.err) { ret err[fail.Fail].err{res_analyzed.err}; }
 
-    if (sel res_root_analyze.err) {
-        root_handed = true;
-        ret proj_unavailable(es, root, res_root_analyze.err);
-    }
-
+    str_free(es.alloc, es.proj_root);
+    str_free(es.alloc, es.proj_file);
+    es.proj        = res_analyzed.ok;
+    es.proj_root   = home.root;
+    es.proj_file   = file;
+    es.proj_key    = key;
     es.proj_loaded = true;
-    es.proj        = res_root_analyze.ok;
-    if (es.proj_root != nil) { str_free(es.alloc, es.proj_root); }
-    es.proj_root  = root;
-    root_handed   = true;
-    arena_handed  = true;
-    es.proj_dirty = false;
+    es.proj_dirty  = false;
+    es.proj_phase  = req.phase;
+    es.proj_loads  = es.proj_loads + 1;
     collections_vector.clear[base_source.FileId](?es.proj_edited);
-    es.proj_phase = want_phase;
-    es.proj_loads = es.proj_loads + 1;
-    proj_key_dnit(es.alloc, ?es.proj_key);
-    es.proj_key   = key;
-    key_committed = true;
-
-    ret res[opt[*project.ModuleEntry], fail.Fail].ok{project.module_by_fqn(?es.proj, fqn)};
+    # what moved into the session is no longer this call's to release
+    home.root = nil;
+    key       = ProjKey{};
+    committed = true;
+    ret err[fail.Fail].ok{};
 }
 
 fun tokenize_inner(es: *EditorSession, fid: base_source.FileId) res[front_lexer.TokenStream, fail.Fail] {
@@ -2120,117 +1911,8 @@ fun parse_inner(es: *EditorSession, fid: base_source.FileId) res[*ast.Ast, fail.
 
     b.a = a;
     val opt_fatal: opt[state.ParseFail] = parse_tokens(?stream, a, es.s.interner, ?es.s.diags, ?b.parse_status);
-    if (sel opt_fatal.some) {
-        es.operation_failure = opt[fail.Fail].some{state.failure(opt_fatal.some)};
-        ret res[*ast.Ast, fail.Fail].err{opt_fatal.some.failure};
-    }
+    if (sel opt_fatal.some) { ret res[*ast.Ast, fail.Fail].err{state.failure(opt_fatal.some)}; }
     ret res[*ast.Ast, fail.Fail].ok{a};
-}
-
-# the definition reader of a standalone buffer: what another open buffer's `origin` defines, up to `phase`
-fun buffer_definition(raw: ptr, origin: module.ModuleId, phase: sema_product.DefinitionPhase) res[sema_product.Definition, fail.Fail] {
-    val es: *EditorSession = raw::*EditorSession;
-    if (es == nil) {
-        ret res[sema_product.Definition, fail.Fail].err{fail.message("current definition is not an open editor buffer")};
-    }
-    val opt_file: opt[u32] = module.buffer_file(origin);
-    if (sel opt_file.none) {
-        ret res[sema_product.Definition, fail.Fail].err{fail.message("editor definition names a module that is not a standalone buffer")};
-    }
-    val b: *Buffer = slot_live(es, base_source.file_id(opt_file.some));
-    if (b == nil || !b.owned || b.a == nil) {
-        ret res[sema_product.Definition, fail.Fail].err{fail.message("editor definition has no current standalone parsed owner")};
-    }
-    var result: sema_product.Definition = sema_product.Definition{
-        parsed: resolve.ParsedDefinition{a: b.a, owner: resolve.type_owner(es.s, origin, b.file_id), incarnation: b.a.incarnation},
-        origin: origin, attributes: ?b.ctx
-    };
-    if (phase >= sema_product.DEFINITION_RESOLVED) { result.rr = b.rr; }
-    if (phase == sema_product.DEFINITION_TYPED) {
-        result.sr = b.sr;
-        comptime_scope.dnit(?b.view);
-        b.view = comptime_scope.stage_init(?b.ctx, comptime_scope.STAGE_LOWER, es.alloc);
-        if (b.rr != nil) { comptime_scope.layer_set(?b.view, comptime_scope.STAGE_RESOLVE, ?b.rr.constants); }
-        if (b.sr != nil) { comptime_scope.layer_set(?b.view, comptime_scope.STAGE_SEMA, ?b.sr.constants); }
-        result.ctx = ?b.view;
-    }
-    ret res[sema_product.Definition, fail.Fail].ok{result};
-}
-
-# the module of a standalone buffer, from the buffer range no project's module takes
-fun buffer_module(b: *Buffer) res[module.ModuleId, fail.Fail] {
-    val opt_mid: opt[module.ModuleId] = module.buffer_id(base_source.file_index(b.file_id));
-    if (sel opt_mid.none) { ret res[module.ModuleId, fail.Fail].err{fail.message("editor: the buffer's file is past the last standalone module id")}; }
-    ret res[module.ModuleId, fail.Fail].ok{opt_mid.some};
-}
-
-# a standalone buffer is a module of its own, which its path names: its module id, the name
-# readers of that id see, and the stable identity its symbols carry
-fun buffer_identity(es: *EditorSession, b: *Buffer) res[module.StableModuleId, fail.Fail] {
-    val opt_file: opt[*base_source.SourceFile] = base_source.get(es.s.sources, b.file_id);
-    if (sel opt_file.none) { ret res[module.StableModuleId, fail.Fail].err{fail.message("editor: buffer has no source")}; }
-    val res_mid: res[module.ModuleId, fail.Fail] = buffer_module(b);
-    if (sel res_mid.err) { ret res[module.StableModuleId, fail.Fail].err{res_mid.err}; }
-    val res_named: res[intern.StrId, A.Error] = intern.add(es.s.interner, opt_file.some.path);
-    if (sel res_named.err) { ret res[module.StableModuleId, fail.Fail].err{fail.refused(res_named.err)}; }
-    val res_stable: res[module.StableModuleId, fail.Fail] = module.stable_module_id(?es.s.modules, res_named.ok);
-    if (sel res_stable.err) { ret res_stable; }
-    session.expire_views(es.s);
-    val err_registered: err[fail.Fail] = module.register_module_identity(?es.s.modules, res_mid.ok, res_named.ok, res_stable.ok);
-    if (sel err_registered.err) { ret res[module.StableModuleId, fail.Fail].err{err_registered.err}; }
-    ret res_stable;
-}
-
-# resolve the names of the parsed buffer `b`, whose old resolution is released first
-fun buffer_resolve(es: *EditorSession, b: *Buffer, deps: *resolve.ResolveDeps) res[*resolve.ResolveResult, fail.Fail] {
-    rr_dnit(es, b);
-    val err_seeded: err[fail.Fail] = ctx_seed(es, b);
-    if (sel err_seeded.err) { ret res[*resolve.ResolveResult, fail.Fail].err{err_seeded.err}; }
-
-    val res_identity: res[module.StableModuleId, fail.Fail] = buffer_identity(es, b);
-    if (sel res_identity.err) { ret res[*resolve.ResolveResult, fail.Fail].err{res_identity.err}; }
-
-    val res_mid: res[module.ModuleId, fail.Fail] = buffer_module(b);
-    if (sel res_mid.err) { ret res[*resolve.ResolveResult, fail.Fail].err{res_mid.err}; }
-
-    comptime_scope.attributes_clear(?b.ctx);
-    val res_resolve: res[resolve.ResolveResult, fail.Fail] = resolve.resolve(es.s, b.a, deps, ?b.ctx, res_mid.ok, res_identity.ok, sel b.parse_status.kind.accepted, ?es.s.diags);
-    if (sel res_resolve.err) {
-        es.operation_failure = opt[fail.Fail].some{res_resolve.err};
-        ret res[*resolve.ResolveResult, fail.Fail].err{res_resolve.err};
-    }
-    var resolved: resolve.ResolveResult = res_resolve.ok;
-    var handed:   bool                  = false;
-    fin {
-        if (!handed) { resolve.result_dnit(?resolved); }
-    }
-    # a standalone buffer has no load: its attribute strings read the constants resolution bound
-    val err_recorded: err[fail.Fail] = attributes_record(es, b, ?resolved);
-    if (sel err_recorded.err) { ret res[*resolve.ResolveResult, fail.Fail].err{err_recorded.err}; }
-
-    val res_slot: res[*resolve.ResolveResult, A.Error] = A.allocate[resolve.ResolveResult](es.alloc, 1);
-    if (sel res_slot.err) { ret res[*resolve.ResolveResult, fail.Fail].err{fail.refused(res_slot.err)}; }
-    val rr: *resolve.ResolveResult = res_slot.ok;
-    @rr    = resolved;
-    handed = true;
-    b.rr   = rr;
-    ret res[*resolve.ResolveResult, fail.Fail].ok{rr};
-}
-
-# the buffer's attribute strings, read over the constants resolution bound, and what its `embed`
-# arguments name, recorded in its own load scope
-fun attributes_record(es: *EditorSession, b: *Buffer, rr: *resolve.ResolveResult) err[fail.Fail] {
-    val opt_text: opt[*base_source.SourceFile] = base_source.get(es.s.sources, b.file_id);
-    if (sel opt_text.none) { ret err[fail.Fail].ok{}; }
-    var read: comptime_scope.ComptimeCtx = comptime_scope.stage_init(?b.ctx, comptime_scope.STAGE_SEMA, es.alloc);
-    fin { comptime_scope.dnit(?read); }
-    comptime_scope.layer_set(?read, comptime_scope.STAGE_RESOLVE, ?rr.constants);
-    val err_strings: err[fail.Fail] = attribute.strings_record[comptime_capability.NoCapabilityContext](es.s.interner, ?b.ctx, b.a,
-        opt_text.some.text, ?read, nil, comptime_capability.no_capabilities(), nil);
-    if (sel err_strings.err) { ret err_strings; }
-    val res_mid: res[module.ModuleId, fail.Fail] = buffer_module(b);
-    if (sel res_mid.err) { ret err[fail.Fail].err{res_mid.err}; }
-    ret front_load.embeds_record(es.s, ?b.ctx, b.a, module.module_fqn(?es.s.modules, res_mid.ok), nil);
 }
 
 fun slot_get(es: *EditorSession, fid: base_source.FileId) *Buffer {
@@ -2282,83 +1964,17 @@ fun ast_alloc(es: *EditorSession, fid: base_source.FileId) res[*ast.Ast, fail.Fa
     ret res[*ast.Ast, fail.Fail].ok{a};
 }
 
-# seed a standalone buffer's comptime context from the target its analysis selects:
-# the request's, or with no request the one a default request selects, so every
-# target-dependent fact is the build's whether or not a request is active
-fun ctx_seed(es: *EditorSession, b: *Buffer) err[fail.Fail] {
-    var defaults: AnalysisRequest  = analysis_request(b.file_id, compile.FRONTEND_SEMA);
-    var req:      *AnalysisRequest = es.active_request;
-    if (req == nil) { req = ?defaults; }
-    if (str_len(req.selection.target) != 0) {
-        # a refused project load already recorded the cause, and this buffer is standalone only because of it
-        val caused: bool = sel es.operation_failure.some;
-        if (!caused) { es.operation_failure = opt[fail.Fail].some{fail.user(diagnostic_kind.EDITOR_TARGET_SELECTION, "a standalone buffer requires a resolved target, not a project target name")}; }
-        ret err[fail.Fail].err{fail.message("a standalone buffer requires a resolved target, not a project target name")};
-    }
-    var host:     target_resolved.Target;
-    var selected: *target_resolved.Target = req.standalone_target;
-    if (selected == nil) {
-        val res_made: res[target_resolved.Target, fail.Fail] = mach_target.host(es.alloc);
-        if (sel res_made.err) { ret err[fail.Fail].err{res_made.err}; }
-        host     = res_made.ok;
-        selected = ?host;
-    }
-    fin {
-        if (selected == ?host) { target_resolved.dnit(es.alloc, ?host); }
-    }
-    if (!target_resolved.is_selected(selected)) { ret err[fail.Fail].err{fail.message("standalone analysis requires a resolved target")}; }
-    comptime_scope.dnit(?b.ctx);
-    unlay(es, b);
-    val res_opened: res[backend.Back, fail.Fail] = backend.init(es.alloc, selected);
-    if (sel res_opened.err) { ret err[fail.Fail].err{res_opened.err}; }
-    b.back           = res_opened.ok;
-    b.ctx            = compile_load.target_context(es.alloc, selected, b.back.facts, ?req.standalone_build, intern.STR_NIL, intern.STR_NIL);
-    b.ctx.env.laying = b.back.laying;
-    b.context_ready  = true;
-    ret err[fail.Fail].ok{};
-}
-
-# release a buffer's semantic result, when it holds one and owns it
-fun sema_dnit(es: *EditorSession, b: *Buffer) {
-    if (b.sr == nil) { ret; }
-    if (b.owned) {
-        sema_product.result_dnit(b.sr);
-        A.deallocate[sema_product.SemaResult](es.alloc, b.sr, 1);
-    }
-    b.sr = nil;
-}
-
-# release a buffer's resolution and semantic results, when it holds them and owns them
-fun rr_dnit(es: *EditorSession, b: *Buffer) {
-    sema_dnit(es, b);
-    if (b.rr == nil) { ret; }
-    if (b.owned) {
-        resolve.result_dnit(b.rr);
-        A.deallocate[resolve.ResolveResult](es.alloc, b.rr, 1);
-    }
-    b.rr = nil;
-}
-
-# release a standalone buffer's back end, when it holds one
-fun unlay(es: *EditorSession, b: *Buffer) {
-    backend.dnit(es.alloc, ?b.back);
-}
-
 fun buffer_analysis_dnit(es: *EditorSession, b: *Buffer) {
-    rr_dnit(es, b);
-    if (b.a != nil) {
-        if (b.owned) {
-            ast.dnit(b.a);
-            A.deallocate[ast.Ast](es.alloc, b.a, 1);
-        }
-        b.a = nil;
+    if (b.a != nil && b.owned) {
+        ast.dnit(b.a);
+        A.deallocate[ast.Ast](es.alloc, b.a, 1);
     }
-    comptime_scope.dnit(?b.ctx);
-    comptime_scope.dnit(?b.view);
-    unlay(es, b);
-    b.parse_status  = report_phase.accepted();
-    b.context_ready = false;
-    b.owned         = true;
+    b.a            = nil;
+    b.rr           = nil;
+    b.sr           = nil;
+    b.module       = module.STABLE_MODULE_NIL;
+    b.parse_status = report_phase.accepted();
+    b.owned        = true;
 }
 
 fun buffer_dnit(es: *EditorSession, b: *Buffer) {

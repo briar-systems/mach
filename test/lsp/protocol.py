@@ -3925,6 +3925,95 @@ def run_call_hierarchy_standalone(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+LOOSE_FILES: dict[str, str] = {
+    # a warning only the module's own checks report
+    "warned.mach": "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
+    # the same warning acknowledged
+    "expected.mach": '#[expect("float.inexact")]\n'
+                     "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
+    # an expectation nothing fulfils
+    "unfulfilled.mach": '#[expect("decl.deprecated")]\npub fun quiet() i64 {\n    ret 1;\n}\n',
+    # a dependency no manifest declares, beside a mistake the module makes on its own
+    "imports.mach": "use std.print;\n\npub fun g() i64 {\n    print.println(\"x\");\n    ret nowhere;\n}\n",
+    # an instance whose body is refused
+    "instance.mach": "fun add[T](a: T, b: T) T {\n    ret a + b;\n}\n\n"
+                     "pub fun g(a: *u8) *u8 {\n    ret add[*u8](a, a);\n}\n",
+    # a stem no module can be named by
+    "not-an-id.mach": "pub fun g() i64 {\n    ret 1;\n}\n",
+}
+
+
+def checked_keys(server: Path, directory: Path, name: str) -> list[str]:
+    """The diagnostics `mach check <name>` prints, as sorted `level key` pairs."""
+    done = subprocess.run([str(server), "check", name], cwd=directory, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60, check=False)
+    return sorted(" ".join(pair) for pair in
+                  re.findall(r"^(error|warning)\[([a-z0-9_.]+)\]", done.stdout + done.stderr, re.M))
+
+
+def run_loose_file(server: Path, timeout: float) -> None:
+    """A file no project holds reports what `mach check` of that file does.
+
+    The buffer's file alone makes the project, as it does on the command line, so
+    warnings, `#[expect]` and an undeclared dependency all read as they do there.
+    """
+    levels = {1: "error", 2: "warning"}
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-loose-") as directory:
+        root = Path(directory).resolve()
+        for name, text in LOOSE_FILES.items():
+            (root / name).write_text(text, encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            for name, text in LOOSE_FILES.items():
+                uri = (root / name).as_uri()
+                session.notify(
+                    "textDocument/didOpen",
+                    {"textDocument": {"uri": uri, "languageId": "mach", "version": 1, "text": text}},
+                )
+                found = session.diagnostics(uri, 1)["params"]["diagnostics"]
+                shown = sorted(f"{levels.get(d['severity'])} {d.get('code')}" for d in found)
+                checked = checked_keys(server, root, name)
+                require(shown == checked, f"{name}: the editor shows {shown!r} and `mach check` {checked!r}")
+
+            # the edited text is what is checked, not the file's
+            uri = (root / "warned.mach").as_uri()
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": uri, "version": 2},
+                            "contentChanges": [{"text": LOOSE_FILES["expected.mach"]}]})
+            assert_diagnostics(session.diagnostics(uri, 2), False, 2)
+
+            # a name read past an import nothing resolves still has its declaration
+            text = LOOSE_FILES["imports.mach"].replace("nowhere", "local")
+            text += "\nval local: i64 = 1;\n"
+            uri = (root / "imports.mach").as_uri()
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": uri, "version": 2},
+                            "contentChanges": [{"text": text}]})
+            session.diagnostics(uri, 2)
+            hover = session.request("textDocument/hover",
+                                    {"textDocument": {"uri": uri},
+                                     "position": nav_position(text, "ret local;", "local")})["result"]
+            require(hover is not None and "i64" in json.dumps(hover),
+                    f"hover past an unresolved import answered {hover!r}")
+
+            # closed, its text is gone, and opened again it reads as it did at first
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 3, "text": LOOSE_FILES["imports.mach"]}})
+            found = session.diagnostics(uri, 3)["params"]["diagnostics"]
+            shown = sorted(f"{levels.get(d['severity'])} {d.get('code')}" for d in found)
+            checked = checked_keys(server, root, "imports.mach")
+            require(shown == checked, f"reopened, the editor shows {shown!r} and `mach check` {checked!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_type_definition(server: Path, timeout: float) -> None:
     """typeDefinition lands on the declaration of an expression's type.
 
@@ -7837,6 +7926,7 @@ def main() -> int:
         run_folding_range(server, args.timeout)
         run_gated_declarations(server, args.timeout)
         run_selection_range(server, args.timeout)
+        run_loose_file(server, args.timeout)
         run_type_definition(server, args.timeout)
         run_call_hierarchy(server, args.timeout)
         run_syntax_only_buffer_answers(server, args.timeout)
