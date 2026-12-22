@@ -189,6 +189,7 @@ ext fun SetTraceLogCallback(cb: TraceLogCallback);
 
 ext fun vsnprintf(buf: *u8, n: usize, fmt: *u8, ap: VaList) i32;
 
+#[convention("platform")]
 fun trace(level: i32, text: *u8, args: VaList) i64 {
     var buf: [512]u8;
     ret vsnprintf(?buf[0], 512, text, args)::i64;

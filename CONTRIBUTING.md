@@ -161,6 +161,7 @@ failure.
 |---|---|
 | formatter | `"$MACH" fmt --check .` |
 | committed reference | `"$MACH" doc . -o doc -q`, then `git status --short doc/mach` prints nothing: the run rewrites every page and removes any other |
+| documented examples compile as marked | `python3 .github/scripts/doc-examples.py "$MACH"` |
 | documented flags are accepted | `python3 .github/scripts/doc-flags.py "$MACH" doc` |
 | doc and source markers cite open issues | `GH_TOKEN=$(gh auth token) GH_REPO=briar-systems/mach python3 .github/scripts/doc-markers.py` |
 | cross-build the compiler | `"$MACH" build . --target darwin-x86_64 --profile release -o out/cross-darwin-x86_64` (also `darwin-aarch64`, `linux-riscv64`) |

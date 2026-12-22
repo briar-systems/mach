@@ -67,11 +67,14 @@ doc with grammar, examples, and neighboring links. Start from the index below.
 
 - [documentation.md](documentation.md) - docstring style for functions,
   types, modules, and values
-- The ```` ```mach ```` blocks on these pages are illustrations and are not compiled.
-  ```` ```mach fragment ```` marks a block that is not a whole program, and
+- A ```` ```mach ```` block on these pages, in [the guide](../guide) and in the skills
+  `mach skill` prints is a whole program or module, and it compiles.
+  ```` ```mach fragment ```` marks a block that is not one and is not compiled, and
   ```` ```mach error <text> ```` a block whose compile fails with `<text>`. A block showing
   several files starts each with `# file: src/<path>.mach`, in a project whose id is
-  `example`.
+  `example`. In a ```` ```mach ```` block a line `# wrong: <line> -> <key>` says that
+  `<line>`, in place of the line above it, is refused with the diagnostic `<key>`.
+  `.github/scripts/doc-examples.py` holds the blocks to all of this.
 
 ## Build system
 
