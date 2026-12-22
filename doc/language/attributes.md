@@ -1579,10 +1579,13 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
   escapes are its value, as they are for `symbol` and `section`.
 - The path resolves relative to the **declaring source file's** directory. An
   absolute path is taken as written. The resolved file must lie inside the
-  project root: an embed that escapes it (`../../outside.txt` from `src/`) is
+  project root and be reached through no symlink, neither a directory on the
+  way nor the file itself, even one pointing back inside the project. An embed
+  that escapes (`../../outside.txt` from `src/`) or goes through a link is
   refused at the attribute with `embed.escapes_root` (`` the `embed` path is
-  outside the project root. an embedded file must be inside the project ``) and
-  the file outside is never read. Keep assets under the project.
+  outside the project root or goes through a symlink. an embedded file must be
+  inside the project, reached by no link ``) and the file is never read. Keep
+  assets under the project.
 - A path holding `{artifact.<id>.out}` names the output of a required artifact
   and resolves against the **root project's** directory rather than the
   declaring file's directory; the required artifact is built first. The name is
