@@ -355,7 +355,7 @@ Ranges (also `[project].mach`): `^1.2.3` is `>=1.2.3, <2.0.0`, `^0.4.2` is `>=0.
 | `mach dep list .` | each declaration, its pin (12 characters), state (`realized`, `missing`, `stale`, `out of range`) and source |
 | `mach dep info <url>` / `mach dep info . <id>` | one dependency: its manifest at a release, its requirers, and each release judged by the compiler, the root's range and the closure (`--targets`, `--deps`, `--requirers`, `--releases`, `--version <v>`, `--all`) |
 | `mach dep verify .` | check `dep/` against manifests and pins, offline, change nothing. `--release` also refuses non-release selectors |
-| `mach dep remove . <id>` | drop the declaration, `--purge` also deletes `dep/<id>` |
+| `mach dep remove . <id>` | drop the declaration, `--purge` also deletes the `dep/` directories the removal orphans |
 
 `add`, `update` and `outdated` take `--offline` to read nothing from a source, which serves only what `dep/` already holds.
 
