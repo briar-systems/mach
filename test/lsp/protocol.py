@@ -3684,7 +3684,7 @@ def run_rename_validation(server: Path, timeout: float) -> None:
 
 
 class RenameProject:
-    """A project of several targets, every file open, whose renames are held to their promise.
+    """A project of several targets, every file open but the `closed`, whose renames are held to their promise.
 
     A rename the server answers with edits is applied to a copy of the project,
     and the compiler must accept the copy under every target the project
@@ -3698,7 +3698,8 @@ class RenameProject:
     def __init__(self, server: Path, timeout: float, parent: Path, name: str, files: dict[str, str],
                  targets: list[tuple[str, str, str]] | None = None,
                  artifacts: list[tuple[str, str, str, list[str]]] | None = None,
-                 options: dict[str, Any] | None = None) -> None:
+                 options: dict[str, Any] | None = None,
+                 closed: tuple[str, ...] = ()) -> None:
         self.files = files
         self.timeout = timeout
         self.targets = targets or [self.LINUX]
@@ -3713,6 +3714,8 @@ class RenameProject:
         self.session.request("initialize", params)
         self.session.notify("initialized", {})
         for file, text in files.items():
+            if file in closed:
+                continue
             uri = (self.root / "src" / file).as_uri()
             self.session.notify("textDocument/didOpen", {"textDocument": {
                 "uri": uri, "languageId": "mach", "version": 1, "text": text}})
@@ -3862,6 +3865,149 @@ def run_rename_aliases(server: Path, timeout: float) -> None:
             for asked in (("main.mach", "util.helper(1)", "util"), ("main.mach", "use al.util;", "util"),
                           ("main.mach", "use al.util;", "al.")):
                 project.refused(*asked, "other", "names a module")
+
+
+def run_rename_every_target(server: Path, timeout: float) -> None:
+    """Rename and references cover what another target reads.
+
+    An `$if` arm this target does not take and a module only another reaches are
+    searched like the rest. Where the arms take a name from different places,
+    those places are renamed together, since the uses after them have one
+    spelling. A name an arm binds is a clash whichever target takes the arm, and
+    a file no declared target loads refuses the rename that it may break.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    files = {
+        "util.mach": "pub fun helper(n: i64) i64 { ret n + 1; }\npub fun lone(n: i64) i64 { ret n; }\n",
+        "nix.mach": "pub fun open() i64 { ret 2; }\n",
+        "win.mach": "use gate.util.helper;\n\npub fun open() i64 { ret helper(1); }\n",
+        "os.mach": f"$if ({windows}) {{\n    fwd gate.win.open;\n}}\n$or {{\n    fwd gate.nix.open;\n}}\n",
+        "main.mach": "use gate.os;\n"
+                     "use u: gate.util;\n"
+                     f"$if ({windows}) {{\n"
+                     "    use gate.util.helper;\n"
+                     "    fun pick() i64 { ret helper(7); }\n"
+                     "}\n"
+                     "$or {\n"
+                     "    fun pick() i64 { ret 8; }\n"
+                     "}\n\n"
+                     "pub fun run() i64 {\n"
+                     f"    $if ({windows}) {{\n"
+                     "        val size: i64 = helper(9);\n"
+                     "    }\n"
+                     "    $or {\n"
+                     "        val size: i64 = u.helper(9);\n"
+                     "    }\n"
+                     "    ret os.open() + pick() + size;\n"
+                     "}\n",
+    }
+    main = files["main.mach"]
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-targets-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        with RenameProject(server, timeout, parent, "gate", files, targets) as project:
+            for asked in (("util.mach", "pub fun helper", "helper"), ("main.mach", "ret helper(7)", "helper"),
+                          ("win.mach", "ret helper(1)", "helper")):
+                texts = project.texts(*asked, "assist")
+                require(texts == {name: text.replace("helper", "assist") for name, text in files.items()},
+                        f"a use another target reads was missed from {asked!r}: {texts!r}")
+                found = project.references(*asked)
+                require(found == {"util.mach": [1], "win.mach": [1, 3], "main.mach": [4, 5, 13, 16]},
+                        f"references from {asked!r} missed another target's: {found!r}")
+
+            texts = project.texts("main.mach", "os.open()", "open", "start")
+            require(texts == {name: text.replace("open", "start") for name, text in files.items()},
+                    f"the places the arms forward a name from were not renamed together: {texts!r}")
+            texts = project.texts("main.mach", "pick() i64 { ret 8;", "pick", "choose")
+            require(texts == {**files, "main.mach": main.replace("pick", "choose")},
+                    f"the declarations of two arms were not renamed together: {texts!r}")
+            texts = project.texts("main.mach", "pick() + size", "size", "extent")
+            require(texts == {**files, "main.mach": main.replace("size", "extent")},
+                    f"the locals of two arms were not renamed together: {texts!r}")
+
+            # `helper` is bound in this module under windows alone
+            project.refused("main.mach", "pick() i64 { ret 8;", "pick", "helper", "is already bound in this module")
+
+        # one file is under no target, and the client has not opened it
+        files = {
+            "util.mach": files["util.mach"],
+            "mac.mach": "use apart.util.helper;\n\npub fun macs() i64 { ret helper(1); }\n",
+            "main.mach": "use apart.util;\n"
+                         "$if ($mach.build.sys == $mach.sys.darwin) {\n"
+                         "    use apart.mac.macs;\n"
+                         "}\n\n"
+                         "pub fun run() i64 { ret util.helper(1) + util.lone(2); }\n",
+        }
+        with RenameProject(server, timeout, parent, "apart", files, targets, closed=("mac.mach",)) as project:
+            project.refused("util.mach", "pub fun helper", "helper", "assist", "main.mach:3", "`apart.mac`")
+            texts = project.texts("util.mach", "pub fun lone", "lone", "sole")
+            require("util.sole(2)" in texts["main.mach"], f"a name the unread file does not spell was held back: {texts!r}")
+
+
+def run_rename_fields_every_target(server: Path, timeout: float) -> None:
+    """A field's rename covers what another target reads, or says what it could not settle.
+
+    Only the type a field is read from says whose it is, so a use this target
+    leaves untyped is asked of the worlds of the others. It is refused where the
+    targets disagree, where nothing gives a type, and where the settings leave no
+    world to ask. A field name no other type has needs none of that.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    records = ("# a box\n# ---\n# len:  its length\n# wide: its width\npub rec Box {\n    len: i64;\n    wide: i64;\n}\n\n"
+               "pub rec Text { len: i64; }\n")
+    files = {
+        "pair.mach": records,
+        "main.mach": "use fields.pair.Box;\n"
+                     "use fields.pair.Text;\n\n"
+                     "pub fun total(b: *Box, t: *Text) i64 {\n"
+                     f"    $if ({windows}) {{\n"
+                     "        val c: Box = Box{len: 4};\n"
+                     "        ret b.len + b.wide + c.len;\n"
+                     "    }\n"
+                     "    ret t.len + $offset_of(Box, len)::i64;\n"
+                     "}\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-fields-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        with RenameProject(server, timeout, parent, "fields", files, targets) as project:
+            texts = project.texts("pair.mach", "    len: i64;", "len", "size")
+            require(texts["pair.mach"] == records.replace("# len:", "# size:").replace("    len:", "    size:"),
+                    f"the field's record was not renamed: {texts!r}")
+            want = files["main.mach"]
+            for old, renamed in (("Box{len", "Box{size"), ("b.len", "b.size"), ("c.len", "c.size"),
+                                 ("(Box, len)", "(Box, size)")):
+                want = want.replace(old, renamed)
+            require(texts["main.mach"] == want, f"a use another target reads was missed: {texts['main.mach']!r}")
+            found = project.references("pair.mach", "    len: i64;", "len")
+            require(found == {"pair.mach": [6], "main.mach": [6, 7, 7, 9]},
+                    f"references missed another target's use of the field: {found!r}")
+
+        with RenameProject(server, timeout, parent, "alone",
+                           {n: t.replace("fields.", "alone.") for n, t in files.items()}, targets,
+                           options={"maxWorlds": 0}) as project:
+            texts = project.texts("pair.mach", "    wide: i64;", "wide", "across")
+            require("b.across" in texts["main.mach"], f"the only field of its name was not renamed: {texts!r}")
+            project.refused("pair.mach", "    len: i64;", "len", "size", "main.mach:7", "maxWorlds")
+
+        apart = {
+            "pair.mach": records,
+            "main.mach": "use split.pair;\n\n"
+                         f"$if ({windows}) {{\n    def Host: pair.Box;\n}}\n$or {{\n    def Host: pair.Text;\n}}\n\n"
+                         "pub fun host(h: *Host) i64 {\n    ret h.len;\n}\n",
+        }
+        with RenameProject(server, timeout, parent, "split", apart, targets) as project:
+            project.refused("pair.mach", "    len: i64;", "len", "size", "main.mach:11", "another record",
+                            "windows-x86_64")
+
+        loose = {
+            "pair.mach": records,
+            "main.mach": "use loose.pair.Box;\n\n"
+                         "fun size[T](v: *T) i64 {\n    ret v.len;\n}\n\n"
+                         "pub fun run(b: *Box) i64 {\n    ret size[Box](b);\n}\n",
+        }
+        with RenameProject(server, timeout, parent, "loose", loose, targets) as project:
+            project.refused("pair.mach", "    len: i64;", "len", "extent", "main.mach:4", "may be this field")
 
 
 def run_cross_module_references(server: Path, timeout: float) -> None:
@@ -8362,6 +8508,8 @@ def main() -> int:
         run_rename_validation(server, args.timeout)
         run_rename_qualified_types(server, args.timeout)
         run_rename_aliases(server, args.timeout)
+        run_rename_every_target(server, args.timeout)
+        run_rename_fields_every_target(server, args.timeout)
         run_rebuild_concurrency(server, args.timeout)
         run_stale_hover(server, args.timeout)
         run_stale_fast_features(server, args.timeout)
