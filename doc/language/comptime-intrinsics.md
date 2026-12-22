@@ -419,7 +419,8 @@ spelling is the same one diagnostics print, so a name a program reads and a name
 error reports cannot drift. Composites spell compositely (`$type_name(*Pair)` is
 `"*Pair"`), and `^` spells too: `$type_name(^Pair)` is `"^Pair"`. Stripping it would
 be a drift on the one qualifier where a drift matters most, since a diagnostic about
-that type prints `^Pair`.
+that type prints `^Pair`. An anonymous record or union spells its fields, as in
+`rec { x: i64; y: u8; }`, and one more than four deep in others is cut to `rec { ... }`.
 
 ## `$type_id(T)`: a type's identity
 

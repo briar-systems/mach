@@ -6,6 +6,7 @@ use std_format: std.format;
 use std.memory;
 use std.types.bool.bool;
 use std.types.char.char;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
@@ -23,42 +24,63 @@ use ast_id:   mach.front.ast.id;
 use ast_type: mach.front.ast.type;
 use mach.session;
 use mach.type;
-use type_kind: mach.type.kind;
-use type_prim: mach.type.prim;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use type_prim:  mach.type.prim;
 
-# a type kind neither pass of the spelling names: a defect, since the type
-# table only holds members of the catalog
-fun unknown_kind(s: *session.Session, k: type_kind.TypeKind, where: str) fail.Fail {
-    ret fail.message_of(base_catalog.catalog_interned(s.interner, s.alloc, base_catalog.unknown_member_in("TypeKind", k::u32, where)));
+# how many anonymous types deep a spelling writes out the fields of one, past which it is cut to
+# `rec { ... }`: aliases let a short program nest types whose spelling would double at each level
+val ANONYMOUS_DEPTH: u32 = 4;
+
+# a spelling being made, walked once to size its buffer and once to fill it, so the two walks
+# cannot disagree
+# ---
+# s:         the session whose types and names are spelled
+# buf:       where the text goes, nil while it is only sized
+# len:       the bytes spelled so far
+# anonymous: how many anonymous types the walk is inside
+rec Spelling {
+    s:         *session.Session;
+    buf:       str;
+    len:       usize;
+    anonymous: u32;
 }
 
-# the spelling recurses as deep as a type nests, so each pass asks for stack before it
+# a type kind the spelling does not name: a defect, since the type table only holds members of
+# the catalog
+fun unknown_kind(s: *session.Session, k: type_kind.TypeKind) fail.Fail {
+    ret fail.message_of(base_catalog.catalog_interned(s.interner, s.alloc, base_catalog.unknown_member_in("TypeKind", k::u32, "the type spelling")));
+}
+
+# the spelling recurses as deep as a type nests, so each type asks for stack before it
 # descends; a type has no place of its own, so the phase asking reports this where it stands
 fun nesting() fail.Fail {
     ret fail.user(diagnostic_kind.SYNTAX_NESTING_DEPTH, "a type nests too deeply to be spelled");
 }
 
-# spell a semantic type as a program writes it, in a fresh nul-terminated buffer
+# spell a semantic type as a program writes it, in a fresh nul-terminated buffer. an anonymous
+# record or union is its fields, down to ANONYMOUS_DEPTH of them inside each other
 # ---
 # s:   session whose type store and allocator are used
 # t:   type to spell, the error or nil type spells `<error>`
 # ret: the spelling, owned by the caller and released with type_str_free, or the
-#      failure when the type nests too deeply, names no stored type, reaches a kind
+#      failure when the type nests too deeply, names no stored type, is of a kind
 #      the spelling does not name, or the allocation is refused
 pub fun type_to_str(s: *session.Session, t: type_kind.TypeId) res[str, fail.Fail] {
-    val res_len: res[usize, fail.Fail] = type_str_len(s, t);
-    if (sel res_len.err) { ret res[str, fail.Fail].err{res_len.err}; }
-    val len:     usize               = res_len.ok;
-    val res_buf: res[*char, A.Error] = A.allocate[char](s.alloc, len + 1);
+    var sized:     Spelling       = Spelling{s: s};
+    val err_sized: err[fail.Fail] = spell(?sized, t);
+    if (sel err_sized.err) { ret res[str, fail.Fail].err{err_sized.err}; }
+
+    val res_buf: res[*char, A.Error] = A.allocate[char](s.alloc, sized.len + 1);
     if (sel res_buf.err) { ret res[str, fail.Fail].err{fail.refused(res_buf.err)}; }
-    val buf:                str                   = res_buf.ok;
-    val res_write_type_str: res[usize, fail.Fail] = write_type_str(s, buf, 0, t);
-    if (sel res_write_type_str.err) {
-        type_str_free_sized(s, buf, len);
-        ret res[str, fail.Fail].err{res_write_type_str.err};
+    var filled:     Spelling       = Spelling{s: s, buf: res_buf.ok};
+    val err_filled: err[fail.Fail] = spell(?filled, t);
+    if (sel err_filled.err) {
+        A.deallocate[char](s.alloc, res_buf.ok, sized.len + 1);
+        ret res[str, fail.Fail].err{err_filled.err};
     }
-    buf[res_write_type_str.ok] = 0;
-    ret res[str, fail.Fail].ok{buf};
+    filled.buf[filled.len] = 0;
+    ret res[str, fail.Fail].ok{filled.buf};
 }
 
 # the annotation `tid` of the syntax `a` as its source spells it, each run of white space one
@@ -102,191 +124,139 @@ fun is_space(c: u8) bool {
     ret c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-# a buffer the write pass never terminated
-fun type_str_free_sized(s: *session.Session, buf: str, len: usize) {
-    A.deallocate[char](s.alloc, buf, len + 1);
-}
-
 # release a spelled type; a nil spelling owns nothing
 pub fun type_str_free(s: *session.Session, owned: str) {
     if (owned == nil) { ret; }
     A.deallocate[char](s.alloc, owned, str_len(owned) + 1);
 }
 
-# the spelled length of a type; a kind no arm names is an internal failure
-fun type_str_len(s: *session.Session, t: type_kind.TypeId) res[usize, fail.Fail] {
-    if (type_kind.is_error(t) || type_kind.is_nil(t)) { ret res[usize, fail.Fail].ok{7}; }
-    if (stack.exhausted())                            { ret res[usize, fail.Fail].err{nesting()}; }
-
-    val opt_type: opt[*type.Type] = type.get(s.types, t);
-    if (!sel opt_type.some) { ret res[usize, fail.Fail].err{fail.message("typename: a type id names no type in the store")}; }
+# append the spelling of a type; a kind no arm names is an internal failure
+fun spell(w: *Spelling, t: type_kind.TypeId) err[fail.Fail] {
+    if (type_kind.is_error(t) || type_kind.is_nil(t)) {
+        put(w, "<error>");
+        ret err[fail.Fail].ok{};
+    }
+    if (stack.exhausted()) { ret err[fail.Fail].err{nesting()}; }
+    val opt_type: opt[*type.Type] = type.get(w.s.types, t);
+    if (sel opt_type.none) { ret err[fail.Fail].err{fail.message("typename: a type id names no type in the store")}; }
     val tp: *type.Type         = opt_type.some;
     val k:  type_kind.TypeKind = tp.kind;
 
-    if (type_prim.is_prim(k))        { ret res[usize, fail.Fail].ok{type_prim.prim_spelling_len(k)}; }
-    if (k == type_kind.TYPE_POINTER) { ret len_after(s, 1, tp.data.pointer.base); }
-    if (k == type_kind.TYPE_SECRET)  { ret len_after(s, 1, tp.data.secret.base); }
+    if (type_prim.is_prim(k)) {
+        put(w, type_prim.prim_name(k));
+        ret err[fail.Fail].ok{};
+    }
+
+    # a type over another
+    if (k == type_kind.TYPE_POINTER) {
+        put(w, "*");
+        ret spell(w, tp.data.pointer.base);
+    }
+    if (k == type_kind.TYPE_SECRET) {
+        put(w, "^");
+        ret spell(w, tp.data.secret.base);
+    }
     if (k == type_kind.TYPE_ARRAY) {
-        ret len_after(s, 1 + decimal_len(tp.data.array.count::usize) + 1, tp.data.array.base);
+        put(w, "[");
+        put_decimal(w, tp.data.array.count::u64);
+        put(w, "]");
+        ret spell(w, tp.data.array.base);
     }
-    if (k == type_kind.TYPE_RUNTIME_ARRAY) { ret len_after(s, 2, tp.data.runtime.base); }
+    if (k == type_kind.TYPE_RUNTIME_ARRAY) {
+        put(w, "[]");
+        ret spell(w, tp.data.runtime.base);
+    }
     if (k == type_kind.TYPE_VECTOR) {
-        val tail:     usize                 = 1 + decimal_len(tp.data.vector.lanes::usize);
-        val opt_prim: opt[type_kind.TypeId] = type.prim(s.types, tp.data.vector.element);
-        if (sel opt_prim.some) { ret len_after(s, tail, opt_prim.some); }
-        ret res[usize, fail.Fail].ok{tail};
-    }
-    if (k == type_kind.TYPE_HANDLE) {
-        ret res[usize, fail.Fail].ok{name_str_len(s, tp.data.handle.name)};
-    }
-    if (k == type_kind.TYPE_ABI) {
-        ret res[usize, fail.Fail].ok{name_str_len(s, tp.data.abi.name)};
-    }
-    if (k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI || k == type_kind.TYPE_TAG) {
-        ret res[usize, fail.Fail].ok{name_str_len(s, tp.data.nominal.name)};
-    }
-    if (k == type_kind.TYPE_GENERIC_PARAM) {
-        ret res[usize, fail.Fail].ok{name_str_len(s, tp.data.generic_param.name)};
-    }
-    if (k == type_kind.TYPE_INSTANCE) { ret instance_str_len(s, tp); }
-    if (k == type_kind.TYPE_FUN)      { ret fun_str_len(s, tp); }
-    if (k == type_kind.TYPE_PACK)     { ret res[usize, fail.Fail].ok{3}; }
-    if (k == type_kind.TYPE_CASE_SELECTOR) {
-        ret len_after(s, 1 + name_str_len(s, tp.data.case_selector.case_name), tp.data.case_selector.tag_type);
-    }
-    ret res[usize, fail.Fail].err{unknown_kind(s, k, "the type spelling's sizing pass")};
-}
-
-# `fixed` plus the spelled length of `t`
-fun len_after(s: *session.Session, fixed: usize, t: type_kind.TypeId) res[usize, fail.Fail] {
-    val res_inner: res[usize, fail.Fail] = type_str_len(s, t);
-    if (sel res_inner.err) { ret res_inner; }
-    ret res[usize, fail.Fail].ok{fixed + res_inner.ok};
-}
-
-# writes the spelling of a type at `k` and answers the cursor after it; a kind
-# no arm names is an internal failure
-fun write_type_str(s: *session.Session, buf: str, k: usize, t: type_kind.TypeId) res[usize, fail.Fail] {
-    if (type_kind.is_error(t) || type_kind.is_nil(t)) { ret res[usize, fail.Fail].ok{write_kw(buf, k, "<error>")}; }
-    if (stack.exhausted())                            { ret res[usize, fail.Fail].err{nesting()}; }
-
-    val opt_type: opt[*type.Type] = type.get(s.types, t);
-    if (!sel opt_type.some) { ret res[usize, fail.Fail].err{fail.message("typename: a type id names no type in the store")}; }
-    val tp:   *type.Type         = opt_type.some;
-    val kind: type_kind.TypeKind = tp.kind;
-
-    if (type_prim.is_prim(kind)) { ret res[usize, fail.Fail].ok{write_kw(buf, k, type_prim.prim_name(kind))}; }
-    if (kind == type_kind.TYPE_POINTER) {
-        ret write_type_str(s, buf, write_char(buf, k, '*'), tp.data.pointer.base);
-    }
-    if (kind == type_kind.TYPE_SECRET) {
-        ret write_type_str(s, buf, write_char(buf, k, '^'), tp.data.secret.base);
-    }
-    if (kind == type_kind.TYPE_ARRAY) {
-        var w: usize = write_char(buf, k, '[');
-        w = write_decimal(buf, w, tp.data.array.count::usize);
-        w = write_char(buf, w, ']');
-        ret write_type_str(s, buf, w, tp.data.array.base);
-    }
-    if (kind == type_kind.TYPE_RUNTIME_ARRAY) {
-        var w: usize = write_char(buf, k, '[');
-        w = write_char(buf, w, ']');
-        ret write_type_str(s, buf, w, tp.data.runtime.base);
-    }
-    if (kind == type_kind.TYPE_VECTOR) {
-        var w:        usize                 = k;
-        val opt_prim: opt[type_kind.TypeId] = type.prim(s.types, tp.data.vector.element);
+        val opt_prim: opt[type_kind.TypeId] = type.prim(w.s.types, tp.data.vector.element);
         if (sel opt_prim.some) {
-            val res_write_type_str: res[usize, fail.Fail] = write_type_str(s, buf, w, opt_prim.some);
-            if (sel res_write_type_str.err) { ret res_write_type_str; }
-            w = res_write_type_str.ok;
+            val err_element: err[fail.Fail] = spell(w, opt_prim.some);
+            if (sel err_element.err) { ret err_element; }
         }
-        w = write_char(buf, w, 'x');
-        ret res[usize, fail.Fail].ok{write_decimal(buf, w, tp.data.vector.lanes::usize)};
+        put(w, "x");
+        put_decimal(w, tp.data.vector.lanes::u64);
+        ret err[fail.Fail].ok{};
     }
-    if (kind == type_kind.TYPE_HANDLE) {
-        ret res[usize, fail.Fail].ok{write_name(s, buf, k, tp.data.handle.name)};
+    if (k == type_kind.TYPE_CASE_SELECTOR) {
+        val err_tag: err[fail.Fail] = spell(w, tp.data.case_selector.tag_type);
+        if (sel err_tag.err) { ret err_tag; }
+        put(w, ".");
+        put(w, name_str(w.s, tp.data.case_selector.case_name));
+        ret err[fail.Fail].ok{};
     }
-    if (kind == type_kind.TYPE_ABI) {
-        ret res[usize, fail.Fail].ok{write_name(s, buf, k, tp.data.abi.name)};
-    }
-    if (kind == type_kind.TYPE_REC || kind == type_kind.TYPE_UNI || kind == type_kind.TYPE_TAG) {
-        ret res[usize, fail.Fail].ok{write_name(s, buf, k, tp.data.nominal.name)};
-    }
-    if (kind == type_kind.TYPE_GENERIC_PARAM) {
-        ret res[usize, fail.Fail].ok{write_name(s, buf, k, tp.data.generic_param.name)};
-    }
-    if (kind == type_kind.TYPE_INSTANCE) {
-        ret write_instance(s, buf, k, tp);
-    }
-    if (kind == type_kind.TYPE_FUN) {
-        ret write_fun(s, buf, k, tp);
-    }
-    if (kind == type_kind.TYPE_PACK) {
-        ret res[usize, fail.Fail].ok{write_kw(buf, k, "...")};
-    }
-    if (kind == type_kind.TYPE_CASE_SELECTOR) {
-        val res_write_type_str: res[usize, fail.Fail] = write_type_str(s, buf, k, tp.data.case_selector.tag_type);
-        if (sel res_write_type_str.err) { ret res_write_type_str; }
-        val w: usize = write_char(buf, res_write_type_str.ok, '.');
-        ret res[usize, fail.Fail].ok{write_name(s, buf, w, tp.data.case_selector.case_name)};
-    }
-    ret res[usize, fail.Fail].err{unknown_kind(s, kind, "the type spelling's write pass")};
+
+    # a type of several others
+    if (k == type_kind.TYPE_INSTANCE) { ret spell_instance(w, tp); }
+    if (k == type_kind.TYPE_FUN)      { ret spell_fun(w, tp); }
+    val nominal: bool = k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI || k == type_kind.TYPE_TAG;
+    if (nominal && tp.data.nominal.incarnation != 0) { ret spell_anonymous(w, t, k); }
+
+    # a type known by its name
+    if (nominal)                           { put(w, name_str(w.s, tp.data.nominal.name)); }
+    or (k == type_kind.TYPE_HANDLE)        { put(w, name_str(w.s, tp.data.handle.name)); }
+    or (k == type_kind.TYPE_ABI)           { put(w, name_str(w.s, tp.data.abi.name)); }
+    or (k == type_kind.TYPE_GENERIC_PARAM) { put(w, name_str(w.s, tp.data.generic_param.name)); }
+    or (k == type_kind.TYPE_PACK)          { put(w, "..."); }
+    or                                     { ret err[fail.Fail].err{unknown_kind(w.s, k)}; }
+    ret err[fail.Fail].ok{};
 }
 
-fun instance_str_len(s: *session.Session, tp: *type.Type) res[usize, fail.Fail] {
-    var total: usize = instance_name_len(s, tp);
-    total = total + 1;
-    val args_start: u32 = tp.data.instance.args_start;
-    val args_len:   u32 = tp.data.instance.args_len;
-    var i:          u32 = 0;
-    for (i < args_len) {
-        if (i > 0) { total = total + 2; }
-        val res_arg: res[usize, fail.Fail] = type_str_len(s, instance_arg(s, args_start + i));
-        if (sel res_arg.err) { ret res_arg; }
-        total = total + res_arg.ok;
-        i     = i + 1;
+# append the anonymous record or union `t` of kind `k` as its fields, since it has no name that
+# tells it from another, cut where it is too deep or its fields are not known
+fun spell_anonymous(w: *Spelling, t: type_kind.TypeId, k: type_kind.TypeKind) err[fail.Fail] {
+    if (k == type_kind.TYPE_UNI) { put(w, "uni {"); }
+    or                           { put(w, "rec {"); }
+    val opt_table: opt[*type_field.Table] = type.field_table_for(w.s.types, t);
+    val cut:       bool                   = sel opt_table.none || w.anonymous == ANONYMOUS_DEPTH;
+    if (cut) {
+        put(w, " ... }");
+        ret err[fail.Fail].ok{};
     }
-    total = total + 1;
-    ret res[usize, fail.Fail].ok{total};
-}
 
-fun write_instance(s: *session.Session, buf: str, k: usize, tp: *type.Type) res[usize, fail.Fail] {
-    var w: usize = write_instance_name(s, buf, k, tp);
-    w = write_char(buf, w, '[');
-    val args_start: u32 = tp.data.instance.args_start;
-    val args_len:   u32 = tp.data.instance.args_len;
-    var i:          u32 = 0;
-    for (i < args_len) {
-        if (i > 0) { w = write_kw(buf, w, ", "); }
-        val res_write_type_str: res[usize, fail.Fail] = write_type_str(s, buf, w, instance_arg(s, args_start + i));
-        if (sel res_write_type_str.err) { ret res_write_type_str; }
-        w = res_write_type_str.ok;
+    w.anonymous = w.anonymous + 1;
+    fin { w.anonymous = w.anonymous - 1; }
+    var i: u32 = 0;
+    for (i < type.field_count(w.s.types, t)) {
+        val opt_field: opt[*type_field.Entry] = type.field_at(w.s.types, t, i);
+        if (sel opt_field.none) { ret err[fail.Fail].err{fail.message("typename: a field table holds fewer fields than it counts")}; }
+        put(w, " ");
+        put(w, name_str(w.s, opt_field.some.name));
+        put(w, ": ");
+        val err_field: err[fail.Fail] = spell(w, opt_field.some.ty);
+        if (sel err_field.err) { ret err_field; }
+        put(w, ";");
         i = i + 1;
     }
-    w = write_char(buf, w, ']');
-    ret res[usize, fail.Fail].ok{w};
+    put(w, " }");
+    ret err[fail.Fail].ok{};
+}
+
+# append the generic an instance is of and its type arguments
+fun spell_instance(w: *Spelling, tp: *type.Type) err[fail.Fail] {
+    put(w, name_str(w.s, nominal_name_of(w.s, tp.data.instance.nominal)));
+    put(w, "[");
+    val err_args: err[fail.Fail] = spell_list(w, tp.data.instance.args_start, tp.data.instance.args_len);
+    if (sel err_args.err) { ret err_args; }
+    put(w, "]");
+    ret err[fail.Fail].ok{};
+}
+
+# append the `n` types from `start` of the shared parameter store, comma separated
+fun spell_list(w: *Spelling, start: u32, n: u32) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < n) {
+        if (i > 0) { put(w, ", "); }
+        val err_one: err[fail.Fail] = spell(w, param_at(w.s, start + i));
+        if (sel err_one.err) { ret err_one; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
 }
 
 # the type at `idx` in the shared parameter store, or the error type when absent
-fun instance_arg(s: *session.Session, idx: u32) type_kind.TypeId {
+fun param_at(s: *session.Session, idx: u32) type_kind.TypeId {
     val opt_arg: opt[type_kind.TypeId] = type.get_param(s.types, idx);
     if (!sel opt_arg.some) { ret type_kind.TYPE_ERROR; }
     ret opt_arg.some;
-}
-
-fun instance_name_len(s: *session.Session, tp: *type.Type) usize {
-    val generic_nominal: type_kind.TypeId = tp.data.instance.nominal;
-    val name:            intern.StrId     = nominal_name_of(s, generic_nominal);
-    if (intern.str_is_nil(name)) { ret 6; }
-    ret name_str_len(s, name);
-}
-
-fun write_instance_name(s: *session.Session, buf: str, k: usize, tp: *type.Type) usize {
-    val generic_nominal: type_kind.TypeId = tp.data.instance.nominal;
-    val name:            intern.StrId     = nominal_name_of(s, generic_nominal);
-    if (intern.str_is_nil(name)) { ret write_kw(buf, k, "<anon>"); }
-    ret write_name(s, buf, k, name);
 }
 
 fun nominal_name_of(s: *session.Session, t: type_kind.TypeId) intern.StrId {
@@ -318,63 +288,29 @@ fun convention_prefix(tp: *type.Type) str {
     ret "";
 }
 
-fun fun_str_len(s: *session.Session, tp: *type.Type) res[usize, fail.Fail] {
-    var total:        usize = 4 + str_len(pure_prefix(tp)) + str_len(convention_prefix(tp)) + str_len(timed_prefix(tp));
-    val params_start: u32   = tp.data.fn.params_start;
-    val params_len:   u32   = tp.data.fn.params_len;
-    var i:            u32   = 0;
-    for (i < params_len) {
-        if (i > 0) { total = total + 2; }
-        val res_param: res[usize, fail.Fail] = type_str_len(s, instance_arg(s, params_start + i));
-        if (sel res_param.err) { ret res_param; }
-        total = total + res_param.ok;
-        i     = i + 1;
-    }
+# append a function type under the attributes it is marked with
+fun spell_fun(w: *Spelling, tp: *type.Type) err[fail.Fail] {
+    put(w, pure_prefix(tp));
+    put(w, convention_prefix(tp));
+    put(w, timed_prefix(tp));
+    put(w, "fun(");
+    val err_params: err[fail.Fail] = spell_list(w, tp.data.fn.params_start, tp.data.fn.params_len);
+    if (sel err_params.err) { ret err_params; }
     if (tp.data.fn.c_variadic) {
-        if (params_len > 0) { total = total + 2; }
-        total = total + 3;
+        if (tp.data.fn.params_len > 0) { put(w, ", "); }
+        put(w, "...");
     }
-    total = total + 1;
-    if (!type_kind.is_nil(tp.data.fn.ret_type)) {
-        ret len_after(s, total + 1, tp.data.fn.ret_type);
-    }
-    ret res[usize, fail.Fail].ok{total};
+    put(w, ")");
+    if (type_kind.is_nil(tp.data.fn.ret_type)) { ret err[fail.Fail].ok{}; }
+    put(w, " ");
+    ret spell(w, tp.data.fn.ret_type);
 }
 
-fun write_fun(s: *session.Session, buf: str, k: usize, tp: *type.Type) res[usize, fail.Fail] {
-    var w: usize = write_kw(buf, k, pure_prefix(tp));
-    w = write_kw(buf, w, convention_prefix(tp));
-    w = write_kw(buf, w, timed_prefix(tp));
-    w = write_kw(buf, w, "fun");
-    w = write_char(buf, w, '(');
-    val params_start: u32 = tp.data.fn.params_start;
-    val params_len:   u32 = tp.data.fn.params_len;
-    var i:            u32 = 0;
-    for (i < params_len) {
-        if (i > 0) { w = write_kw(buf, w, ", "); }
-        val res_write_type_str: res[usize, fail.Fail] = write_type_str(s, buf, w, instance_arg(s, params_start + i));
-        if (sel res_write_type_str.err) { ret res_write_type_str; }
-        w = res_write_type_str.ok;
-        i = i + 1;
-    }
-    if (tp.data.fn.c_variadic) {
-        if (params_len > 0) { w = write_kw(buf, w, ", "); }
-        w = write_kw(buf, w, "...");
-    }
-    w = write_char(buf, w, ')');
-    if (!type_kind.is_nil(tp.data.fn.ret_type)) {
-        w = write_char(buf, w, ' ');
-        ret write_type_str(s, buf, w, tp.data.fn.ret_type);
-    }
-    ret res[usize, fail.Fail].ok{w};
-}
-
-fun name_str_len(s: *session.Session, name: intern.StrId) usize {
-    ret str_len(name_str(s, name));
-}
-
-# the spelling of a type's name; an anonymous type, whose name is absent or
-# empty, is spelled `<anon>`
+# the spelling of a declared name
+# ---
+# s:    the session whose interner holds it
+# name: the name
+# ret:  its text, borrowed from the interner, or `<anon>` for a name absent or empty
 pub fun name_str(s: *session.Session, name: intern.StrId) str {
     if (intern.str_is_nil(name)) { ret "<anon>"; }
     val spelled: str = intern.text(s.interner, name);
@@ -382,26 +318,16 @@ pub fun name_str(s: *session.Session, name: intern.StrId) str {
     ret spelled;
 }
 
-fun write_name(s: *session.Session, buf: str, k: usize, name: intern.StrId) usize {
-    ret write_kw(buf, k, name_str(s, name));
+# append `text`, or only its length while the spelling is sized
+fun put(w: *Spelling, text: str) {
+    val n: usize = str_len(text);
+    if (w.buf != nil) { memory.raw_copy((?w.buf[w.len])::ptr, text::ptr, n); }
+    w.len = w.len + n;
 }
 
-fun write_char(buf: str, k: usize, c: char) usize {
-    buf[k] = c;
-    ret k + 1;
-}
-
-fun write_kw(buf: str, k: usize, text: str) usize {
-    val len: usize = str_len(text);
-    memory.raw_copy((buf::usize + k)::ptr, text::ptr, len);
-    ret k + len;
-}
-
-fun decimal_len(n: usize) usize {
-    var digits: [std_format.DECIMAL_MAX]u8;
-    ret std_format.put_u64(?digits[0], n::u64);
-}
-
-fun write_decimal(buf: str, k: usize, n: usize) usize {
-    ret k + std_format.put_u64((buf::usize + k)::*u8, n::u64);
+# append `n` in decimal
+fun put_decimal(w: *Spelling, n: u64) {
+    var digits: [std_format.DECIMAL_MAX + 1]u8;
+    digits[std_format.put_u64(?digits[0], n)] = 0;
+    put(w, ?digits[0]);
 }
