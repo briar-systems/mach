@@ -15,10 +15,14 @@ when its unit begins without running. a unit reads the offers of the modules its
 instance's code, lowered in the unit that reaches it, extends past the modules the unit imports, its own module's
 where it is a test object, which declares what its normal object defines, and of every module an offer it chose a
 piece of refers to in turn, since a chosen body declares the functions of those modules and their bodies are in
-their offers. an offer so carries the modules its module's lowered code refers to (storage.Offer). its prepare reads
+their offers. an offer so carries the modules its module's lowered code refers to (storage.Offer).
+a unit follows them sixteen steps on from its own code (`STEPS_MOST`), so a chain of n modules costs each unit a fixed
+count of bodies and not up to n of them. a function past the last step stays a call, and the unit defining it expands
+what it calls. only the offer of a module defining an `inline("always")` function is read however far on it lies, so
+each of its calls is expanded. a unit's prepare reads
 no offer, and its run, once lowered, waits until each of them is handed over (`chosen`), never for an import's
 compile, so each offer it reads is the one its import's source makes whatever the thread count. the pieces chosen
-are the least set closed under that rule, which no order of reading changes, so the binary does not depend on
+are the least set closed under those rules, which no order of reading changes, so the binary does not depend on
 timing. every module code refers to is one the unit imports, directly or not, so its unit runs first. the unit's
 completion on the owner, in unit order, then moves the offer its run made onto the module's entry (storage.Offer),
 whose bytes stay where the importers read them. the compile binds, in that order, the pieces of each offer chosen on
