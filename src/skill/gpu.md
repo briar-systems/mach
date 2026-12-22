@@ -649,7 +649,7 @@ val total: u32 = subgroup_add(3, 0, lane);   # needs --env vulkan1.1+ and ext Gr
 
 `*T` is one spelling for two kinds:
 
-- **Logical** pointers are made by `?place` on a local, an interface variable or part of one. They can be passed to a function, but never stored, returned, compared or cast.
+- **Logical** pointers are made by `?place` on a local, an interface variable or part of one. They can be passed to a function, but never stored, returned, compared or cast. Only `p[0]`, which is `@p`, indexes one that points to no array.
 - **Physical** pointers are read from memory, made from a `u64` (`addr::*Node`), returned, or `nil`. They are full pointers: stored, compared, stepped and cast. They need `PhysicalStorageBufferAddresses` (selected by `vulkan1.3` and no `env`). Comparing, ordering or casting one needs `Int64`.
 
 ```mach

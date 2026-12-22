@@ -686,7 +686,8 @@ the storage class of every pointer on that target.
   interface variable, or an element or member of one. `?place` makes one, and so
   does an access through one. It has no address. It can be handed to a function,
   but it cannot be stored in memory, returned, compared, ordered, cast to an
-  integer or stepped across whole objects.
+  integer or stepped across whole objects. Indexing one at a constant `0` steps nothing,
+  so `p[0]` is `@p` and `p[0][i]` indexes the array `p` points to.
 - A **physical** pointer is an address in a buffer the host passes by its device
   address (`vkGetBufferDeviceAddress`). A pointer read from memory is one, since
   memory holds no logical pointer. So is one made from an integer (`addr::*Node`),
@@ -725,7 +726,7 @@ laid out by the std430 rules a `#[gpu.storage]` block follows (see [attributes.m
 for vectors where the environment states relaxed block layout, and refused with
 `spirv.interface` at the first access that reaches it where mach's layout disagrees with them. The stride
 it is indexed and stepped by is the pointee's size rounded up to its alignment, held to the same rules
-as an array's in a storage block is, and refused at the first index or step where they disagree. A
+as an array's in a storage block is, and refused at the first index or step where they disagree, but for a constant `0`, which steps nothing. A
 `*Rec` of `rec Rec { a: f32x4; b: f32; }` is 20 bytes at a stride of 20 where std430 strides it by 32, so
 `p[i]` is refused and `p.b` is not: pad the record to 32 bytes, or raise it with `#[align(16)]`. A record that reaches itself through
 pointers, like `Node` above, is a recursive type, and so is a set of records that
