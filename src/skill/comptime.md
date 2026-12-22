@@ -638,5 +638,5 @@ def Copy: [$length_of(LOGO)]u8;
 | `embed.type` | an element type other than `u8` |
 | `embed.size` | `[N]u8` disagrees with the file, naming both counts |
 | `embed.target` | on a `var` or anything but a `val` |
-| `embed.escapes_root` | the path leaves the project root or goes through a symlink |
+| `embed.escapes_root` | the path or the file it links to leaves the project root, or a directory on the way is a symlink |
 | `embed.unreadable` | the file does not exist or cannot be read, naming the resolved path |
