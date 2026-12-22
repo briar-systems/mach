@@ -1,10 +1,10 @@
 # the compiler session: the state one process keeps across its builds
 #
-# a session owns the stores the phases read and write, each worked by its own module: the
-# diagnostics, the interned names, the types and their facts, the query database, the module
-# registry, the open buffers, the embedded files and what is retained between builds. it loads a
-# file's text as an input of the query database, and expires every view borrowed from it when an
-# input changes.
+# a session owns the stores the phases read and write, which it hands them as one `Stores`
+# (mach.session.stores), and beside them the driver's own state, which no phase is handed: the
+# diagnostics, the query database, the open buffers and what is retained between builds. each is
+# worked by its own module. a session loads a file's text as an input of the query database, and
+# expires every view borrowed from it when an input changes.
 
 use std.allocator.heap;
 use system_os: std.system.os;
@@ -30,6 +30,7 @@ use session_embed: mach.session.embed;
 use mach.session.module;
 use mach.session.query;
 use mach.session.retention;
+use mach.session.stores;
 use mach.type;
 use type_query: mach.type.query;
 
@@ -37,48 +38,41 @@ use type_query: mach.type.query;
 # editor hold it across builds, so no released module takes it
 pub val FILE_TEXT: query.Kind = query.Kind{name: "file text", role: query.INPUT, owner: query.KEY_UNOWNED};
 
-# the compiler's state across builds: the stores the phases read and write, each owned and
-# worked by its own module, and the generation of the views borrowed from them
+# the compiler's state across builds: the stores the phases read and write, and the driver's own
+# ---
+# view_generation: counts the changes that expired every view borrowed from the session
+# alloc:           owns what the session holds
+# build_alloc:     what a build's project allocates from
+# backing:         the freeing allocator scratch work draws from and returns to: it outlives the
+#                  session and is shared by its codegen workers, so it is safe across threads.
+#                  `alloc` unless the session's owner names its root
+# spans:           the spans a module's own heap draws from and gives back to, which the
+#                  session's owner names for a session that compiles; nil for one that never does
+# stores:          what a phase is handed of the session. the session owns each store, except the
+#                  texts of a map it shares with the other sessions of an invocation, which
+#                  outlives them
+# owns_sources:    `stores.sources` is the session's own
+# diags:           what the phases report outside a query
+# queries:         the query database, the driver's alone
+# parse_sequence:  the last number given to a parse of a source
+# overlays:        the open buffers' texts, standing in for their files
+# retention:       which modules the session keeps products for between builds
+# environ:         the environment the processes the session starts inherit: the process's own
+#                  unless the session's owner names another
 pub rec Session {
     view_generation: u64;
     alloc:           *A.Allocator;
     build_alloc:     *A.Allocator;
-    # the freeing allocator scratch work draws from and returns to: it outlives
-    # the session and is shared by its codegen workers, so it is safe across
-    # threads. `alloc` unless the session's owner names its root
-    backing: *A.Allocator;
-    # the spans a module's own heap draws from and gives back to, which the session's
-    # owner names for a session that compiles; nil for one that never does
-    spans: *heap.Pool;
-    # the texts every location the session hands out names: its own, or one it shares with
-    # the other sessions of an invocation, which outlives them
-    sources:      *base_source.SourceMap;
-    owns_sources: bool;
-    diags:        diagnostic.DiagnosticStore;
-    # the shared stores, each held behind a handle the session owns, so a worker can be handed a
-    # view whose handles name its own layer over them
-    interner: *intern.Interner;
-    types:    *type.TypeInterner;
-    # the facts derived from the type store, read and written only by mach.type.query
-    type_facts: *type_query.Facts;
-
-    queries:        query.QueryDb;
-    parse_sequence: u64;
-
-    # the identities of the modules the session has loaded
-    modules: module.Registry;
-
-    # the open buffers' texts, standing in for their files
-    overlays: overlay.Store;
-
-    embeds: session_embed.EmbedCache;
-
-    # which modules the session keeps products for between builds
-    retention: retention.Retention;
-
-    # the environment the processes the session starts inherit: the process's own unless the
-    # session's owner names another
-    environ: system_os.Environment;
+    backing:         *A.Allocator;
+    spans:           *heap.Pool;
+    stores:          stores.Stores;
+    owns_sources:    bool;
+    diags:           diagnostic.DiagnosticStore;
+    queries:         query.QueryDb;
+    parse_sequence:  u64;
+    overlays:        overlay.Store;
+    retention:       retention.Retention;
+    environ:         system_os.Environment;
 }
 
 # a session holding its own source map
@@ -111,14 +105,9 @@ fun made(alloc: *A.Allocator, names: intern.Interner, shared: *base_source.Sourc
     s.spans           = nil;
     s.view_generation = 1;
     s.environ         = system_os.Environment.inherit{};
-    s.sources         = shared;
+    s.stores          = stores.Stores{alloc: alloc, sources: shared};
     s.owns_sources    = false;
     s.diags           = diagnostic.store_init(alloc);
-
-    s.interner   = nil;
-    s.types      = nil;
-    s.type_facts = nil;
-    s.modules    = module.registry_init(alloc);
     # each part made so far is released when init does not complete
     var complete:    bool            = false;
     var has_types:   bool            = false;
@@ -126,46 +115,54 @@ fun made(alloc: *A.Allocator, names: intern.Interner, shared: *base_source.Sourc
     var named:       intern.Interner = names;
     fin {
         if (!complete) {
-            if (has_queries)       { query.dnit(?s.queries); }
-            if (has_types)         { type.dnit(s.types); }
-            if (s.interner == nil) { intern.dnit(?named); }
-            or                     { intern.dnit(s.interner); }
+            if (has_queries)              { query.dnit(?s.queries); }
+            if (has_types)                { type.dnit(s.stores.types); }
+            if (s.stores.interner == nil) { intern.dnit(?named); }
+            or                            { intern.dnit(s.stores.interner); }
             stores_free(?s);
             diagnostic.store_dnit(?s.diags);
             sources_dnit(?s);
         }
     }
+
+    # each store stands behind a handle, so the stores a unit is handed can name its own layer over it
     val res_names: res[*intern.Interner, A.Error] = A.allocate[intern.Interner](alloc, 1);
     if (sel res_names.err) { ret res[Session, fail.Fail].err{fail.refused(res_names.err)}; }
-    s.interner  = res_names.ok;
-    @s.interner = named;
+    s.stores.interner  = res_names.ok;
+    @s.stores.interner = named;
     val res_types: res[*type.TypeInterner, A.Error] = A.allocate[type.TypeInterner](alloc, 1);
     if (sel res_types.err) { ret res[Session, fail.Fail].err{fail.refused(res_types.err)}; }
-    s.types = res_types.ok;
+    s.stores.types = res_types.ok;
     val res_facts: res[*type_query.Facts, A.Error] = A.allocate[type_query.Facts](alloc, 1);
     if (sel res_facts.err) { ret res[Session, fail.Fail].err{fail.refused(res_facts.err)}; }
-    s.type_facts = res_facts.ok;
+    s.stores.type_facts  = res_facts.ok;
+    @s.stores.type_facts = type_query.facts_init(alloc);
+    val res_registry: res[*module.Registry, A.Error] = A.allocate[module.Registry](alloc, 1);
+    if (sel res_registry.err) { ret res[Session, fail.Fail].err{fail.refused(res_registry.err)}; }
+    s.stores.modules  = res_registry.ok;
+    @s.stores.modules = module.registry_init(alloc);
+    val res_embeds: res[*session_embed.EmbedCache, A.Error] = A.allocate[session_embed.EmbedCache](alloc, 1);
+    if (sel res_embeds.err) { ret res[Session, fail.Fail].err{fail.refused(res_embeds.err)}; }
+    s.stores.embeds  = res_embeds.ok;
+    @s.stores.embeds = session_embed.init(alloc);
     if (shared == nil) {
         val res_held: res[*base_source.SourceMap, A.Error] = A.allocate[base_source.SourceMap](alloc, 1);
         if (sel res_held.err) { ret res[Session, fail.Fail].err{fail.refused(res_held.err)}; }
-        s.sources      = res_held.ok;
-        @s.sources     = base_source.init(alloc);
-        s.owns_sources = true;
+        s.stores.sources  = res_held.ok;
+        @s.stores.sources = base_source.init(alloc);
+        s.owns_sources    = true;
     }
 
-    s.overlays    = overlay.store_init(alloc);
-    s.embeds      = session_embed.init(alloc);
-    @s.type_facts = type_query.facts_init(alloc);
-
-    val err_types: err[fail.Fail] = type.init(s.types, alloc);
+    val err_types: err[fail.Fail] = type.init(s.stores.types, alloc);
     if (sel err_types.err) { ret res[Session, fail.Fail].err{err_types.err}; }
     has_types = true;
 
+    # what the driver alone works
+    s.overlays = overlay.store_init(alloc);
     val res_queries: res[query.QueryDb, fail.Fail] = query.init(alloc);
     if (sel res_queries.err) { ret res[Session, fail.Fail].err{res_queries.err}; }
     s.queries   = res_queries.ok;
     has_queries = true;
-
     val res_retention: res[retention.Retention, fail.Fail] = retention.init(alloc);
     if (sel res_retention.err) { ret res[Session, fail.Fail].err{res_retention.err}; }
     s.retention = res_retention.ok;
@@ -180,14 +177,14 @@ pub fun dnit(s: *Session) {
 
     overlay.store_dnit(?s.overlays);
 
-    module.registry_dnit(?s.modules);
+    module.registry_dnit(s.stores.modules);
 
     retention.dnit(?s.retention);
     query.dnit(?s.queries);
-    session_embed.dnit(?s.embeds);
-    type_query.facts_dnit(s.type_facts);
-    type.dnit(s.types);
-    intern.dnit(s.interner);
+    session_embed.dnit(s.stores.embeds);
+    type_query.facts_dnit(s.stores.type_facts);
+    type.dnit(s.stores.types);
+    intern.dnit(s.stores.interner);
     stores_free(s);
 
     diagnostic.store_dnit(?s.diags);
@@ -196,21 +193,26 @@ pub fun dnit(s: *Session) {
 
 # give back the storage of the session's store handles, whose contents are already released
 fun stores_free(s: *Session) {
-    if (s.type_facts != nil) { A.deallocate[type_query.Facts](s.alloc, s.type_facts, 1); }
-    if (s.types != nil)      { A.deallocate[type.TypeInterner](s.alloc, s.types, 1); }
-    if (s.interner != nil)   { A.deallocate[intern.Interner](s.alloc, s.interner, 1); }
-    s.type_facts = nil;
-    s.types      = nil;
-    s.interner   = nil;
+    val st: *stores.Stores = ?s.stores;
+    if (st.embeds != nil)     { A.deallocate[session_embed.EmbedCache](s.alloc, st.embeds, 1); }
+    if (st.modules != nil)    { A.deallocate[module.Registry](s.alloc, st.modules, 1); }
+    if (st.type_facts != nil) { A.deallocate[type_query.Facts](s.alloc, st.type_facts, 1); }
+    if (st.types != nil)      { A.deallocate[type.TypeInterner](s.alloc, st.types, 1); }
+    if (st.interner != nil)   { A.deallocate[intern.Interner](s.alloc, st.interner, 1); }
+    st.embeds     = nil;
+    st.modules    = nil;
+    st.type_facts = nil;
+    st.types      = nil;
+    st.interner   = nil;
 }
 
 # release the source map a session owns; a shared one is its invocation's
 fun sources_dnit(s: *Session) {
-    if (!s.owns_sources || s.sources == nil) { ret; }
-    base_source.dnit(s.sources);
-    A.deallocate[base_source.SourceMap](s.alloc, s.sources, 1);
-    s.sources      = nil;
-    s.owns_sources = false;
+    if (!s.owns_sources || s.stores.sources == nil) { ret; }
+    base_source.dnit(s.stores.sources);
+    A.deallocate[base_source.SourceMap](s.alloc, s.stores.sources, 1);
+    s.stores.sources = nil;
+    s.owns_sources   = false;
 }
 
 # a change to the session's inputs or module identities expires every view borrowed from it. exhaustion
@@ -228,7 +230,7 @@ pub fun reset_type_projection(s: *Session) err[fail.Fail] {
         ret err[fail.Fail].err{fail.message("cannot replace type projections while query products are borrowed")};
     }
     expire_views(s);
-    type.field_projection_reset(s.types);
+    type.field_projection_reset(s.stores.types);
     ret err[fail.Fail].ok{};
 }
 
@@ -256,7 +258,7 @@ pub fun load_source(s: *Session, path: str, text: str) res[base_source.FileId, f
     val key: str = res_key.ok;
     fin { str_free(s.alloc, key); }
     if (str_len(text) > 0xFFFFFFFF::usize) { ret res[base_source.FileId, fail.Fail].err{fail.message("source input exceeds the query byte extent")}; }
-    val res_staged: res[base_source.PreparedLoad, base_source.Error] = base_source.prepare_load(s.sources, key, text);
+    val res_staged: res[base_source.PreparedLoad, base_source.Error] = base_source.prepare_load(s.stores.sources, key, text);
     if (sel res_staged.err) { ret res[base_source.FileId, fail.Fail].err{fail.source_refused(res_staged.err)}; }
     var prepared: base_source.PreparedLoad = res_staged.ok;
     fin { base_source.discard_load(?prepared); }

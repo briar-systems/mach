@@ -41,7 +41,7 @@ exceptions are described below the table.
 | `base/` | What every other area is written in: the allocation refusal, failures and diagnostics, interned strings and stores whose elements never move, source locations and the providers source text comes from, and plain utilities (array growth, checked arithmetic, 128-bit integers, floats, the binary codec, fingerprints, durations, the compiler's version). Nothing here knows the language or a build. |
 | `report/` | How running work reports itself: the status a phase ends with, the progress readout a command renders, and the results of a test run. |
 | `host/`, `host.mach` | The operating-system boundary: the primitives whose spelling differs by host, supervised child processes and their environment, directory listings, and how an output file reaches its final name. |
-| `session/`, `session.mach` | The state one compiler process keeps across its work: the session, the module table, the query database, what is retained between builds, and the files a build embeds. |
+| `session/`, `session.mach` | The state one compiler process keeps across its work: the session and the stores it hands a phase, the module table, the query database, what is retained between builds, and the files a build embeds. |
 | `type/`, `type.mach` | The type system: types, their kinds, fields and shapes, the queries over them, and deprecation notices. |
 | `target/`, `target.mach` | What a target is: its inputs and defaults, the resolved target, its facts, tags and baselines, and the capability each constant-time operation needs of it. |
 | `manifest/` | `mach.toml`: its schema and model, loading, the selection of targets, profiles and artifacts, templates, steps, and edits. |
@@ -62,9 +62,9 @@ exceptions are described below the table.
 Both exceptions are `session` and an area listed after it that import each
 other.
 
-- `session` and `type`: the session holds the type store, and the type queries
-  read the session (`session` imports `type`, and `type/query/` imports
-  `session`).
+- `session` and `type`: the session holds the type store and its facts
+  (`session` imports `type`), and a nominal type names its module by the
+  identity the module table gives it (`type` imports `session/module`).
 - `session` and `manifest`: an embedded file's path is expanded as a manifest
   template (`session/embed` imports `manifest/template`), and the manifest's
   model records the query database's revision of its source (`manifest/model`
