@@ -7217,6 +7217,17 @@ def run_failed_rebuild_keeps_serving(server: Path, timeout: float) -> None:
 
             assert_definition(session, main, defs, text)
 
+            # a complete answer needs the sibling's new text, which no build is
+            # going to read. an empty one would say the name is used nowhere
+            at = {"textDocument": {"uri": main.as_uri()}, "position": nav_position(text, " + direct + ", "direct")}
+            for method, extra in (("textDocument/references", {"context": {"includeDeclaration": True}}),
+                                  ("textDocument/prepareRename", {}),
+                                  ("textDocument/rename", {"newName": "renamed"})):
+                refused = session.call(method, {**at, **extra}).get("error") or {}
+                require(refused.get("code") == -32803
+                        and "the project does not load: " in refused.get("message", ""),
+                        f"{method} does not say why it cannot answer: {refused!r}")
+
             manifest.write_text(original, encoding="utf-8")
             session.finish()
             finished = True
