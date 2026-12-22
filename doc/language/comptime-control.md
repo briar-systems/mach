@@ -319,6 +319,33 @@ it is reported where the next sections say, unless its module is refused or not
 analysed. `mach doc` only parses, decides no gate and fires no `$error`, so it
 documents a module a build would refuse.
 
+## Names an arm binds
+
+A `$if` is not a block. What its taken arm declares stands in the scope around
+the chain, at module scope and in a function body alike, so code after the chain
+uses it. An arm that is not taken declares nothing: a use after the chain reads
+the name as if that arm were not written, which is an outer binding of it or an
+unresolved name.
+
+```mach
+fun half[T](n: i64) i64 {
+    $if ($size_of(T) == 4) {
+        val by: i64 = 2;
+    }
+    $or {
+        val by: i64 = 4;
+    }
+    ret n / by;
+}
+```
+
+This holds whichever stage decides the gate. Where an instance decides it, each
+instance binds the names of the arms it takes, and a name no taken arm binds is
+reported for that instance. Two arms of one chain may declare one name, each at
+its own type, since at most one is taken. A taken arm that repeats a name already
+bound in the scope around the chain, by the scope itself or by a taken arm of
+another chain, is refused with `name.duplicate`.
+
 ## Discarded branches
 
 A `$if` branch that isn't taken is entirely absent from the compiled
@@ -356,7 +383,9 @@ A `$if` gated on a comptime **parameter** is the other exception: because arm
 selection happens per call site (at monomorphization), name resolution and
 type checking run over **all** arms structurally, and only the selected arm is
 emitted into each instance. Each arm must therefore be independently
-resolvable and type-checkable.
+resolvable and type-checkable. A function that uses a name such an arm binds
+[after the chain](#names-an-arm-binds) is typed by each instance instead, as one
+whose types a parameter sizes is (see [fun.md](fun.md)).
 
 What only a value can decide waits for the instance. Each instance evaluates
 the gates against its own arguments, and a gate that fails there (an

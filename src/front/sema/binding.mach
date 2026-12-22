@@ -1,0 +1,150 @@
+# the binding a name has in one typing frame, where a `$if` arm may give it one
+#
+# name resolution binds the names of every arm it cannot decide and leaves each use after the
+# chain the bindings it may have (`resolve.Conditional`). type checking records the verdict of
+# each gate in the frame it walks, so the frame says which arms are taken: a name is the first of
+# its bindings whose arm is, and a name an arm not taken binds is not bound by it. lowering reads
+# the same frames, so both phases read one name alike.
+
+use collections_vector: std.collections.vector;
+use std.types.bool.bool;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use A: std.allocator;
+
+use mach.base.fail;
+use mach.base.intern;
+use front_arms: mach.front.arms;
+use mach.front.ast;
+use ast_id: mach.front.ast.id;
+use mach.front.resolve;
+use sema_instance: mach.front.sema.instance;
+
+# the typing a name is read in
+# ---
+# rr:      the resolution of the module that spells the name
+# a:       that module's tree
+# set:     the instances whose frames hold the gates' verdicts, nil where none are kept
+# frame:   the frame in `set`
+# decided: whether the frame's gates are decided as far as the reading goes. a name read before
+#          that has the binding it has past every arm
+pub rec Reading {
+    rr:      *resolve.ResolveResult;
+    a:       *ast.Ast;
+    set:     *sema_instance.Set;
+    frame:   u32;
+    decided: bool;
+}
+
+# whether a frame takes an arm
+pub def Taken: u8;
+
+pub val TAKEN_NO:  Taken = 0;
+pub val TAKEN_YES: Taken = 1;
+# the frame has no verdict that says, as the template of a function no value is bound in
+pub val TAKEN_OPEN: Taken = 2;
+
+# whether the frame takes arm `id` and every arm around it
+# ---
+# in:  the typing
+# id:  the arm, ARM_NIL for code in none
+# ret: TAKEN_YES for ARM_NIL, TAKEN_OPEN when a gate it hangs on has no verdict there
+pub fun arm_taken(in: *Reading, id: front_arms.ArmId) Taken {
+    var at: front_arms.ArmId = id;
+    var found: Taken = TAKEN_YES;
+    for (at != front_arms.ARM_NIL) {
+        val arm: *front_arms.Arm = ?in.rr.conditional.arms.data[at];
+        val here: Taken = arm_verdict(in, arm);
+        if (here == TAKEN_NO)   { ret TAKEN_NO; }
+        if (here == TAKEN_OPEN) { found = TAKEN_OPEN; }
+        at = arm.parent;
+    }
+    ret found;
+}
+
+# whether the gates of `arm`'s own chain take it: each one before it fails and its own holds
+fun arm_verdict(in: *Reading, arm: *front_arms.Arm) Taken {
+    if (in.set == nil) { ret TAKEN_OPEN; }
+    var at: u32 = arm.chain;
+    for (at <= arm.branch) {
+        val cond: ast_id.ExprId = in.a.comptime_branches.data[at].cond;
+        if (!ast_id.expr_is_nil(cond)) {
+            val opt_held: opt[bool] = sema_instance.gate_at(in.set, in.frame, cond);
+            if (sel opt_held.none)                  { ret TAKEN_OPEN; }
+            if (opt_held.some != (at == arm.branch)) { ret TAKEN_NO; }
+        }
+        at = at + 1;
+    }
+    ret TAKEN_YES;
+}
+
+# the symbol expression `eid` names in the typing, or the sentinel resolution left for it. the
+# expression lies in the resolution's table
+pub fun expr_symbol(in: *Reading, eid: ast_id.ExprId) resolve.SymbolId {
+    val range: resolve.Alternates = resolve.expr_alternates(in.rr, eid);
+    if (range.len == 0) { ret in.rr.expr_resolved[ast_id.expr_index(eid)]; }
+    ret selected(in, range);
+}
+
+# the symbol type node `tid` names in the typing, or the sentinel resolution left for it. the node
+# lies in the resolution's table
+pub fun type_symbol(in: *Reading, tid: ast_id.TypeId) resolve.SymbolId {
+    val range: resolve.Alternates = resolve.type_alternates(in.rr, tid);
+    if (range.len == 0) { ret in.rr.type_resolved[ast_id.type_index(tid)]; }
+    ret selected(in, range);
+}
+
+# the first of the bindings `range` whose arm the frame takes or cannot say about. the last stands
+# in no arm, so one is always found
+fun selected(in: *Reading, range: resolve.Alternates) resolve.SymbolId {
+    var i: u32 = 0;
+    if (!in.decided) { i = range.len - 1; }
+    for (i + 1 < range.len) {
+        val alt: *resolve.Alternate = ?in.rr.conditional.alternates.data[range.start + i];
+        if (arm_taken(in, alt.arm) != TAKEN_NO) { ret alt.symbol; }
+        i = i + 1;
+    }
+    ret in.rr.conditional.alternates.data[range.start + i].symbol;
+}
+
+# the symbol that already has the name `did` declares where the frame takes the arms of both, so
+# the two are a duplicate there
+# ---
+# in:  the typing, whose walk stands at `did`
+# did: the declaration of a local
+# ret: the earlier symbol, SYMBOL_NIL when the frame takes none
+pub fun redeclared(in: *Reading, did: ast_id.DeclId) resolve.SymbolId {
+    var i: usize = 0;
+    for (i < in.rr.conditional.redeclared.len) {
+        val r: *resolve.Redeclared = ?in.rr.conditional.redeclared.data[i];
+        if (ast_id.decl_same(r.decl, did) && arm_taken(in, r.arm) == TAKEN_YES) { ret r.prior; }
+        i = i + 1;
+    }
+    ret resolve.SYMBOL_NIL;
+}
+
+# the local or constant each `{name}` of the asm block `sid` binds in the typing, one for each name
+# in the order the body first spells them
+# ---
+# in:  the typing
+# sid: the asm block
+# out: where the bindings go
+# ret: ok, or the allocator's refusal
+pub fun asm_binds(in: *Reading, sid: ast_id.StmtId, out: *collections_vector.Vector[resolve.AsmBind]) err[fail.Fail] {
+    var last: intern.StrId = intern.STR_NIL;
+    var i:    usize        = 0;
+    for (i < in.rr.asm_binds.len) {
+        val b: *resolve.AsmBind = ?in.rr.asm_binds.data[i];
+        i = i + 1;
+        # the bindings one name may have stand together, the last in no arm
+        if (!ast_id.stmt_same(b.stmt, sid) || intern.str_same(b.name, last)) { cnt; }
+        if (arm_taken(in, b.arm) == TAKEN_NO)                                { cnt; }
+        last = b.name;
+        val res_pushed: res[usize, A.Error] = collections_vector.push[resolve.AsmBind](out, @b);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+    ret err[fail.Fail].ok{};
+}

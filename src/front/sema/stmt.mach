@@ -22,6 +22,7 @@ use mach.front.resolve;
 use mach.front.sema.abitype;
 use mach.front.sema.check;
 use mach.front.sema.coerce;
+use sema_binding:  mach.front.sema.binding;
 use sema_constant: mach.front.sema.constant;
 use sema_context:  mach.front.sema.context;
 use mach.front.sema.guard;
@@ -36,6 +37,7 @@ use target_tags:     mach.target.tags;
 use mach.type;
 use type_kind: mach.type.kind;
 use A:         std.allocator;
+use collections_vector: std.collections.vector;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -43,6 +45,7 @@ use std.types.bool.true;
 use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
+use std.types.size.usize;
 use std.types.string.StrError;
 use std.types.string.str;
 use std.types.string.str_copy_slice;
@@ -169,6 +172,7 @@ fun flow_then(a: Flow, b: Flow) Flow {
 # fn_ret: its result type, nil for none
 # ret:    ok, or an internal failure of the walk
 pub fun infer_fun_body(sc: *sema_context.SemaContext, d: *ast_decl.Decl, fn_ret: type_kind.TypeId) err[fail.Fail] {
+    sc.walk.in_body = true;
     val res_flow: res[Flow, fail.Fail] = infer_stmt(sc, d.data.fun_.body, fn_ret);
     if (sel res_flow.err)    { ret err[fail.Fail].err{res_flow.err}; }
     if (!res_flow.ok.passes) { ret err[fail.Fail].ok{}; }
@@ -296,15 +300,40 @@ pub fun infer_stmt(sc: *sema_context.SemaContext, sid: ast_id.StmtId, fn_ret: ty
         asm_target_check(sc, st.span);
         asm_head_check(sc, st.data.asm_.head);
         # the walk reaches only the arms the build selects, so a block in a discarded arm is never judged
-        if (sc.walk.naked && sc.view.rr != nil && resolve.asm_binds_any(sc.view.rr, sid)) {
-            sema_context.report(sc, diagnostic_kind.ASM_OPERAND, st.span, "an asm block of a `#[naked]` function binds a local, which the function has no frame to hold");
-        }
+        val err_binds: err[fail.Fail] = asm_binds_check(sc, sid, st);
+        if (sel err_binds.err) { ret res[Flow, fail.Fail].err{err_binds.err}; }
         ret res[Flow, fail.Fail].ok{Flow{passes: !st.data.asm_.noreturn, breaks: false}};
     }
     if (st.kind == ast_stmt.STMT_KIND_ERROR) { ret res[Flow, fail.Fail].ok{FLOW_NONE}; }
     val failure: fail.Fail = resolve.unknown_catalog(sc.s, "StmtKind", st.kind::u32);
     report_phase.internal(?sc.status, failure);
     ret res[Flow, fail.Fail].err{failure};
+}
+
+# holds what the asm block `sid` binds in the walk's frame: a naked function's block binds nothing,
+# and a name only an arm not taken binds is none
+fun asm_binds_check(sc: *sema_context.SemaContext, sid: ast_id.StmtId, st: *ast_stmt.Stmt) err[fail.Fail] {
+    if (sc.view.rr == nil) { ret err[fail.Fail].ok{}; }
+    var binds: collections_vector.Vector[resolve.AsmBind] = collections_vector.init[resolve.AsmBind](sc.s.alloc);
+    fin { collections_vector.dnit[resolve.AsmBind](?binds); }
+    var in:        sema_binding.Reading = sema_context.reading(sc);
+    val err_found: err[fail.Fail]       = sema_binding.asm_binds(?in, sid, ?binds);
+    if (sel err_found.err) {
+        report_phase.internal(?sc.status, err_found.err);
+        ret err_found;
+    }
+
+    if (sc.walk.naked && binds.len != 0) {
+        sema_context.report(sc, diagnostic_kind.ASM_OPERAND, st.span, "an asm block of a `#[naked]` function binds a local, which the function has no frame to hold");
+    }
+    var i: usize = 0;
+    for (i < binds.len) {
+        if (resolve.symbol_deferred(binds.data[i].symbol)) {
+            sema_context.reportf(sc, diagnostic_kind.ASM_LOCAL, st.data.asm_.body, "'{}{}", intern.text(sc.s.interner, binds.data[i].name), resolve.ASM_NO_LOCAL);
+        }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
 }
 
 # an asm block needs an instruction set that takes assembly
@@ -970,6 +999,8 @@ fun infer_local_decl(sc: *sema_context.SemaContext, did: ast_id.DeclId) err[fail
         ret err[fail.Fail].ok{};
     }
 
+    report_redeclared(sc, did, d);
+
     val ty: type_kind.TypeId = infer.infer_decl(sc, did);
     sema_context.decl_type_set(sc, did, ty);
 
@@ -1001,6 +1032,23 @@ fun infer_local_decl(sc: *sema_context.SemaContext, did: ast_id.DeclId) err[fail
         }
     }
     ret err[fail.Fail].ok{};
+}
+
+# reports the local `d` where its name is already bound in its block by a `$if` arm the walk's
+# frame takes, or by the block itself when the arm around `d` is the one taken
+fun report_redeclared(sc: *sema_context.SemaContext, did: ast_id.DeclId, d: *ast_decl.Decl) {
+    if (sc.view.rr == nil) { ret; }
+    var in:    sema_binding.Reading = sema_context.reading(sc);
+    val prior: resolve.SymbolId     = sema_binding.redeclared(?in, did);
+    if (resolve.symbol_is_nil(prior)) { ret; }
+    val sym:       *resolve.Symbol    = ?sc.view.rr.symbols[resolve.symbol_index(prior)];
+    val opt_prior: opt[*ast_decl.Decl] = ast.get_decl(sc.view.a, sym.decl);
+    if (sel opt_prior.none) { ret; }
+    val opt_message: opt[str] = sema_context.text(sc, "`{}` is already bound in this scope", intern.text(sc.s.interner, sym.name));
+    if (sel opt_message.none) { ret; }
+    fin { sema_context.text_free(sc, opt_message.some); }
+    sema_context.report_related(sc, diagnostic_kind.NAME_DUPLICATE, d.data.bind.name, opt_message.some,
+        base_source.location(sc.view.a.file_id, opt_prior.some.data.bind.name), "previous definition here");
 }
 
 # holds the initializer `eid` of type `actual` to a binding's declared type `expected`

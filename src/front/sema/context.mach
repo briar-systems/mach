@@ -22,6 +22,7 @@ use comptime_scope:      mach.front.comptime.scope;
 use comptime_value:      mach.front.comptime.value;
 use mach.front.refusal;
 use mach.front.resolve;
+use sema_binding:  mach.front.sema.binding;
 use sema_growth:   mach.front.sema.growth;
 use sema_instance: mach.front.sema.instance;
 use mach.front.sema.interface;
@@ -315,6 +316,7 @@ pub rec Instance {
 #                addressed rather than read
 # loop_depth:    the loops entered since the body a jump cannot leave began, a function's
 #                or a `fin`'s, so a `brk` or `cnt` at 0 has no loop to target
+# in_body:       inside the body of a function or a `test`, whose walk decides its `$if` arms as it meets them
 # in_test:       inside a `test` body, where a `ret` value is a status in 0..255
 # naked:         inside a `#[naked]` function's body, which has no frame for an asm block to bind from
 # timed:         the constant-time mode of the function whose body is walked, `mach.type.TIMED_NONE` outside one
@@ -334,6 +336,7 @@ pub rec Walk {
     in_comptime_gate: bool;
     in_fin:           bool;
     loop_depth:       u32;
+    in_body:          bool;
     in_test:          bool;
     naked:            bool;
     timed:            u8;
@@ -437,8 +440,10 @@ pub fun report_deferred_name(sc: *SemaContext, k: diagnostic_kind.Kind, span: ba
     if (sel err_committed.err) { report_internal(sc, span, err_committed.err); }
 }
 
-# report every deferred name anywhere inside type node `ast_tid`, each once at the name itself
+# report every deferred name anywhere inside type node `ast_tid`, each once at the name itself. a
+# node that hangs on the arms of a body is left to the body's own walk
 pub fun report_deferred_type(sc: *SemaContext, ast_tid: ast_id.TypeId) {
+    if ((type_frame_of(sc, ast_tid) & resolve.TYPE_FRAME_ARMS) != 0 && !sc.walk.in_body) { ret; }
     report_deferred_subtree(sc, ast_tid, 0);
 }
 
@@ -457,7 +462,7 @@ fun report_deferred_subtree(sc: *SemaContext, ast_tid: ast_id.TypeId, depth: u32
         ret;
     }
     val t: *ast_type.Type = opt_type.some;
-    if (resolve.symbol_same(sc.view.rr.type_resolved[ast_id.type_index(ast_tid)], resolve.SYMBOL_DEFERRED_TYPE)) {
+    if (resolve.symbol_same(type_symbol(sc, ast_tid), resolve.SYMBOL_DEFERRED_TYPE)) {
         sc.walk.deferred_hits = sc.walk.deferred_hits + 1;
         report_deferred_name(sc, diagnostic_kind.NAME_UNRESOLVED, t.span, "unresolved type name `");
     }
@@ -472,7 +477,7 @@ fun report_deferred_subtree(sc: *SemaContext, ast_tid: ast_id.TypeId, depth: u32
 # an array length that is one deferred name
 fun report_deferred_length(sc: *SemaContext, eid: ast_id.ExprId) {
     if (ast_id.expr_is_nil(eid) || sc.view.rr.expr_resolved == nil || ast_id.expr_index(eid) >= sc.view.rr.expr_count) { ret; }
-    if (!resolve.symbol_deferred(sc.view.rr.expr_resolved[ast_id.expr_index(eid)]))                                    { ret; }
+    if (!resolve.symbol_deferred(expr_symbol(sc, eid)))                                                                { ret; }
     val res_expr: res[ast_expr.Expr, fail.Fail] = expression(sc, eid);
     if (sel res_expr.err) { ret; }
     sc.walk.deferred_hits = sc.walk.deferred_hits + 1;
@@ -503,18 +508,20 @@ pub fun resolved_type_of(sc: *SemaContext, ast_tid: ast_id.TypeId) type_kind.Typ
     if (sc.instance.subst != nil && sc.typing.annotation_check_fn != nil) {
         sc.typing.annotation_check_fn(sc, ast_tid);
     }
-    if (type_frame_of(sc, ast_tid) == resolve.TYPE_FRAME_BODY && sc.typing.insts != nil && sc.instance.frame != sema_instance.FRAME_TEMPLATE
-        && !template_typed(sc, ast_tid)) {
+    val frame: resolve.TypeFrame = type_frame_of(sc, ast_tid);
+    if (sc.typing.insts != nil && (((frame & resolve.TYPE_FRAME_ARMS) != 0 && sc.walk.in_body)
+        || (frame == resolve.TYPE_FRAME_BODY && sc.instance.frame != sema_instance.FRAME_TEMPLATE && !template_typed(sc, ast_tid)))) {
         ret framed_type(sc, ast_tid);
     }
     ret apply_subst(sc, sc.view.type_resolved_ty[ast_id.type_index(ast_tid)]);
 }
 
-# how the type node `tid` reads a comptime parameter or `$each` loop variable
+# how the type node `tid` reads a comptime parameter, a `$each` loop variable or a name an
+# undecided `$if` arm may bind
 # ---
 # sc:  the walk
 # tid: the type node
-# ret: TYPE_FRAME_BODY when each frame resolves it, TYPE_FRAME_REFUSED when a signature spells it, else TYPE_FRAME_NONE
+# ret: the set of `TYPE_FRAME_*` it reads by, TYPE_FRAME_NONE for a type every frame shares
 pub fun type_frame_of(sc: *SemaContext, tid: ast_id.TypeId) resolve.TypeFrame {
     val rr: *resolve.ResolveResult = sc.view.rr;
     if (rr == nil || rr.type_frames == nil || ast_id.type_index(tid) >= rr.type_count) { ret resolve.TYPE_FRAME_NONE; }
@@ -539,18 +546,21 @@ fun template_typed(sc: *SemaContext, tid: ast_id.TypeId) bool {
 
 # whether type node `tid` waits for a frame this walk does not open: the template walk, and the
 # one that types annotations ahead of the bodies, bind no comptime parameter, no `$each` variable and
-# no type parameter
+# no type parameter, and outside a body no `$if` arm is decided
 # ---
 # sc:  the walk
 # tid: the type node
 # ret: true when only a frame another walk opens can type it
 pub fun awaits_frame(sc: *SemaContext, tid: ast_id.TypeId) bool {
-    if (type_frame_of(sc, tid) != resolve.TYPE_FRAME_BODY) { ret false; }
+    val frame: resolve.TypeFrame = type_frame_of(sc, tid);
+    if ((frame & resolve.TYPE_FRAME_ARMS) != 0 && !sc.walk.in_body) { ret true; }
+    if ((frame & resolve.TYPE_FRAME_BODY) == 0)                     { ret false; }
     ret sc.typing.insts == nil || sc.instance.frame == sema_instance.FRAME_TEMPLATE;
 }
 
-# a type node the walk's comptime bindings size, resolved once in each frame that reads it: the
-# template has no value to size it by and holds an error type for it
+# a type node the walk's comptime bindings size, or one naming what a `$if` arm may bind, resolved
+# once in each frame that reads it. the template has no value to size one by and holds an error type
+# for it
 fun framed_type(sc: *SemaContext, tid: ast_id.TypeId) type_kind.TypeId {
     val opt_had: opt[type_kind.TypeId] = sema_instance.type_in_frame(?sc.typing.insts.set, sc.instance.frame, tid);
     if (sel opt_had.some) { ret opt_had.some; }
@@ -561,8 +571,8 @@ fun framed_type(sc: *SemaContext, tid: ast_id.TypeId) type_kind.TypeId {
 }
 
 # whether the function `did` declares spells a type its comptime parameters, its pack's count or the
-# layout of its type parameters size, so each instance types its body afresh and reports what it
-# finds there
+# layout of its type parameters size, or a name a `$if` they decide may bind, so each instance types
+# its body afresh and reports what it finds there
 # ---
 # rr:  the module's resolution, nil for none
 # did: the declaration
@@ -965,6 +975,29 @@ pub fun decl_in_view(sc: *SemaContext, did: ast_id.DeclId) bool {
     ret false;
 }
 
+# the frame a walk reads the bindings `$if` arms leave open in. outside a body nothing has decided
+# its arms, and a name reads as if none bound it
+pub fun reading(sc: *SemaContext) sema_binding.Reading {
+    var in: sema_binding.Reading = sema_binding.Reading{rr: sc.view.rr, a: sc.view.a, frame: sc.instance.frame, decided: sc.walk.in_body};
+    if (sc.typing.insts != nil) { in.set = ?sc.typing.insts.set; }
+    ret in;
+}
+
+# the symbol id expression `eid` names in the walk's frame, or the sentinel resolution left for
+# it: SYMBOL_NIL for a view with no resolution and an expression outside it
+pub fun expr_symbol(sc: *SemaContext, eid: ast_id.ExprId) resolve.SymbolId {
+    if (sc.view.rr == nil || sc.view.rr.expr_resolved == nil || ast_id.expr_index(eid) >= sc.view.rr.expr_count) { ret resolve.SYMBOL_NIL; }
+    var in: sema_binding.Reading = reading(sc);
+    ret sema_binding.expr_symbol(?in, eid);
+}
+
+# the symbol id type node `tid` names in the walk's frame, as `expr_symbol` answers for an expression
+pub fun type_symbol(sc: *SemaContext, tid: ast_id.TypeId) resolve.SymbolId {
+    if (sc.view.rr == nil || sc.view.rr.type_resolved == nil || ast_id.type_index(tid) >= sc.view.rr.type_count) { ret resolve.SYMBOL_NIL; }
+    var in: sema_binding.Reading = reading(sc);
+    ret sema_binding.type_symbol(?in, tid);
+}
+
 # the symbol an expression names, none when it names none
 pub fun symbol_for_expr(sc: *SemaContext, eid: ast_id.ExprId) opt[*resolve.Symbol] {
     if (sc.view.rr == nil || sc.view.rr.expr_resolved == nil) { ret opt[*resolve.Symbol].none{}; }
@@ -972,8 +1005,7 @@ pub fun symbol_for_expr(sc: *SemaContext, eid: ast_id.ExprId) opt[*resolve.Symbo
         report_phase.internal(?sc.status, fail.message("an expression lies outside its module's resolution"));
         ret opt[*resolve.Symbol].none{};
     }
-    val sid: resolve.SymbolId = sc.view.rr.expr_resolved[ast_id.expr_index(eid)];
-    ret symbol_by_id(sc, sid);
+    ret symbol_by_id(sc, expr_symbol(sc, eid));
 }
 
 # what expression `eid` names, as a comptime evaluation reads it: no symbol, a binding that only
@@ -996,8 +1028,7 @@ pub fun symbol_for_type(sc: *SemaContext, tid: ast_id.TypeId) opt[*resolve.Symbo
         report_phase.internal(?sc.status, fail.message("a type node lies outside its module's resolution"));
         ret opt[*resolve.Symbol].none{};
     }
-    val sid: resolve.SymbolId = sc.view.rr.type_resolved[ast_id.type_index(tid)];
-    ret symbol_by_id(sc, sid);
+    ret symbol_by_id(sc, type_symbol(sc, tid));
 }
 
 fun symbol_by_id(sc: *SemaContext, sid: resolve.SymbolId) opt[*resolve.Symbol] {
@@ -1323,7 +1354,7 @@ pub fun resolve_module_member_const(sc: *SemaContext, eid: ast_id.ExprId) res[op
         report_phase.internal(?sc.status, fail.message("an expression lies outside its module's resolution"));
         ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
     }
-    val sid: resolve.SymbolId = rr.expr_resolved[ast_id.expr_index(eid)];
+    val sid: resolve.SymbolId = expr_symbol(sc, eid);
     if (resolve.symbol_is_sentinel(sid)) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
     if (sid::u32 >= rr.symbol_count) {
         report_phase.internal(?sc.status, fail.message("a resolved name points past its module's symbols"));

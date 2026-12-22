@@ -38,7 +38,8 @@ use mach.base.growth;
 use mach.base.intern;
 use base_source: mach.base.source;
 use mach.base.stack;
-use front_asm: mach.front.asm;
+use front_arms: mach.front.arms;
+use front_asm:  mach.front.asm;
 use mach.front.ast;
 use ast_decl: mach.front.ast.decl;
 use ast_expr: mach.front.ast.expr;
@@ -168,13 +169,15 @@ pub val SYM_FLAG_VALUE_SIZED: u8 = 64;
 # a variadic pack parameter
 pub val SYM_FLAG_PACK: u8 = 128;
 
-# how a type node reads a comptime parameter, a `$each` loop variable or a type parameter that
-# sizes an array: not at all, in a body, where each frame that binds them resolves it afresh, or in
-# a signature, where it is refused
+# how a type node reads what only a frame settles, a set of `TYPE_FRAME_*`. a comptime parameter, a
+# `$each` loop variable or a type parameter that sizes an array is read in a body, where each frame
+# that binds them resolves the node afresh, or in a signature, where it is refused. what a name an
+# undecided `$if` arm may bind stands for is settled in each frame by the walk of its body
 pub def TypeFrame: u8;
 pub val TYPE_FRAME_NONE:    TypeFrame = 0;  # reads none
-pub val TYPE_FRAME_BODY:    TypeFrame = 1;  # resolved in each frame
+pub val TYPE_FRAME_BODY:    TypeFrame = 1;  # resolved in each frame that binds what it reads
 pub val TYPE_FRAME_REFUSED: TypeFrame = 2;  # refused in a signature
+pub val TYPE_FRAME_ARMS:    TypeFrame = 4;  # resolved in each frame, the template's too, as the body is walked
 
 # an imported symbol is shared by every binding of the same definition that carries the
 # same notice and testing mark, so a `#[deprecated]` or `#[testing]` binding never taints a clean
@@ -330,9 +333,15 @@ fun scope_is_nil(id: ScopeId) bool {
     ret id == SCOPE_NIL;
 }
 
+# one name bound in a scope
+# ---
+# name: the name
+# sym:  what it is bound to
+# arm:  the arm of an undecided `$if` chain the binding stands in, ARM_NIL for none
 rec ScopeEntry {
     name: intern.StrId;
     sym:  SymbolId;
+    arm:  front_arms.ArmId;
 }
 
 rec Scope {
@@ -364,6 +373,9 @@ rec ResolveContext {
     source:     str;
     # binding an arm of a statement-level gate that only sema can decide
     in_deferred_arm: bool;
+    # the arm of an undecided chain being bound, ARM_NIL outside one
+    current_arm: front_arms.ArmId;
+    conditional: Conditional;
 
     symbols: *Symbol;
     sym_len: u32;
@@ -417,6 +429,8 @@ rec ResolveContext {
     # reads of a type parameter bound so far, each parameter or local whose type may mention one
     # included, which an array length compares across its own binding
     generic_reads: u32;
+    # reads of names an undecided `$if` arm may bind, bound so far
+    arm_reads: u32;
     # binding a function's parameter and return types
     in_signature: bool;
     # binding the body of a function with type parameters
@@ -426,17 +440,157 @@ rec ResolveContext {
     value_sized: bool;
 }
 
+# one binding a name may have where a `$if` arm that is not decided yet binds it
+# ---
+# arm:    the arm the binding stands in, ARM_NIL for the one the name has when no arm binds it
+# symbol: what the name means under it: a symbol, SYMBOL_NIL where it names none, as a field does,
+#         or a deferred sentinel where nothing binds the name
+pub rec Alternate {
+    arm:    front_arms.ArmId;
+    symbol: SymbolId;
+}
+
+# the bindings one name may have: a run of `Conditional.alternates`, tried in order, the first
+# whose arm is taken being the name's and the last standing in no arm
+# ---
+# start: the first of them
+# len:   how many, 0 for a name with one binding
+pub rec Alternates {
+    start: u32;
+    len:   u32;
+}
+
+# a local that repeats a name its block already has, which is a duplicate only where the arms
+# both stand in are taken
+# ---
+# decl:  the repeating declaration
+# prior: the symbol that has the name
+# arm:   the arm `prior` stands in, ARM_NIL for none
+pub rec Redeclared {
+    decl:  ast_id.DeclId;
+    prior: SymbolId;
+    arm:   front_arms.ArmId;
+}
+
+# what the `$if` arms name resolution cannot decide leave open, read with the frame that decides
+# them (see mach.front.sema.binding)
+# ---
+# arms:       every arm bound without knowing whether it is taken
+# alternates: the bindings of each name that has several
+# exprs:      where an expression's are, by expression index
+# types:      where a type node's are, by type node index
+# redeclared: the locals that repeat a name, by the order they are declared in
+pub rec Conditional {
+    arms:       collections_vector.Vector[front_arms.Arm];
+    alternates: collections_vector.Vector[Alternate];
+    exprs:      map.Map[u32, Alternates];
+    types:      map.Map[u32, Alternates];
+    redeclared: collections_vector.Vector[Redeclared];
+}
+
+fun conditional_init(alloc: *A.Allocator) Conditional {
+    ret Conditional{
+        arms:       collections_vector.init[front_arms.Arm](alloc),
+        alternates: collections_vector.init[Alternate](alloc),
+        exprs:      map.init[u32, Alternates](alloc),
+        types:      map.init[u32, Alternates](alloc),
+        redeclared: collections_vector.init[Redeclared](alloc)
+    };
+}
+
+fun conditional_dnit(c: *Conditional) {
+    collections_vector.dnit[front_arms.Arm](?c.arms);
+    collections_vector.dnit[Alternate](?c.alternates);
+    map.dnit[u32, Alternates](?c.exprs);
+    map.dnit[u32, Alternates](?c.types);
+    collections_vector.dnit[Redeclared](?c.redeclared);
+}
+
+# fills `out`, made empty by `conditional_init`, with a copy of `from`. what a failure leaves in
+# `out` is still released with `conditional_dnit`
+fun conditional_copy(from: *Conditional, out: *Conditional, alloc: *A.Allocator) err[A.Error] {
+    val res_arms: res[usize, A.Error] = collections_vector.extend[front_arms.Arm](?out.arms, collections_vector.items[front_arms.Arm](?from.arms));
+    if (sel res_arms.err) { ret err[A.Error].err{res_arms.err}; }
+    val res_alternates: res[usize, A.Error] = collections_vector.extend[Alternate](?out.alternates, collections_vector.items[Alternate](?from.alternates));
+    if (sel res_alternates.err) { ret err[A.Error].err{res_alternates.err}; }
+    val res_redeclared: res[usize, A.Error] = collections_vector.extend[Redeclared](?out.redeclared, collections_vector.items[Redeclared](?from.redeclared));
+    if (sel res_redeclared.err) { ret err[A.Error].err{res_redeclared.err}; }
+
+    val res_exprs: res[map.Map[u32, Alternates], A.Error] = map.clone[u32, Alternates](?from.exprs, alloc);
+    if (sel res_exprs.err) { ret err[A.Error].err{res_exprs.err}; }
+    map.dnit[u32, Alternates](?out.exprs);
+    out.exprs = res_exprs.ok;
+    val res_types: res[map.Map[u32, Alternates], A.Error] = map.clone[u32, Alternates](?from.types, alloc);
+    if (sel res_types.err) { ret err[A.Error].err{res_types.err}; }
+    map.dnit[u32, Alternates](?out.types);
+    out.types = res_types.ok;
+    ret err[A.Error].ok{};
+}
+
+# the bindings expression `eid` may name, `len` 0 when it has the one `expr_resolved` holds
+pub fun expr_alternates(r: *ResolveResult, eid: ast_id.ExprId) Alternates {
+    val key:       u32              = ast_id.expr_index(eid);
+    val opt_range: opt[*Alternates] = map.get[u32, Alternates](?r.conditional.exprs, ?key);
+    if (sel opt_range.some) { ret @opt_range.some; }
+    ret Alternates{};
+}
+
+# the bindings type node `tid` may name, `len` 0 when it has the one `type_resolved` holds
+pub fun type_alternates(r: *ResolveResult, tid: ast_id.TypeId) Alternates {
+    val key:       u32              = ast_id.type_index(tid);
+    val opt_range: opt[*Alternates] = map.get[u32, Alternates](?r.conditional.types, ?key);
+    if (sel opt_range.some) { ret @opt_range.some; }
+    ret Alternates{};
+}
+
+# whether expression `eid` names `target` in some typing of it
+pub fun expr_may_name(r: *ResolveResult, eid: ast_id.ExprId, target: SymbolId) bool {
+    ret symbol_same(r.expr_resolved[ast_id.expr_index(eid)], target) || alternates_hold(r, expr_alternates(r, eid), target);
+}
+
+# whether type node `tid` names `target` in some typing of it
+pub fun type_may_name(r: *ResolveResult, tid: ast_id.TypeId, target: SymbolId) bool {
+    ret symbol_same(r.type_resolved[ast_id.type_index(tid)], target) || alternates_hold(r, type_alternates(r, tid), target);
+}
+
+fun alternates_hold(r: *ResolveResult, range: Alternates, target: SymbolId) bool {
+    var i: u32 = 0;
+    for (i < range.len) {
+        if (symbol_same(r.conditional.alternates.data[range.start + i].symbol, target)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the symbol expression `eid` names past every binding a `$if` arm may give it: the only one of
+# its bindings that can be a declaration of a module, since an arm binds locals alone
+pub fun expr_declared(r: *ResolveResult, eid: ast_id.ExprId) SymbolId {
+    val range: Alternates = expr_alternates(r, eid);
+    if (range.len == 0) { ret r.expr_resolved[ast_id.expr_index(eid)]; }
+    ret r.conditional.alternates.data[range.start + range.len - 1].symbol;
+}
+
+# the symbol type node `tid` names past every binding a `$if` arm may give it, as `expr_declared`
+# answers for an expression
+pub fun type_declared(r: *ResolveResult, tid: ast_id.TypeId) SymbolId {
+    val range: Alternates = type_alternates(r, tid);
+    if (range.len == 0) { ret r.type_resolved[ast_id.type_index(tid)]; }
+    ret r.conditional.alternates.data[range.start + range.len - 1].symbol;
+}
+
 # what resolving one module produced, owned by the result and released with result_dnit
 # ---
 # status:           whether resolution accepted the module, rejected it or failed internally
 # alloc:            owns every table here
 # symbols:          every symbol, the `pub_count` exported ones first, `symbol_count` in all
-# expr_resolved:    the symbol each expression names, `expr_count` of them, nil or a sentinel for none
+# expr_resolved:    the symbol each expression names, `expr_count` of them, nil or a sentinel for none.
+#                   of one with alternates, the first of them
 # type_resolved:    the symbol each type node names, `type_count` of them
 # decl_symbol:      the symbol each declaration binds, `decl_count` of them
 # param_index:      each parameter's symbol, by declaration index in the high 32 bits and slot in the low
 # public_constants: each exported module `val` and its value when it has one, `public_constant_count` of them
 # expr_choices:     how each expression reads, `expr_choices_count` of them
+# conditional:      the bindings `$if` arms not decided yet leave open
 pub rec ResolveResult {
     status:        report_phase.PhaseStatus;
     alloc:         *A.Allocator;
@@ -471,7 +625,8 @@ pub rec ResolveResult {
     type_frames: *TypeFrame;
 
     # the local each `{name}` of an asm block binds
-    asm_binds: collections_vector.Vector[AsmBind];
+    asm_binds:   collections_vector.Vector[AsmBind];
+    conditional: Conditional;
     # the names the module's module-scope `$if` branches declare that the build does not select,
     # in declaration order, which a failed lookup of one reports
     omitted: collections_vector.Vector[omitted.Omitted];
@@ -482,11 +637,18 @@ pub rec ResolveResult {
     syntax_clean: bool;
 }
 
-# one `{name}` of an asm block and the local it binds
+# one `{name}` of an asm block and the local it binds. a name that a `$if` arm not decided yet may
+# bind has one of these for each binding it may have, in the order they are tried
+# ---
+# stmt:   the asm block
+# name:   the name
+# symbol: the local or constant, SYMBOL_DEFERRED_NAME where the name has none
+# arm:    the arm the binding stands in, ARM_NIL for none
 pub rec AsmBind {
     stmt:   ast_id.StmtId;
     name:   intern.StrId;
     symbol: SymbolId;
+    arm:    front_arms.ArmId;
 }
 
 # the symbol of parameter `slot` of function `decl`, SYMBOL_NIL when it has none
@@ -851,6 +1013,7 @@ pub fun result_dnit(r: *ResolveResult) {
     map.dnit[u64, SymbolId](?r.nominals);
     map.dnit[u64, SymbolId](?r.declared);
     collections_vector.dnit[AsmBind](?r.asm_binds);
+    conditional_dnit(?r.conditional);
     collections_vector.dnit[omitted.Omitted](?r.omitted);
     comptime_scope.bindings_dnit(?r.constants);
     refusal.dnit(?r.refusal);
@@ -877,7 +1040,7 @@ pub fun result_copy(r: *ResolveResult, alloc: *A.Allocator) res[ResolveResult, f
         expr_count:         r.expr_count, type_count: r.type_count, decl_count: r.decl_count, public_constant_count: r.public_constant_count,
         expr_choices_count: r.expr_choices_count, syntax_clean: r.syntax_clean,
         param_index:        map.init[u64, SymbolId](alloc), nominals: map.init[u64, SymbolId](alloc), declared: map.init[u64, SymbolId](alloc),
-        constants:          comptime_scope.bindings_init(alloc)};
+        constants:          comptime_scope.bindings_init(alloc), conditional: conditional_init(alloc)};
     var done: bool = false;
     fin {
         if (!done) { result_dnit(?out); }
@@ -937,6 +1100,8 @@ pub fun result_copy(r: *ResolveResult, alloc: *A.Allocator) res[ResolveResult, f
         ret res[ResolveResult, fail.Fail].err{res_bound.err};
     }
     out.constants = res_bound.ok;
+    val err_conditional: err[A.Error] = conditional_copy(?r.conditional, ?out.conditional, alloc);
+    if (sel err_conditional.err) { ret res[ResolveResult, fail.Fail].err{fail.refused(err_conditional.err)}; }
     out.asm_binds = collections_vector.init[AsmBind](alloc);
     val res_binds: res[usize, A.Error] = collections_vector.reserve[AsmBind](?out.asm_binds, r.asm_binds.len);
     if (sel res_binds.err) { ret res[ResolveResult, fail.Fail].err{fail.refused(res_binds.err)}; }
@@ -1104,6 +1269,7 @@ fun init_context(
     rc.caps            = res_caps.ok;
     rc.own_stable      = own_stable;
     rc.in_deferred_arm = false;
+    rc.current_arm     = front_arms.ARM_NIL;
 
     val opt_src: opt[*base_source.SourceFile] = base_source.get(s.sources, a.file_id);
     if (sel opt_src.none) {
@@ -1141,6 +1307,7 @@ fun init_context(
     rc.symbol_imports = collections_vector.init[SymbolImport](s.alloc);
     rc.fwd_paths      = collections_vector.init[base_source.Span](s.alloc);
     rc.asm_binds      = collections_vector.init[AsmBind](s.alloc);
+    rc.conditional    = conditional_init(s.alloc);
     rc.omitted        = collections_vector.init[omitted.Omitted](s.alloc);
 
     rc.expr_choices       = nil;
@@ -1150,6 +1317,7 @@ fun init_context(
     rc.local_reads        = 0;
     rc.param_reads        = 0;
     rc.generic_reads      = 0;
+    rc.arm_reads          = 0;
     rc.in_signature       = false;
     rc.in_generic_body    = false;
     rc.value_sized        = false;
@@ -1271,6 +1439,7 @@ fun dnit_context(rc: *ResolveContext) {
     collections_vector.dnit[SymbolImport](?rc.symbol_imports);
     collections_vector.dnit[base_source.Span](?rc.fwd_paths);
     collections_vector.dnit[AsmBind](?rc.asm_binds);
+    conditional_dnit(?rc.conditional);
     collections_vector.dnit[omitted.Omitted](?rc.omitted);
 }
 
@@ -1301,6 +1470,7 @@ fun scope_add(rc: *ResolveContext, scope: ScopeId, name: intern.StrId, sym: Symb
     var e: ScopeEntry;
     e.name             = name;
     e.sym              = sym;
+    e.arm              = rc.current_arm;
     sc.entries[sc.len] = e;
     sc.len             = sc.len + 1;
 
@@ -1311,6 +1481,8 @@ fun scope_add(rc: *ResolveContext, scope: ScopeId, name: intern.StrId, sym: Symb
     ret err[fail.Fail].ok{};
 }
 
+# the symbol `name` has in `scope` alone, SYMBOL_NIL for none. a binding in an arm the code being
+# bound cannot share is none of its own, and one in an arm that may be taken counts
 fun scope_lookup_local(rc: *ResolveContext, scope: ScopeId, name: intern.StrId) SymbolId {
     if (scope_is_nil(scope)) { ret SYMBOL_NIL; }
     if (scope_same(scope, rc.module_scope)) {
@@ -1321,12 +1493,19 @@ fun scope_lookup_local(rc: *ResolveContext, scope: ScopeId, name: intern.StrId) 
     val sc: *Scope = ?rc.scopes[scope_index(scope)];
     var i:  u32    = 0;
     for (i < sc.len) {
-        if (intern.str_same(sc.entries[i].name, name)) { ret sc.entries[i].sym; }
+        if (intern.str_same(sc.entries[i].name, name) && entry_relation(rc, ?sc.entries[i]) != front_arms.RELATION_EXCLUDED) { ret sc.entries[i].sym; }
         i = i + 1;
     }
     ret SYMBOL_NIL;
 }
 
+# what the code being bound knows of the arm a scope's entry stands in
+fun entry_relation(rc: *ResolveContext, e: *ScopeEntry) front_arms.Relation {
+    ret front_arms.relation(?rc.conditional.arms, e.arm, rc.current_arm);
+}
+
+# the symbol `name` has in `scope` or the nearest scope around it, SYMBOL_NIL for none. of a name
+# with alternates, the first of them
 fun scope_lookup_chain(rc: *ResolveContext, scope: ScopeId, name: intern.StrId) SymbolId {
     var cur: ScopeId = scope;
     for (!scope_is_nil(cur)) {
@@ -1338,6 +1517,109 @@ fun scope_lookup_chain(rc: *ResolveContext, scope: ScopeId, name: intern.StrId) 
         cur = rc.scopes[scope_index(cur)].parent;
     }
     ret SYMBOL_NIL;
+}
+
+# the bindings `name` may have where the code being bound stands: `out` takes each one an arm that
+# may be taken makes, innermost scope first
+# ---
+# rc:   the resolution
+# name: the name
+# out:  where the bindings go, nil to look only for the one past them
+# ret:  the symbol the name has when none of those arms is taken, SYMBOL_NIL for none, or the
+#       allocator's refusal
+fun scope_lookup_open(rc: *ResolveContext, name: intern.StrId, out: *collections_vector.Vector[Alternate]) res[SymbolId, fail.Fail] {
+    var cur: ScopeId = rc.current_scope;
+    for (!scope_is_nil(cur) && !scope_same(cur, rc.module_scope)) {
+        val sc: *Scope = ?rc.scopes[scope_index(cur)];
+        var i:  u32    = 0;
+        for (i < sc.len) {
+            val e: *ScopeEntry = ?sc.entries[i];
+            i = i + 1;
+            if (!intern.str_same(e.name, name)) { cnt; }
+            val r: front_arms.Relation = entry_relation(rc, e);
+            if (r == front_arms.RELATION_HOLDS)            { ret res[SymbolId, fail.Fail].ok{e.sym}; }
+            if (r != front_arms.RELATION_OPEN || out == nil) { cnt; }
+            val res_pushed: res[usize, A.Error] = collections_vector.push[Alternate](out, Alternate{arm: e.arm, symbol: e.sym});
+            if (sel res_pushed.err) { ret res[SymbolId, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        }
+        cur = sc.parent;
+    }
+    ret res[SymbolId, fail.Fail].ok{scope_lookup_chain(rc, cur, name)};
+}
+
+# the symbol `name` has past every binding an arm that may be taken makes, SYMBOL_NIL for none
+fun scope_lookup_declared(rc: *ResolveContext, name: intern.StrId) SymbolId {
+    val res_found: res[SymbolId, fail.Fail] = scope_lookup_open(rc, name, nil);
+    if (sel res_found.err) { ret SYMBOL_NIL; }
+    ret res_found.ok;
+}
+
+# what one use of a name is bound to
+# ---
+# symbol:     its symbol, the first alternate's when it has several, SYMBOL_NIL for none
+# alternates: the bindings it may have, `len` 0 for one
+rec Bound {
+    symbol:     SymbolId;
+    alternates: Alternates;
+}
+
+# binds a use of `name` where the code being bound stands
+# ---
+# rc:      the resolution
+# name:    the name
+# missing: what the name means where none of the arms that may bind it is taken and nothing else does
+# ret:     its binding, or the allocator's refusal
+fun name_bind(rc: *ResolveContext, name: intern.StrId, missing: SymbolId) res[Bound, fail.Fail] {
+    if (rc.conditional.arms.len == 0) { ret res[Bound, fail.Fail].ok{Bound{symbol: scope_lookup_chain(rc, rc.current_scope, name)}}; }
+
+    val all:       *collections_vector.Vector[Alternate] = ?rc.conditional.alternates;
+    val start:     usize                                 = all.len;
+    val res_found: res[SymbolId, fail.Fail]              = scope_lookup_open(rc, name, all);
+    if (sel res_found.err) { ret res[Bound, fail.Fail].err{res_found.err}; }
+    if (all.len == start)  { ret res[Bound, fail.Fail].ok{Bound{symbol: res_found.ok}}; }
+
+    var last: Alternate = Alternate{arm: front_arms.ARM_NIL, symbol: res_found.ok};
+    if (symbol_is_nil(last.symbol)) { last.symbol = missing; }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Alternate](all, last);
+    if (sel res_pushed.err) { ret res[Bound, fail.Fail].err{fail.refused(res_pushed.err)}; }
+
+    val range: Alternates = Alternates{start: start::u32, len: (all.len - start)::u32};
+    alternates_read(rc, range);
+    ret res[Bound, fail.Fail].ok{Bound{symbol: all.data[start].symbol, alternates: range}};
+}
+
+# notes what reading a name with alternates makes of the code around it: a type spelled with it is
+# resolved in each frame, and a body where instances may bind it differently is typed in each
+fun alternates_read(rc: *ResolveContext, range: Alternates) {
+    rc.arm_reads = rc.arm_reads + 1;
+    var i: u32 = 0;
+    for (i < range.len) {
+        val alt: *Alternate = ?rc.conditional.alternates.data[range.start + i];
+        i = i + 1;
+        if (front_arms.per_instance(?rc.conditional.arms, alt.arm)) {
+            rc.param_reads = rc.param_reads + 1;
+            rc.value_sized = true;
+        }
+        if (!symbol_is_sentinel(alt.symbol) && symbol_is_instance_bound(?rc.symbols[symbol_index(alt.symbol)])) { rc.param_reads = rc.param_reads + 1; }
+    }
+}
+
+# binds expression `eid` to `b`
+fun expr_bind(rc: *ResolveContext, eid: ast_id.ExprId, b: Bound) err[fail.Fail] {
+    if (rc.expr_resolved == nil) { ret err[fail.Fail].ok{}; }
+    rc.expr_resolved[ast_id.expr_index(eid)] = b.symbol;
+    if (b.alternates.len == 0) { ret err[fail.Fail].ok{}; }
+    val res_put: res[bool, A.Error] = map.insert[u32, Alternates](?rc.conditional.exprs, ast_id.expr_index(eid), b.alternates);
+    if (sel res_put.err) { ret err[fail.Fail].err{fail.refused(res_put.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# the bindings the bound expression `eid` may have, `len` 0 for one
+fun bound_alternates(rc: *ResolveContext, eid: ast_id.ExprId) Alternates {
+    val key:       u32              = ast_id.expr_index(eid);
+    val opt_range: opt[*Alternates] = map.get[u32, Alternates](?rc.conditional.exprs, ?key);
+    if (sel opt_range.some) { ret @opt_range.some; }
+    ret Alternates{};
 }
 
 # the notice a declaration's own `#[deprecated]` attribute records. a malformed attribute is
@@ -1460,9 +1742,10 @@ fun declare(
     val err_reserved: err[fail.Fail] = reject_reserved_type_name(rc, kind, name, name_id);
     if (sel err_reserved.err) { ret res[SymbolId, fail.Fail].err{err_reserved.err}; }
 
-    val existing: SymbolId = scope_lookup_local(rc, scope, name_id);
-    if (!symbol_is_nil(existing)) {
-        report_duplicate(rc, name, "`", name_id, "` is already bound in this scope", existing);
+    val res_existing: res[SymbolId, fail.Fail] = scope_prior(rc, scope, name_id, decl_id);
+    if (sel res_existing.err)             { ret res_existing; }
+    if (!symbol_is_nil(res_existing.ok)) {
+        report_duplicate(rc, name, "`", name_id, "` is already bound in this scope", res_existing.ok);
         ret res[SymbolId, fail.Fail].ok{SYMBOL_NIL};
     }
 
@@ -1479,6 +1762,27 @@ fun declare(
     }
 
     ret res[SymbolId, fail.Fail].ok{sid};
+}
+
+# the symbol that already has `name` in `scope` where `decl_id` declares it again, SYMBOL_NIL for
+# none. a repeat that only some arms taken together make is recorded for the typing that takes them
+fun scope_prior(rc: *ResolveContext, scope: ScopeId, name: intern.StrId, decl_id: ast_id.DeclId) res[SymbolId, fail.Fail] {
+    if (rc.conditional.arms.len == 0 || scope_same(scope, rc.module_scope)) { ret res[SymbolId, fail.Fail].ok{scope_lookup_local(rc, scope, name)}; }
+    val sc: *Scope = ?rc.scopes[scope_index(scope)];
+    var i:  u32    = 0;
+    for (i < sc.len) {
+        val e: *ScopeEntry = ?sc.entries[i];
+        i = i + 1;
+        if (!intern.str_same(e.name, name)) { cnt; }
+        val r: front_arms.Relation = entry_relation(rc, e);
+        if (r == front_arms.RELATION_EXCLUDED) { cnt; }
+        # both stand in the same arms, so no build takes one without the other
+        if (e.arm == rc.current_arm && !rc.in_deferred_arm) { ret res[SymbolId, fail.Fail].ok{e.sym}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[Redeclared](?rc.conditional.redeclared, Redeclared{decl: decl_id, prior: e.sym, arm: e.arm});
+        if (sel res_pushed.err) { ret res[SymbolId, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        if (front_arms.per_instance(?rc.conditional.arms, e.arm) || front_arms.per_instance(?rc.conditional.arms, rc.current_arm)) { rc.value_sized = true; }
+    }
+    ret res[SymbolId, fail.Fail].ok{SYMBOL_NIL};
 }
 
 # the symbol kinds that bind a name in type position
@@ -2311,6 +2615,9 @@ fun bind_member_qualified(rc: *ResolveContext, eid: ast_id.ExprId, member: *ast_
     val opt_obj: opt[*ast_expr.Expr] = ast.get_expr(rc.a, member.object);
     if (!sel opt_obj.some) { ret err[fail.Fail].ok{}; }
 
+    val open: Alternates = bound_alternates(rc, member.object);
+    if (open.len != 0) { ret bind_member_open(rc, eid, member, open); }
+
     val osid: SymbolId = rc.expr_resolved[ast_id.expr_index(member.object)];
     if (symbol_is_nil(osid) || symbol_index(osid) >= rc.sym_len) { ret err[fail.Fail].ok{}; }
     val osym: *Symbol = ?rc.symbols[symbol_index(osid)];
@@ -2328,6 +2635,34 @@ fun bind_member_qualified(rc: *ResolveContext, eid: ast_id.ExprId, member: *ast_
     if (symbol_is_nil(res_sym.ok)) { ret err[fail.Fail].ok{}; }
     rc.expr_resolved[ast_id.expr_index(eid)] = res_sym.ok;
     ret err[fail.Fail].ok{};
+}
+
+# binds a member of an object with the alternates `open`. a local's member is a field, which binds
+# nothing here, so only the object's binding past every arm can name a module to look in
+fun bind_member_open(rc: *ResolveContext, eid: ast_id.ExprId, member: *ast_expr.ExprMember, open: Alternates) err[fail.Fail] {
+    val declared: SymbolId = rc.conditional.alternates.data[open.start + open.len - 1].symbol;
+    if (symbol_is_sentinel(declared) || intern.str_is_nil(member.name_id)) { ret err[fail.Fail].ok{}; }
+    val object: *Symbol = ?rc.symbols[symbol_index(declared)];
+    if (object.kind != SYM_USE) { ret err[fail.Fail].ok{}; }
+
+    # the typing that finds no arm taken reports a name the module does not export
+    val saved: bool = rc.in_deferred_arm;
+    rc.in_deferred_arm = true;
+    val res_sym: res[SymbolId, fail.Fail] = module_member(rc, use_stable(object), member.name_id, member.name, SYMBOL_DEFERRED_NAME);
+    rc.in_deferred_arm = saved;
+    if (sel res_sym.err) { ret err[fail.Fail].err{res_sym.err}; }
+
+    val all:   *collections_vector.Vector[Alternate] = ?rc.conditional.alternates;
+    val range: Alternates                            = Alternates{start: all.len::u32, len: open.len};
+    var i:     u32                                   = 0;
+    for (i < open.len) {
+        var alt: Alternate = Alternate{arm: all.data[open.start + i].arm, symbol: SYMBOL_NIL};
+        i = i + 1;
+        if (i == open.len) { alt.symbol = res_sym.ok; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[Alternate](all, alt);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    }
+    ret expr_bind(rc, eid, Bound{symbol: res_sym.ok, alternates: range});
 }
 
 # the symbol module `m` exports as `name`, with a module outside the dep set or a
@@ -2631,9 +2966,28 @@ fun gate_probe_ident_is_comptime_param(rc: *ResolveContext, eid: ast_id.ExprId) 
     val opt_expr: opt[*ast_expr.Expr] = ast.get_expr(rc.a, eid);
     if (!sel opt_expr.some)                             { ret false; }
     if (opt_expr.some.kind != ast_expr.EXPR_KIND_IDENT) { ret false; }
-    val sid: SymbolId = scope_lookup_chain(rc, rc.current_scope, opt_expr.some.data.ident.name);
-    if (symbol_is_nil(sid)) { ret false; }
-    ret symbol_is_instance_bound(?rc.symbols[symbol_index(sid)]);
+    val name: intern.StrId = opt_expr.some.data.ident.name;
+    val sid:  SymbolId     = scope_lookup_declared(rc, name);
+    if (!symbol_is_nil(sid) && symbol_is_instance_bound(?rc.symbols[symbol_index(sid)])) { ret true; }
+    ret name_per_instance(rc, name);
+}
+
+# whether instances of one function may find `name` bound by different `$if` arms
+fun name_per_instance(rc: *ResolveContext, name: intern.StrId) bool {
+    if (rc.conditional.arms.len == 0) { ret false; }
+    var cur: ScopeId = rc.current_scope;
+    for (!scope_is_nil(cur) && !scope_same(cur, rc.module_scope)) {
+        val sc: *Scope = ?rc.scopes[scope_index(cur)];
+        var i:  u32    = 0;
+        for (i < sc.len) {
+            val e: *ScopeEntry = ?sc.entries[i];
+            if (intern.str_same(e.name, name) && front_arms.per_instance(?rc.conditional.arms, e.arm)
+                && entry_relation(rc, e) == front_arms.RELATION_OPEN) { ret true; }
+            i = i + 1;
+        }
+        cur = sc.parent;
+    }
+    ret false;
 }
 
 fun gate_probe_ident_is_each_loopvar(rc: *ResolveContext, eid: ast_id.ExprId) bool {
@@ -2696,14 +3050,15 @@ fun bind_comptime_if(rc: *ResolveContext, branches_start: u32, branches_len: u32
     }
     if (all_arms) {
         var ai: u32 = 0;
+        val per_instance: bool = chain_per_instance(rc, branches_start, branches_len);
         for (ai < branches_len) {
             val arm: *ast_decl.ComptimeBranch = ?rc.a.comptime_branches.data[branches_start + ai];
             if (!ast_id.expr_is_nil(arm.cond)) {
                 val err_bind_expr: err[fail.Fail] = bind_expr(rc, arm.cond);
                 if (sel err_bind_expr.err) { ret err_bind_expr; }
             }
-            val err_bind_stmt_list: err[fail.Fail] = bind_stmt_list(rc, arm.body_start, arm.body_len);
-            if (sel err_bind_stmt_list.err) { ret err_bind_stmt_list; }
+            val err_arm: err[fail.Fail] = bind_open_arm(rc, branches_start, branches_start + ai, per_instance);
+            if (sel err_arm.err) { ret err_arm; }
             ai = ai + 1;
         }
         ret err[fail.Fail].ok{};
@@ -2716,14 +3071,18 @@ fun bind_comptime_if(rc: *ResolveContext, branches_start: u32, branches_len: u32
             val err_rce: err[fail.Fail] = bind_expr(rc, br.cond);
             if (sel err_rce.err) { ret err_rce; }
         }
-        val res_take: res[comptime_gate.GateOutcome, fail.Fail] = comptime_branch_active(rc, br, at_decl_scope);
-        if (sel res_take.err) {
-            ret err[fail.Fail].err{res_take.err};
+        # a gate reading a name that an undecided arm may bind waits for the phase that decides the arm
+        val res_open: res[bool, fail.Fail] = gate_reads_alternates(rc, br.cond);
+        if (sel res_open.err) { ret refuse(rc, span, res_open.err); }
+        var outcome: comptime_gate.GateOutcome = comptime_gate.GATE_AWAITING_PHASE;
+        if (!res_open.ok) {
+            val res_take: res[comptime_gate.GateOutcome, fail.Fail] = comptime_branch_active(rc, br, at_decl_scope);
+            if (sel res_take.err) { ret err[fail.Fail].err{res_take.err}; }
+            outcome = res_take.ok;
         }
-        val outcome: comptime_gate.GateOutcome = res_take.ok;
         if (outcome == comptime_gate.GATE_AWAITING_PHASE && !at_decl_scope) {
             mark_arm_names(rc, branches_start, bi, ARM_NONE, false);
-            ret bind_deferred_arms(rc, branches_start + bi, branches_len - bi);
+            ret bind_deferred_arms(rc, branches_start, branches_len, bi);
         }
         if (outcome == comptime_gate.GATE_AWAITING_PHASE || outcome == comptime_gate.GATE_REJECTED || outcome == comptime_gate.GATE_FAILED) {
             mark_arm_names(rc, branches_start, branches_len, ARM_NONE, at_decl_scope);
@@ -2740,6 +3099,39 @@ fun bind_comptime_if(rc: *ResolveContext, branches_start: u32, branches_len: u32
     }
     mark_arm_names(rc, branches_start, branches_len, ARM_NONE, at_decl_scope);
     ret err[fail.Fail].ok{};
+}
+
+fun gate_alternates_node(rc: *ResolveContext, eid: ast_id.ExprId, e: *ast_expr.Expr) res[comptime_gate.GateNodeVerdict, fail.Fail] {
+    if (e.kind != ast_expr.EXPR_KIND_IDENT || bound_alternates(rc, eid).len == 0) { ret res[comptime_gate.GateNodeVerdict, fail.Fail].ok{comptime_gate.GATE_NODE_NO}; }
+    ret res[comptime_gate.GateNodeVerdict, fail.Fail].ok{comptime_gate.GATE_NODE_YES};
+}
+
+# whether the bound condition `cond` reads a name with alternates, EXPR_NIL reading none
+fun gate_reads_alternates(rc: *ResolveContext, cond: ast_id.ExprId) res[bool, fail.Fail] {
+    if (ast_id.expr_is_nil(cond) || rc.conditional.arms.len == 0) { ret res[bool, fail.Fail].ok{false}; }
+    ret comptime_gate.gate_walk[ResolveContext](rc.a, rc.source, rc, gate_alternates_node, comptime_expression, cond);
+}
+
+# whether two instances of the function being bound may take different arms of a chain. a walk
+# that fails counts as yes, and the chain's own walk reports why
+fun chain_per_instance(rc: *ResolveContext, branches_start: u32, branches_len: u32) bool {
+    if (front_arms.per_instance(?rc.conditional.arms, rc.current_arm)) { ret true; }
+    val res_depends: res[bool, fail.Fail] = comptime_gate.gate_chain_depends_on[ResolveContext](rc.a, rc.source, rc, resolve_gate_probes(),
+        comptime_gate.GATE_PROBE_COMPTIME_PARAM, branches_start, branches_len);
+    if (sel res_depends.err) { ret true; }
+    ret res_depends.ok;
+}
+
+# binds the statements of arm `branch` of the chain at `chain`, one that may be taken or not
+fun bind_open_arm(rc: *ResolveContext, chain: u32, branch: u32, per_instance: bool) err[fail.Fail] {
+    val outer:   front_arms.ArmId                  = rc.current_arm;
+    val res_arm: res[front_arms.ArmId, fail.Fail]  = front_arms.add(?rc.conditional.arms, front_arms.Arm{parent: outer, chain: chain, branch: branch, per_instance: per_instance});
+    if (sel res_arm.err) { ret err[fail.Fail].err{res_arm.err}; }
+    val arm: *ast_decl.ComptimeBranch = ?rc.a.comptime_branches.data[branch];
+    rc.current_arm = res_arm.ok;
+    val err_body: err[fail.Fail] = bind_stmt_list(rc, arm.body_start, arm.body_len);
+    rc.current_arm = outer;
+    ret err_body;
 }
 
 val ARM_NONE: u32 = 0xFFFFFFFF;
@@ -2813,20 +3205,44 @@ fun bind_asm_name(rc: *ResolveContext, sid: ast_id.StmtId, body: base_source.Spa
         if (ast_id.stmt_same(b.stmt, sid) && intern.str_same(b.name, name)) { ret err[fail.Fail].ok{}; }
         i = i + 1;
     }
-    val found: SymbolId = scope_lookup_chain(rc, rc.current_scope, name);
-    var local: bool     = false;
-    var fixed: bool     = false;
-    if (!symbol_is_nil(found) && !symbol_is_rejected(found)) {
-        val sym: *Symbol = ?rc.symbols[symbol_index(found)];
-        local = (sym.kind == SYM_VAL || sym.kind == SYM_VAR || sym.kind == SYM_PARAM) && (sym.flags & SYM_FLAG_MODULE) == 0 && symbol_is_runtime(sym);
-        fixed = asm_constant(sym);
+    val res_bound: res[Bound, fail.Fail] = name_bind(rc, name, SYMBOL_DEFERRED_NAME);
+    if (sel res_bound.err) { ret err[fail.Fail].err{res_bound.err}; }
+    val range: Alternates = res_bound.ok.alternates;
+    if (range.len == 0) {
+        if (!asm_operand(rc, res_bound.ok.symbol)) {
+            ret report_asm_name(rc, body, "'", name, ASM_NO_LOCAL);
+        }
+        ret asm_bind_add(rc, AsmBind{stmt: sid, name: name, symbol: res_bound.ok.symbol, arm: front_arms.ARM_NIL});
     }
-    if (!local && !fixed) {
-        ret report_asm_name(rc, body, "'", name, "' in inline asm names no local, parameter or constant in scope");
+    i = 0;
+    for (i < range.len::usize) {
+        val alt:  Alternate = rc.conditional.alternates.data[range.start::usize + i];
+        var bind: AsmBind   = AsmBind{stmt: sid, name: name, symbol: alt.symbol, arm: alt.arm};
+        if (!asm_operand(rc, bind.symbol)) { bind.symbol = SYMBOL_DEFERRED_NAME; }
+        val err_added: err[fail.Fail] = asm_bind_add(rc, bind);
+        if (sel err_added.err) { ret err_added; }
+        i = i + 1;
     }
+    ret err[fail.Fail].ok{};
+}
+
+# what follows the name in the report of a `{name}` that names nothing an asm block can bind
+pub val ASM_NO_LOCAL: str = "' in inline asm names no local, parameter or constant in scope";
+
+# whether an asm block may bind the symbol `sid`: a runtime local or parameter, or a compile-time constant
+fun asm_operand(rc: *ResolveContext, sid: SymbolId) bool {
+    if (symbol_is_sentinel(sid)) { ret false; }
+    val sym: *Symbol = ?rc.symbols[symbol_index(sid)];
+    ret symbol_is_runtime(sym) || asm_constant(sym);
+}
+
+fun asm_bind_add(rc: *ResolveContext, bind: AsmBind) err[fail.Fail] {
     # an operand in memory hands the block the local's address
-    if (local) { rc.symbols[symbol_index(found)].flags = rc.symbols[symbol_index(found)].flags | SYM_FLAG_STORED | SYM_FLAG_REACHED; }
-    val res_pushed: res[usize, A.Error] = collections_vector.push[AsmBind](?rc.asm_binds, AsmBind{stmt: sid, name: name, symbol: found});
+    if (!symbol_is_sentinel(bind.symbol)) {
+        val sym: *Symbol = ?rc.symbols[symbol_index(bind.symbol)];
+        if (symbol_is_runtime(sym)) { sym.flags = sym.flags | SYM_FLAG_STORED | SYM_FLAG_REACHED; }
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[AsmBind](?rc.asm_binds, bind);
     if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
@@ -2848,34 +3264,11 @@ fun report_asm_name(rc: *ResolveContext, body: base_source.Span, prefix: str, na
     ret err[fail.Fail].ok{};
 }
 
-# the locals an asm block binds, in the order its body names them
-pub fun asm_binds_at(r: *ResolveResult, sid: ast_id.StmtId, out: *collections_vector.Vector[AsmBind]) err[fail.Fail] {
-    var i: usize = 0;
-    for (i < r.asm_binds.len) {
-        if (ast_id.stmt_same(r.asm_binds.data[i].stmt, sid)) {
-            val res_pushed: res[usize, A.Error] = collections_vector.push[AsmBind](out, r.asm_binds.data[i]);
-            if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
-        }
-        i = i + 1;
-    }
-    ret err[fail.Fail].ok{};
-}
-
-# whether the asm block `sid` binds the local `sym`
+# whether the asm block `sid` may bind the local `sym`
 pub fun asm_names(r: *ResolveResult, sid: ast_id.StmtId, sym: SymbolId) bool {
     var i: usize = 0;
     for (i < r.asm_binds.len) {
         if (ast_id.stmt_same(r.asm_binds.data[i].stmt, sid) && symbol_same(r.asm_binds.data[i].symbol, sym)) { ret true; }
-        i = i + 1;
-    }
-    ret false;
-}
-
-# whether the asm block `sid` binds any local
-pub fun asm_binds_any(r: *ResolveResult, sid: ast_id.StmtId) bool {
-    var i: usize = 0;
-    for (i < r.asm_binds.len) {
-        if (ast_id.stmt_same(r.asm_binds.data[i].stmt, sid)) { ret true; }
         i = i + 1;
     }
     ret false;
@@ -2958,27 +3351,28 @@ fun warn_unused_imports(rc: *ResolveContext) err[fail.Fail] {
 # a statement-level gate only sema can decide: any arm from this one on may be the one it
 # selects, so each is bound, and a name none of them can see is left for sema to report if it
 # walks that arm. the gates of later arms are bound as the arms' own contents are.
-fun bind_deferred_arms(rc: *ResolveContext, start: u32, len: u32) err[fail.Fail] {
-    val saved: bool = rc.in_deferred_arm;
+# ---
+# rc:    the resolution
+# start: the chain's first arm in the comptime branch table
+# len:   how many arms it has
+# from:  the first arm not decided, whose gate is already bound
+# ret:   ok, or the failure of binding an arm
+fun bind_deferred_arms(rc: *ResolveContext, start: u32, len: u32, from: u32) err[fail.Fail] {
+    val per_instance: bool = chain_per_instance(rc, start, len);
+    val saved:        bool = rc.in_deferred_arm;
     rc.in_deferred_arm = true;
-    var i: u32 = 0;
+    fin { rc.in_deferred_arm = saved; }
+    var i: u32 = from;
     for (i < len) {
         val arm: *ast_decl.ComptimeBranch = ?rc.a.comptime_branches.data[start + i];
-        if (i > 0 && !ast_id.expr_is_nil(arm.cond)) {
+        if (i > from && !ast_id.expr_is_nil(arm.cond)) {
             val err_rce: err[fail.Fail] = bind_expr(rc, arm.cond);
-            if (sel err_rce.err) {
-                rc.in_deferred_arm = saved;
-                ret err_rce;
-            }
+            if (sel err_rce.err) { ret err_rce; }
         }
-        val err_bind_stmt_list: err[fail.Fail] = bind_stmt_list(rc, arm.body_start, arm.body_len);
-        if (sel err_bind_stmt_list.err) {
-            rc.in_deferred_arm = saved;
-            ret err_bind_stmt_list;
-        }
+        val err_arm: err[fail.Fail] = bind_open_arm(rc, start, start + i, per_instance);
+        if (sel err_arm.err) { ret err_arm; }
         i = i + 1;
     }
-    rc.in_deferred_arm = saved;
     ret err[fail.Fail].ok{};
 }
 
@@ -3007,14 +3401,6 @@ pub fun symbol_name_kind(sym: *Symbol) comptime_capability.NameKind {
     if (symbol_is_runtime(sym))                                    { ret comptime_capability.NAME_RUNTIME; }
     if (symbol_is_comptime_local(sym))                             { ret comptime_capability.NAME_LOCAL; }
     ret comptime_capability.NAME_DECLARED;
-}
-
-# what a resolved expression names, as a comptime evaluation reads it
-pub fun expr_name_kind(rr: *ResolveResult, eid: ast_id.ExprId) comptime_capability.NameKind {
-    if (rr == nil || rr.expr_resolved == nil || ast_id.expr_is_nil(eid) || eid::u32 >= rr.expr_count) { ret comptime_capability.NAME_NONE; }
-    val sid: SymbolId = rr.expr_resolved[ast_id.expr_index(eid)];
-    if (symbol_is_nil(sid) || sid::u32 >= rr.symbol_count) { ret comptime_capability.NAME_NONE; }
-    ret symbol_name_kind(?rr.symbols[symbol_index(sid)]);
 }
 
 fun comptime_ident_kind(rc: *ResolveContext, eid: ast_id.ExprId) comptime_capability.NameKind {
@@ -3297,9 +3683,22 @@ fun if_val_kind(is_val: bool) SymKind {
 # operand of an address-of, where it is a name
 fun stored_mark(rc: *ResolveContext, eid: ast_id.ExprId) {
     if (rc.expr_resolved == nil || ast_id.expr_is_nil(eid)) { ret; }
-    val sid: SymbolId = rc.expr_resolved[ast_id.expr_index(eid)];
-    if (symbol_index(sid) >= rc.sym_len) { ret; }
-    rc.symbols[symbol_index(sid)].flags = rc.symbols[symbol_index(sid)].flags | SYM_FLAG_STORED;
+    named_mark(rc, eid, SYM_FLAG_STORED);
+}
+
+# set the SYM_FLAG_* bits `flags` on every symbol the bound expression `eid` may name
+fun named_mark(rc: *ResolveContext, eid: ast_id.ExprId, flags: u8) {
+    symbol_mark(rc, rc.expr_resolved[ast_id.expr_index(eid)], flags);
+    val range: Alternates = bound_alternates(rc, eid);
+    var i:     u32        = 0;
+    for (i < range.len) {
+        symbol_mark(rc, rc.conditional.alternates.data[range.start + i].symbol, flags);
+        i = i + 1;
+    }
+}
+
+fun symbol_mark(rc: *ResolveContext, sid: SymbolId, flags: u8) {
+    if (symbol_index(sid) < rc.sym_len) { rc.symbols[symbol_index(sid)].flags = rc.symbols[symbol_index(sid)].flags | flags; }
 }
 
 # mark the name an assignment's target `eid` is reached from, through fields and elements, as
@@ -3316,8 +3715,7 @@ fun written_mark(rc: *ResolveContext, eid: ast_id.ExprId) {
         or (e.kind == ast_expr.EXPR_KIND_INDEX)   { cur = e.data.index.object; }
         or {
             if (!part || e.kind != ast_expr.EXPR_KIND_IDENT || rc.expr_resolved == nil) { ret; }
-            val sid: SymbolId = rc.expr_resolved[ast_id.expr_index(cur)];
-            if (symbol_index(sid) < rc.sym_len) { rc.symbols[symbol_index(sid)].flags = rc.symbols[symbol_index(sid)].flags | SYM_FLAG_WRITTEN; }
+            named_mark(rc, cur, SYM_FLAG_WRITTEN);
             ret;
         }
         part = true;
@@ -3336,8 +3734,7 @@ fun reached_mark(rc: *ResolveContext, eid: ast_id.ExprId) {
         or (e.kind == ast_expr.EXPR_KIND_INDEX)   { cur = e.data.index.object; }
         or {
             if (e.kind != ast_expr.EXPR_KIND_IDENT || rc.expr_resolved == nil) { ret; }
-            val sid: SymbolId = rc.expr_resolved[ast_id.expr_index(cur)];
-            if (symbol_index(sid) < rc.sym_len) { rc.symbols[symbol_index(sid)].flags = rc.symbols[symbol_index(sid)].flags | SYM_FLAG_REACHED; }
+            named_mark(rc, cur, SYM_FLAG_REACHED);
             ret;
         }
     }
@@ -3446,7 +3843,10 @@ fun bind_expr(rc: *ResolveContext, eid: ast_id.ExprId) err[fail.Fail] {
         for (fi < e.data.struct_lit.fields_len) {
             val finit: *ast_expr.FieldInit = ?rc.a.field_inits.data[e.data.struct_lit.fields_start + fi];
             if (finit.form == ast_expr.INIT_BARE) {
-                rc.expr_resolved[ast_id.expr_index(finit.value)] = scope_lookup_chain(rc, rc.current_scope, finit.name_id);
+                val res_bound: res[Bound, fail.Fail] = name_bind(rc, finit.name_id, SYMBOL_NIL);
+                if (sel res_bound.err) { ret err[fail.Fail].err{res_bound.err}; }
+                val err_bound: err[fail.Fail] = expr_bind(rc, finit.value, res_bound.ok);
+                if (sel err_bound.err) { ret err_bound; }
             }
             or {
                 val err_bind_expr: err[fail.Fail] = bind_expr(rc, finit.value);
@@ -3654,14 +4054,17 @@ fun callee_accepts_type_args(rc: *ResolveContext, callee: ast_id.ExprId) bool {
 }
 
 fun bind_ident(rc: *ResolveContext, eid: ast_id.ExprId, span: base_source.Span, name: intern.StrId) err[fail.Fail] {
-    val sid: SymbolId = scope_lookup_chain(rc, rc.current_scope, name);
+    val res_bound: res[Bound, fail.Fail] = name_bind(rc, name, SYMBOL_DEFERRED_NAME);
+    if (sel res_bound.err) { ret err[fail.Fail].err{res_bound.err}; }
+    val sid: SymbolId = res_bound.ok.symbol;
     if (symbol_is_nil(sid)) {
         var mark: SymbolId = SYMBOL_REJECTED;
         if (report_unresolved(rc, span, span, "unresolved identifier `", name, true)) { mark = SYMBOL_DEFERRED_NAME; }
         if (rc.expr_resolved != nil)                                                  { rc.expr_resolved[ast_id.expr_index(eid)] = mark; }
     }
     or {
-        if (rc.expr_resolved != nil) { rc.expr_resolved[ast_id.expr_index(eid)] = sid; }
+        val err_bound: err[fail.Fail] = expr_bind(rc, eid, res_bound.ok);
+        if (sel err_bound.err) { ret err_bound; }
         val sym: *Symbol = ?rc.symbols[symbol_index(sid)];
         if (symbol_is_comptime_local(sym)) {
             rc.local_reads = rc.local_reads + 1;
@@ -3930,16 +4333,18 @@ fun bind_type_name_expr(rc: *ResolveContext, eid: ast_id.ExprId) err[fail.Fail] 
             ret report_vector_refused(rc, e.data.ident.tok, name, sp.form);
         }
 
-        var sid: SymbolId = sp.sym;
-        if (symbol_is_nil(sid)) { sid = scope_lookup_chain(rc, rc.current_scope, name); }
-        if (symbol_is_nil(sid)) {
+        var named: Bound = Bound{symbol: sp.sym};
+        if (symbol_is_nil(named.symbol)) {
+            val res_bound: res[Bound, fail.Fail] = name_bind(rc, name, SYMBOL_DEFERRED_TYPE);
+            if (sel res_bound.err) { ret err[fail.Fail].err{res_bound.err}; }
+            named = res_bound.ok;
+        }
+        if (symbol_is_nil(named.symbol)) {
             var mark: SymbolId = SYMBOL_REJECTED;
             if (report_unresolved(rc, e.data.ident.tok, e.data.ident.tok, "unresolved type name `", name, true)) { mark = SYMBOL_DEFERRED_TYPE; }
             if (rc.expr_resolved != nil)                                                                         { rc.expr_resolved[ast_id.expr_index(eid)] = mark; }
         }
-        or {
-            if (rc.expr_resolved != nil) { rc.expr_resolved[ast_id.expr_index(eid)] = sid; }
-        }
+        or { ret expr_bind(rc, eid, named); }
         ret err[fail.Fail].ok{};
     }
 
@@ -4048,7 +4453,7 @@ fun path_tail_symbol(rc: *ResolveContext, path: base_source.Span, segments: u32)
         segment = segment + 1;
 
         if (first) {
-            current_sym = scope_lookup_chain(rc, rc.current_scope, seg_name);
+            current_sym = scope_lookup_declared(rc, seg_name);
             first       = false;
         }
         or {
@@ -4062,31 +4467,37 @@ fun path_tail_symbol(rc: *ResolveContext, path: base_source.Span, segments: u32)
     ret current_sym;
 }
 
-# binds the type node `tid` and notes whether it reads a comptime local
+# binds the type node `tid` and notes whether it reads a comptime local or a name an arm may bind
 fun bind_type(rc: *ResolveContext, tid: ast_id.TypeId) err[fail.Fail] {
     val locals:     u32            = rc.local_reads;
     val params:     u32            = rc.param_reads;
+    val arms:       u32            = rc.arm_reads;
     val err_parsed: err[fail.Fail] = bind_type_node(rc, tid);
-    if (rc.local_reads == locals || ast_id.type_is_nil(tid) || rc.type_frames == nil) { ret err_parsed; }
-    if (rc.in_signature)                                                              { rc.type_frames[ast_id.type_index(tid)] = TYPE_FRAME_REFUSED; }
+    if (ast_id.type_is_nil(tid) || rc.type_frames == nil)  { ret err_parsed; }
+    if (rc.local_reads == locals && rc.arm_reads == arms) { ret err_parsed; }
+    var frame: TypeFrame = TYPE_FRAME_NONE;
+    if (rc.in_signature) { frame = TYPE_FRAME_REFUSED; }
     or {
-        rc.type_frames[ast_id.type_index(tid)] = TYPE_FRAME_BODY;
-        if (rc.param_reads != params) { rc.value_sized = true; }
+        if (rc.local_reads != locals) { frame = frame | TYPE_FRAME_BODY; }
+        if (rc.arm_reads != arms)     { frame = frame | TYPE_FRAME_ARMS; }
     }
+    rc.type_frames[ast_id.type_index(tid)] = frame;
+    if (!rc.in_signature && rc.param_reads != params) { rc.value_sized = true; }
     ret err_parsed;
 }
 
-# whether `sid` names a local whose declared type reads a comptime local, so each frame gives it a type of its own
-fun binding_per_frame(rc: *ResolveContext, sid: SymbolId) bool {
-    if (rc.type_frames == nil || symbol_index(sid) >= rc.sym_len) { ret false; }
+# how the declared type of the local `sid` names is resolved, TYPE_FRAME_NONE for a type every frame shares and for
+# any other symbol
+fun binding_frame(rc: *ResolveContext, sid: SymbolId) TypeFrame {
+    if (rc.type_frames == nil || symbol_index(sid) >= rc.sym_len) { ret TYPE_FRAME_NONE; }
     val sym: *Symbol = ?rc.symbols[symbol_index(sid)];
-    if (sym.kind != SYM_VAL && sym.kind != SYM_VAR) { ret false; }
+    if (sym.kind != SYM_VAL && sym.kind != SYM_VAR) { ret TYPE_FRAME_NONE; }
     val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(rc.a, sym.decl);
-    if (sel opt_decl.none) { ret false; }
+    if (sel opt_decl.none) { ret TYPE_FRAME_NONE; }
     val d: *ast_decl.Decl = opt_decl.some;
-    if (d.kind != ast_decl.DECL_KIND_VAL && d.kind != ast_decl.DECL_KIND_VAR) { ret false; }
-    if (ast_id.type_is_nil(d.data.bind.ty))                                   { ret false; }
-    ret rc.type_frames[ast_id.type_index(d.data.bind.ty)] == TYPE_FRAME_BODY;
+    if (d.kind != ast_decl.DECL_KIND_VAL && d.kind != ast_decl.DECL_KIND_VAR) { ret TYPE_FRAME_NONE; }
+    if (ast_id.type_is_nil(d.data.bind.ty))                                   { ret TYPE_FRAME_NONE; }
+    ret rc.type_frames[ast_id.type_index(d.data.bind.ty)];
 }
 
 # resolves the names in one type node, and notes in the context which of them a frame binds
@@ -4104,10 +4515,23 @@ fun bind_type_node(rc: *ResolveContext, tid: ast_id.TypeId) err[fail.Fail] {
             report_phase.internal(?rc.status, res_head.err);
             ret err[fail.Fail].err{res_head.err};
         }
-        var head: ast_type.Type = res_head.ok;
-        val sid:  SymbolId      = resolve_type_path(rc, ?head.data.named, t.span);
+        var head:       ast_type.Type = res_head.ok;
+        var alternates: Alternates    = Alternates{};
+        val sid:        SymbolId      = resolve_type_path(rc, ?head.data.named, t.span, ?alternates);
         if (rc.type_resolved != nil) { rc.type_resolved[ast_id.type_index(tid)] = sid; }
+        if (alternates.len != 0) {
+            # a path past its first segment is what the binding past every arm leads to
+            if (front_path.prefix(rc.source, head.data.named.name).len != 0) { rc.conditional.alternates.data[alternates.start + alternates.len - 1].symbol = sid; }
+            val res_put: res[bool, A.Error] = map.insert[u32, Alternates](?rc.conditional.types, ast_id.type_index(tid), alternates);
+            if (sel res_put.err) { ret err[fail.Fail].err{fail.refused(res_put.err)}; }
+        }
         note_type_name(rc, sid, t.data.named.operand);
+        var alt: u32 = 0;
+        for (alt < alternates.len) {
+            val meant: SymbolId = rc.conditional.alternates.data[alternates.start + alt].symbol;
+            if (!symbol_same(meant, sid)) { note_type_name(rc, meant, t.data.named.operand); }
+            alt = alt + 1;
+        }
         var ai: u32 = 0;
         for (ai < t.data.named.args_len) {
             val arg_id:        ast_id.TypeId  = rc.a.type_ids.data[t.data.named.args_start + ai];
@@ -4217,14 +4641,35 @@ fun note_type_name(rc: *ResolveContext, sid: SymbolId, operand: bool) {
     if (sym.kind == SYM_PARAM || sym.kind == SYM_VAL || sym.kind == SYM_VAR) { rc.generic_reads = rc.generic_reads + 1; }
     # a `$each` element has the type its iteration binds it, and a local the type its own node resolves to
     if (sym.kind == SYM_VAL && symbol_is_comptime_local(sym)) { rc.local_reads = rc.local_reads + 1; }
-    or (binding_per_frame(rc, sid))                           { rc.local_reads = rc.local_reads + 1; }
+    val frame: TypeFrame = binding_frame(rc, sid);
+    if ((frame & TYPE_FRAME_BODY) != 0) { rc.local_reads = rc.local_reads + 1; }
+    if ((frame & TYPE_FRAME_ARMS) != 0) { rc.arm_reads = rc.arm_reads + 1; }
 }
 
-# the symbol a type path names, a built-in, a name in scope or a member of a module, reported when it
-# names none
-fun resolve_type_path(rc: *ResolveContext, named: *ast_type.TypeNamed, full: base_source.Span) SymbolId {
+# makes each local among the alternates `range` a type name sema reports where its arm is taken,
+# and answers the symbol the name has past every arm
+fun locals_refuse(rc: *ResolveContext, range: Alternates) SymbolId {
+    var i: u32 = 0;
+    for (i + 1 < range.len) {
+        rc.conditional.alternates.data[range.start + i].symbol = SYMBOL_DEFERRED_TYPE;
+        i = i + 1;
+    }
+    ret rc.conditional.alternates.data[range.start + i].symbol;
+}
+
+# the symbol the type path of `named` names, reported when it names none
+# ---
+# rc:         the resolution
+# named:      the named type
+# full:       the type's whole span, where a report about it stands
+# alternates: set to the bindings the path may have, left alone when it has one
+# ret:        its symbol, the first alternate's when it has several, SYMBOL_DEFERRED_TYPE for one
+#             sema reports, or SYMBOL_NIL after a report
+fun resolve_type_path(rc: *ResolveContext, named: *ast_type.TypeNamed, full: base_source.Span, alternates: *Alternates) SymbolId {
     val path: base_source.Span = named.name;
     if (path.len == 0) { ret SYMBOL_NIL; }
+    val saved: bool = rc.in_deferred_arm;
+    fin { rc.in_deferred_arm = saved; }
 
     var cursor: usize = path.offset;
     val end:    usize = path.offset + path.len;
@@ -4256,7 +4701,21 @@ fun resolve_type_path(rc: *ResolveContext, named: *ast_type.TypeNamed, full: bas
                 current_sym = sp.sym;
             }
             if (symbol_is_nil(current_sym)) {
-                current_sym = scope_lookup_chain(rc, rc.current_scope, seg_name);
+                val res_bound: res[Bound, fail.Fail] = name_bind(rc, seg_name, SYMBOL_DEFERRED_TYPE);
+                if (sel res_bound.err) {
+                    report_phase.internal(?rc.status, res_bound.err);
+                    ret SYMBOL_NIL;
+                }
+                current_sym = res_bound.ok.symbol;
+                if (res_bound.ok.alternates.len != 0 && is_single) { @alternates = res_bound.ok.alternates; }
+                or (res_bound.ok.alternates.len != 0) {
+                    # a local is no module to look in, so only the binding past every arm leads on,
+                    # and what it lacks is reported by the typing that finds no arm taken
+                    @alternates        = res_bound.ok.alternates;
+                    current_sym        = locals_refuse(rc, @alternates);
+                    rc.in_deferred_arm = true;
+                    if (symbol_is_sentinel(current_sym)) { ret current_sym; }
+                }
             }
             first = false;
         }
@@ -4372,6 +4831,16 @@ fun build_result(rc: *ResolveContext) res[ResolveResult, fail.Fail] {
     remap_symbol_refs(rc.type_resolved, rc.a.types.len::u32, remap, rc.sym_len);
     remap_symbol_refs(rc.decl_symbol, rc.a.decls.len::u32, remap, rc.sym_len);
     var bi: usize = 0;
+    for (bi < rc.conditional.alternates.len) {
+        remap_symbol_refs(?rc.conditional.alternates.data[bi].symbol, 1, remap, rc.sym_len);
+        bi = bi + 1;
+    }
+    bi = 0;
+    for (bi < rc.conditional.redeclared.len) {
+        remap_symbol_refs(?rc.conditional.redeclared.data[bi].prior, 1, remap, rc.sym_len);
+        bi = bi + 1;
+    }
+    bi = 0;
     for (bi < rc.asm_binds.len) {
         remap_symbol_refs(?rc.asm_binds.data[bi].symbol, 1, remap, rc.sym_len);
         bi = bi + 1;
@@ -4436,6 +4905,8 @@ fun build_result(rc: *ResolveContext) res[ResolveResult, fail.Fail] {
     out.type_frames        = rc.type_frames;
     out.asm_binds          = rc.asm_binds;
     rc.asm_binds           = collections_vector.init[AsmBind](rc.s.alloc);
+    out.conditional        = rc.conditional;
+    rc.conditional         = conditional_init(rc.s.alloc);
     out.omitted            = rc.omitted;
     rc.omitted             = collections_vector.init[omitted.Omitted](rc.s.alloc);
     out.refusal            = rc.refusal;
