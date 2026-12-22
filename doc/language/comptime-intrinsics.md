@@ -112,9 +112,8 @@ The binding is any `val` or `var` at file scope, a local, a parameter, or a
 `$each` variable that stands for an element of a pack or of a constant array, and
 the answer is its type's whatever gave it that type: a written length, an array
 literal, a string literal, an `#[embed]` behind `[_]` or the element of the
-iteration. It folds wherever the
-intrinsic does, so a binding's length is an array length, a `$if` condition and
-a loop bound:
+iteration. It folds wherever the intrinsic does, so a binding's length is an
+array length, a `$if` condition and a loop bound:
 
 ```mach fragment
 val NAME: [_]u8 = "mach";                 # [4]u8
