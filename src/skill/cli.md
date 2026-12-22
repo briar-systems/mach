@@ -20,15 +20,15 @@ mach build . && mach run . -- one two
 # wrong: mach run . (nothing built yet) -> artifact.not_built
 ```
 
-The flags of mach 6 and of cc are refused, each naming its replacement.
+A flag mach does not take, as one of cc's, is refused (`cli.flag_unknown`).
 ```sh
 mach build . --debug --no-optimize --threads 8 --emit ir --emit exe
-# wrong: mach build . -g -> cli.flag_removed
-# wrong: mach build . -O2 -> cli.flag_removed
-# wrong: mach build . -O0 -> cli.flag_removed
-# wrong: mach build . --jobs 4 -> cli.flag_removed
-# wrong: mach build . --emit-ir -> cli.flag_removed
-# wrong: mach build . --pie -> cli.flag_removed
+# wrong: mach build . -g -> cli.flag_unknown
+# wrong: mach build . -O2 -> cli.flag_unknown
+# wrong: mach build . -O0 -> cli.flag_unknown
+# wrong: mach build . --jobs 4 -> cli.flag_unknown
+# wrong: mach build . --emit-ir -> cli.flag_unknown
+# wrong: mach build . --pie -> cli.flag_unknown
 ```
 
 A project build that changes the profile with `-O`, `--debug`, `--checks` or `--set` would overwrite the profile's artifacts, so it must say where the output goes with `-o` (one cell) or `-w` (a work directory). An entry build and `mach test` need neither.
@@ -223,7 +223,7 @@ mach build kern.mach -k static -O --set simd=require # levers need no -o here
 
 ## mach.toml
 
-Unknown tables and keys are refused (`manifest.unknown_key`), required keys have no default (`manifest.missing_required`), and a previous major's key is refused by name with its replacement (`manifest.removed_key`).
+Unknown tables and keys are refused (`manifest.unknown_key`), required keys have no default (`manifest.missing_required`).
 
 ```toml
 [project]                     # all five keys required, no others

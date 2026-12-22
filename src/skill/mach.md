@@ -345,7 +345,7 @@ A constant array index is bounds-checked. `x[start, n]` is an `[n]T` window with
 
 ## Attributes
 
-`#[name]` or `#[name(args)]` before a declaration, one per line or several on a line. Arguments are constants (strings for names and modes, `val`s allowed). A v6 spelling is refused naming its v7 one.
+`#[name]` or `#[name(args)]` before a declaration, one per line or several on a line. Arguments are constants (strings for names and modes, `val`s allowed).
 
 | Attribute | On | Meaning |
 |---|---|---|

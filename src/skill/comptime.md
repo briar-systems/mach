@@ -355,7 +355,7 @@ Every comptime read is rooted. All are constants, folded wherever they appear, a
 | `$bin.name`, `$bin.kind` | the artifact being built and its kind as a string (`"bin"`, `"shared"`, `"static"`, `"object"`, `"module"`) |
 
 - In a dependency, `$project.version` is the consumer's version and `$mach.project.version` the dependency's own. A library reports its version with the second.
-- `$project` carries only `id`, `version` and `target`. `$project.name` is `comptime.path_unknown`. A v6 spelling (`$mach.build.os`, `$mach.os.*`, `$mach.build.extensions.*`, `$project.target.os`) is refused naming its v7 one.
+- `$project` carries only `id`, `version` and `target`. `$project.name` is `comptime.path_unknown`.
 - There is no timestamp, host name or VCS state. A build that wants one generates source in a build step.
 - A project's own configuration is ordinary `val`s selected with `$if`. No manifest key adds a `$mach.build` member.
 

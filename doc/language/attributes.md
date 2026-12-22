@@ -578,9 +578,6 @@ caller's instruction cache, or to hold code size down on a constrained target.
 - It changes nothing but which calls are expanded. It binds in every build, and
   a build that does not optimize runs no inliner at all, so `inline("never")`
   is inert there.
-- v6's bare `#[inline]` is `#[inline("always")]`, and its `#[noinline]` is
-  `#[inline("never")]`. Each v6 spelling is refused, naming its replacement (see
-  [v6 spellings](#v6-spellings)).
 
 ### `align(expr)` — alignment override
 
@@ -1023,9 +1020,6 @@ and [secrecy.md](secrecy.md#function-types-marked-constant-time).
 def Seal: fun(^Key, *u8) u64;
 ```
 
-v6 spelled it `#[oblivious]`, which is refused naming `constant_time` and its two
-modes (see [v6 spellings](#v6-spellings)).
-
 
 ### `convention(name)` — calling convention
 
@@ -1078,8 +1072,7 @@ callback, is marked `"platform"`.
 
 Excludes a function from loop auto-vectorization, so its loops compile to scalar
 code even in the release pipeline on a vector-capable target. Applies to
-functions only, and takes one mode, `"never"` here, or `"require"` (below). v6
-spelled it `#[scalar]`, which is refused naming its replacement.
+functions only, and takes one mode, `"never"` here, or `"require"` (below).
 
 ```mach fragment
 #[vectorize("never")]
@@ -1484,9 +1477,7 @@ fun dot(x: *f64, y: *f64, n: u64) f64 { ... }
 
 Lets one function use instruction-set extensions the target does not select.
 Applies to a function with a body, once, and takes one or more extension names,
-each a string. v6 wrote `#[ext(sha)]` and `#[extensions(sha)]` with bare names,
-which are refused naming `#[extension("sha")]`. The manifest's `ext` key and
-`$mach.build.ext` keep their names.
+each a string.
 
 ```mach fragment
 #[extension("sha", "ssse3")]
@@ -1775,10 +1766,7 @@ module, so `mach check` does not make them.
 
 The `gpu.` attributes shape a pipeline stage and its workgroup, the shader
 interface and specialization constants. They, with the handle types a target
-mints (`handle`), are described in [gpu.md](gpu.md). v6 spelled the GPU set
-without its prefix (`#[stage]`, `#[input]` and the rest) and the instruction
-attribute `#[op]`. Each is refused naming its replacement, which takes the same
-arguments.
+mints (`handle`), are described in [gpu.md](gpu.md).
 
 ### `gpu.attachment(index)`: a subpass input's input attachment
 
@@ -1881,21 +1869,6 @@ a further rule the attribute's own section states.
 
 The set is closed. New attributes require a compiler change. A name outside it
 is refused with `attribute.unknown`, and the refusal lists every attribute.
-
-### v6 spellings
-
-A v6 spelling is refused with `attribute.unknown`, naming the v7 spelling. A bare `#[inline]` is refused with
-`attribute.arity`, for the same reason.
-
-| v6 | v7 |
-|---|---|
-| `#[ext(a, b)]`, `#[extensions(a, b)]` | `#[extension("a", "b")]` |
-| `#[inline]` | `#[inline("always")]` |
-| `#[noinline]` | `#[inline("never")]` |
-| `#[scalar]` | `#[vectorize("never")]` |
-| `#[oblivious]` | `#[constant_time("soft")]` or `#[constant_time("hard")]` |
-| `#[op(tgt, set, name)]` | `#[intrinsic(tgt, set, name)]` |
-| `#[stage]` … `#[shared]` | `#[gpu.stage]` … `#[gpu.shared]` |
 
 ## See also
 

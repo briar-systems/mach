@@ -66,7 +66,7 @@ var e: [4]^u8 = w;                      # fine: secret moves inward
 # wrong: var x: [4]^u8 = [4]u8{1, 2, 3, 4}; -> type.mismatch
 ```
 
-**8. The attribute needs a mode.** There is no bare form, and v6's `#[oblivious]` is gone.
+**8. The attribute needs a mode.** There is no bare form.
 
 ```mach fragment
 #[constant_time("soft")]

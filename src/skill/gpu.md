@@ -12,7 +12,7 @@ A shader is ordinary Mach built for a `spirv` target into a SPIR-V module. Stage
 ```
 The stages are `"vertex"`, `"fragment"` and `"compute"`. No other stage exists.
 
-**Every GPU attribute is dotted.** The v6 spellings are refused, and the message names the replacement (`mach migrate` rewrites them).
+**Every GPU attribute is dotted.**
 ```mach fragment
 #[gpu.input(0)] var colour: f32x4;
 # wrong: #[input(0)] var colour: f32x4; -> attribute.unknown
@@ -700,7 +700,7 @@ One function cannot take a whole binding from one call and a member of the same 
 
 | Key | Usual cause |
 |---|---|
-| `attribute.unknown` | v6 spelling (`#[stage]`, `#[input]`, `#[op]`) |
+| `attribute.unknown` | a GPU attribute without its `gpu.` prefix (`#[stage]`, `#[input]`) |
 | `attribute.argument` | unknown stage, built-in, depth mode or qualifier. `readonly` with `writeonly`. Bad attachment index |
 | `attribute.arity` | `#[gpu.push(...)]` with arguments |
 | `attribute.conflict` | two roles. An initializer on an input, block or `gpu.shared`. `#[packed]` on a block |

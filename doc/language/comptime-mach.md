@@ -5,10 +5,6 @@ context, the compiler identity, the project that owns the module, and source
 position. All reads, all comptime constants. The tags `$mach.{sys,arch,abi,mode}.*`
 exist for path-value comparison against the resolved-build facts.
 
-v6 spelled `$mach.sys.*` as `$mach.os.*`, `$mach.build.sys` as `$mach.build.os`,
-`$mach.build.ext.*` as `$mach.build.extensions.*` and `$project.target.sys` as
-`$project.target.os`. Each previous spelling is refused naming its v7 one.
-
 Every path is deterministic: a function of the source, the manifests and the
 selected build, never of the clock, the host machine or the checkout. The same
 source built at a different path, at a different time or on a different machine

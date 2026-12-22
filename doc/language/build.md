@@ -258,8 +258,8 @@ artifact is settled before its target: `mach build` and `mach check` with
 `-a`, `mach run` and `mach test` (which also settle on a sole artifact), and
 editor analysis. A plain `mach build` or `mach check` resolves `native` first and never
 reaches it. A manifest with no `[target.*]` table has the synthesized host
-target. `[target.*] default` is a removed key and is refused: declare a target
-for each host the project builds on, or pass `-t`.
+target. Declare a target for each host the
+project builds on, or pass `-t`.
 
 The same rule applies to `[profile.*]` and to `[artifact.*]` when a command
 needs one artifact.
@@ -314,9 +314,7 @@ mink's catalog row, which `mach info targets` lists first and marks `*`:
 mink's catalog parses and resolves the target and refuses a bad part by name,
 so `mach build main.mach -t freestanding-riscv32` is refused for naming no
 instruction set. A bare `linux-<arch>` is the raw-syscall host with no
-environment, so an entry build that links the C library names `--env gnu`. The
-previous major's `--arch` and `--sys` are refused naming `-t`, and `--of` is
-refused because the system implies the object format.
+environment, so an entry build that links the C library names `--env gnu`.
 `--set` writes a manifest key over the entry build's target, artifact or profile
 as over a project's, so `mach build main.mach --set simd=require` builds the file
 under `simd = "require"`, and `mach build main.mach -O --set passes.licm=false`

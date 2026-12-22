@@ -370,7 +370,6 @@ abi    = ["*"]
 | a filter axis missing | `manifest.missing_required` |
 | a filter axis as a bare string | `manifest.value_type` |
 | `link = ["nosuch"]` | `link.unknown_table` |
-| v6's `library = "..."` key | `manifest.removed_key` |
 | a symbol listed twice in `symbols` | `manifest.duplicate_entry` |
 
 How each kind links:

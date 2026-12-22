@@ -28,9 +28,7 @@ A key is spelled as `mach build --set` spells it, with the section and the
 entry in front: `project.version`, `target.linux-x86_64.abi`,
 `profile.release.passes.licm`, `artifact.app.targets`. A section alone
 (`profile`) and an entry alone (`profile.release`) name the keys under them.
-A key no row of the schema names is refused with `manifest.unknown_key`, and a
-key a previous major removed with `manifest.removed_key`, naming what replaced
-it.
+A key no row of the schema names is refused with `manifest.unknown_key`.
 
 ## Showing
 

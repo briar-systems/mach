@@ -21,8 +21,7 @@ if (cond) {
 - Bodies are blocks. There is no one-statement-without-braces form.
 
 A condition has type `u1`, which comparisons and logical operators produce. Any
-other type is refused with `condition.type`, naming `u1`. A v6 condition of type
-`u8` is refused the same way, naming the comparison that replaces it.
+other type is refused with `condition.type`, naming `u1`.
 
 An `if`/`or` arm whose condition is exactly `sel P.c` guards the payload place
 `P.c` inside its block:
