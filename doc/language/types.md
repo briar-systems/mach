@@ -183,7 +183,8 @@ Constants at these widths are held in 128 bits:
   refused with `const.out_of_range`. A signed one extends to the full width by
   its sign.
 - Comptime evaluation reads a value of one of them as an untyped integer, exact
-  to 128 bits, with any overflow past that refused.
+  to 128 bits, with any overflow past that refused. So a comptime cast of a `u128` past
+  `2^127 - 1` to one of them is refused with `comptime.cast_range`.
 
 `u1` is the truth value: one byte holding 0 or 1, with its layout read from mirl's
 row of the one-bit integer. Comparisons, `&&`, `||`, `!` and `sel` produce it, and a
