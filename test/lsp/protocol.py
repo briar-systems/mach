@@ -367,15 +367,20 @@ class LspSession:
         return code, self.message_count
 
     def abort(self) -> None:
-        """Stop a failed session without hiding its assertion."""
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        self._join()
+        """Stop a failed session without hiding its assertion.
+
+        It runs while a failure is already propagating, so a cleanup error of its
+        own is dropped rather than raised over that one.
+        """
+        with contextlib.suppress(Exception):
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+            self._join()
 
     def _join(self) -> None:
         self.reader.join(timeout=1)
@@ -2923,8 +2928,7 @@ def run_settings(server: Path, timeout: float) -> None:
         try:
             to_stderr(session, doc, directory)
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # a session that ends before `initialize` still writes what it kept
     with tempfile.TemporaryDirectory(prefix="mach-lsp-settings-early-") as name:
@@ -2936,8 +2940,7 @@ def run_settings(server: Path, timeout: float) -> None:
             code = session.proc.wait(timeout=timeout)
             require(code == 1, f"input closing before initialize exited {code}, want 1")
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
         require("=== mach lsp started ===" in read(early) and "input closed" in read(early),
                 f"a session with no initialize lost its trace: {read(early)[:400]!r}")
 
@@ -7217,8 +7220,7 @@ def _run_doc_structure(server: Path, timeout: float, crlf: bool) -> None:
 
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_doc_components(server: Path, timeout: float) -> None:
@@ -7355,8 +7357,7 @@ def _run_doc_components(server: Path, timeout: float, crlf: bool) -> None:
 
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_hover_presentation(server: Path, timeout: float) -> None:
@@ -8073,8 +8074,7 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                             f"a wedged shutdown (exit {send_exit}, stdin closed {close_stdin}) "
                             f"exited {code}, want {expected}")
                 finally:
-                    with contextlib.suppress(Exception):
-                        session.abort()
+                    session.abort()
                     if wedged is not None:
                         with contextlib.suppress(ProcessLookupError):
                             os.kill(wedged, signal.SIGKILL)
@@ -8125,8 +8125,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(not creates, f"a progress token was created unasked: {creates!r}")
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # the cold load reports once; the revalidations after it do not
     with tempfile.TemporaryDirectory(prefix="mach-lsp-prog-on-") as directory:
@@ -8171,8 +8170,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(len(tokens) == 1, f"begin and end used different tokens: {tokens!r}")
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # a report whose worker dies is still closed
     if os.name != "posix":
@@ -8218,8 +8216,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(closed["params"]["value"].get("message"),
                     f"an abandoned report closed without saying why: {closed!r}")
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_trace_policy(server: Path, timeout: float) -> None:
@@ -8255,8 +8252,7 @@ def run_trace_policy(server: Path, timeout: float) -> None:
             session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
         require(log.exists(), "MACH_LSP_TRACE_FILE was ignored")
         return log.read_text(encoding="utf-8", errors="replace")
 
