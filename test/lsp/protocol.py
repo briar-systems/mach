@@ -3819,6 +3819,10 @@ def run_rename_qualified_types(server: Path, timeout: float) -> None:
             require(texts["main.mach"] == files["main.mach"].replace("Shape", "Figure"),
                     f"the head of a tag literal was not renamed: {texts['main.mach']!r}")
 
+            # a case is not renamed yet, which an empty edit would not say
+            for asked in (("util.mach", "line: i64", "line"), ("main.mach", "u.Shape.line{1}", "line")):
+                project.refused(*asked, "row", "a tag's case")
+
 
 def run_rename_aliases(server: Path, timeout: float) -> None:
     """A rename changes the name under the cursor, and so the binding that gave it.
@@ -3994,6 +3998,7 @@ def run_rename_fields_every_target(server: Path, timeout: float) -> None:
             found = project.references("pair.mach", "    len: i64;", "len")
             require(found == {"pair.mach": [6], "main.mach": [6, 7, 7, 9]},
                     f"references missed another target's use of the field: {found!r}")
+            project.refused("main.mach", "$offset_of(Box, len)", "len", "size", "main.mach:9", "cannot be renamed from here")
 
         with RenameProject(server, timeout, parent, "alone",
                            {n: t.replace("fields.", "alone.") for n, t in files.items()}, targets,
