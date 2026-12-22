@@ -264,8 +264,8 @@ val ok: u1 = (x > 0) && (y < 100);
 
 ## Unary
 
-- `-` numeric negation
-- `~` bitwise NOT (integer)
+- `-` numeric negation, lane by lane on a vector
+- `~` bitwise NOT (integer), lane by lane on a vector of integers
 - `!` logical NOT (`u1`)
 
 On a float, `-` is the IEEE-754 sign-bit flip and is exact for every operand, so
@@ -648,7 +648,7 @@ target-independent.** The table below is the whole surface, and it is identical 
 every target and at every width — a `f32x8` add is as legal as a `f32x4` one, and
 the two differ only in how they are realized.
 
-| Lane family | `+` `-` | `*` | `/` | `%` | `& \| ^ ~` | `<< >>` | `== != < > <= >=` |
+| Lane family | `+` `-`, unary `-` | `*` | `/` | `%` | `& \| ^ ~` | `<< >>` | `== != < > <= >=` |
 |---|---|---|---|---|---|---|---|
 | float — `f16x8`, `bf16x8`, `f32x4`, `f64x2` | yes | yes | yes | no | — | no | → same-shape unsigned mask |
 | integer — `i8x16` `i16x8` `i32x4` `i64x2` (+ unsigned) | yes | yes | yes | no | yes | yes, by a same-shape or a scalar count | → same-shape unsigned mask |
@@ -666,6 +666,10 @@ the table marks `no` is a compile error, not a silent fallback:
   `v >> n`, with `n` a scalar of any integer type, shift every lane by `n`. The
   result has `v`'s type either way, and a scalar shifted by a vector count is
   an error.
+
+Unary `-` negates each lane as the scalar operator does: an integer lane wraps, so
+the least signed value and an unsigned lane negate modulo the lane width, and a
+float lane flips its sign bit alone, so `0.0` becomes `-0.0`.
 
 Each lane of a vector shift follows the scalar operator exactly: `>>` is
 arithmetic on signed lanes and logical on unsigned ones, a count at or above
