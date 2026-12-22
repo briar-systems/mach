@@ -279,8 +279,9 @@ Everything else is refused at the declaration with `ext.type`:
   `i512` on every target, and `u128` and `i128` where the convention states no
   128-bit integer, or a record or union holding one.
 - `f16` and `bf16` on wasm, or a vector, record or union holding one.
-- an array by value. C passes an array parameter as a pointer to its first
-  element, so take `*T`, or wrap the array in a record.
+- an array by value, `^[N]T` as much as `[N]T`. C passes an array parameter as a
+  pointer to its first element, so take `*T` or `*[N]T`, or wrap the array in a
+  record.
 
 ```mach fragment
 ext fun c_area(s: Shape) f64;      # ext.type when Shape is a tag
