@@ -5,20 +5,22 @@
 # argument list is by definition incomplete, so the enclosing call cannot be
 # located by walking the Ast for a call node - there may not be one yet.
 #
-# The call is found by scanning the text backwards from the cursor for the
-# innermost unclosed `(`, tracking nesting and skipping string and character
-# literals so a paren inside `"f("` does not open a call. The identifier before
-# that paren is the callee, and it resolves through the ordinary symbol pivot;
-# commas at that same nesting depth give the active parameter.
+# The call is found by walking the buffer's tokens back from the cursor to the
+# innermost unclosed `(` that follows a callee, so the text of a comment or a
+# literal never opens or closes anything. The callee resolves through the ordinary
+# symbol pivot, and commas at that nesting depth give the active parameter.
 
+use mach.base.fail;
 use std.types.bool.bool;
 use std.types.bool.false;
-use std.types.bool.true;
 use std.types.option.opt;
+use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_len;
 
 use std.allocator.Allocator;
+use std.allocator.page;
 
 use sj:  json.value;
 use src: mach.base.source;
@@ -27,7 +29,9 @@ use mach.front.ast;
 use mach.front.ast.decl;
 use mach.front.ast.id;
 use atype: mach.front.ast.type;
+use mach.front.lexer;
 use rslv:  mach.front.resolve;
+use mach.front.token;
 
 use mach.lsp.analysis;
 use mach.lsp.documents;
@@ -60,7 +64,8 @@ pub fun signature_help(ws: *project.Workspace, es: *editor.EditorSession, alloc:
     }
     val offset: usize = opt_off.some;
 
-    val opt_enclosing_call: opt[CallSite] = enclosing_call(an.text, offset);
+    var opt_enclosing_call: opt[CallSite];
+    if (an.text.file != nil) { opt_enclosing_call = enclosing_call(alloc, an.text.file.text, offset); }
     if (sel opt_enclosing_call.none) {
         render.reply_null(alloc, id_raw);
         ret;
@@ -209,120 +214,115 @@ fun decl_name_text(file: positions.Text, d: *decl.Decl, alloc: *Allocator) str {
     ret positions.span_text(file, opt_decl_name_span.some, alloc);
 }
 
-# find the call the cursor is inside by scanning back for an unclosed `(`
-#
-# Text rather than Ast because this request exists while the source does not
-# parse. String and character literals are skipped so their contents cannot open
-# or close a call, and nesting is tracked so an inner call's parens do not end
-# the search early.
+# the call the cursor is inside, read off the buffer's tokens because this request
+# runs while the source does not parse
 # ---
-# t:      the buffer, paired with its length
+# alloc:  owns the tokens while they are read
+# text:   the buffer
 # offset: cursor byte offset
 # ret:    the enclosing call, or none when the cursor is not inside one
-fun enclosing_call(t: positions.Text, offset: usize) opt[CallSite] {
-    if (t.file == nil) { ret opt[CallSite].none{}; }
-    val text: str = t.file.text;
-    if (offset == 0 || offset > t.len) { ret opt[CallSite].none{}; }
+fun enclosing_call(alloc: *Allocator, text: str, offset: usize) opt[CallSite] {
+    val res_lexed: res[lexer.TokenStream, fail.Fail] = lexer.tokenize(text, alloc, src.FILE_NIL);
+    if (sel res_lexed.err) { ret opt[CallSite].none{}; }
+    var stream: lexer.TokenStream = res_lexed.ok;
+    fin { lexer.dnit(alloc, ?stream); }
 
-    var depth:  i64   = 0;
+    # the tokens that start before the cursor
+    var count: usize = 0;
+    for (count < stream.len && stream.tokens[count].span.offset < offset) { count = count + 1; }
+
+    ret call_before(stream.tokens, count);
+}
+
+# the innermost call left open by the first `count` of `tokens`
+fun call_before(tokens: *token.Token, count: usize) opt[CallSite] {
+    var depth:  usize = 0;
     var commas: usize = 0;
-    var i:      usize = offset;
+    var i:      usize = count;
     for (i > 0) {
         i = i - 1;
-        val c: u8 = text[i];
+        val kind: token.Kind = tokens[i].kind;
 
-        if (c == '"' || c == '\'') {
-            # skip the literal this quote closes, honouring escapes
-            val quote:  u8    = c;
-            var j:      usize = i;
-            var closed: bool  = false;
-            for (j > 0 && !closed) {
-                j = j - 1;
-                if (text[j] == quote && !escaped_at(text, j)) { closed = true; }
+        if (closes(kind)) { depth = depth + 1; }
+        or (opens(kind)) {
+            if (depth > 0) {
+                depth = depth - 1;
+                cnt;
             }
-            if (!closed) { ret opt[CallSite].none{}; }
-            i = j;
-        }
-        or (c == ')') { depth = depth + 1; }
-        or (c == '(') {
-            if (depth == 0) {
-                val opt_ident_end_before: opt[usize] = ident_end_before(text, i);
-                if (sel opt_ident_end_before.none) { ret opt[CallSite].none{}; }
-                var call: CallSite;
-                call.callee_offset = opt_ident_end_before.some;
-                call.active        = commas;
-                ret opt[CallSite].some{call};
+            if (kind == token.KIND_LPAREN) {
+                val opt_callee: opt[usize] = callee_before(tokens, i);
+                if (sel opt_callee.some) { ret opt[CallSite].some{CallSite{callee_offset: opt_callee.some, active: commas}}; }
             }
-            depth = depth - 1;
+            # a group, index or literal the cursor is in is one argument of what encloses it
+            commas = 0;
         }
-        or (c == ',') {
-            if (depth == 0) { commas = commas + 1; }
-        }
-        or (c == ';' || c == '{' || c == '}') {
-            # a statement boundary at depth zero means the cursor is not inside
-            # a call at all; without this the scan runs to the top of the file
-            if (depth == 0) { ret opt[CallSite].none{}; }
-        }
-        i = i;
+        or (depth == 0 && kind == token.KIND_COMMA) { commas = commas + 1; }
+        # a statement ended with nothing left open around it
+        or (depth == 0 && kind == token.KIND_SEMI)  { ret opt[CallSite].none{}; }
     }
     ret opt[CallSite].none{};
 }
 
-# whether the byte at `i` is backslash-escaped
-fun escaped_at(text: str, i: usize) bool {
-    var n: usize = 0;
-    var j: usize = i;
-    for (j > 0) {
-        j = j - 1;
-        if (text[j] != '\\') { brk; }
-        n = n + 1;
-    }
-    ret (n % 2) == 1;
+# whether `kind` opens a bracketed run
+fun opens(kind: token.Kind) bool {
+    ret kind == token.KIND_LPAREN || kind == token.KIND_LBRACKET || kind == token.KIND_LBRACE || kind == token.KIND_ATTRIBUTE_OPEN;
 }
 
-# the offset of the last identifier byte before `paren`, skipping whitespace and
-# a generic argument list
+# whether `kind` closes one
+fun closes(kind: token.Kind) bool {
+    ret kind == token.KIND_RPAREN || kind == token.KIND_RBRACKET || kind == token.KIND_RBRACE;
+}
+
+# the offset of the last byte of the callee before the paren at `paren`, none when
+# no name is there
 #
-# A generic call spells the type arguments between the name and the paren -
-# `take[i32](b)` - so the identifier is not necessarily adjacent to the paren.
-fun ident_end_before(text: str, paren: usize) opt[usize] {
-    var i:                usize = paren;
-    var skipped_generics: bool  = false;
-    for (i > 0) {
-        i = i - 1;
-        val c: u8 = text[i];
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { i = i; }
-        or (c == ']' && !skipped_generics) {
-            val opt_matching_bracket_before: opt[usize] = matching_bracket_before(text, i);
-            if (sel opt_matching_bracket_before.none) { ret opt[usize].none{}; }
-            i                = opt_matching_bracket_before.some;
-            skipped_generics = true;
-        }
-        or (is_ident_byte(c)) { ret opt[usize].some{i}; }
-        or                    { ret opt[usize].none{}; }
-    }
-    ret opt[usize].none{};
-}
-
-# the offset of the `[` matching the `]` at `close`, or none
-fun matching_bracket_before(text: str, close: usize) opt[usize] {
-    var depth: i64   = 0;
-    var i:     usize = close + 1;
-    for (i > 0) {
-        i = i - 1;
-        val c: u8 = text[i];
-        if (c == ']') { depth = depth + 1; }
-        or (c == '[') {
-            depth = depth - 1;
-            if (depth == 0) { ret opt[usize].some{i}; }
+# A generic call spells the type arguments between the name and the paren, as in
+# `take[i32](b)`, so the name is not necessarily the token before it.
+fun callee_before(tokens: *token.Token, paren: usize) opt[usize] {
+    var i: usize = paren;
+    if (i > 0 && tokens[i - 1].kind == token.KIND_RBRACKET) {
+        var depth: usize = 0;
+        for (i > 0) {
+            i = i - 1;
+            if (tokens[i].kind == token.KIND_RBRACKET) { depth = depth + 1; }
+            or (tokens[i].kind == token.KIND_LBRACKET) {
+                depth = depth - 1;
+                if (depth == 0) { brk; }
+            }
         }
     }
-    ret opt[usize].none{};
+    if (i == 0 || tokens[i - 1].kind != token.KIND_IDENT) { ret opt[usize].none{}; }
+
+    ret opt[usize].some{tokens[i - 1].span.offset + tokens[i - 1].span.len - 1};
 }
 
-fun is_ident_byte(c: u8) bool {
-    if (c >= 'a' && c <= 'z') { ret true; }
-    if (c >= 'A' && c <= 'Z') { ret true; }
-    if (c >= '0' && c <= '9') { ret true; }
-    ret c == '_';
+# whether the call around the end of `text` has its callee ending at `callee`
+# and its argument `active` being written
+#[testing]
+fun calls(a: *Allocator, text: str, callee: usize, active: usize) bool {
+    val opt_call: opt[CallSite] = enclosing_call(a, text, str_len(text));
+    if (sel opt_call.none) { ret false; }
+    ret opt_call.some.callee_offset == callee && opt_call.some.active == active;
+}
+
+test enclosing_call__reads_no_comment_or_literal_as_code {
+    var a: Allocator;
+    page.make(?a);
+
+    if (!calls(?a, "add(1,\n    # the caller's second value, (a\n    ", 2, 1)) { ret 1; }
+    if (!calls(?a, "add(\"a(,\", ',', ", 2, 2))                              { ret 2; }
+    if (!calls(?a, "add(1, \"an open (, literal", 2, 1))                      { ret 3; }
+}
+
+test enclosing_call__counts_only_its_own_commas {
+    var a: Allocator;
+    page.make(?a);
+
+    if (!calls(?a, "add(f(1, 2), p[i, j], Point{x: 1, y: 2}, ", 2, 3)) { ret 1; }
+    if (!calls(?a, "add(1, Point{x: 1, y: ", 2, 1))                   { ret 2; }
+    if (!calls(?a, "add(1, (b + ", 2, 1))                             { ret 3; }
+    if (!calls(?a, "take[i32, u8](", 3, 0))                           { ret 4; }
+
+    val opt_after: opt[CallSite] = enclosing_call(?a, "add(1); x ", 10);
+    if (sel opt_after.some) { ret 5; }
 }
