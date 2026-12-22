@@ -1,8 +1,9 @@
 # one project compiled for one build cell: its configuration, target, modules and objects
 #
-# a `Project` holds the module table with each module's staged products and cache record,
-# the test objects and the link job. a `Closure` is the located
-# dependency closure a plan's cells share.
+# a `Project` is its parts, each filled by the phase that owns it: the cell's configuration, the
+# target it opens, what the load found, the object cache's state and what the codegen passes and the
+# link leave behind. each loaded module's staged products and cache record are on its `ModuleEntry`.
+# a `Closure` is the located dependency closure a plan's cells share.
 
 use mach.compile.offer.storage;
 use std.system.panic.panic;
@@ -28,10 +29,10 @@ use base_source: mach.base.source;
 use mach.base.source.provider.disk;
 use mach.base.source.provider.overlay;
 use mach.compile.backend;
-use mach.compile.cache.compiler;
-use cache_objects: mach.compile.cache.objects;
-use cache_record:  mach.compile.cache.record;
+use cache_record: mach.compile.cache.record;
+use cache_state:  mach.compile.cache.state;
 use mach.compile.demand;
+use compile_pass: mach.compile.pass;
 use mach.compile.readahead;
 use mach.compile.remark;
 use mach.compile.request;
@@ -206,7 +207,8 @@ pub fun closure_dnit(c: *Closure) {
     c.count = 0;
 }
 
-# what a configured build cell compiles and where it writes
+# what a configured build cell compiles, read from its manifest when the build begins and fixed from
+# then on
 # ---
 # project_root:     the directory of the project that declares the cell: the root
 #                   project, or for a dependency's cell the dependency's realization
@@ -226,6 +228,10 @@ pub fun closure_dnit(c: *Closure) {
 # art_reqs:         the requirements of the cell's artifact, in its declaring manifest
 # req_scopes:       one requirement scope per project the cell compiles, the declaring
 #                   project's first
+# target_entry:     the entry of `targets` the cell builds, nil until the manifest is read
+# directory:        the directory the build runs in, absolute: a relative source path resolves
+#                   against it, and a build with debug information names it as every unit's
+#                   compilation directory
 pub rec ProjectConfig {
     id:       intern.StrId;
     version:  intern.StrId;
@@ -261,6 +267,8 @@ pub rec ProjectConfig {
     art_req_count:     u32;
     req_scopes:        *template.Requirements;
     req_scope_count:   u32;
+    target_entry:      *TargetEntry;
+    directory:         intern.StrId;
 }
 
 # the manifest's spelling of artifact kind `k`, interned: `bin` for an executable, else its output kind's
@@ -373,129 +381,130 @@ pub rec TestObject {
     cache_under:   [32]u8;
 }
 
-# one project compiled for one build cell: its request, configuration and target, its module
-# table with each module's products and objects, the object cache's state and the link job
+# what the load works from and what it found: the entries it starts at, the modules it reached and
+# their order
 # ---
-# since:          the first query operation this project ran; a product read between its
-#                 operations counts only when one of them reached it
-# context_digest: the fingerprint of the build context, once frozen
-# context_frozen: the build context is frozen, so a change to it is refused
-pub rec Project {
-    s:            *session.Session;
-    alloc:        *A.Allocator;
-    req:          request.BuildRequest;
-    queries:      query.QueryRuntime[Project];
-    diags:        diagnostic.DiagnosticStore;
-    config:       ProjectConfig;
-    target_entry: *TargetEntry;
-    target:       resolved.Target;
-    # mirl's target for the cell and mink's formats, which compile and link the build
-    back: backend.Back;
-
-    union_entries:     *ArtifactEntry;
-    union_entry_count: u32;
-    # the artifact whose entry the union loads first, so a module it reaches is its, STR_NIL
-    # for the union's own order
-    union_lead: intern.StrId;
-
-    # the entries of artifacts this target does not build, loaded so the modules only they
-    # reach are known and left out of the compiled set
+# roots:               which entries the load starts from
+# union_entries:       under ROOT_UNION, the entry of each artifact the target builds, in load order
+# union_entry_count:   length of `union_entries`
+# union_lead:          the artifact whose entry the union loads first, so a module it reaches is its,
+#                      STR_NIL for the union's own order
+# foreign_entries:     the entries of artifacts this target does not build, loaded so the modules only
+#                      they reach are known and left out of the compiled set
+# foreign_entry_count: length of `foreign_entries`
+# modules:             every module the load reached, at the index its id gives
+# loader:              the front end's load over the cell's packages, read through the session's open
+#                      buffers
+# disk:                the cell's packages on disk
+# overlay:             the session's open buffers over `disk`
+# ahead:               the files the running load walk reads and parses ahead of itself, nil when it
+#                      reads none
+# topo:                the modules in topological order, every import before its importer
+# topo_len:            how many modules `topo` orders
+# topo_cap:            how many `topo` has room for
+# emit_len:            how many of `topo`, from its start, the build compiles
+pub rec Load {
+    roots:               RootSet;
+    union_entries:       *ArtifactEntry;
+    union_entry_count:   u32;
+    union_lead:          intern.StrId;
     foreign_entries:     *ArtifactEntry;
     foreign_entry_count: u32;
 
-    compiler_name: intern.StrId;
-    compiler_ver:  intern.StrId;
-    # the modules are keyed and `obj/` is read under those keys, until the next load
-    cache_ready: bool;
-    # the configuration digest every key this load built shares
-    cache_config:                  [32]u8;
-    compiler_identity:             compiler.Identity;
-    compiler_identity_initialized: bool;
-    compiler_identity_available:   bool;
-    cache_hits:                    u32;
-    cache_misses:                  u32;
-    # the build cell's obj directory, borrowed from its plan: where each
-    # module's object is written and where the object cache reads it back
-    object_dir: str;
-    # the cell's compiler-only state directory, `<out>/.cache`, borrowed from
-    # its plan: where the object cache keeps its digest memo
-    cache_dir: str;
-    # the cell's expanded `[project].work`, borrowed from its plan: the build
-    # owns the layout beneath it
-    out_dir: str;
-    # the remarks mirl gave compiling the modules, placed, in the order the modules completed, where the build asks
-    # for its report (`--passes`), their text owned through the session's backing allocator
-    remarks: collections_vector.Vector[remark.Remark];
-    # the directory the build runs in, absolute and interned: a relative source path
-    # resolves against it, and a build with debug information names it as every
-    # unit's compilation directory
-    directory: intern.StrId;
-
     modules: handle.StableChunks[ModuleEntry];
-    # the front end's load over the cell's packages, read through the session's open buffers
     loader:  front_load.Loader;
     disk:    disk.Disk;
     overlay: overlay.Overlay;
-    # the files the running load walk reads and parses ahead of itself, nil when it reads none
-    ahead: *readahead.ReadAhead;
-    # what a codegen pass's lowerings read of other products, gathered when the pass starts; nil outside one
-    views: *query.Views;
-    # the session's type table as a codegen pass on a crew froze it, which every lowering layers its
-    # own types over while the session's handle names the owner's layer; nil otherwise, when a lowering
-    # writes the session's table itself
-    types_frozen: *type.TypeInterner;
-    # how many types the owner's layer holds from merged lowerings, which is every type it holds: a
-    # lowering reads the frozen table, so a type the owner made itself would be one it cannot see
-    types_merged: u32;
-    # the session's interner as a codegen pass on a crew froze it, which every lowering names its own
-    # strings over while the session's handle names the owner's child of it; nil otherwise, when a
-    # lowering names its strings in the session's interner itself
-    names_frozen: *intern.Interner;
-    # how many strings the owner's child holds from merged lowerings, which is every string it holds:
-    # while a pass runs on a crew the owner names strings only by merging units, in their order
-    names_merged: usize;
+    ahead:   *readahead.ReadAhead;
 
     topo:     *module.ModuleId;
     topo_len: u32;
     topo_cap: u32;
-
-    lower_visit_gen:   *u32;
-    lower_visit_cap:   u32;
-    lower_visit_epoch: u32;
-
     emit_len: u32;
-    # the units the codegen pass and the test pass reached in order: every unit, or those up to
-    # and holding the one whose failure ended the pass, which are all its presentation names
-    codegen_reached: u32;
-    test_reached:    u32;
-    # the threads the codegen pass compiled on, 1 when it compiled on the owner, which the test pass follows
-    codegen_threads: u32;
-    # the threads the test pass compiled on, 0 when it compiled on the owner
-    test_threads: u32;
-    # every instance the build's modules met, described for its typing
-    instances: demand.Registry;
-    # the digests of the objects the cell's builds wrote into `obj/` (compile/cache/objects)
-    object_digests: cache_objects.Store;
+}
 
-    roots: RootSet;
+# marks on the modules of the table, one walk's at a time, so a walk clears none before it starts
+# ---
+# seen:  per module, the last walk that met it
+# cap:   length of `seen`
+# epoch: the number of the walk under way
+pub rec Visits {
+    seen:  *u32;
+    cap:   u32;
+    epoch: u32;
+}
 
-    # what the load declares about linkage and the link phase offers the linker
-    linkage: linkage.Linkage;
+# what a codegen pass left for the presentation and for the pass after it
+# ---
+# reached: the units the pass reached in order: every unit, or those up to and holding the one whose
+#          failure ended the pass, which are all its presentation names
+# threads: the threads it compiled on, 0 when it compiled on the owner
+pub rec PassRun {
+    reached: u32;
+    threads: u32;
+}
 
-    # the unit's phase rows, nil when nothing reads them
+# one project compiled for one build cell. begin_build fills the request and the configuration, and
+# the load the target and all that is read of the modules, so what a phase finds here is what the
+# phases before it left
+# ---
+# s:              the session it builds in
+# alloc:          owns what the project holds
+# req:            what the host asked of the cell
+# progress:       the unit's phase rows, nil when nothing reads them
+# queries:        the query engine over the session's database, computing for this project
+# diags:          what its phases report outside a query
+# config:         what the cell compiles
+# target:         the target the cell builds for, opened when the load begins
+# back:           mirl's target for the cell and mink's formats, opened with `target`, which compile
+#                 and link the build
+# compiler_name:  the running compiler's name, as `$mach.compiler` reads it
+# compiler_ver:   the running compiler's version
+# load:           the modules the load reached
+# linkage:        what the load declares about linkage and the link phase offers the linker
+# instances:      every instance the build's modules met, described for its typing
+# since:          the first query operation this project ran; a product read between its
+#                 operations counts only when one of them reached it
+# context_digest: the fingerprint of the build context, once frozen
+# context_frozen: the build context is frozen, so a change to it is refused
+# visits:         the marks of the walks that gather what a module's lowering reads
+# cache:          the object cache's state
+# pass:           the codegen pass under way, nil outside one
+# codegen:        what the codegen pass left
+# tests:          what the test pass left
+# remarks:        the remarks mirl gave compiling the modules, placed, in the order the modules
+#                 completed, where the build asks for its report (`--passes`), their text owned
+#                 through the session's backing allocator
+# link:           what the link stage writes and how, set by the build for the span of its link stage
+pub rec Project {
+    s:        *session.Session;
+    alloc:    *A.Allocator;
+    req:      request.BuildRequest;
     progress: *readout.Progress;
+    queries:  query.QueryRuntime[Project];
+    diags:    diagnostic.DiagnosticStore;
 
+    config: ProjectConfig;
+
+    target:        resolved.Target;
+    back:          backend.Back;
+    compiler_name: intern.StrId;
+    compiler_ver:  intern.StrId;
+
+    load:           Load;
+    linkage:        linkage.Linkage;
+    instances:      demand.Registry;
     since:          u64;
     context_digest: [32]u8;
     context_frozen: bool;
+    visits:         Visits;
 
-    # what the link stage writes and how, set by the build for the span of its link stage
-    link: *LinkJob;
-    # the digest of the link configuration this build published, which the link's key reads,
-    # and whether the link takes an input found by name, whose file no key covers
-    link_config:       [32]u8;
-    link_config_keyed: bool;
-    link_by_name:      bool;
+    cache:   cache_state.State;
+    pass:    *compile_pass.Pass;
+    codegen: PassRun;
+    tests:   PassRun;
+    remarks: collections_vector.Vector[remark.Remark];
+    link:    *LinkJob;
 }
 
 # the link a build asks of its link stage: the artifact it writes and the action that writes it
@@ -514,15 +523,15 @@ pub rec LinkJob {
 # the units the build compiles its emitted modules in, one object each: one per module, or one for
 # them all where the family that compiles the build takes an artifact whole
 pub fun unit_count(p: *Project) u32 {
-    if (p.emit_len != 0 && backend.whole(?p.back)) { ret 1; }
-    ret p.emit_len;
+    if (p.load.emit_len != 0 && backend.whole(?p.back)) { ret 1; }
+    ret p.load.emit_len;
 }
 
 # the module whose entry holds unit `u`'s object, mirl text and listing: the module itself, or for an
 # artifact taken whole the last module emitted, which no other emitted module imports
 pub fun unit_module(p: *Project, u: u32) *ModuleEntry {
-    if (backend.whole(?p.back)) { ret module_at(p, p.topo[p.emit_len - 1]::u32); }
-    ret module_at(p, p.topo[u]::u32);
+    if (backend.whole(?p.back)) { ret module_at(p, p.load.topo[p.load.emit_len - 1]::u32); }
+    ret module_at(p, p.load.topo[u]::u32);
 }
 
 # the name a C symbol `bare` takes in the target's objects: the prefix mink's
@@ -642,23 +651,23 @@ pub fun dnit_project(p: *Project) {
         i = i + 1;
     }
     demand.registry_dnit(?p.instances);
-    cache_objects.dnit(?p.object_digests);
-    handle.chunk_dnit[ModuleEntry](?p.modules);
-    if (p.topo != nil && p.topo_cap > 0) {
-        A.deallocate[module.ModuleId](p.alloc, p.topo, p.topo_cap::usize);
+    cache_state.dnit(?p.cache);
+    handle.chunk_dnit[ModuleEntry](?p.load.modules);
+    if (p.load.topo != nil && p.load.topo_cap > 0) {
+        A.deallocate[module.ModuleId](p.alloc, p.load.topo, p.load.topo_cap::usize);
     }
-    if (p.lower_visit_gen != nil && p.lower_visit_cap > 0) {
-        A.deallocate[u32](p.alloc, p.lower_visit_gen, p.lower_visit_cap::usize);
+    if (p.visits.seen != nil && p.visits.cap > 0) {
+        A.deallocate[u32](p.alloc, p.visits.seen, p.visits.cap::usize);
     }
-    if (p.union_entries != nil && p.union_entry_count > 0) {
-        A.deallocate[ArtifactEntry](p.alloc, p.union_entries, p.union_entry_count::usize);
+    if (p.load.union_entries != nil && p.load.union_entry_count > 0) {
+        A.deallocate[ArtifactEntry](p.alloc, p.load.union_entries, p.load.union_entry_count::usize);
     }
-    if (p.foreign_entries != nil && p.foreign_entry_count > 0) {
-        A.deallocate[ArtifactEntry](p.alloc, p.foreign_entries, p.foreign_entry_count::usize);
+    if (p.load.foreign_entries != nil && p.load.foreign_entry_count > 0) {
+        A.deallocate[ArtifactEntry](p.alloc, p.load.foreign_entries, p.load.foreign_entry_count::usize);
     }
     remarks_dnit(p);
-    front_load.dnit(?p.loader);
-    disk.dnit(?p.disk);
+    front_load.dnit(?p.load.loader);
+    disk.dnit(?p.load.disk);
     diagnostic.store_dnit(?p.diags);
     deallocate_config(?p.config, p.alloc);
     linkage.dnit(?p.linkage);
@@ -683,84 +692,28 @@ pub fun set_origin(p: *Project, o: diagnostic.Origin) {
 pub fun init_project(p: *Project, s: *session.Session) {
     query.presented_dnit(?s.queries);
     diagnostic.store_dnit(?s.diags);
-    s.diags               = diagnostic.store_init(s.alloc);
-    p.s                   = s;
-    p.alloc               = s.build_alloc;
-    p.req                 = request.defaults();
-    p.back                = backend.none();
-    p.queries             = query.QueryRuntime[Project]{db: ?s.queries};
-    p.since               = s.queries.operation_sequence + 1;
-    p.context_frozen      = false;
-    p.link                = nil;
-    p.diags               = diagnostic.store_init(p.alloc);
-    p.linkage             = linkage.init(p.alloc);
-    p.target_entry        = nil;
-    p.union_entries       = nil;
-    p.union_entry_count   = 0;
-    p.union_lead          = intern.STR_NIL;
-    p.foreign_entries     = nil;
-    p.foreign_entry_count = 0;
-    p.target              = resolved.none();
-    p.compiler_name       = intern.STR_NIL;
-    p.compiler_ver        = intern.STR_NIL;
-    compiler.identity_clear(?p.compiler_identity);
-    p.cache_ready                   = false;
-    p.compiler_identity_initialized = false;
-    p.compiler_identity_available   = false;
-    p.cache_hits                    = 0;
-    p.cache_misses                  = 0;
-    p.object_dir                    = nil;
-    p.cache_dir                     = nil;
-    p.out_dir                       = nil;
-    p.remarks                       = collections_vector.init[remark.Remark](p.alloc);
-    p.directory                     = intern.STR_NIL;
-    p.instances                     = demand.registry_init(p.alloc);
-    p.object_digests                = cache_objects.init(p.alloc);
-    p.config.id                     = intern.STR_NIL;
-    p.config.version                = intern.STR_NIL;
-    p.config.bin_name               = intern.STR_NIL;
-    p.config.bin_kind               = intern.STR_NIL;
-    p.config.icon                   = intern.STR_NIL;
-    p.config.app_manifest           = intern.STR_NIL;
-    p.config.artifact               = nil;
-    p.config.module                 = intern.STR_NIL;
-    p.config.targets                = nil;
-    p.config.target_count           = 0;
-    p.config.closure                = closure_init(p.alloc);
-    p.config.deps                   = nil;
-    p.config.dep_count              = 0;
-    p.config.dep_allow              = nil;
-    p.config.cascade_libs           = nil;
-    p.config.cascade_lib_count      = 0;
-    p.config.art_reqs               = nil;
-    p.config.art_req_count          = 0;
-    p.config.req_scopes             = nil;
-    p.config.req_scope_count        = 0;
-    p.config.home_root              = intern.STR_NIL;
-    p.config.dependency_owned       = false;
-    p.modules                       = handle.chunk_init[ModuleEntry](p.alloc);
-    p.loader                        = front_load.init(s, p.alloc);
-    p.disk                          = disk.init(p.alloc, s.stores.interner);
-    p.ahead                         = nil;
-    p.views                         = nil;
-    p.types_frozen                  = nil;
-    p.types_merged                  = 0;
-    p.names_frozen                  = nil;
-    p.names_merged                  = 0;
-    p.topo                          = nil;
-    p.topo_len                      = 0;
-    p.topo_cap                      = 0;
-    p.lower_visit_gen               = nil;
-    p.lower_visit_cap               = 0;
-    p.lower_visit_epoch             = 0;
-    p.emit_len                      = 0;
-    p.codegen_reached               = 0;
-    p.test_reached                  = 0;
-    p.codegen_threads               = 1;
-    p.test_threads                  = 0;
-    p.roots                         = ROOT_ARTIFACT;
-    p.progress                      = nil;
+    s.diags = diagnostic.store_init(s.alloc);
+    val a: *A.Allocator = s.build_alloc;
+    @p = Project{
+        s:         s, alloc: a, req: request.defaults(), queries: query.QueryRuntime[Project]{db: ?s.queries},
+        diags:     diagnostic.store_init(a), since: s.queries.operation_sequence + 1,
+        config:    config_init(a),
+        target:    resolved.none(), back: backend.none(), compiler_name: intern.STR_NIL, compiler_ver: intern.STR_NIL,
+        load:      Load{roots: ROOT_ARTIFACT, union_lead: intern.STR_NIL, modules: handle.chunk_init[ModuleEntry](a), loader: front_load.init(s, a), disk: disk.init(a, s.stores.interner)},
+        linkage:   linkage.init(a),
+        instances: demand.registry_init(a),
+        cache:     cache_state.init(a),
+        remarks:   collections_vector.init[remark.Remark](a)
+    };
     set_origin(p, diagnostic.ORIGIN_BUILD);
+}
+
+# a configuration no manifest was read into: it names nothing and holds nothing
+fun config_init(alloc: *A.Allocator) ProjectConfig {
+    ret ProjectConfig{
+        id:           intern.STR_NIL, version: intern.STR_NIL, bin_name: intern.STR_NIL, bin_kind: intern.STR_NIL, icon: intern.STR_NIL,
+        app_manifest: intern.STR_NIL, module: intern.STR_NIL, home_root: intern.STR_NIL, directory: intern.STR_NIL, closure: closure_init(alloc)
+    };
 }
 
 # free what a configuration read from the manifest holds
@@ -856,14 +809,14 @@ fun artifact_reqs_dnit(alloc: *A.Allocator, reqs: *template.Requirement, count: 
 pub fun module_named(p: *Project, fqn: str) module.ModuleId {
     val res_interner_added: res[intern.StrId, A.Error] = intern.add(p.s.stores.interner, fqn);
     if (sel res_interner_added.err) { ret module.MODULE_NIL; }
-    val opt_found: opt[module.ModuleId] = front_load.module_find(?p.loader, res_interner_added.ok);
+    val opt_found: opt[module.ModuleId] = front_load.module_find(?p.load.loader, res_interner_added.ok);
     if (sel opt_found.none) { ret module.MODULE_NIL; }
     ret opt_found.some;
 }
 
 # the loaded module count; the next ModuleId to be issued
 pub fun module_count(p: *Project) u32 {
-    ret handle.chunk_count[ModuleEntry](?p.modules)::u32;
+    ret handle.chunk_count[ModuleEntry](?p.load.modules)::u32;
 }
 
 # the entry behind a ModuleId the project has issued
@@ -873,7 +826,7 @@ pub fun module_count(p: *Project) u32 {
 # many modules load after it. total: an id the project never issued stops the
 # compiler
 pub fun module_at(p: *Project, mid: u32) *ModuleEntry {
-    val opt_slot: opt[*ModuleEntry] = handle.chunk_at[ModuleEntry](?p.modules, mid::usize);
+    val opt_slot: opt[*ModuleEntry] = handle.chunk_at[ModuleEntry](?p.load.modules, mid::usize);
     if (sel opt_slot.some) { ret opt_slot.some; }
     panic("project: module index is past the loaded modules\n");
     ret nil;
@@ -882,13 +835,13 @@ pub fun module_at(p: *Project, mid: u32) *ModuleEntry {
 # how many link entries the build unit's link reads: the cell's own, then those the dependency
 # closure exports to it
 pub fun link_entry_count(p: *Project) u32 {
-    if (p.target_entry == nil) { ret p.config.cascade_lib_count; }
-    ret p.target_entry.lib_count + p.config.cascade_lib_count;
+    if (p.config.target_entry == nil) { ret p.config.cascade_lib_count; }
+    ret p.config.target_entry.lib_count + p.config.cascade_lib_count;
 }
 
 # the `i`th link entry the build unit's link reads, in link_entry_count's order
 pub fun link_entry_at(p: *Project, i: u32) *manifest_link.LinkRequirement {
-    val te: *TargetEntry = p.target_entry;
+    val te: *TargetEntry = p.config.target_entry;
     if (te == nil)        { ret ?p.config.cascade_libs[i]; }
     if (i < te.lib_count) { ret ?te.libs[i]; }
     ret ?p.config.cascade_libs[i - te.lib_count];
@@ -917,7 +870,7 @@ fun store_fail(e: handle.Error) fail.Fail {
 # make room for one more entry so the next module_append cannot fail
 pub fun module_reserve(p: *Project) err[fail.Fail] {
     if (module_count(p) >= module.MODULE_NIL) { ret err[fail.Fail].err{fail.message("a project numbers at most 2^32 - 1 modules")}; }
-    val res_editor: res[handle.ChunkEditor[ModuleEntry], handle.Error] = handle.chunk_editor[ModuleEntry](?p.modules);
+    val res_editor: res[handle.ChunkEditor[ModuleEntry], handle.Error] = handle.chunk_editor[ModuleEntry](?p.load.modules);
     if (sel res_editor.err) { ret err[fail.Fail].err{store_fail(res_editor.err)}; }
     var editor: handle.ChunkEditor[ModuleEntry] = res_editor.ok;
     fin { handle.chunk_editor_finish[ModuleEntry](?editor); }
@@ -930,7 +883,7 @@ pub fun module_reserve(p: *Project) err[fail.Fail] {
 # total: a caller that reserved nothing first stops the compiler
 pub fun module_append(p: *Project, m: ModuleEntry) module.ModuleId {
     val mid:        module.ModuleId                                    = module.id(module_count(p));
-    val res_editor: res[handle.ChunkEditor[ModuleEntry], handle.Error] = handle.chunk_editor[ModuleEntry](?p.modules);
+    val res_editor: res[handle.ChunkEditor[ModuleEntry], handle.Error] = handle.chunk_editor[ModuleEntry](?p.load.modules);
     if (sel res_editor.err) {
         panic("project: module_append while the module table is being edited\n");
         ret mid;
@@ -949,7 +902,7 @@ pub fun dep_count(m: *ModuleEntry) u32 {
 
 # the module a loaded module imports at `i`, as its load record names it
 pub fun dep_at(p: *Project, m: *ModuleEntry, i: u32) module.ModuleId {
-    ret front_load.module_of(?p.loader, m.load.deps.data[i::usize]);
+    ret front_load.module_of(?p.load.loader, m.load.deps.data[i::usize]);
 }
 
 # the entry loaded under a fully qualified name
@@ -958,7 +911,7 @@ pub fun dep_at(p: *Project, m: *ModuleEntry, i: u32) module.ModuleId {
 # moves an entry when more modules load, so a holder may keep it across a
 # nested load and read the same entry afterwards
 pub fun module_by_fqn(p: *Project, fqn: intern.StrId) opt[*ModuleEntry] {
-    val opt_module_find: opt[module.ModuleId] = front_load.module_find(?p.loader, fqn);
+    val opt_module_find: opt[module.ModuleId] = front_load.module_find(?p.load.loader, fqn);
     if (sel opt_module_find.none) { ret opt[*ModuleEntry].none{}; }
     val mid: module.ModuleId = opt_module_find.some;
     if (mid::u32 >= module_count(p)) { ret opt[*ModuleEntry].none{}; }
