@@ -1427,6 +1427,60 @@ def run_stale_strict_requests(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_stale_incoming_calls(server: Path, timeout: float) -> None:
+    """A list of callers waits for the snapshot that covers an edit, as a reference list does.
+
+    The follow-up names its document in the item and not in `textDocument`. The
+    second round closes the item's own file and types the call into another one,
+    so what has to be waited for is the item's project and not an open document.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-stale-incoming-") as directory:
+        root = Path(directory).resolve()
+        main, text, _ = stale_fixture(root, "incoming")
+        uri = main.as_uri()
+        leaf = main.parent / "leaf.mach"
+        leaf_text = "pub fun leaf() i32 {\n    ret 1;\n}\n"
+        leaf.write_text(leaf_text, encoding="utf-8")
+        text = "use incoming.leaf.leaf;\n" + text
+        main.write_text(text, encoding="utf-8")
+        session, builds = open_stale_session(server, root, timeout, main, text)
+        finished = False
+        try:
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": leaf.as_uri(), "languageId": "mach", "version": 1, "text": leaf_text}},
+            )
+            session.diagnostics(leaf.as_uri(), 1)
+            item = settled_result(session, "textDocument/prepareCallHierarchy", at(leaf.as_uri(), 0, 10),
+                                  lambda found: isinstance(found, list) and len(found) == 1, "the call hierarchy item")[0]
+            holds = lambda: builds.text().count("holding a request")
+
+            def callers(edit: dict[str, Any]) -> list[str]:
+                before = holds()
+                request_id = session.next_id
+                session.next_id += 1
+                session.send_all([edit, {"jsonrpc": "2.0", "id": request_id,
+                                         "method": "callHierarchy/incomingCalls", "params": {"item": item}}])
+                response = session.wait_for(lambda message: message.get("id") == request_id, "held incoming calls")
+                require(holds() > before, f"the list of callers was not held: {response!r}")
+                return sorted(entry["from"]["name"] for entry in response["result"])
+
+            one = text + "\nfun first() i32 {\n    ret leaf();\n}\n"
+            found = callers(change(uri, 2, one))
+            require(found == ["first"], f"the caller typed with the request is missing: {found!r}")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": leaf.as_uri()}})
+            two = one + "\nfun second() i32 {\n    ret leaf();\n}\n"
+            found = callers(change(uri, 3, two))
+            require(found == ["first", "second"],
+                    f"the caller typed with the request is missing for an item in a closed file: {found!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def held_behind_busy_root(server: Path, timeout: float, prefix: str,
                           release: Callable[[LspSession, str, int], None],
                           check: Callable[[dict[str, Any]], None]) -> None:
@@ -7641,6 +7695,7 @@ def main() -> int:
         run_stale_hover(server, args.timeout)
         run_stale_fast_features(server, args.timeout)
         run_stale_strict_requests(server, args.timeout)
+        run_stale_incoming_calls(server, args.timeout)
         run_stale_held_release(server, args.timeout)
         run_stale_refresh(server, args.timeout)
         run_stale_diagnostics(server, args.timeout)
@@ -7708,6 +7763,7 @@ def main() -> int:
     print("  selectionRange expands a cursor one syntax level at a time")
     print("  typeDefinition lands on a type's declaration: record, nested field, tag, return type")
     print("  call hierarchy resolves items across modules, and reports calls through fun values")
+    print("  a list of callers waits for the snapshot that covers an edit, open item or closed")
     print("  a syntax-only request answers the same whether or not the project loads")
     print("  completion answers for the cursor: members, exports, prefixes")
     print("  queued completion uses current editor analysis before the deferred rebuild")
