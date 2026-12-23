@@ -61,7 +61,7 @@ whose related site is in another file:
 
 | Member | Type | Meaning |
 |---|---|---|
-| `schema` | integer | the schema version, `3` |
+| `schema` | integer | the schema version, `4` |
 | `record` | string | the record type, `"diagnostic"`, a [failure](#failures) included |
 | `severity` | string | `"error"`, `"warning"` or `"note"` |
 | `code` | string | the diagnostic's key from the [registry](diagnostics.md#the-registry), such as `name.unresolved`; the stable identity of the kind |
