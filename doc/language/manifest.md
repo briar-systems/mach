@@ -1491,12 +1491,13 @@ The optimization passes are `inline`, `split`, `promote`, `reassociate`,
 `rotate`, `dce`, `switch`, `resplit`, `coalesce`, `strength`, `recurse`, `jam`,
 `unswitch`, `contract`, `carry`, `merge`, `lanes`, `fields`, `retype`, `reuse`,
 `pack`, `shrinkwrap`, `overflow`, `sink`, `logic`, `loopfit`, `pair`,
-`constants`, `case`, `zero`, `fuse`, `remainder`, `based`, `moves` and `widen`.
+`constants`, `lowpart`, `case`, `zero`, `fuse`, `remainder`, `based`, `moves`,
+`widen`, `recount`, `walk` and `tabulate`.
 A key that names none of them is refused where it is written, with the list,
 whichever profile the build selects:
 
 ```
-error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch, contract, carry, merge, lanes, fields, retype, reuse, pack, shrinkwrap, overflow, sink, logic, loopfit, pair, constants, case, zero, fuse, remainder, based, moves, widen
+error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch, contract, carry, merge, lanes, fields, retype, reuse, pack, shrinkwrap, overflow, sink, logic, loopfit, pair, constants, lowpart, case, zero, fuse, remainder, based, moves, widen, recount, walk, tabulate
    @ ./mach.toml:35:1
 35 | peel = false
    | ^^^^
