@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.1] - 2026-12-23
+
+### Fixed
+
+- A build with no cache no longer spends seconds on one thread before it compiles anything. 8.24.0 digests each source file several ways, so that an edit rebuilds only what it reaches, and did so one file after another. The files are now digested on the build's threads. Building mach itself from nothing spends 1.0 s there on 16 threads, where 8.24.0 spent 5.6.
+
 ## [8.24.0] - 2026-12-22
 
 mach takes mirl 0.35.1, masc 0.10.1, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
