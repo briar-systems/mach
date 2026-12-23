@@ -51,7 +51,7 @@ exceptions are described below the table.
 | `build/` | Running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests. |
 | `package/`, `package.mach` | Dependencies, behind `mach dep` and `mach init`: resolution, pins, pulling and verification. |
 | `tool/` | Whole-source tools built on the front end: the formatter, the migrator and the documentation generator. |
-| `skill/`, `skill.mach` | The agent skills `mach skill` serves: one Markdown file a skill, embedded into the executable, and the table that names each and says when an agent loads it. |
+| `skill/`, `skill.mach` | The agent skills `mach skill` serves, embedded into the executable: one Markdown file a skill, a directory of the same name for its references, and the tables that name each page and say when an agent loads it. A test holds every exported file under 24,000 bytes. |
 | `editor.mach` | The analysis surface the language server builds on: open buffers and whole projects analyzed for a tool. |
 | `lsp/`, `lsp.mach` | The language server `mach lsp` runs: the supervisor and its analysis worker, the transport, and one module per protocol feature. |
 | `cli/` | The command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress. |

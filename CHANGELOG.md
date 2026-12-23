@@ -56,9 +56,12 @@ mach takes mirl 0.35.1, masc 0.10.1, mink 0.11.0 and mach-std 11.0.0. This relea
 - `$size_of(T)`, `$align_of(T)` and `$length_of(T)` over a type parameter size an array wherever a type is written, including fields of generic records, unions and tags, parameters and return types. A length that no array can have is refused with `array.length_value`, and one that measures the type holding it with `layout.cycle`.
 - An instance of a generic function, as `inc[u32]`, is a constant, alone or in a constant table.
 - A `[profile]`'s `passes` table names more passes, among them the machine-level optimizations that could not be turned off before.
+- `mach skill <topic>/<reference>` prints a reference: the tables and the detail that only some of a topic's work needs, kept apart from what every agent reads. Each skill ends with an index of its references, and `mach skill --export` writes them under `references/` beside the skill's `SKILL.md` (#5508).
 
 ### Changed
 
+- The agent skills say the same in far fewer words. An exported `SKILL.md` is 12 to 19 KB where the topics were 26 to 41 KB, and a test holds each under 24,000 bytes, past which some agents cut a skill off (#5508).
+- `mach init` declares mach-std `^11`, which this release is built with, where it declared `^10`.
 - Building mach from source needs mach 8.23.0 or later, which mach-std 11.0.0 requires.
 - An edit rebuilds fewer objects. A change to comments or layout no longer rebuilds what imports the module, and where bodies are expanded across modules an object is rebuilt for a body it chose from, not for any change to an import.
 - A unit expands calls to bodies from at most 16 modules on from its own code, where there was no limit. `#[inline("always")]` functions are expanded however far away they are.

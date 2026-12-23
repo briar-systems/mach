@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PAGES = ("src/skill/*.md", "doc/language/*.md", "doc/guide/*.md")
+PAGES = ("src/skill/*.md", "src/skill/*/*.md", "doc/language/*.md", "doc/guide/*.md")
 
 FENCE = re.compile(r"^(\s*)(`{3,})mach(?:[ \t]+(.*?))?\s*$")
 WRONG = re.compile(r"^(\s*)# wrong: (.*?)\s+-> ([a-z_]+\.[a-z_0-9]+)\s*$")

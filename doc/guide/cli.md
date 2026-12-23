@@ -142,10 +142,11 @@ The language server, on stdin and stdout. It takes no path: an editor starts it 
 ```sh
 mach skill                   # the core skill and the index of topics
 mach skill cli               # one topic
+mach skill gpu/handles       # one reference of a topic
 mach skill --export skills   # every skill as skills/<name>/SKILL.md
 ```
 
-The skills an agent reads to use the language and this compiler. They are part of the compiler, so they always describe the release that prints them. `--export` writes each as an agent skill directory with `name` and `description` frontmatter: the core as `mach`, ending with the index of topics, and each topic as `mach-<topic>`. The topics are `cli`, `std`, `comptime`, `asm`, `ffi`, `secrecy` and `gpu`. An unknown topic is refused naming the topics there are.
+The skills an agent reads to use the language and this compiler. They are part of the compiler, so they always describe the release that prints them. A skill holds what most work in its topic needs, and ends with an index of its references, which hold the tables and the detail. `--export` writes each as an agent skill directory with `name` and `description` frontmatter: the core as `mach`, ending with the index of topics, and each topic as `mach-<topic>`. References go under `references/` beside the `SKILL.md`, which stays under 24,000 bytes, as some agents read no more. The topics are `cli`, `std`, `comptime`, `asm`, `ffi`, `secrecy` and `gpu`. An unknown topic or reference is refused naming those there are.
 
 ## `dep`
 
