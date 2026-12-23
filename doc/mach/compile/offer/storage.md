@@ -29,6 +29,7 @@ pub rec Offer {
     names_len:    u32;
     referred:     *u32;
     referred_len: u32;
+    always:       bool;
 }
 ```
 
@@ -45,6 +46,7 @@ nothing. its storage never moves while it is held, so a unit's run reads it as v
 | `names_len` | `u32` | their length |
 | `referred` | `*u32` | the modules its lowered code refers to (lower_context.Unit), ascending, whose offers hold the bodies of the functions its own bodies declare |
 | `referred_len` | `u32` | their count |
+| `always` | `bool` | it holds a function that states `inline("always")`, whose calls every importer expands however far the import lies |
 
 ## Functions
 

@@ -8,19 +8,19 @@ module's, and mirl answers every question of it, so mach computes no layout of i
 
 Source: [`src/type/query/extent.mach`](../../../../src/type/query/extent.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../session.md), [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md), [`mach.type.shape`](../shape.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.target.facts`](../../target/facts.md), [`mach.type`](../../type.md), [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md), [`mach.type.shape`](../shape.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Laying`](#laying) | `rec` | what a build lays its types out by: mirl's target and the context its selection opened, borrowed from the build's back end, and the type table each source type is interned in |
-| [`Cause`](#cause) | `def` |  |
+| [`Laying`](#laying) | `rec` | what a build lays its types out by: mirl's target, the facts a program reads of it and the context its selection opened, borrowed from the build's back end, and the type table each source type is interned in |
+| [`Cause`](#cause) | `def` | why a type has no extent |
 | [`Extent`](#extent) | `rec` | a type's size and alignment, or why it has none |
 | [`Node`](#node) | `rec` | what a source type is made of, as its layout is asked |
 | [`Measure`](#measure) | `rec` | a layout walk's view of the store and of the target: the query it answers within, and the laying, nil where the build opened no target |
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init) | a laying over `target` under the context `ctx`, both borrowed, placing tags by `place` |
+| [`init`](#init) | a laying over `target`, whose facts are `facts`, under the context `ctx`, all borrowed, placing tags by `place` |
 | [`dnit`](#dnit) | release a laying and its type table, a nil laying holding nothing |
 | [`placement`](#placement) | where the tag `tid`, its secrecy stripped, holds each case's payload on the laying's target |
 | [`unknown`](#unknown) | the extent of a type that has none |
@@ -39,8 +39,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../s
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `CAUSE_UNKNOWN` | `Cause` | `1` |  |
+| `CAUSE_DEPTH` | `Cause` | `2` |  |
 | `CAUSE_FIELD_RANGE` | `Cause` | `4` |  |
-| `NODE_UNKNOWN` | `NodeKind` | `0` |  |
+| `NODE_UNKNOWN` | `NodeKind` | `0` | the kinds of `Node` |
 | `NODE_SCALAR` | `NodeKind` | `1` |  |
 | `NODE_POINTER` | `NodeKind` | `2` |  |
 | `NODE_VECTOR` | `NodeKind` | `3` |  |
@@ -58,6 +59,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../s
 pub rec Laying {
     alloc:      *std.allocator.Allocator;
     target:     *mirl.target.record.Target;
+    facts:      mach.target.facts.Facts;
     ctx:        opt[*masc.core.state.Context];
     table:      mirl.ir.type.table.Table;
     mapped:     std.collections.map.Map[mach.type.kind.TypeId, Type];
@@ -68,10 +70,10 @@ pub rec Laying {
 }
 ```
 
-what a build lays its types out by: mirl's target and the context its selection opened,
-borrowed from the build's back end, and the type table each source type is interned in. it keeps
-what it laid out only of the types every table over one base names alike (type.memo_keyed), so a
-laying lent to the thread a layer works on serves every layer it works on
+what a build lays its types out by: mirl's target, the facts a program reads of it and the context
+its selection opened, borrowed from the build's back end, and the type table each source type is
+interned in. it keeps what it laid out only of the types every table over one base names alike
+(type.memo_keyed), so a laying lent to the thread a layer works on serves every layer it works on
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -85,6 +87,8 @@ laying lent to the thread a layer works on serves every layer it works on
 ```mach
 pub def Cause: u8
 ```
+
+why a type has no extent
 
 ### Extent
 
@@ -143,12 +147,12 @@ laying, nil where the build opened no target
 ### init
 
 ```mach
-pub fun init(a: *std.allocator.Allocator, target: *mirl.target.record.Target, ctx: opt[*masc.core.state.Context],
+pub fun init(a: *std.allocator.Allocator, target: *mirl.target.record.Target, facts: mach.target.facts.Facts, ctx: opt[*masc.core.state.Context],
     place: fun(*Measure, mach.type.kind.TypeId, *std.collections.vector.Vector[mach.type.shape.Carried]) res[u32, mach.base.fail.Fail]) res[*Laying, mach.base.fail.Fail]
 ```
 
-a laying over `target` under the context `ctx`, both borrowed, placing tags by `place`.
-given back by dnit
+a laying over `target`, whose facts are `facts`, under the context `ctx`, all borrowed, placing
+tags by `place`. given back by dnit
 
 ### dnit
 
@@ -247,14 +251,15 @@ payload has none. a union's fields all stand at 0
 ### of
 
 ```mach
-pub fun of(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId) res[Extent, mach.base.fail.Fail]
+pub fun of(types: *mach.type.TypeInterner, facts: *mach.type.query.Facts, laying: *Laying, tid: mach.type.kind.TypeId) res[Extent, mach.base.fail.Fail]
 ```
 
 the size and alignment of a type, asked as a query of its own
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session holding the store and fact cache the query uses |
+| `types` | the type store |
+| `facts` | the facts derived from it, which the query consults and records |
 | `laying` | the laying, nil where the build opened no target |
 | `tid` | the type |
 | **returns** | its extent, or the internal failure or refusal the query met |
@@ -262,7 +267,7 @@ the size and alignment of a type, asked as a query of its own
 ### field_offset
 
 ```mach
-pub fun field_offset(s: *mach.session.Session, laying: *Laying, tid: mach.type.kind.TypeId, field_ix: u32) res[Extent, mach.base.fail.Fail]
+pub fun field_offset(types: *mach.type.TypeInterner, facts: *mach.type.query.Facts, laying: *Laying, tid: mach.type.kind.TypeId, field_ix: u32) res[Extent, mach.base.fail.Fail]
 ```
 
 the byte offset of a record field or tag payload from the same layout that sizes the type;

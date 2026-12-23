@@ -41,6 +41,7 @@ use std.allocator.reallocate;
 use sj: json.value;
 
 use mach.lsp.json;
+use mach.lsp.positions;
 use mach.lsp.textedit;
 use mach.lsp.transport;
 
@@ -53,7 +54,7 @@ use std.allocator;
 #           same way it did the first time
 # text:     owned current full text, folded from every change so far
 # version:  the client's last version for this document
-# live:     false once the client closed it; the slot is reused rather than
+# live:     false once the client closed it. the slot is reused rather than
 #           compacted so a re-open keeps its place
 rec Doc {
     uri:      str;
@@ -68,6 +69,8 @@ rec Doc {
 # alloc:      allocator owning every string here
 # init_body:  owned verbatim `initialize` request frame
 # init_id:    owned id token of that request
+# encoding:   the position encoding that request settles on, which every later
+#             change's columns are counted in
 # ready_body: owned verbatim `initialized` notification frame, nil until seen
 # trace_body: owned verbatim last `$/setTrace` frame, nil until seen
 # docs:       open-document slots
@@ -76,6 +79,7 @@ pub rec Mirror {
     alloc:      *Allocator;
     init_body:  str;
     init_id:    str;
+    encoding:   positions.Encoding;
     ready_body: str;
     trace_body: str;
     docs:       *Doc;
@@ -83,10 +87,14 @@ pub rec Mirror {
 }
 
 # an empty mirror
+# ---
+# m:     the mirror to fill in
+# alloc: allocator owning everything the mirror keeps
 pub fun init(m: *Mirror, alloc: *Allocator) {
     m.alloc      = alloc;
     m.init_body  = nil;
     m.init_id    = nil;
+    m.encoding   = positions.ENC_UTF16;
     m.ready_body = nil;
     m.trace_body = nil;
     m.docs       = nil;
@@ -94,6 +102,8 @@ pub fun init(m: *Mirror, alloc: *Allocator) {
 }
 
 # release every owned string and the slot array
+# ---
+# m: the mirror
 pub fun dnit(m: *Mirror) {
     if (m.docs != nil && m.len > 0) {
         var i: usize = 0;
@@ -126,11 +136,18 @@ pub fun replay_id(m: *Mirror) str {
 }
 
 # whether there is anything to replay
+# ---
+# m:   the mirror
+# ret: true once an `initialize` has been recorded
 pub fun has_session(m: *Mirror) bool {
     ret m.init_body != nil;
 }
 
 # whether the client holds `uri` open
+# ---
+# m:   the mirror
+# uri: a document URI
+# ret: true while the client holds it open
 pub fun is_open(m: *Mirror, uri: str) bool {
     val d: *Doc = find(m, uri);
     ret d != nil && d.live;
@@ -153,7 +170,7 @@ pub fun record(m: *Mirror, body: str, len: usize) {
         val method: *sj.Value = json.member(?parsed.root, "method");
         val params: *sj.Value = json.member(?parsed.root, "params");
         if (json.text_equals(method, "initialize", m.alloc)) {
-            record_initialize(m, ?parsed.root, body, len);
+            record_initialize(m, ?parsed.root, body);
         }
         or (json.text_equals(method, "initialized", m.alloc)) {
             free_field(m, ?m.ready_body);
@@ -178,11 +195,12 @@ pub fun record(m: *Mirror, body: str, len: usize) {
     json.reader_dnit(?rd);
 }
 
-fun record_initialize(m: *Mirror, root: *sj.Value, body: str, len: usize) {
+fun record_initialize(m: *Mirror, root: *sj.Value, body: str) {
     free_field(m, ?m.init_body);
     free_field(m, ?m.init_id);
     m.init_body = json.dup(body, m.alloc);
     m.init_id   = json.id_text(json.member(root, "id"), m.alloc);
+    m.encoding  = positions.negotiate(json.member(root, "params"), m.alloc);
 }
 
 fun record_open(m: *Mirror, params: *sj.Value) {
@@ -191,14 +209,14 @@ fun record_open(m: *Mirror, params: *sj.Value) {
     if (uri == nil) { ret; }
     val text: str = json.text(json.member(td, "text"), m.alloc);
     if (text == nil) {
-        json.free_str(uri, m.alloc);
+        json.free_str(m.alloc, uri);
         ret;
     }
 
     val d: *Doc = slot_for(m, uri);
     if (d == nil) {
-        json.free_str(uri, m.alloc);
-        json.free_str(text, m.alloc);
+        json.free_str(m.alloc, uri);
+        json.free_str(m.alloc, text);
         ret;
     }
     clear_doc(m, d);
@@ -214,19 +232,19 @@ fun record_change(m: *Mirror, params: *sj.Value) {
     val uri: str       = json.text(json.member(td, "uri"), m.alloc);
     if (uri == nil) { ret; }
     val d: *Doc = find(m, uri);
-    json.free_str(uri, m.alloc);
+    json.free_str(m.alloc, uri);
     if (d == nil || !d.live) { ret; }
 
     val changes: *sj.Value = json.member(params, "contentChanges");
     val n:       usize     = json.count(changes);
     if (n == 0) { ret; }
 
-    val next: str = textedit.apply_changes(m.alloc, d.text, changes, n);
-    # a change the mirror cannot apply leaves the previous text in place; the
+    val next: str = textedit.apply_changes(m.alloc, d.text, m.encoding, changes, n);
+    # a change the mirror cannot apply leaves the previous text in place. the
     # worker refuses the same change for the same reason, so the two stay in
     # step rather than one of them advancing alone
     if (next == nil) { ret; }
-    json.free_str(d.text, m.alloc);
+    json.free_str(m.alloc, d.text);
     d.text    = next;
     d.version = json.number(json.member(td, "version"), d.version);
 }
@@ -235,7 +253,7 @@ fun record_close(m: *Mirror, params: *sj.Value) {
     val uri: str = json.text(json.member2(params, "textDocument", "uri"), m.alloc);
     if (uri == nil) { ret; }
     val d: *Doc = find(m, uri);
-    json.free_str(uri, m.alloc);
+    json.free_str(m.alloc, uri);
     if (d == nil) { ret; }
     clear_doc(m, d);
 }
@@ -346,6 +364,29 @@ fun clear_doc(m: *Mirror, d: *Doc) {
 }
 
 fun free_field(m: *Mirror, slot: *str) {
-    if (@slot != nil) { json.free_str(@slot, m.alloc); }
+    if (@slot != nil) { json.free_str(m.alloc, @slot); }
     @slot = nil;
+}
+
+use std.allocator.page;
+
+# the supervisor never adopts an encoding, so the mirror reads each change's
+# columns in the one the recorded `initialize` settled on
+test a_change_is_spliced_in_the_negotiated_encoding {
+    var pa: Allocator;
+    page.make(?pa);
+    var m: Mirror;
+    init(?m, ?pa);
+    fin { dnit(?m); }
+
+    val hello:  str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
+    val open:   str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":1,\"text\":\"éé ab\"}}}";
+    val change: str = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":2},\"contentChanges\":[{\"range\":{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":7}},\"text\":\"cd\"}]}}";
+    record(?m, hello, str_len(hello));
+    record(?m, open, str_len(open));
+    record(?m, change, str_len(change));
+
+    val d: *Doc = find(?m, "file:///a");
+    if (d == nil)                                   { ret 1; }
+    if (!str_equals(d.text, "\xC3\xA9\xC3\xA9 cd")) { ret 2; }
 }

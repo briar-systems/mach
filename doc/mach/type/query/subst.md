@@ -6,7 +6,7 @@ a generic's body under type arguments: substitution, and the field table an inst
 
 Source: [`src/type/query/subst.mach`](../../../../src/type/query/subst.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../session.md), [`mach.type`](../../type.md), [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.type`](../../type.md), [`mach.type.kind`](../kind.md), [`mach.type.query`](../query.md).
 
 | Functions | |
 | :--- | :--- |
@@ -49,7 +49,7 @@ pub fun apply_or_self(q: *mach.type.query.Query, tid: mach.type.kind.TypeId, who
 ### substitute
 
 ```mach
-pub fun substitute(s: *mach.session.Session, body_type: mach.type.kind.TypeId, who: *mach.type.GenericOwner, args: *mach.type.kind.TypeId, arg_count: u32) res[mach.type.kind.TypeId, mach.base.fail.Fail]
+pub fun substitute(types: *mach.type.TypeInterner, facts: *mach.type.query.Facts, body_type: mach.type.kind.TypeId, who: *mach.type.GenericOwner, args: *mach.type.kind.TypeId, arg_count: u32) res[mach.type.kind.TypeId, mach.base.fail.Fail]
 ```
 
 replace `who`'s parameters in `body_type` with `args`, position for position;
@@ -59,7 +59,7 @@ instance) stays, so a substituted type reads as the identity under a second pass
 ### ensure_fields
 
 ```mach
-pub fun ensure_fields(s: *mach.session.Session, tid: mach.type.kind.TypeId) err[mach.base.fail.Fail]
+pub fun ensure_fields(types: *mach.type.TypeInterner, facts: *mach.type.query.Facts, tid: mach.type.kind.TypeId) err[mach.base.fail.Fail]
 ```
 
 the field table of `tid` built when it is an instance that has none yet; a query is made only then

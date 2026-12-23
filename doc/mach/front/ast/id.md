@@ -37,7 +37,6 @@ Source: [`src/front/ast/id.mach`](../../../../src/front/ast/id.mach)
 | [`type_is_nil`](#type_is_nil) | whether a type-syntax id is the nil id |
 | [`module_node`](#module_node) | the module node id of a table index |
 | [`module_node_index`](#module_node_index) | the module node table index an id names |
-| [`module_node_is_nil`](#module_node_is_nil) | whether a module node id is the nil id |
 
 ---
 
@@ -318,17 +317,4 @@ the module node table index an id names
 | :--- | :--- |
 | `id` | the module node id |
 | **returns** | its table index, all ones for the nil id |
-
-### module_node_is_nil
-
-```mach
-pub fun module_node_is_nil(id: ModuleNodeId) bool
-```
-
-whether a module node id is the nil id
-
-| Parameter | |
-| :--- | :--- |
-| `id` | the module node id |
-| **returns** | true when it is MODULE_NODE_NIL |
 

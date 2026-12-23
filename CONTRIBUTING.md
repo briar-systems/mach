@@ -83,13 +83,15 @@ out/linux-x86_64/debug/bin/mach check .
 The compiler's tests are a corpus under `test/`, one program a file, with no
 project around any of them but those under `project/`. A file under `run/` builds for every target and
 exits 0 where the host can run it. A file under `refuse/` is refused with the
-diagnostic kind its first line names. A file under `gpu/` builds for the shader
+diagnostic kind its first line names, and every error kind is either named by such
+a file or a project step, or listed in `test/uncovered_kinds`, which only shrinks. A file under `gpu/` builds for the shader
 targets. A file under `reactor/` builds as a WebAssembly module its host calls only
 through its exports. A directory under `project/` is a small project and its `steps` file,
 the commands run in order in one fresh work directory, each with the exit code it
 expects and, after `|`, text a line of its output must hold, for what only a
 sequence of commands shows. Each file under `target/` names a target's flags and states what
-`mink dump` must show of every artifact built for it. One driver runs it all
+`mink dump` must show of every artifact built for it. Each has an `-optimized` file beside it,
+or a line in `test/target/unoptimized` saying why not. One driver runs it all
 through the compiler you just built, with the `mink` on `PATH` unless `--mink`
 names another:
 
@@ -161,6 +163,7 @@ failure.
 |---|---|
 | formatter | `"$MACH" fmt --check .` |
 | committed reference | `"$MACH" doc . -o doc -q`, then `git status --short doc/mach` prints nothing: the run rewrites every page and removes any other |
+| documented examples compile as marked | `python3 .github/scripts/doc-examples.py "$MACH"` |
 | documented flags are accepted | `python3 .github/scripts/doc-flags.py "$MACH" doc` |
 | doc and source markers cite open issues | `GH_TOKEN=$(gh auth token) GH_REPO=briar-systems/mach python3 .github/scripts/doc-markers.py` |
 | cross-build the compiler | `"$MACH" build . --target darwin-x86_64 --profile release -o out/cross-darwin-x86_64` (also `darwin-aarch64`, `linux-riscv64`) |

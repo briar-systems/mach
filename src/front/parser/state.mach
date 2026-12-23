@@ -6,6 +6,7 @@
 
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
+use std.text.string.str_dup;
 use std.text.string.str_dup_range;
 use std.text.string.str_free;
 use std.types.bool.bool;
@@ -18,7 +19,6 @@ use std.types.string.str;
 use std.types.string.str_region_equals;
 
 use A: std.allocator;
-use T: std.allocator.testing;
 
 use base_alloc: mach.base.alloc;
 use mach.base.diagnostic;
@@ -40,12 +40,14 @@ use mach.front.lexis;
 use mach.front.token;
 use report_phase: mach.report.phase;
 
+# what ended a parse without a tree: a refused allocation, a defect of the parser, a report that
+# could not be stored, or nesting past the depth the parser walks
 pub def ParseFailKind: u8;
 
-pub val PARSE_FAIL_OOM:   ParseFailKind = 0;
-pub val PARSE_FAIL_ICE:   ParseFailKind = 1;
-pub val PARSE_FAIL_DIAG:  ParseFailKind = 2;
-pub val PARSE_FAIL_DEPTH: ParseFailKind = 3;
+pub val PARSE_FAIL_OOM:   ParseFailKind = 0;  # an allocation was refused
+pub val PARSE_FAIL_ICE:   ParseFailKind = 1;  # the parser broke an invariant of its own
+pub val PARSE_FAIL_DIAG:  ParseFailKind = 2;  # a report could not be stored
+pub val PARSE_FAIL_DEPTH: ParseFailKind = 3;  # the source nests past the depth the parser walks
 
 # why a parse ended without a tree
 # ---
@@ -84,7 +86,8 @@ pub rec Parser {
 # what a deciding walk said. the walk that decides between the two readings of
 # `name[` cannot speak as it goes: if its reading loses, nothing it said was
 # ever true. it records here, and whichever reading becomes the parse says what
-# it recorded, in order.
+# it recorded, in order. each holds its own copy of the message, since a
+# caller may release its text as soon as it has reported it.
 rec PendingDiag {
     kind:    diagnostic_kind.Kind;
     span:    base_source.Span;
@@ -93,11 +96,8 @@ rec PendingDiag {
 
 # the deepest nesting the parser will descend into, a sanity limit. the stack
 # is guarded by the margin check in descend (mach.base.stack), which refuses
-# first wherever the stack runs short of this. it is not the semantic limit:
-# the recursive-type checker refuses at 1024 (REACHES_MAX_DEPTH in
-# front/sema/declared.mach) with a message that says what to do about it, so the
-# parser must sit above that or sema never gets to speak. the compiler's own
-# source and the standard library reach 14.
+# first wherever the stack runs short of this. the compiler's own source and the
+# standard library reach 14.
 pub val MAX_NEST_DEPTH: usize = 2048;
 
 # a parser at the first token, its status already rejected when the stream holds lex errors
@@ -165,7 +165,7 @@ pub fun advance(p: *Parser) token.Token {
     ret t;
 }
 
-# the id of the name `span` covers; a refused intern is fatal, and its name is STR_NIL
+# the id of the name `span` covers. a refused intern is fatal, and its name is STR_NIL
 pub fun name_id(p: *Parser, span: base_source.Span) intern.StrId {
     val res_range_add: res[intern.StrId, A.Error] = intern.range_add(p.names, p.tokens.source, span.offset, span.len);
     if (sel res_range_add.err) {
@@ -340,9 +340,15 @@ fun pending_push(p: *Parser, k: diagnostic_kind.Kind, span: base_source.Span, me
             ret;
         }
     }
+    val res_copy: res[str, A.Error] = str_dup(p.ast.a, message);
+    if (sel res_copy.err) {
+        p.buffering = false;
+        fatal_oom_at(p, span, res_copy.err);
+        ret;
+    }
     p.pending[p.pending_len].kind    = k;
     p.pending[p.pending_len].span    = span;
-    p.pending[p.pending_len].message = message;
+    p.pending[p.pending_len].message = res_copy.ok;
     p.pending_len                    = p.pending_len + 1;
 }
 
@@ -359,12 +365,23 @@ pub fun diag_mark(p: *Parser) usize {
 # p: the parser
 # m: a mark from `diag_mark`
 pub fun diag_discard(p: *Parser, m: usize) {
-    if (m <= p.pending_len) { p.pending_len = m; }
+    pending_truncate(p.ast.a, p, m);
+}
+
+# drop the pending diagnostics from `m` on, releasing their messages
+fun pending_truncate(alloc: *A.Allocator, p: *Parser, m: usize) {
+    if (m > p.pending_len) { ret; }
+    var i: usize = m;
+    for (i < p.pending_len) {
+        str_free(alloc, p.pending[i].message);
+        i = i + 1;
+    }
+    p.pending_len = m;
 }
 
 # the reading that recorded these is the parse, so they are real. inside an
 # enclosing deciding walk they stay in the buffer, because that walk may yet
-# lose and take them with it; at the top they go to the sink, in order.
+# lose and take them with it. at the top they go to the sink, in order.
 pub fun diag_flush(p: *Parser, m: usize) {
     if (m > p.pending_len) { ret; }
     if (p.buffering)       { ret; }
@@ -373,19 +390,19 @@ pub fun diag_flush(p: *Parser, m: usize) {
         error_at_span(p, p.pending[i].kind, p.pending[i].span, p.pending[i].message);
         i = i + 1;
     }
-    p.pending_len = m;
+    pending_truncate(p.ast.a, p, m);
 }
 
 # free the buffer of pending diagnostics
 # ---
-# p:     the parser
 # alloc: the allocator the buffer grew from, the tree's
-pub fun diag_dnit(p: *Parser, alloc: *A.Allocator) {
+# p:     the parser
+pub fun diag_dnit(alloc: *A.Allocator, p: *Parser) {
+    pending_truncate(alloc, p, 0);
     if (p.pending != nil && p.pending_cap > 0) {
         A.deallocate[PendingDiag](alloc, p.pending, p.pending_cap);
     }
     p.pending     = nil;
-    p.pending_len = 0;
     p.pending_cap = 0;
 }
 
@@ -431,15 +448,10 @@ pub fun error_at(p: *Parser, k: diagnostic_kind.Kind, span: base_source.Span, me
 
 # an error at `span` whose text fills the one `{}` of `fmt` with the source
 # text of `name`. it leaves panic alone, so the reading goes on where it
-# stands. the text is released once the store holds its own copy, so it is
-# never buffered: a caller reads outside every deciding walk
+# stands
 pub fun error_naming(p: *Parser, k: diagnostic_kind.Kind, span: base_source.Span, fmt: str, name: base_source.Span) {
     if (p.panic) {
         p.suppressed = true;
-        ret;
-    }
-    if (p.buffering) {
-        fatal_ice_at(p, span, "a named parse diagnostic was raised inside a deciding walk");
         ret;
     }
     val res_name: res[str, A.Error] = str_dup_range(p.ast.a, p.tokens.source, name.offset, name.len);
@@ -507,9 +519,9 @@ pub fun probed_init(p: *Parser, alloc: *A.Allocator) {
 
 # free the table of positions where the index reading failed
 # ---
-# p:     the parser
 # alloc: the allocator `probed_init` took it from
-pub fun probed_dnit(p: *Parser, alloc: *A.Allocator) {
+# p:     the parser
+pub fun probed_dnit(alloc: *A.Allocator, p: *Parser) {
     if (p.probed != nil && p.probed_len > 0) { A.deallocate[u8](alloc, p.probed, p.probed_len); }
     p.probed     = nil;
     p.probed_len = 0;
@@ -596,17 +608,16 @@ pub fun ast_rollback(p: *Parser, m: ast.AstMark) {
     }
 }
 
-# skip tokens up to one of the three kinds or the end of input, and leave panic
+# skip tokens up to one of the two kinds or the end of input, and leave panic
 # ---
 # p:  the parser
 # k0: a kind to stop at
 # k1: a kind to stop at
-# k2: a kind to stop at
-pub fun sync_to(p: *Parser, k0: token.Kind, k1: token.Kind, k2: token.Kind) {
+pub fun sync_to(p: *Parser, k0: token.Kind, k1: token.Kind) {
     if (p.fatal) { ret; }
     for (!at(p, token.KIND_EOF)) {
         val k: token.Kind = current(p).kind;
-        if (k == k0 || k == k1 || k == k2) {
+        if (k == k0 || k == k1) {
             p.panic = false;
             ret;
         }
@@ -615,18 +626,15 @@ pub fun sync_to(p: *Parser, k0: token.Kind, k1: token.Kind, k2: token.Kind) {
     p.panic = false;
 }
 
-# skip tokens up to one of the three kinds outside any bracket opened on the way, or the end of input, and leave panic
+# skip tokens up to a `;` or `}` outside any bracket opened on the way, or the end of input, and leave panic
 # ---
-# p:  the parser
-# k0: a kind to stop at
-# k1: a kind to stop at
-# k2: a kind to stop at
-pub fun sync_to_body(p: *Parser, k0: token.Kind, k1: token.Kind, k2: token.Kind) {
+# p: the parser
+pub fun sync_to_body(p: *Parser) {
     if (p.fatal) { ret; }
     var depth: usize = 0;
     for (!at(p, token.KIND_EOF)) {
         val k: token.Kind = current(p).kind;
-        if (depth == 0 && (k == k0 || k == k1 || k == k2)) {
+        if (depth == 0 && (k == token.KIND_SEMI || k == token.KIND_RBRACE)) {
             p.panic = false;
             ret;
         }

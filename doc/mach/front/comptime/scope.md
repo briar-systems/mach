@@ -11,7 +11,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`GateState`](#gatestate) | `def` |  |
+| [`GateState`](#gatestate) | `def` | what a scope knows of a `$if` condition |
 | [`NamedConst`](#namedconst) | `rec` | one comptime value a stage binds |
 | [`FrameMark`](#framemark) | `rec` | where a frame of a scope's own bindings began, which frame_end rolls back to |
 | [`ComptimeEnv`](#comptimeenv) | `rec` | laying: what the build lays its types out by, borrowed from its back end, nil where it         opened no target |
@@ -25,9 +25,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- |
 | [`build_facts`](#build_facts) | the build facts of a build that names no project, artifact or target entry |
 | [`bindings_init`](#bindings_init) | empty bindings that grow from `alloc` |
-| [`bindings_dnit`](#bindings_dnit) | release a binding list; a nil list, or one never made, holds nothing |
+| [`bindings_dnit`](#bindings_dnit) | release a binding list |
 | [`bindings_copy`](#bindings_copy) | an owned copy of `b` from `alloc`, which reads as `b` does |
-| [`lowering_over`](#lowering_over) | a lowering scope over the description `env` that reads the bindings the load, resolve and sema made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads |
+| [`lowering_over`](#lowering_over) | a lowering scope over the description `env` that reads the bindings the load, resolve and sema made, and binds its own from `alloc` |
 | [`environment`](#environment) | the description of the build and the module the scope evaluates in |
 | [`init`](#init) | a load scope over the target and build `target` and `build` describe, with no module yet |
 | [`stage_init`](#stage_init) | the scope `stage` evaluates a module in, over the load's scope of the module: the load's description and bindings, with every stage between them left for `layer_set` |
@@ -37,9 +37,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`reader_init`](#reader_init) | a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in another stage's or another module's scope without writing to it |
 | [`note_bin_read`](#note_bin_read) | note that the scope's evaluation read the `$bin` fact `which`, a BIN_READ_ value |
 | [`bin_reads`](#bin_reads) | the `$bin` facts the module's evaluation read in the scope's own stage and every stage below it |
-| [`publish`](#publish) | hand the bindings the scope's stage made to its product; the scope keeps none |
+| [`publish`](#publish) | hand the bindings the scope's stage made to its product |
 | [`set_source_context`](#set_source_context) | the module a context compiles, what `$mach.source.*` and `$mach.project.*` read |
-| [`dnit`](#dnit) | release the scope's own bindings; what it reads below belongs to the stages that made it |
+| [`dnit`](#dnit) | release the scope's own bindings |
 | [`prepare_gates`](#prepare_gates) | size the scope's own gate decisions for a module tree of `expr_count` expressions |
 | [`gate_state`](#gate_state) | the decision on a gate: the scope's own, else the latest stage's below it that made one |
 | [`set_gate_state`](#set_gate_state) | record the scope's own decision on a gate |
@@ -49,14 +49,17 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`bind_local`](#bind_local) | bind the comptime parameter or `$each` loop variable `name` in the open frame |
 | [`frame_begin`](#frame_begin) | open a frame of the scope's own bindings, inside the frame open now |
 | [`frame_end`](#frame_end) | close the innermost frame, dropping the bindings and deferred names made since it opened |
+| [`binding_count`](#binding_count) | how many bindings of its own the scope holds, which lift_bindings goes back to |
+| [`lift_bindings`](#lift_bindings) | take the bindings made after `count` out of the scope, so what is read next reads the scope as it stood then |
+| [`return_bindings`](#return_bindings) | put back what lift_bindings took out |
 | [`lookup`](#lookup) | whatever `name` is bound to: the scope's own latest binding, else the latest stage's below it |
 | [`lookup_constant`](#lookup_constant) | the constant `name` is bound to, past any local of the same spelling |
 | [`lookup_local`](#lookup_local) | the value an open frame binds the comptime parameter or `$each` loop variable `name` to, past any constant of the same spelling |
 | [`attribute_string_set`](#attribute_string_set) | record the string the attribute argument `arg` evaluates to |
-| [`attribute_string_at`](#attribute_string_at) | the string the attribute argument `arg` evaluates to, as the scope or the latest stage below it recorded it: the load records each it can evaluate, and type checking each other only it can; STR_NIL when it is not a constant string |
+| [`attribute_string_at`](#attribute_string_at) | the string the attribute argument `arg` evaluates to, as the scope or the latest stage below it recorded it: the load records each it can evaluate, and type checking each other only it can |
 | [`attribute_embed_set`](#attribute_embed_set) | record what the `embed` argument `arg` names |
-| [`attribute_embed_at`](#attribute_embed_at) | what the `embed` argument `arg` names, as the load recorded it; none when it recorded nothing |
-| [`attribute_embed_file`](#attribute_embed_file) | the file the `embed` argument `arg` names, as the load resolved it; STR_NIL when it names none the build reads |
+| [`attribute_embed_at`](#attribute_embed_at) | what the `embed` argument `arg` names, as the load recorded it |
+| [`attribute_embed_file`](#attribute_embed_file) | the file the `embed` argument `arg` names, as the load resolved it |
 | [`attributes_clear`](#attributes_clear) | drop every attribute record of the scope's own, before they are recorded again |
 | [`field_type_of_binding`](#field_type_of_binding) | the type of the field a bound field descriptor names |
 
@@ -88,6 +91,15 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 ```mach
 pub def GateState: u8
 ```
+
+what a scope knows of a `$if` condition
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `GATE_STATE_UNKNOWN` |  | not decided yet |
+| `GATE_STATE_TRUE` |  | it holds |
+| `GATE_STATE_FALSE` |  | it does not hold |
+| `GATE_STATE_REJECTED` |  | it was refused and reported |
 
 ### NamedConst
 
@@ -181,7 +193,7 @@ what the load made of an `embed` argument
 | `EMBED_PATH_RESOLVED` |  | it names the file at `text` |
 | `EMBED_PATH_NO_LOCATION` |  | the declaring file has no path on disk to resolve it against |
 | `EMBED_PATH_REFUSED` |  | its path template is refused, for the reason `text` |
-| `EMBED_PATH_ESCAPED` |  | it names a file outside the project root, which is never read |
+| `EMBED_PATH_ESCAPED` |  | it names a file outside the project root or through a linked directory, which is never read |
 
 ### EmbedPath
 
@@ -228,8 +240,8 @@ what one stage binds over one module, which that stage alone writes and every la
 | `latest` | `std.collections.map.Map[mach.base.intern.StrId, u32]` | by name, one past the index of its innermost entry |
 | `deferred` | `*mach.base.intern.StrId` | the names whose float format only type checking can read |
 | `gate_states` | `*GateState` | the gates it decided, by condition |
-| `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each attribute argument evaluates to, by argument; the load records each it can evaluate, and type checking each other one |
-| `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument; only the load records them |
+| `strings` | `std.collections.map.Map[u32, mach.base.intern.StrId]` | the string each attribute argument evaluates to, by argument. the load records each it can evaluate, and type checking each other one |
+| `embeds` | `std.collections.map.Map[u32, EmbedPath]` | what each `embed` argument names, by argument. only the load records them |
 | `bin_reads` | `u8` | the `$bin` facts the stage's evaluation read, BIN_READ_NAME and BIN_READ_KIND or'd |
 
 ### ComptimeCtx
@@ -282,7 +294,7 @@ empty bindings that grow from `alloc`
 pub fun bindings_dnit(b: *Bindings)
 ```
 
-release a binding list; a nil list, or one never made, holds nothing
+release a binding list. a nil list, or one never made, holds nothing
 
 ### bindings_copy
 
@@ -299,7 +311,7 @@ pub fun lowering_over(env: ComptimeEnv, load: *Bindings, resolved: *Bindings, ty
 ```
 
 a lowering scope over the description `env` that reads the bindings the load, resolve and sema
-made, and binds its own from `alloc`; nothing it binds reaches the bindings it reads
+made, and binds its own from `alloc`. nothing it binds reaches the bindings it reads
 
 ### environment
 
@@ -341,7 +353,7 @@ pub fun lowering_prepare(scope: *ComptimeCtx, made: *bool, load: *ComptimeCtx, e
 
 make or bring up to date the scope lowering binds a module's constants in, over what the
 module's load scope `load`, its resolution and its typing bound, nil where there is none.
-`made` says the scope exists; it is made on the first call with room for the gate decisions
+`made` says the scope exists. it is made on the first call with room for the gate decisions
 of a tree of `expr_count` expressions, and each call points its layers at the products given
 
 ### layer_set
@@ -391,7 +403,7 @@ the `$bin` facts the module's evaluation read in the scope's own stage and every
 pub fun publish(c: *ComptimeCtx) Bindings
 ```
 
-hand the bindings the scope's stage made to its product; the scope keeps none
+hand the bindings the scope's stage made to its product. the scope keeps none
 
 ### set_source_context
 
@@ -415,7 +427,7 @@ the module a context compiles, what `$mach.source.*` and `$mach.project.*` read
 pub fun dnit(c: *ComptimeCtx)
 ```
 
-release the scope's own bindings; what it reads below belongs to the stages that made it.
+release the scope's own bindings. what it reads below belongs to the stages that made it.
 a nil scope holds nothing
 
 ### prepare_gates
@@ -528,6 +540,38 @@ close the innermost frame, dropping the bindings and deferred names made since i
 | `mark` | the mark frame_begin gave for the innermost frame |
 | **returns** | ok, or a failure when the mark belongs to another scope, is not the innermost frame's or is ahead of the scope's bindings |
 
+### binding_count
+
+```mach
+pub fun binding_count(c: *ComptimeCtx) u32
+```
+
+how many bindings of its own the scope holds, which lift_bindings goes back to
+
+### lift_bindings
+
+```mach
+pub fun lift_bindings(c: *ComptimeCtx, count: u32, lifted: *std.collections.vector.Vector[NamedConst]) err[mach.base.fail.Fail]
+```
+
+take the bindings made after `count` out of the scope, so what is read next reads the scope as it stood then. what it
+binds in the meantime it drops again before return_bindings puts them back
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the scope |
+| `count` | what binding_count gave |
+| `lifted` | an empty list, which takes the bindings outermost first |
+| **returns** | ok, or the allocator's refusal, which leaves the scope as it was |
+
+### return_bindings
+
+```mach
+pub fun return_bindings(c: *ComptimeCtx, lifted: *std.collections.vector.Vector[NamedConst]) err[mach.base.fail.Fail]
+```
+
+put back what lift_bindings took out
+
 ### lookup
 
 ```mach
@@ -568,7 +612,7 @@ pub fun attribute_string_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach
 ```
 
 the string the attribute argument `arg` evaluates to, as the scope or the latest stage below it
-recorded it: the load records each it can evaluate, and type checking each other only it can;
+recorded it: the load records each it can evaluate, and type checking each other only it can.
 STR_NIL when it is not a constant string
 
 ### attribute_embed_set
@@ -585,7 +629,7 @@ record what the `embed` argument `arg` names
 pub fun attribute_embed_at(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) opt[EmbedPath]
 ```
 
-what the `embed` argument `arg` names, as the load recorded it; none when it recorded nothing
+what the `embed` argument `arg` names, as the load recorded it. none when it recorded nothing
 
 ### attribute_embed_file
 
@@ -593,7 +637,7 @@ what the `embed` argument `arg` names, as the load recorded it; none when it rec
 pub fun attribute_embed_file(c: *ComptimeCtx, arg: mach.front.ast.id.ExprId) mach.base.intern.StrId
 ```
 
-the file the `embed` argument `arg` names, as the load resolved it; STR_NIL when it names none
+the file the `embed` argument `arg` names, as the load resolved it. STR_NIL when it names none
 the build reads
 
 ### attributes_clear

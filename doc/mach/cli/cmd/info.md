@@ -12,7 +12,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Functions | |
 | :--- | :--- |
-| [`run`](#run) | `mach info`: print "mach \<version>" and the host target this binary resolves for the machine it runs on, or with the verb `targets` every target a build can be made for; any other verb is an error |
+| [`run`](#run) | `mach info`: print "mach \<version>" and the host target this binary resolves for the machine it runs on, or with the verb `targets` every target a build can be made for |
 
 ---
 
@@ -32,7 +32,7 @@ pub fun run(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
 ```
 
 `mach info`: print "mach \<version>" and the host target this binary resolves for the
-machine it runs on, or with the verb `targets` every target a build can be made for; any other
+machine it runs on, or with the verb `targets` every target a build can be made for. any other
 verb is an error. under `--report json` and `--report lines` the page is a `host` record and
 the listing a `target` record a row, in place of the text
 

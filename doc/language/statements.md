@@ -21,8 +21,7 @@ if (cond) {
 - Bodies are blocks. There is no one-statement-without-braces form.
 
 A condition has type `u1`, which comparisons and logical operators produce. Any
-other type is refused with `condition.type`, naming `u1`. A v6 condition of type
-`u8` is refused the same way, naming the comparison that replaces it.
+other type is refused with `condition.type`, naming `u1`.
 
 An `if`/`or` arm whose condition is exactly `sel P.c` guards the payload place
 `P.c` inside its block:
@@ -177,6 +176,22 @@ replays when the body finishes. Control flow cannot cross a `fin` boundary
 outward: a `ret` inside a fin body is refused with `fin.ret`, and a `brk` /
 `cnt` whose target loop encloses the fin is refused with `fin.jump`. A loop
 fully inside the fin body uses `brk` / `cnt` normally.
+
+The body of a [`$each`](comptime-intrinsics.md#each-compile-time-unroll) is not a
+block. Its copies are spliced into the block around the `$each`, so a `fin`
+directly in one is refused with `fin.each`, as is one in an arm of a `$if` there.
+A plain block inside the `$each` gives each copy an exit of its own, and its
+`fin` runs there with that copy's bindings:
+
+```mach fragment
+$each h in HANDLES {
+    {
+        val opened: i64 = open(h);
+        fin { close(opened); }
+        use_handle(opened);
+    }
+}
+```
 
 `fin` requires a block body (`fin { ... }`). The bare single-statement form
 (`fin stmt;`) is rejected, and so is a `ret` inside a `fin` body:

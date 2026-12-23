@@ -68,9 +68,11 @@ states excludes it or --lowest asks`). A pin no release is published at is no
 floor.
 
 When nothing fits, the error lists every requirement that took part. When the
-identity at fault is one the root does not declare itself, it also names that
-identity as the one the root can settle. Here the root `app` declares `a` and
-`c`, which disagree about `b`:
+identity at fault is one the root does not declare itself, it also names how the
+root can settle it. A root `version` only narrows what requirers ask for, so
+ranges that never overlap are settled by a root `ref`, which overrides every
+requirement on the identity. Here the root `app` declares `a` and `c`, which
+disagree about `b`:
 
 ```
 error[dep.unsatisfiable] no set of releases satisfies every requirement
@@ -78,20 +80,26 @@ error[dep.unsatisfiable] no set of releases satisfies every requirement
     c 1.0.0 requires b ^1.2
     app requires a ^1.0.0
     app requires c ^1.0.0
-  the root decides by declaring the identity itself, for example
+  the root decides by selecting a ref, which overrides every requirement on the identity, for example
     [dep.b]
-    version = "<a range the root can use>"
+    git = "<url>"
+    ref = "tag/<the release to use>"
 ```
 
-When the root already declares the identity (`app requires b ^1.2` among the
-lines), declaring it is no way out, and the hint is left off.
+When a pin floor is what nothing satisfies, the hint is a root `version` range
+that leaves out the pinned release, which drops the floor. When the root already
+declares the identity (`app requires b ^1.2` among the lines), the hint is left
+off.
 
 A release whose `[project].mach` does not accept the running compiler appears
 as one of those lines (`b 2.0.0 requires mach ^8, and this is mach 7.0.0`). The
 range is read before the rest of the release's manifest, so a release written
 for another compiler shows this line, never one saying its `mach.toml` does not
-load. Resolution never silently settles for a lower release than the ranges
-allow.
+load. A release that requires the root project itself is no candidate either
+(`ring 0.2.0 requires app ^0.1.0, and app is the project being resolved`), and
+when one takes part in the failure the refusal is `dep.cycle`, with no hint,
+since the root declares no dependency on itself. Resolution never silently
+settles for a lower release than the ranges allow.
 
 What `mach dep add` writes:
 
@@ -104,7 +112,7 @@ What `mach dep add` writes:
 `mach init` declares std at the selection the compiler that runs it states for
 std, so it never searches every release. The selection is a version range,
 written as the caret range of the newest release in it, or a ref, written as it
-is. For mach 7 it is the `^10` release range. std is an ordinary dependency, with no std-specific
+is. For mach 8 it is the `^11` release range. std is an ordinary dependency, with no std-specific
 command. `mach init --kind lib --no-std` declares no dependency and reads
 nothing from the network (see [files.md](files.md#what-mach-init-does)). A tool
 that needs the std for a given
@@ -130,9 +138,14 @@ credential for its host, found in the first of these places that has one, and
 looked for once per host in a command:
 
 1. The variable `MACH_GIT_TOKEN_<HOST>`, where `<HOST>` is the host uppercased
-   with every byte but a letter or a digit written as `_`, so `github.com` reads
-   `MACH_GIT_TOKEN_GITHUB_COM`. A value holding a colon is its own `user:secret`
-   pair.
+   with `.` written as `_` and `-` as `__`, so `github.com` reads
+   `MACH_GIT_TOKEN_GITHUB_COM` and `git-sr.ht` reads `MACH_GIT_TOKEN_GIT__SR_HT`,
+   apart from the `MACH_GIT_TOKEN_GIT_SR_HT` of `git.sr.ht`. A host holding
+   any other punctuation, an empty label or a label that starts or ends with `-`
+   has no variable. A value holding a colon is its own `user:secret` pair.
+   Earlier releases wrote `-` as `_`, so a variable set for a hyphenated host
+   is renamed with `__`. A refusal for such a host says when only the old name
+   is set.
 2. mach's credentials file, `credentials.toml` in mach's config directory:
    `$XDG_CONFIG_HOME/mach`, else `~/.config/mach`, on Linux and macOS, and
    `%APPDATA%\mach` on Windows. It is edited by hand and holds credentials
@@ -287,7 +300,7 @@ reads `-`:
 
 ```
 dependency  selector  pin           state     source
-std         ^10.1.1   378ad6bb40a8  realized  https://github.com/briar-systems/mach-std
+std         ^11.0.0   e0f0c11ebc45  realized  https://github.com/briar-systems/mach-std
 ``` `mach dep outdated` names the requirements of a chosen
 release that a root or a fixed dependency overrides (`app declares b by ref
 "branch/main", overriding app -> a 1.0.0 requires b ^1.2`).
@@ -353,8 +366,8 @@ everything but that source. For a Git source it is a full commit id:
 ```toml
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.6.0"
-pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
+version = "^11.0.0"
+pin     = "e0f0c11ebc45d0d873631be79ccfefc2a09d21bf"
 ```
 
 The root pins its whole closure, not only what it declares. An identity the
@@ -458,7 +471,8 @@ naming that command (`error[dep.unrealized]
 dependency 'std' is not checked out at './dep/std'. run `mach dep pull .``,
 where the path is the project root as given). A build
 also refuses a dependency whose `[project].id` is not its key, a cycle in the
-manifests it reads, and a compiler outside any manifest's `[project].mach` (see
+manifests it reads (`dep.cycle`, one back to the project itself among them), and
+a compiler outside any manifest's `[project].mach` (see
 [Compiler range](manifest.md#compiler-range)).
 
 A build shows the warnings of the project being built, never a dependency's
@@ -511,7 +525,7 @@ nothing from any source, that:
    directories under `dep/`: nothing missing, nothing extra, and no
    dependency's own `dep/` realized. A missing dependency is refused as a build
    refuses it;
-4. there are no cycles (reported as the chain);
+4. there are no cycles, one back to the root among them (reported as the chain);
 5. every realized manifest's `[project].mach` accepts the running compiler (see
    [Compiler range](manifest.md#compiler-range));
 6. for every identity selected by `version`, the release its pin is, the
@@ -564,7 +578,7 @@ still names every dependency it checked:
 
 ```
 realized std
-  range    ^10.5.0
+  range    ^11.0.0
   release  10.7.0
   pin      195d5a43ff38
 updated tls
@@ -595,6 +609,9 @@ names, the way `mach dep update <path> <id>` moves it, so `add` never leaves a
 dependency that `mach dep verify` refuses. A dependency added by `version` is
 moved to the release resolution picks the same way. `mach dep remove` keeps
 the pin of an identity the closure still reaches, as a table of the pin alone.
+It leaves every directory under `dep/` in place. `--purge` deletes those the
+removal orphans, the removed dependency's and each one it alone brought into the
+closure.
 
 A path dependency has no pin, so `mach dep pull` syncs its `dep/<id>` with the
 declared `path` every time, and `mach dep update` does the same, once per

@@ -7,7 +7,7 @@ string literal names and the suffix it carries, or why it does not scan
 
 Source: [`src/front/literal.mach`](../../../src/front/literal.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.source`](../base/source.md), [`mach.base.wide`](../base/wide.md), [`mach.type.kind`](../type/kind.md).
+Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.source`](../base/source.md), [`mach.type.kind`](../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -41,7 +41,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 
 ```mach
 pub rec Int {
-    value:  mach.base.wide.Wide;
+    value:  u128;
     suffix: mach.type.kind.TypeKind;
 }
 ```
@@ -50,7 +50,7 @@ an integer literal's value and suffix
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `value` | `mach.base.wide.Wide` | the value its digits name, held in 128 bits |
+| `value` | `u128` | the value its digits name, held in 128 bits |
 | `suffix` | `mach.type.kind.TypeKind` | the type its suffix names, LIT_SUFFIX_NONE when it has none |
 
 ### Float

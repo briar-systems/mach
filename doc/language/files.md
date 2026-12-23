@@ -102,7 +102,7 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^10.0.0"
+version = "^11.0.0"
 ```
 
 The manifest declares no `[link.*]` table: the system libraries a program
@@ -112,7 +112,7 @@ in its artifact, a `static` one with `entry = "lib/<id>.mach"` and
 `export = true`, and in its entry, which holds `#[testing] use std.runtime;` so
 the library's tests link and the library carries no runtime (see
 [Executable entry](#executable-entry)). The `[dep.std]` selection is the one the running compiler
-states for std, the caret range of the newest release in `^10`, written as
+states for std, the caret range of the newest release in `^11`, written as
 `mach dep add` writes it (see
 [dependencies.md](dependencies.md#releases-and-resolution)).
 
@@ -135,7 +135,7 @@ files, and addressed as `std.*` in source.
   existing `mach.toml` or entry file (`project.file_exists`) unless `--force`
   is given.
 - **std.** `[dep.std]` is declared at the selection the running compiler states
-  for std (`^10`). A ref is written as
+  for std (`^11`). A ref is written as
   it is. A range is resolved before anything is written, reading std's releases
   from the network once (shown on the live line and, under `-v`, logged as the
   `fetch` stage, and pinning std reads the same listing), and when no

@@ -8,8 +8,7 @@ and functions that are target instructions. Every attribute, and where each one 
 environments are described in [manifest.md](manifest.md#finished-module-targets).
 
 The GPU set is dotted, `#[gpu.stage]`, `#[gpu.input]` and the rest, since its
-generic words apply only to shader stages. v6 spelled each without the prefix,
-and `intrinsic` as `op`. Each v6 spelling is refused, naming its replacement.
+generic words apply only to shader stages.
 
 ## `gpu.stage(str)` — GPU pipeline stage
 
@@ -1261,6 +1260,14 @@ operates on, the type of the one operand its typing reads (a pointer's pointee).
 declaration that breaks a relation is refused with `op.signature`, naming both the
 parameter (or the return type) and the operand it relates to, so a mismatch is caught
 at the declaration rather than as an invalid module, whether or not anything calls it.
+
+A declaration may give no [secret](secrecy.md) it takes back public, which is refused
+with `op.signature` too: an instruction that takes a `^` value, or reads memory holding
+one, returns a `^` type, or a record whose every field is one, and writes only memory a
+`*^T` points to. An instruction that writes an output no parameter addresses, as
+`OpWritePackedPrimitiveIndices4x8NV` does, takes no secret at all. A pointer
+`OpInBoundsAccessChain` or `OpAccessChain` returns points to a `^` type exactly where
+its indexes reach a secret.
 
 A row holds a declaration's signedness only where the instruction reads its operands or
 result as signed or as unsigned, so that the other signedness would compute another

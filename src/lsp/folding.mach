@@ -17,17 +17,20 @@ use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
 use std.types.option.opt;
+use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
 
+use std.allocator;
 use std.allocator.Allocator;
+use std.collections.vector;
+use std.collections.vector.Vector;
 
-use sj:  json.value;
 use src: mach.base.source;
-use mach.editor;
 use mach.front.ast;
 use mach.front.ast.decl;
 use mach.front.ast.id;
+use mach.front.ast.module;
 use mach.front.ast.stmt;
 
 use mach.lsp.analysis;
@@ -36,28 +39,24 @@ use mach.lsp.features;
 use mach.lsp.json;
 use mach.lsp.positions;
 use mach.lsp.render;
+use mach.lsp.request;
 use mach.lsp.transport;
 
 # answer textDocument/foldingRange for an open document
 # ---
-# es:     the standalone editor session
-# alloc:  request allocator
-# docs:   the open-document registry
-# id:     the request id
-# params: the request params, holding `textDocument`
-# uri:    the requested document
-pub fun folding_range(es: *editor.EditorSession, alloc: *Allocator, docs: *documents.Store, id: *sj.Value, params: *sj.Value, uri: str) {
-    val id_raw: str = json.id_text(id, alloc);
+# r: the request
+pub fun folding_range(r: *request.Request) {
+    val id_raw: str = json.id_text(r.id, r.alloc);
     if (id_raw == nil) { ret; }
 
-    val d:  *documents.Document = documents.find(docs, uri);
+    val d:  *documents.Document = documents.find(r.docs, r.uri);
     var an: analysis.Analyzed;
-    if (d == nil || !analysis.syntax_of(es, d, ?an)) {
-        render.reply_empty_array(alloc, id_raw);
+    if (d == nil || !analysis.syntax_of(r.es, d, ?an)) {
+        render.reply_empty_array(r.alloc, id_raw);
         ret;
     }
 
-    var b: json.Buf = json.buf_init(alloc);
+    var b: json.Buf = json.buf_init(r.alloc);
     json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
     json.buf_push(?b, id_raw);
     json.buf_push(?b, ",\"result\":[");
@@ -65,33 +64,73 @@ pub fun folding_range(es: *editor.EditorSession, alloc: *Allocator, docs: *docum
     e.b       = ?b;
     e.text    = an.text;
     e.emitted = 0;
-    collect(?e, an.a);
+    collect(?e, an.a, r.alloc);
     json.buf_push(?b, "]}");
 
     val msg: str = json.buf_str(?b);
     if (msg != nil) {
-        transport.send_message(msg, alloc);
+        transport.send_message(msg);
         render.note_response();
-        json.free_str(id_raw, alloc);
+        json.free_str(r.alloc, id_raw);
     }
     or {
-        render.reply_empty_array(alloc, id_raw);
+        render.reply_empty_array(r.alloc, id_raw);
     }
     json.buf_dnit(?b);
 }
 
-# the folding ranges of every module-scope declaration, in source order
+# the folding ranges of every module-scope declaration: the module's own list,
+# then the list of each arm of each `$if`, whichever arm the build takes
+fun collect(e: *Emitter, a: *ast.Ast, alloc: *Allocator) {
+    val opt_module: opt[*module.Module] = ast.get_module(a, a.root_module);
+    if (sel opt_module.none) { ret; }
+    collect_list(e, a, opt_module.some.decls_start, opt_module.some.decls_len);
+
+    val res_scope: res[Vector[id.DeclId], allocator.Error] = features.module_scope(a, alloc);
+    if (sel res_scope.ok) {
+        var scope: Vector[id.DeclId] = res_scope.ok;
+        fin { vector.dnit[id.DeclId](?scope); }
+        var i: usize = 0;
+        for (i < scope.len) {
+            collect_arms(e, a, scope.data[i]);
+            i = i + 1;
+        }
+    }
+    collect_strings(e, a);
+}
+
+# the folding ranges of the declarations in each arm of `did`, nothing for a
+# declaration that is no `$if`
+fun collect_arms(e: *Emitter, a: *ast.Ast, did: id.DeclId) {
+    val opt_decl: opt[*decl.Decl] = ast.get_decl(a, did);
+    if (sel opt_decl.none)                                { ret; }
+    if (opt_decl.some.kind != decl.DECL_KIND_COMPTIME_IF) { ret; }
+    val gate: decl.DeclComptimeIf = opt_decl.some.data.comptime_if;
+    var arm:  u32                 = 0;
+    for (arm < gate.branches_len) {
+        val br: *decl.ComptimeBranch = ?a.comptime_branches.data[gate.branches_start + arm];
+        collect_list(e, a, br.body_start, br.body_len);
+        arm = arm + 1;
+    }
+}
+
+# the folding ranges of one declaration list, a module's or an arm's, in source
+# order
 #
 # Imports are gathered as one run per group of adjacent `use` / `fwd` lines: a
-# run ends at the first declaration of another kind, which is the shape a
-# module's import block has.
-fun collect(e: *Emitter, a: *ast.Ast) {
+# run ends at the first declaration of another kind, which is the shape an
+# import block has. A run never leaves its list, so it never crosses a brace.
+# ---
+# e:     the response
+# a:     the buffer's parse
+# start: the list's first entry in the declaration id table
+# len:   how many entries
+fun collect_list(e: *Emitter, a: *ast.Ast, start: u32, len: u32) {
     var run:    src.Span;
     var in_run: bool = false;
-    val n:      u32  = features.top_level_count(a);
     var i:      u32  = 0;
-    for (i < n) {
-        val opt_decl: opt[*decl.Decl] = ast.get_decl(a, features.top_level_decl(a, i));
+    for (i < len) {
+        val opt_decl: opt[*decl.Decl] = ast.get_decl(a, a.decl_ids.data[start + i]);
         i = i + 1;
         if (sel opt_decl.none) { cnt; }
         val d: *decl.Decl = opt_decl.some;
@@ -112,7 +151,6 @@ fun collect(e: *Emitter, a: *ast.Ast) {
         push_body(e, a, d);
     }
     if (in_run) { push(e, run, KIND_IMPORTS, false); }
-    collect_strings(e, a);
 }
 
 # every multiline string, folded as the one string mach's lexer reads it as, from

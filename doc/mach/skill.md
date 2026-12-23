@@ -7,17 +7,20 @@ compiler, each a Markdown file beside this module embedded into the executable, 
 reads the skills of the compiler it runs. `mach skill` serves them
 
 a skill is its file and its row here: the core, and the topics an agent loads when its work
-calls for one
+calls for one. what only some of a skill's work needs stands apart in references, each a file
+of the skill's directory and a row of its table, so the skill itself stays short
 
 Source: [`src/skill.mach`](../../src/skill.mach)
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`Page`](#page) | `rec` | one page |
 | [`Skill`](#skill) | `rec` | one skill |
+| [`Asked`](#asked) | `tag` | what a name asked for stands for |
 
 | Functions | |
 | :--- | :--- |
-| [`topic`](#topic) | the topic named `name`, nil when there is none |
+| [`find`](#find) | the page asked for as `<skill>` or `<skill>/<reference>`, the core by its name `mach` |
 
 ---
 
@@ -31,10 +34,10 @@ Source: [`src/skill.mach`](../../src/skill.mach)
 
 ## Types
 
-### Skill
+### Page
 
 ```mach
-pub rec Skill {
+pub rec Page {
     name: str;
     when: str;
     text: *u8;
@@ -42,22 +45,58 @@ pub rec Skill {
 }
 ```
 
+one page
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `name` | `str` | what it is asked for by |
+| `when` | `str` | one line saying when an agent loads it, double-quoted in an exported skill's frontmatter, so it holds no `"` or `\` |
+| `text` | `*u8` | its Markdown, embedded |
+| `len` | `usize` | bytes of text |
+
+### Skill
+
+```mach
+pub rec Skill {
+    page:       Page;
+    references: Slice[Page];
+}
+```
+
 one skill
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `str` | what it is asked for by, and the name an exported skill takes after `mach-` |
-| `when` | `str` | one line saying when an agent loads it, the description an exported skill carries, double-quoted there, so it holds no `"` or `\` |
-| `text` | `*u8` | its Markdown, embedded |
-| `len` | `usize` | bytes of text |
+| `page` | `Page` | what an agent reads first. an exported topic is named `mach-` and its name |
+| `references` | `Slice[Page]` | what it points to for the rest |
+
+### Asked
+
+```mach
+pub tag Asked: u8 {
+    unknown;
+    unknown_reference: *Skill;
+    skill:             *Skill;
+    reference:         *Page;
+}
+```
+
+what a name asked for stands for
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `unknown` |  | no topic |
+| `unknown_reference` | `*Skill` | a reference this skill does not have |
+| `skill` | `*Skill` | the skill of that name |
+| `reference` | `*Page` | a page of a skill, asked for as `<skill>/<reference>` |
 
 ## Functions
 
-### topic
+### find
 
 ```mach
-pub fun topic(name: str) *Skill
+pub fun find(name: str) Asked
 ```
 
-the topic named `name`, nil when there is none
+the page asked for as `<skill>` or `<skill>/<reference>`, the core by its name `mach`
 

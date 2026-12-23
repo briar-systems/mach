@@ -22,7 +22,7 @@ created hello
   files  2
   path   hello/
 realized std
-  range    ^10.7.0
+  range    ^11.0.0
   release  10.7.0
   pin      195d5a43ff38
   time     6.6s

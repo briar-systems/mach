@@ -18,6 +18,7 @@ use std.types.view.View;
 use std.types.view.view;
 
 use A: std.allocator;
+use std.allocator.page;
 
 use mach.base.intern;
 use base_source: mach.base.source;
@@ -85,7 +86,7 @@ pub fun init(a: *A.Allocator, file_id: base_source.FileId) Ast {
     ret ast;
 }
 
-# release a tree; a nil tree holds nothing
+# release a tree. a nil tree holds nothing
 pub fun dnit(a: *Ast) {
     if (a == nil) { ret; }
     collections_vector.dnit[ast_module.Module](?a.modules);
@@ -236,13 +237,37 @@ pub fun get_module(a: *Ast, id_: ast_id.ModuleNodeId) opt[*ast_module.Module] {
     ret opt[*ast_module.Module].some{?a.modules.data[at]};
 }
 
+# whether `e` is an untyped integer literal expression. its operands were added before it, so each
+# already carries its own answer and no walk is needed
+fun untyped_int_of(a: *Ast, e: *ast_expr.Expr) bool {
+    if (e.kind == ast_expr.EXPR_KIND_LIT_INT) { ret e.data.lit_int.suffix == ast_expr.LIT_SUFFIX_NONE; }
+    if (e.kind == ast_expr.EXPR_KIND_UNARY) {
+        if (e.data.unary.op != ast_expr.UN_NEG && e.data.unary.op != ast_expr.UN_BIT_NOT) { ret false; }
+        ret is_untyped_int(a, e.data.unary.operand);
+    }
+    if (e.kind == ast_expr.EXPR_KIND_BINARY) {
+        if (!ast_expr.is_value_preserving_binop(e.data.binary.op)) { ret false; }
+        ret is_untyped_int(a, e.data.binary.lhs) && is_untyped_int(a, e.data.binary.rhs);
+    }
+    ret false;
+}
+
+# the recorded answer of an expression already in the table, false for no expression
+fun is_untyped_int(a: *Ast, eid: ast_id.ExprId) bool {
+    val opt_expr: opt[*ast_expr.Expr] = get_expr(a, eid);
+    if (sel opt_expr.none) { ret false; }
+    ret opt_expr.some.untyped_int;
+}
+
 # append an expression node
 # ---
 # a:   the tree
 # e:   the expression node
 # ret: the new node's id, or the failure when the table cannot grow or its id domain is spent
 pub fun add_expr(a: *Ast, e: ast_expr.Expr) res[ast_id.ExprId, fail.Fail] {
-    val res_index: res[u32, fail.Fail] = table_push[ast_expr.Expr](?a.exprs, e);
+    var node: ast_expr.Expr = e;
+    node.untyped_int = untyped_int_of(a, ?node);
+    val res_index: res[u32, fail.Fail] = table_push[ast_expr.Expr](?a.exprs, node);
     if (sel res_index.err) { ret res[ast_id.ExprId, fail.Fail].err{res_index.err}; }
     ret res[ast_id.ExprId, fail.Fail].ok{ast_id.expr(res_index.ok)};
 }
@@ -318,6 +343,69 @@ pub fun get_decl(a: *Ast, id_: ast_id.DeclId) opt[*ast_decl.Decl] {
     ret opt[*ast_decl.Decl].some{?a.decls.data[at]};
 }
 
+# every declaration at module scope in source order, a `$if` before the declarations of its arms, every arm's whichever
+# the build takes. a declaration in a body is not one
+# ---
+# a:    the tree
+# into: an empty list, which takes the declarations
+# ret:  ok, or the allocator's refusal, which leaves `into` with some of them
+pub fun module_scope(a: *Ast, into: *Vector[ast_id.DeclId]) err[A.Error] {
+    val opt_module: opt[*ast_module.Module] = get_module(a, a.root_module);
+    if (sel opt_module.none) { ret err[A.Error].ok{}; }
+
+    ret list_scope(a, opt_module.some.decls_start, opt_module.some.decls_len, nil, into);
+}
+
+# every declaration of one declaration list, a module's or an arm's, and of the arms in it, in source order, a `$if`
+# before the declarations of its arms
+# ---
+# a:       the tree
+# start:   the list's first entry in the declaration id table
+# len:     how many entries
+# reached: a mark for each declaration of the tree, whose unmarked ones are left out with all an unmarked `$if` holds,
+#          nil to take every one
+# into:    the list the declarations are appended to
+# ret:     ok, or the allocator's refusal, which leaves `into` with some of them
+pub fun list_scope(a: *Ast, start: u32, len: u32, reached: *bool, into: *Vector[ast_id.DeclId]) err[A.Error] {
+    # what is still to list, the next last
+    var pending: Vector[ast_id.DeclId] = collections_vector.init[ast_id.DeclId](into.a);
+    fin { collections_vector.dnit[ast_id.DeclId](?pending); }
+    val err_root: err[A.Error] = pend(a, ?pending, start, len);
+    if (sel err_root.err) { ret err_root; }
+
+    for (pending.len > 0) {
+        val did: ast_id.DeclId = pending.data[pending.len - 1];
+        collections_vector.truncate[ast_id.DeclId](?pending, pending.len - 1);
+        if (reached != nil && !reached[ast_id.decl_index(did)]) { cnt; }
+        val res_listed: res[usize, A.Error] = collections_vector.push[ast_id.DeclId](into, did);
+        if (sel res_listed.err) { ret err[A.Error].err{res_listed.err}; }
+
+        val opt_decl: opt[*ast_decl.Decl] = get_decl(a, did);
+        if (sel opt_decl.none)                                    { cnt; }
+        if (opt_decl.some.kind != ast_decl.DECL_KIND_COMPTIME_IF) { cnt; }
+        val gated: ast_decl.DeclComptimeIf = opt_decl.some.data.comptime_if;
+        var arm:   u32                     = gated.branches_len;
+        for (arm > 0) {
+            arm = arm - 1;
+            val br:      *ast_decl.ComptimeBranch = ?a.comptime_branches.data[gated.branches_start + arm];
+            val err_arm: err[A.Error]             = pend(a, ?pending, br.body_start, br.body_len);
+            if (sel err_arm.err) { ret err_arm; }
+        }
+    }
+    ret err[A.Error].ok{};
+}
+
+# push `len` entries of the declaration id list from `start` onto `pending`, the last first
+fun pend(a: *Ast, pending: *Vector[ast_id.DeclId], start: u32, len: u32) err[A.Error] {
+    var i: u32 = len;
+    for (i > 0) {
+        i = i - 1;
+        val res_pushed: res[usize, A.Error] = collections_vector.push[ast_id.DeclId](pending, a.decl_ids.data[start + i]);
+        if (sel res_pushed.err) { ret err[A.Error].err{res_pushed.err}; }
+    }
+    ret err[A.Error].ok{};
+}
+
 # the span of the name a declaration binds
 # ---
 # a:   the tree
@@ -366,6 +454,123 @@ pub fun get_type(a: *Ast, id_: ast_id.TypeId) opt[*ast_type.Type] {
     val at: usize = ast_id.type_index(id_)::usize;
     if (at >= a.types.len) { ret opt[*ast_type.Type].none{}; }
     ret opt[*ast_type.Type].some{?a.types.data[at]};
+}
+
+# how many type nodes `t` holds directly, so a walk over the types a type spells reads each kind's
+# table here alone: `type_child` answers each, and the walk recurses or not as it chooses
+# ---
+# t:   the type-syntax node
+# ret: how many, a function type's result included, which may be TYPE_NIL
+pub fun type_children(t: *ast_type.Type) u32 {
+    if (t.kind == ast_type.TYPE_KIND_NAMED) { ret t.data.named.args_len; }
+    if (t.kind == ast_type.TYPE_KIND_FUN)   { ret t.data.fun_.params_len + 1; }
+    if (t.kind == ast_type.TYPE_KIND_REC)   { ret t.data.rec_.fields_len; }
+    if (t.kind == ast_type.TYPE_KIND_UNI)   { ret t.data.uni_.fields_len; }
+    if (t.kind == ast_type.TYPE_KIND_PTR || t.kind == ast_type.TYPE_KIND_SECRET
+        || t.kind == ast_type.TYPE_KIND_ARRAY || t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY
+        || t.kind == ast_type.TYPE_KIND_POINTEE_OF || t.kind == ast_type.TYPE_KIND_DISCRIMINANT_OF) { ret 1; }
+    # an `f.type`, a pack and a syntax error spell no type inside them
+    ret 0;
+}
+
+# one of the type nodes `t` holds directly, in the order they are written
+# ---
+# a:   the tree
+# t:   the type-syntax node
+# i:   which of them, below `type_children(t)`
+# ret: its id, TYPE_NIL for a function type that states no result or an `i` past the last
+pub fun type_child(a: *Ast, t: *ast_type.Type, i: u32) ast_id.TypeId {
+    if (i >= type_children(t))              { ret ast_id.TYPE_NIL; }
+    if (t.kind == ast_type.TYPE_KIND_NAMED) { ret a.type_ids.data[t.data.named.args_start + i]; }
+    if (t.kind == ast_type.TYPE_KIND_FUN) {
+        if (i == t.data.fun_.params_len) { ret t.data.fun_.ret_type; }
+        ret a.type_ids.data[t.data.fun_.params_start + i];
+    }
+    if (t.kind == ast_type.TYPE_KIND_REC)           { ret a.typed_names.data[t.data.rec_.fields_start + i].ty; }
+    if (t.kind == ast_type.TYPE_KIND_UNI)           { ret a.typed_names.data[t.data.uni_.fields_start + i].ty; }
+    if (t.kind == ast_type.TYPE_KIND_PTR)           { ret t.data.ptr.pointee; }
+    if (t.kind == ast_type.TYPE_KIND_SECRET)        { ret t.data.secret.inner; }
+    if (t.kind == ast_type.TYPE_KIND_ARRAY)         { ret t.data.array.element; }
+    if (t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY) { ret t.data.runtime.element; }
+    if (t.kind == ast_type.TYPE_KIND_POINTEE_OF)    { ret t.data.pointee_of.inner; }
+    ret t.data.discriminant_of.inner;
+}
+
+# how many expression nodes `e` holds directly, so a walk over the sub-expressions of an expression reads each kind's
+# layout here alone: `expr_child` answers each, and the walk recurses or not as it chooses. a kind with an effect, or
+# one that reads through a pointer, is told apart by the walk that cares
+# ---
+# e:   the expression node
+# ret: how many, a child that is not written (EXPR_NIL) included, none for a kind not read here, a syntax error
+#      among them, which a walk takes to be anything
+pub fun expr_children(e: *ast_expr.Expr) opt[u32] {
+    val k: ast_expr.ExprKind = e.kind;
+    var n: u32               = 0;
+    if (k == ast_expr.EXPR_KIND_IDENT || k == ast_expr.EXPR_KIND_LIT_INT || k == ast_expr.EXPR_KIND_LIT_FLOAT
+        || k == ast_expr.EXPR_KIND_LIT_CHAR || k == ast_expr.EXPR_KIND_LIT_STR || k == ast_expr.EXPR_KIND_LIT_NIL
+        || k == ast_expr.EXPR_KIND_COMPTIME_IDENT || k == ast_expr.EXPR_KIND_TYPE_REF) { n = 0; }
+    or (k == ast_expr.EXPR_KIND_UNARY || k == ast_expr.EXPR_KIND_MEMBER || k == ast_expr.EXPR_KIND_CAST
+        || k == ast_expr.EXPR_KIND_STRIP || k == ast_expr.EXPR_KIND_SPREAD) { n = 1; }
+    or (k == ast_expr.EXPR_KIND_BINARY || k == ast_expr.EXPR_KIND_PROJECT || k == ast_expr.EXPR_KIND_SEL) { n = 2; }
+    or (k == ast_expr.EXPR_KIND_INDEX)                                                                    { n = 3; }
+    or (k == ast_expr.EXPR_KIND_CALL || k == ast_expr.EXPR_KIND_GENERIC_INSTANCE)                         { n = 2 + e.data.call.args_len; }
+    or (k == ast_expr.EXPR_KIND_ARRAY_LIT)                                                                { n = e.data.array_lit.elems_len; }
+    or (k == ast_expr.EXPR_KIND_VECTOR_LIT)                                                               { n = e.data.vector_lit.elems_len; }
+    # a record literal's elements are its field values, in order
+    or (k == ast_expr.EXPR_KIND_STRUCT_LIT) { n = e.data.struct_lit.elems_len; }
+    or                                      { ret opt[u32].none{}; }
+    ret opt[u32].some{n};
+}
+
+# one of the expression nodes `e` holds directly, in the order they are written but for a call's bracket read as
+# an index, which stands ahead of its arguments
+# ---
+# a:   the tree
+# e:   the expression node
+# i:   which of them, below `expr_children(e)`
+# ret: its id, EXPR_NIL for a child the node does not write, none for an `i` past the last or one the tree's
+#      expression id table does not hold
+pub fun expr_child(a: *Ast, e: *ast_expr.Expr, i: u32) opt[ast_id.ExprId] {
+    val opt_count: opt[u32] = expr_children(e);
+    if (sel opt_count.none)  { ret opt[ast_id.ExprId].none{}; }
+    if (i >= opt_count.some) { ret opt[ast_id.ExprId].none{}; }
+
+    val k: ast_expr.ExprKind = e.kind;
+    if (k == ast_expr.EXPR_KIND_UNARY)  { ret opt[ast_id.ExprId].some{e.data.unary.operand}; }
+    if (k == ast_expr.EXPR_KIND_MEMBER) { ret opt[ast_id.ExprId].some{e.data.member.object}; }
+    if (k == ast_expr.EXPR_KIND_CAST)   { ret opt[ast_id.ExprId].some{e.data.cast.value}; }
+    if (k == ast_expr.EXPR_KIND_STRIP)  { ret opt[ast_id.ExprId].some{e.data.strip.value}; }
+    if (k == ast_expr.EXPR_KIND_SPREAD) { ret opt[ast_id.ExprId].some{e.data.spread.inner}; }
+    if (k == ast_expr.EXPR_KIND_BINARY) {
+        if (i == 0) { ret opt[ast_id.ExprId].some{e.data.binary.lhs}; }
+        ret opt[ast_id.ExprId].some{e.data.binary.rhs};
+    }
+    if (k == ast_expr.EXPR_KIND_PROJECT) {
+        if (i == 0) { ret opt[ast_id.ExprId].some{e.data.project.object}; }
+        ret opt[ast_id.ExprId].some{e.data.project.field};
+    }
+    if (k == ast_expr.EXPR_KIND_SEL) {
+        if (i == 0) { ret opt[ast_id.ExprId].some{e.data.sel.place}; }
+        ret opt[ast_id.ExprId].some{e.data.sel.case_desc};
+    }
+    if (k == ast_expr.EXPR_KIND_INDEX) {
+        if (i == 0) { ret opt[ast_id.ExprId].some{e.data.index.object}; }
+        if (i == 1) { ret opt[ast_id.ExprId].some{e.data.index.index}; }
+        ret opt[ast_id.ExprId].some{e.data.index.count};
+    }
+
+    # the rest stand in the expression id table
+    var at: u32 = 0;
+    if (k == ast_expr.EXPR_KIND_CALL || k == ast_expr.EXPR_KIND_GENERIC_INSTANCE) {
+        if (i == 0) { ret opt[ast_id.ExprId].some{e.data.call.callee}; }
+        if (i == 1) { ret opt[ast_id.ExprId].some{e.data.call.index_callee}; }
+        at = e.data.call.args_start + (i - 2);
+    }
+    or (k == ast_expr.EXPR_KIND_ARRAY_LIT)  { at = e.data.array_lit.elems_start + i; }
+    or (k == ast_expr.EXPR_KIND_VECTOR_LIT) { at = e.data.vector_lit.elems_start + i; }
+    or                                      { at = e.data.struct_lit.elems_start + i; }
+    if (at::usize >= a.expr_ids.len)        { ret opt[ast_id.ExprId].none{}; }
+    ret opt[ast_id.ExprId].some{a.expr_ids.data[at]};
 }
 
 # append a typed name to the side list of parameters and fields
@@ -595,7 +800,7 @@ pub fun span_contains(span: base_source.Span, offset: usize) bool {
 }
 
 # the tightest expression enclosing a byte offset
-# a linear scan of every expression; among equal spans the later one wins;
+# a linear scan of every expression. among equal spans the later one wins.
 # an empty span never matches
 # ---
 # a:      the tree
@@ -619,7 +824,7 @@ pub fun offset_to_expr(a: *Ast, offset: usize) ast_id.ExprId {
 }
 
 # the tightest declaration enclosing a byte offset
-# a linear scan of every declaration; among equal spans the later one wins;
+# a linear scan of every declaration. among equal spans the later one wins.
 # an empty span never matches
 # ---
 # a:      the tree
@@ -643,7 +848,7 @@ pub fun offset_to_decl(a: *Ast, offset: usize) ast_id.DeclId {
 }
 
 # the tightest type expression enclosing a byte offset
-# a linear scan of every type node; among equal spans the later one wins;
+# a linear scan of every type node. among equal spans the later one wins.
 # an empty span never matches
 # ---
 # a:      the tree
@@ -664,4 +869,38 @@ pub fun offset_to_type(a: *Ast, offset: usize) ast_id.TypeId {
         i = i + 1;
     }
     ret best;
+}
+
+test expr_child__reads_the_table_and_refuses_past_it {
+    var alloc:    A.Allocator;
+    val err_made: err[A.Error] = page.make(?alloc);
+    if (sel err_made.err) { ret 1; }
+    var a: Ast = init(?alloc, base_source.FILE_NIL);
+    fin { dnit(?a); }
+
+    val res_arg: res[usize, A.Error] = collections_vector.push[ast_id.ExprId](?a.expr_ids, ast_id.expr(7));
+    if (sel res_arg.err) { ret 1; }
+
+    var call: ast_expr.Expr;
+    call.kind                   = ast_expr.EXPR_KIND_CALL;
+    call.data.call.callee       = ast_id.expr(3);
+    call.data.call.index_callee = ast_id.EXPR_NIL;
+    call.data.call.args_start   = res_arg.ok::u32 - 1;
+    call.data.call.args_len     = 2;
+
+    val opt_count: opt[u32] = expr_children(?call);
+    if (sel opt_count.none)  { ret 2; }
+    if (opt_count.some != 4) { ret 2; }
+    val first: opt[ast_id.ExprId] = expr_child(?a, ?call, 2);
+    if (sel first.none)                                { ret 3; }
+    if (!ast_id.expr_same(first.some, ast_id.expr(7))) { ret 3; }
+    val past_table: opt[ast_id.ExprId] = expr_child(?a, ?call, 3);
+    if (sel past_table.some) { ret 4; }
+    val past_node: opt[ast_id.ExprId] = expr_child(?a, ?call, 4);
+    if (sel past_node.some) { ret 5; }
+
+    var broken: ast_expr.Expr;
+    broken.kind = ast_expr.EXPR_KIND_ERROR;
+    val opt_broken: opt[u32] = expr_children(?broken);
+    if (sel opt_broken.some) { ret 6; }
 }

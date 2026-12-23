@@ -22,6 +22,7 @@ Source: [`src/type/kind.mach`](../../../src/type/kind.mach)
 | [`same`](#same) | whether two type ids name the same type |
 | [`is_nil`](#is_nil) | whether `t` is the reserved id for no type |
 | [`is_error`](#is_error) | whether `t` is the reserved id of the error type |
+| [`is_arrayed`](#is_arrayed) | whether a type of kind `k` is an array of any sort, a fixed, an open or a run-time one, which mach.type.arrayed gives the element type of |
 
 ---
 
@@ -67,7 +68,9 @@ Source: [`src/type/kind.mach`](../../../src/type/kind.mach)
 | `TYPE_U1` | `TypeKind` | `32` |  |
 | `TYPE_RUNTIME_ARRAY` | `TypeKind` | `33` | an array whose element count the program sets at run time, `[]T`, appended like the 128-bit integers |
 | `TYPE_BF16` | `TypeKind` | `34` | bfloat16, appended like the 128-bit integers |
-| `TYPE_KIND_COUNT` | `u32` | `TYPE_BF16::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
+| `TYPE_OPEN_ARRAY` | `TypeKind` | `35` | an array whose length is known only once a type parameter is, `[$size_of(T)]u8` in a generic's field or signature, appended like the 128-bit integers |
+| `TYPE_FORMULA` | `TypeKind` | `36` | the expression an open array's length is, over the types it measures |
+| `TYPE_KIND_COUNT` | `u32` | `TYPE_FORMULA::u32 + 1` | one past the last kind, so an appended kind takes over this reference |
 
 ## Types
 
@@ -152,4 +155,14 @@ whether `t` is the reserved id of the error type
 | :--- | :--- |
 | `t` | the id |
 | **returns** | true for TYPE_ERROR |
+
+### is_arrayed
+
+```mach
+#[inline("always")]
+pub fun is_arrayed(k: TypeKind) bool
+```
+
+whether a type of kind `k` is an array of any sort, a fixed, an open or a run-time one, which
+mach.type.arrayed gives the element type of
 

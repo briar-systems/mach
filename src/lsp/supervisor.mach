@@ -23,7 +23,8 @@
 #     into the mirror, and writes it to the current worker;
 #   - the main thread relays worker output, and on the worker's death reaps it,
 #     spawns a replacement, and arms a replay;
-#   - the watchdog ends a worker that is stuck, or slow to exit (`watchdog`).
+#   - the watchdog ends a worker that is stuck, slow to exit, or idle once the
+#     client is gone (`watchdog`).
 #
 # The replay is performed by the client pump rather than by the thread that
 # spawned the worker, and that is not an arbitrary split. Replaying a session
@@ -85,6 +86,16 @@ pub val COMMAND_WORD: str = "lsp";
 # wrapper can tell them apart
 pub val EXIT_WORKER_CRASHED: i64 = 3;
 
+# the code a worker exits with when it could not queue a client message
+#
+# The one exit of its own a worker asks to be replaced after: the message is in
+# the mirror, so a replacement is replayed what this one lost. Between the two
+# processes only, like WORKER_FLAG
+pub val EXIT_WORKER_STARVED: i64 = 4;
+
+# what stands for the signal when a worker ended itself for want of memory
+val NO_SIGNAL: i64 = 0;
+
 # how many times a session will replace a crashed worker
 #
 # A cap rather than a timed backoff, because there is no sleep to back off with
@@ -92,12 +103,14 @@ pub val EXIT_WORKER_CRASHED: i64 = 3;
 # session that has crashed this many times is not going to stop.
 val MAX_RESTARTS: i64 = 5;
 
-# how many replacements may die without ever answering anything
+# how many replacements may die without ever answering a request
 #
-# A worker that dies having emitted no frame at all died on the session itself -
-# on replay, or on the first thing it was asked - so replacing it again reruns
-# exactly what killed it. Two of those in a row is a crash loop, and the useful
-# response is to stop and say so rather than to keep spawning.
+# A worker that dies having answered no request died on the session itself - on
+# replay, or on the first thing it was asked - so replacing it again reruns
+# exactly what killed it. What it sends unasked, replayed diagnostics and
+# progress included, is no evidence it got past that. Two of those in a row is a
+# crash loop, and the useful response is to stop and say so rather than to keep
+# spawning.
 val MAX_BARREN: i64 = 2;
 
 # how long the worker gets to exit on its own after the client says `exit`
@@ -117,6 +130,8 @@ val WATCH_TICK_NS: i64 = 200000000;
 # watchdog from signalling a pid the main thread has reaped. The atomics are
 # read across threads without a lock.
 # ---
+# stop:        the relay is over: the last worker is reaped
+# gone_at:     when the client closed its end, 0 while it is open
 # reqs:        the client requests the worker owes an answer
 # loading:     the worker is loading a project
 # progress_at: when the deadline clock last started
@@ -128,6 +143,7 @@ rec Relay {
     to_worker:   usize;
     mir:         mirror.Mirror;
     stop:        i64;
+    gone_at:     i64;
     need_replay: i64;
     swallow:     i64;
     pid_mu:      mutex.Mutex;
@@ -184,6 +200,7 @@ fun launch_init(alloc: *Allocator, l: *Launch) bool {
     ret true;
 }
 
+# release what `launch_init` filled
 fun launch_dnit(alloc: *Allocator, l: *Launch) {
     os.native_path_dnit(?l.flag);
     os.native_path_dnit(?l.word);
@@ -209,6 +226,7 @@ pub fun run(alloc: *Allocator) i64 {
     RELAY.alloc       = alloc;
     RELAY.mu          = mutex.make();
     RELAY.stop        = 0;
+    RELAY.gone_at     = 0;
     RELAY.need_replay = 0;
     RELAY.swallow     = 0;
     RELAY.pid_mu      = mutex.make();
@@ -235,9 +253,25 @@ pub fun run(alloc: *Allocator) i64 {
     RELAY.to_worker = to_worker;
     atomic.store(?RELAY.pid, pid);
 
-    var pump: thread.Thread;
-    thread.spawn_with(pump_client, (?RELAY)::*u8, ?pump);
-    if (pump.tid < 0) {
+    # the watchdog is the only thing holding a clock. Both pumps are parked in
+    # read(2) for as long as the worker is silent, which is exactly the state a
+    # hang produces, so neither of them can notice one.
+    var watch:     thread.Thread;
+    val err_watch: thread.Operation = thread.spawn_with(watchdog, (?RELAY)::*u8, ?watch);
+    if (sel err_watch.err) {
+        os.close(to_worker);
+        os.close(from_worker);
+        trace.log("supervisor: could not start the watchdog\n");
+        mirror.dnit(?RELAY.mir);
+        pending.dnit(?RELAY.reqs);
+        ret 1;
+    }
+
+    var pump:     thread.Thread;
+    val err_pump: thread.Operation = thread.spawn_with(pump_client, (?RELAY)::*u8, ?pump);
+    if (sel err_pump.err) {
+        atomic.store(?RELAY.stop, 1);
+        thread.join(?watch);
         os.close(to_worker);
         os.close(from_worker);
         trace.log("supervisor: could not start the client pump\n");
@@ -246,20 +280,14 @@ pub fun run(alloc: *Allocator) i64 {
         ret 1;
     }
 
-    # the watchdog is the only thing holding a clock. Both pumps are parked in
-    # read(2) for as long as the worker is silent, which is exactly the state a
-    # hang produces, so neither of them can notice one.
-    var watch: thread.Thread;
-    thread.spawn_with(watchdog, (?RELAY)::*u8, ?watch);
-
     var code:     i64   = 0;
     var restarts: i64   = 0;
     var barren:   i64   = 0;
     var reading:  usize = from_worker;
 
     for (true) {
-        var frames: i64  = 0;
-        val clean:  bool = pump_worker(alloc, reading, ?frames);
+        var answered: i64  = 0;
+        val clean:    bool = pump_worker(alloc, reading, ?answered);
 
         # the watchdog must not be able to signal this pid once it is being
         # reaped: the kernel is free to reuse the number the moment wait
@@ -278,35 +306,40 @@ pub fun run(alloc: *Allocator) i64 {
         }
         var status: exec.ExitStatus = res_wait.ok;
 
-        if (!exec.signaled(status)) {
-            # a clean or self-reported exit is the worker's own decision - a
-            # shutdown, or a transport failure it already described. Replacing
-            # it would restart a session the client is finished with.
+        var sig: i64 = NO_SIGNAL;
+        if (exec.signaled(status)) { sig = exec.signal(status)::i64; }
+        or (exec.code(status)::i64 != EXIT_WORKER_STARVED) {
+            # any other exit is the worker's own decision - a shutdown, or a
+            # transport failure it already described. Replacing it would restart
+            # a session the client is finished with.
             if (!clean) { trace.log("supervisor: worker output ended mid-frame\n"); }
             code = exec.code(status)::i64;
             brk;
         }
 
-        val sig: i64 = exec.signal(status)::i64;
-
         # a worker ended during shutdown is not a crash to recover from - the
         # client is leaving, and the kill was ours. The protocol's own rule
         # decides the code, because the worker no longer can.
-        if (atomic.load(?RELAY.exit_at) != 0) {
-            trace.logf("supervisor: worker ended during shutdown by signal {}", sig);
+        if (atomic.load(?RELAY.exit_at) != 0
+            || (atomic.load(?RELAY.gone_at) != 0 && atomic.load(?RELAY.timed_out) != 0)) {
+            trace.logf("supervisor: worker ended during shutdown, signal {}", sig);
             code = 1;
             if (atomic.load(?RELAY.down_seen) != 0) { code = 0; }
             brk;
         }
 
-        if (frames == 0) { barren = barren + 1; }
-        or               { barren = 0; }
+        if (answered == 0) { barren = barren + 1; }
+        or                 { barren = 0; }
 
+        # decided under the lock the client pump leaves under, so a replacement
+        # is never started for a client that will not feed it
+        mutex.lock(?RELAY.mu);
         val may_retry: bool = restarts < MAX_RESTARTS
             && barren < MAX_BARREN
             && mirror.has_session(?RELAY.mir)
-            && atomic.load(?RELAY.stop) == 0;
+            && atomic.load(?RELAY.gone_at) == 0;
         if (!may_retry) {
+            mutex.unlock(?RELAY.mu);
             var lost: pending.Ledger = take_owed();
             report_crash(alloc, sig, false, ?lost);
             code = EXIT_WORKER_CRASHED;
@@ -321,7 +354,6 @@ pub fun run(alloc: *Allocator) i64 {
         # means every frame the client sends in reaction to the crash arrives at
         # a worker that exists, behind a replay that is already pending.
         os.close(reading);
-        mutex.lock(?RELAY.mu);
         os.close(RELAY.to_worker);
         RELAY.to_worker = os.INVALID_HANDLE;
         # what the dead worker owed is settled under the same lock the pump
@@ -356,7 +388,7 @@ pub fun run(alloc: *Allocator) i64 {
         # will never have heard of it, so nothing else is going to unblock the
         # client
         report_crash(alloc, sig, true, ?owed);
-        trace.logf("supervisor: analysis worker replaced after signal {}", sig);
+        trace.logf("supervisor: analysis worker replaced, signal {}", sig);
     }
 
     atomic.store(?RELAY.stop, 1);
@@ -413,12 +445,17 @@ fun start_worker(launch: *Launch, to: *usize, from: *usize) i64 {
     ret pid;
 }
 
-# end a worker that has stopped answering, and bound shutdown
+# end a worker that has stopped answering, and bound shutdown, until the main
+# thread has reaped the last worker
 #
 # The request deadline bounds how long the worker may spend on one message while
 # a request waits for it. The clock restarts whenever the worker takes up its
 # next message or answers one, and stops while it loads a project or when every
 # waiting request is held for a build (`sideband`).
+#
+# Once the client has closed its end the worker may still be working through what
+# was sent before that, so it is ended only when it has made no progress for the
+# length of the deadline, loading included.
 #
 # A compiler stuck in non-cooperative code cannot read a cancellation frame, so
 # there is nothing to ask: the only way to get the session back is to end the
@@ -454,6 +491,18 @@ fun watchdog(arg: *u8) {
             if (doomed > 0) { trace.logf("supervisor: worker did not exit, ending pid {}", doomed); }
         }
 
+        # or one that has stopped moving after the client closed its end
+        val gone: i64 = atomic.load(?r.gone_at);
+        if (doomed == 0 && gone != 0) {
+            var moved: i64 = gone;
+            if (since > moved) { moved = since; }
+            if (now - moved > atomic.load(?r.deadline)) {
+                atomic.store(?r.timed_out, 1);
+                doomed = atomic.load(?r.pid);
+                if (doomed > 0) { trace.logf("supervisor: client gone and worker stalled, ending pid {}", doomed); }
+            }
+        }
+
         if (doomed > 0) {
             # under the lock so the reaping thread cannot swap the pid out from
             # under the signal
@@ -481,7 +530,7 @@ fun now_ns() i64 {
 # lines to. the worker applies the same frame to itself, and a replacement
 # worker is replayed it
 #
-# Runs on the client pump. The deadline is read by the watchdog on the main
+# Runs on the client pump. The deadline is read by the watchdog on its own
 # thread, so it is stored atomically.
 fun apply_settings(r: *Relay, body: str, len: usize) {
     if (body == nil) { ret; }
@@ -501,8 +550,8 @@ fun apply_settings(r: *Relay, body: str, len: usize) {
             var eff: settings.Effective = settings.effective(?st, r.alloc, false);
             trace.start(eff.level, eff.file);
             atomic.store(?r.deadline, eff.deadline_ms * 1000000);
-            settings.effective_dnit(?eff, r.alloc);
-            settings.dnit(?st, r.alloc);
+            settings.effective_dnit(r.alloc, ?eff);
+            settings.dnit(r.alloc, ?st);
         }
         or (json.text_equals(method, "$/setTrace", r.alloc)) {
             val opt_lsp_level: opt[u8] = settings.lsp_level(json.member(params, "value"), r.alloc);
@@ -517,7 +566,7 @@ fun apply_settings(r: *Relay, body: str, len: usize) {
 fun env_deadline(alloc: *Allocator) i64 {
     var eff: settings.Effective = settings.effective(nil, alloc, false);
     val ns:  i64                = eff.deadline_ms * 1000000;
-    settings.effective_dnit(?eff, alloc);
+    settings.effective_dnit(alloc, ?eff);
     ret ns;
 }
 
@@ -560,15 +609,15 @@ fun pump_client(arg: *u8) {
         }
         mutex.unlock(?r.mu);
 
-        transport.message_free(?msg, r.alloc);
+        transport.message_free(r.alloc, ?msg);
     }
 
     # closing the worker's input is how it learns the client is gone
     mutex.lock(?r.mu);
     if (r.to_worker != os.INVALID_HANDLE) { os.close(r.to_worker); }
     r.to_worker = os.INVALID_HANDLE;
+    atomic.store(?r.gone_at, now_ns());
     mutex.unlock(?r.mu);
-    atomic.store(?r.stop, 1);
 }
 
 # forget a request the worker has answered
@@ -577,7 +626,13 @@ fun pump_client(arg: *u8) {
 # even when the worker had already answered it - two responses for one id,
 # which is exactly the rule the worker's own dispatcher backstop exists to
 # keep. The parent must know what is actually outstanding, not what was recent.
-fun note_response(r: *Relay, body: str, len: usize) bool {
+# ---
+# r:        the relay
+# body:     the worker's frame
+# len:      its length
+# answered: counts up when the frame answers a request the client is waiting on
+# ret:      whether the frame goes on to the client
+fun note_response(r: *Relay, body: str, len: usize, answered: *i64) bool {
     var relay: bool = true;
     var rd:    json.Reader;
     if (!json.reader_init(?rd, r.alloc)) { ret relay; }
@@ -587,9 +642,9 @@ fun note_response(r: *Relay, body: str, len: usize) bool {
         note_progress(r, ?parsed.root);
         if (relay) { note_published(r, ?parsed.root); }
         val idv:      *sj.Value = json.member(?parsed.root, "id");
-        val answered: bool      = json.member(?parsed.root, "result") != nil
+        val response: bool      = json.member(?parsed.root, "result") != nil
             || json.member(?parsed.root, "error") != nil;
-        if (idv != nil && answered) {
+        if (idv != nil && response) {
             val id: str = json.id_text(idv, r.alloc);
             if (id != nil) {
                 # a replayed `initialize` is answered with the id the client
@@ -604,10 +659,13 @@ fun note_response(r: *Relay, body: str, len: usize) bool {
                 }
                 if (relay) {
                     mutex.lock(?r.reqs_mu);
-                    if (pending.close(?r.reqs, id)) { r.progress_at = now_ns(); }
+                    if (pending.close(?r.reqs, id)) {
+                        r.progress_at = now_ns();
+                        @answered     = @answered + 1;
+                    }
                     mutex.unlock(?r.reqs_mu);
                 }
-                json.free_str(id, r.alloc);
+                json.free_str(r.alloc, id);
             }
         }
     }
@@ -644,10 +702,10 @@ fun note_sideband(r: *Relay, root: *sj.Value) bool {
             pending.hold(?r.reqs, id, on);
             if (!on) { r.progress_at = now_ns(); }
             mutex.unlock(?r.reqs_mu);
-            json.free_str(id, r.alloc);
+            json.free_str(r.alloc, id);
         }
     }
-    json.free_str(method, r.alloc);
+    json.free_str(r.alloc, method);
     ret ours;
 }
 
@@ -680,10 +738,10 @@ fun note_progress(r: *Relay, root: *sj.Value) {
         val token: str = json.text(json.member(params, "token"), r.alloc);
         if (token != nil) {
             if (str_equals(token, r.open_token)) {
-                json.free_str(r.open_token, r.alloc);
+                json.free_str(r.alloc, r.open_token);
                 r.open_token = nil;
             }
-            json.free_str(token, r.alloc);
+            json.free_str(r.alloc, token);
         }
     }
 }
@@ -698,9 +756,9 @@ fun close_progress(r: *Relay) {
     json.buf_push_quoted(?b, "analysis ended unexpectedly");
     json.buf_push(?b, "}}}");
     val msg: str = json.buf_str(?b);
-    if (msg != nil) { transport.send_message(msg, r.alloc); }
+    if (msg != nil) { transport.send_message(msg); }
     json.buf_dnit(?b);
-    json.free_str(r.open_token, r.alloc);
+    json.free_str(r.alloc, r.open_token);
     r.open_token = nil;
 }
 
@@ -722,7 +780,7 @@ fun note_request(r: *Relay, body: str, len: usize) {
                 if (!pending.active(?r.reqs))   { r.progress_at = now_ns(); }
                 if (!pending.open(?r.reqs, id)) { trace.log("supervisor: could not record a request\n"); }
                 mutex.unlock(?r.reqs_mu);
-                json.free_str(id, r.alloc);
+                json.free_str(r.alloc, id);
             }
         }
         if (json.text_equals(m, "shutdown", r.alloc)) { atomic.store(?r.down_seen, 1); }
@@ -736,25 +794,24 @@ fun note_request(r: *Relay, body: str, len: usize) {
 
 # copy the worker's frames to the client until its end closes
 #
-# `frames` counts what this worker generation actually produced, which is how a
+# `answered` counts the requests this worker generation answered, which is how a
 # worker that died on the session itself is told apart from one that died on a
 # particular request.
 # ---
-# alloc:  the relay allocator
-# from:   the worker's output
-# frames: receives the number of frames relayed
-# ret:    whether the stream ended on a frame boundary
-fun pump_worker(alloc: *Allocator, from: usize, frames: *i64) bool {
+# alloc:    the relay allocator
+# from:     the worker's output
+# answered: counts the client requests answered
+# ret:      whether the stream ended on a frame boundary
+fun pump_worker(alloc: *Allocator, from: usize, answered: *i64) bool {
     for (true) {
         var msg: transport.Message;
         val st:  transport.ReadStatus = transport.read_message_from(from, ?msg, alloc);
         if (st == transport.READ_EOF) { ret true; }
         if (st != transport.READ_OK)  { ret false; }
-        @frames = @frames + 1;
-        if (note_response(?RELAY, msg.body, msg.body_len)) {
-            transport.send_message(msg.body, alloc);
+        if (note_response(?RELAY, msg.body, msg.body_len, answered)) {
+            transport.send_message(msg.body);
         }
-        transport.message_free(?msg, alloc);
+        transport.message_free(alloc, ?msg);
     }
     ret true;
 }
@@ -767,7 +824,7 @@ fun note_published(r: *Relay, root: *sj.Value) {
     if (uri == nil) { ret; }
     val shown: bool = json.count(json.member(params, "diagnostics")) > 0;
     if (!published.note(?r.shown, uri, shown)) { trace.log("supervisor: could not record a published URI\n"); }
-    json.free_str(uri, r.alloc);
+    json.free_str(r.alloc, uri);
 }
 
 # take every URI the dead worker left diagnostics on that the replay will not
@@ -787,7 +844,7 @@ fun take_unreplayed() published.Published {
         or {
             val taken: str = published.take_at(?RELAY.shown, i);
             published.note(?out, taken, true);
-            json.free_str(taken, RELAY.alloc);
+            json.free_str(RELAY.alloc, taken);
         }
     }
     ret out;
@@ -803,7 +860,7 @@ fun clear_stale(alloc: *Allocator, stale: *published.Published) {
         json.buf_push_quoted(?b, stale.uris[i]);
         json.buf_push(?b, ",\"diagnostics\":[]}}");
         val msg: str = json.buf_str(?b);
-        if (msg != nil) { transport.send_message(msg, alloc); }
+        if (msg != nil) { transport.send_message(msg); }
         json.buf_dnit(?b);
         i = i + 1;
     }
@@ -831,8 +888,11 @@ fun take_owed() pending.Ledger {
 # back should not be described in the same words as one that is not, and the
 # severity follows: a recovered crash is a warning about work that was lost, a
 # final one is an error about a server that has stopped.
+# `sig` is NO_SIGNAL for a worker that ended itself for want of memory.
 fun report_crash(alloc: *Allocator, sig: i64, recovering: bool, owed: *pending.Ledger) {
-    trace.logf("supervisor: analysis worker terminated by signal {}", sig);
+    val starved: bool = sig == NO_SIGNAL;
+    if (starved) { trace.log("supervisor: analysis worker ran out of memory\n"); }
+    or           { trace.logf("supervisor: analysis worker terminated by signal {}", sig); }
 
     val hung: bool = atomic.load(?RELAY.timed_out) != 0;
     atomic.store(?RELAY.timed_out, 0);
@@ -848,13 +908,14 @@ fun report_crash(alloc: *Allocator, sig: i64, recovering: bool, owed: *pending.L
         # a request the server gave up on is ServerCancelled, not an internal
         # error: nothing went wrong inside the request, it was abandoned, and a
         # client is entitled to treat the two differently
-        if (hung) { json.buf_push(?b, ",\"error\":{\"code\":-32802,\"message\":"); }
-        or        { json.buf_push(?b, ",\"error\":{\"code\":-32603,\"message\":"); }
-        if (hung) { json.buf_push_quoted(?b, "the mach analysis worker stopped responding and was restarted"); }
-        or        { json.buf_push_quoted(?b, "the mach analysis worker crashed while handling this request"); }
+        if (hung)    { json.buf_push(?b, ",\"error\":{\"code\":-32802,\"message\":"); }
+        or           { json.buf_push(?b, ",\"error\":{\"code\":-32603,\"message\":"); }
+        if (hung)    { json.buf_push_quoted(?b, "the mach analysis worker stopped responding and was restarted"); }
+        or (starved) { json.buf_push_quoted(?b, "the mach analysis worker ran out of memory before answering this request"); }
+        or           { json.buf_push_quoted(?b, "the mach analysis worker crashed while handling this request"); }
         json.buf_push(?b, "}}");
         val msg: str = json.buf_str(?b);
-        if (msg != nil) { transport.send_message(msg, alloc); }
+        if (msg != nil) { transport.send_message(msg); }
         json.buf_dnit(?b);
         i = i + 1;
     }
@@ -866,12 +927,15 @@ fun report_crash(alloc: *Allocator, sig: i64, recovering: bool, owed: *pending.L
     or              { json.buf_push(?n, "1"); }
     json.buf_push(?n, ",\"message\":");
     var text: json.Buf = json.buf_init(alloc);
-    if (hung) { json.buf_push(?text, "mach lsp: the analysis worker stopped responding and was ended (signal "); }
-    or        { json.buf_push(?text, "mach lsp: the analysis worker crashed (signal "); }
-    json.buf_push_i64(?text, sig);
-    json.buf_push(?text, "). ");
-    if (hung) { json.buf_push(?text, "Analysis was stuck and could not be interrupted"); }
-    or        { json.buf_push(?text, "This is a compiler front-end fault"); }
+    if (starved) { json.buf_push(?text, "mach lsp: the analysis worker ran out of memory taking in a message"); }
+    or {
+        if (hung) { json.buf_push(?text, "mach lsp: the analysis worker stopped responding and was ended (signal "); }
+        or        { json.buf_push(?text, "mach lsp: the analysis worker crashed (signal "); }
+        json.buf_push_i64(?text, sig);
+        json.buf_push(?text, "). ");
+        if (hung) { json.buf_push(?text, "Analysis was stuck and could not be interrupted"); }
+        or        { json.buf_push(?text, "This is a compiler front-end fault"); }
+    }
     if (recovering) {
         json.buf_push(?text, "; the server has restarted and restored your open documents.");
     }
@@ -881,7 +945,7 @@ fun report_crash(alloc: *Allocator, sig: i64, recovering: bool, owed: *pending.L
     json.buf_push_quoted(?n, json.buf_str(?text));
     json.buf_push(?n, "}}");
     val nmsg: str = json.buf_str(?n);
-    if (nmsg != nil) { transport.send_message(nmsg, alloc); }
+    if (nmsg != nil) { transport.send_message(nmsg); }
     json.buf_dnit(?text);
     json.buf_dnit(?n);
 }

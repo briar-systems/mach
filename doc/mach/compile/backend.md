@@ -14,6 +14,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | Type | | |
 | :--- | :--- | :--- |
 | [`Back`](#back) | `rec` | the back end a build opens once for its target, which sema and codegen both read |
+| [`Stack`](#stack) | `def` | what an image makes of the sizes of its main stack |
 | [`Laying`](#laying) | `rec` | how the target's link names the output section each input section is laid into, by mink's own layout rules, so a layout the artifact states is held to the sections the link lays out |
 | [`Delaying`](#delaying) | `def` | how the target's image loads a library on the first call into it rather than at start |
 | [`Plan`](#plan) | `rec` | the layout an artifact states its image, which mink lays out as a linker script would |
@@ -22,7 +23,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Declarer`](#declarer) | `rec` | where the build declares a link name: the declaration of an `ext` the objects refer to by it, which a refusal of the name nothing defines points at |
 | [`Stated`](#stated) | `rec` | where the build stated each option of the link it hands mink, a location of the source map its diagnostics read, so mink's refusal of an option points there |
 | [`Entry`](#entry) | `rec` | a link entry the link reads |
-| [`LinkRead`](#linkread) | `rec` | what a link read beyond the objects and the files it was handed by path, and the optional entry it found absent, which a later build that leaves the artifact standing warns of again |
+| [`LinkRead`](#linkread) | `rec` | what a link read beyond the objects and the files it was handed by path, and the optional entry it found absent |
 | [`Linked`](#linked) | `rec` | a linked image and what its link read |
 
 | Functions | |
@@ -39,12 +40,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`input_refused_by_mink`](#input_refused_by_mink) | mink's refusal `f` of the inputs a link or a claim reads as mach's, in mink's words: a fault mink names its own is the compiler's, an allocation it was refused is the machine's, and every other cause is the input's to change |
 | [`object_bytes`](#object_bytes) | the bytes of `o` laid out in the format the target's objects are written in, given back with sink.dnit |
 | [`read_object`](#read_object) | the object the bytes of the file `file` hold, which owns the bytes, or mink's refusal to read one |
-| [`object_bytes_with`](#object_bytes_with) | the bytes of `o` with the section `name` holding the `len` bytes at `data` added, laid out in the format the target's objects are written in; `o` is left as it was |
-| [`lays_stack`](#lays_stack) | whether an image of `t` holds its main stack as a section of its own: an ELF or flat image no loader maps, so no loader gives it a stack and no header records one |
-| [`stacks_below_base`](#stacks_below_base) | whether an image of `t` lays its main stack out in its own memory below its base, as its format's writer states, so the stack reserve the link is handed is where its data starts |
-| [`stack_object`](#stack_object) | an object holding the image's stack, `size` zero-filled bytes in STACK_SECTION, kept by the link whether referenced or not, so a stated stack is always laid out |
+| [`object_bytes_with`](#object_bytes_with) | the bytes of `o` with the section `name` holding the `len` bytes at `data` added, laid out in the format the target's objects are written in |
+| [`stack_of`](#stack_of) | what an image of `t` makes of the sizes of its main stack, as mink's writer of the format states for the target's system: none for a target of no system or no writer |
 | [`refers`](#refers) | whether `o` refers to the symbol `name` and leaves its definition to another object |
-| [`section_bytes`](#section_bytes) | the bytes of the first section of `o` named `name`, nil and zero for none |
 | [`section_names`](#section_names) | the names of the sections of `o` its producer named, borrowed from the object |
 | [`laying`](#laying-1) | the laying of the target's link, none for a format whose link lays out no sections, as a SPIR-V module's gives each id its index, and refused for a format mink links no image of |
 | [`laying_dnit`](#laying_dnit) | release a laying's output section names |
@@ -53,9 +51,9 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`globals_in`](#globals_in) | the names of the data symbols `o` places in its sections named `name`, the globals they hold and not the marks a format adds, borrowed from the object |
 | [`object_dnit`](#object_dnit) | release everything an object owns, mink's refusal to release dropped |
 | [`object_emptied`](#object_emptied) | give back everything `o` owns and leave an empty object in its place, which its owner's release gives back again as nothing |
+| [`object_empty`](#object_empty) | an object that holds nothing, which stands for one whose file is not read back yet |
 | [`symbol_count`](#symbol_count) | how many symbols `o` holds |
-| [`exported`](#exported) | whether symbol `i` of `o` is one the object defines and links outside it |
-| [`weakened`](#weakened) | a copy of `o` in which its definition of `name`, when it has a global one, yields to another as a weak definition; none when `o` defines no such symbol |
+| [`weakened`](#weakened) | a copy of `o` in which its definition of `name`, when it has a global one, yields to another as a weak definition |
 | [`archive_variant`](#archive_variant) | the variant mink writes a static library of the target's objects in, as its registry states it of the target's format |
 | [`c_prefix`](#c_prefix) | the prefix the target's format gives a C symbol's name on its architecture, empty for none, as mink's registry states it |
 | [`describes_claims`](#describes_claims) | whether the target's link makes a shared system library from the claim that names it, with no file, as a two-level namespace format does |
@@ -64,7 +62,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`symbol_name`](#symbol_name) | the name of symbol `i` of `o` |
 | [`link_read_init`](#link_read_init) | an empty record of what a link read |
 | [`link_read_dnit`](#link_read_dnit) | release the file names and the absent entry a link read record owns |
-| [`link`](#link) | the image of `kind` in the target's format mink links from the `count` requests at `requests`, a library named by name found by mink's search, named `output_path` where its format records a name, its unreferenced sections left out with `gc`, laid out as `image` states, with what the link read |
+| [`link`](#link) | the image of `kind` in the target's format mink links from the `count` requests at `requests`, a library named by name found by mink's search, named `output_path` where its format records a name, its unreferenced sections left out, laid out as `image` states, with what the link read |
 
 ---
 
@@ -74,8 +72,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- | :--- |
 | `OBJECT_EXT` | `str` | `"o"` | the extension mach names the object files of its work directory by, whatever the format: mink reads an object by its bytes, never its name |
 | `RECORD_SECTION` | `str` | `".mach.cache"` | the section an object carries mach's cache record in |
-| `STACK_SECTION` | `str` | `".stack"` | the section an image no loader maps holds its main stack in, whose top std's entry reads through mink's bound name `__run_stop_.stack` |
-| `STACK_ALIGN` | `u64` | `16` | the alignment the laid stack keeps its base and size at, the strictest any target's psABI asks of its stack pointer |
+| `STACK_SECTION` | `str` | `mink_stack.SECTION` | the section mink lays the main stack of an image no loader maps in, whose top std's entry reads through mink's bound name `__run_stop_.stack` |
+| `STACK_ALIGN` | `u64` | `mink_stack.ALIGN` | the alignment a stack the image lays out itself keeps its size at |
 | `DELAYS_NONE` | `Delaying` | `0` | its format loads none so, as an ELF or Mach-O image |
 | `DELAYS_NOT_JOINED` | `Delaying` | `1` | its format loads one so, and its architecture's images do not, as an ARM64EC image, which holds the code of an architecture it joins, delay loads no DLL |
 | `DELAYS` | `Delaying` | `2` | its image loads one so, as a PE image of a single architecture |
@@ -104,9 +102,17 @@ the back end a build opens once for its target, which sema and codegen both read
 | `machine` | `mach.lower.context.Machine` | what lowering builds its units for, borrowing `assembled` |
 | `target` | `mink.catalog.target.Target` | the target mink resolved, which a link is for |
 | `formats` | `*mink.format.registry.Registry` | mink's format registry |
-| `prepared` | `*mirl.target.compile.Prepared` | the target mirl made ready for the build, once, which every module's compile reads; on the heap, since it stays put until it is closed. nil before one is opened |
+| `prepared` | `*mirl.target.compile.Prepared` | the target mirl made ready for the build, once, which every module's compile reads. on the heap, since it stays put until it is closed. nil before one is opened |
 | `laying` | `*mach.type.query.extent.Laying` | what sema lays the build's types out by, over `machine`'s target. nil before one is opened |
 | `facts` | `mach.target.facts.Facts` | what a program reads of the target while it compiles |
+
+### Stack
+
+```mach
+pub def Stack: mink.link.image.Stack
+```
+
+what an image makes of the sizes of its main stack
 
 ### Laying
 
@@ -320,7 +326,7 @@ pub rec LinkRead {
 ```
 
 what a link read beyond the objects and the files it was handed by path, and the optional
-entry it found absent, which a later build that leaves the artifact standing warns of again
+entry it found absent
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -456,34 +462,16 @@ pub fun object_bytes_with(b: *Back, a: *std.allocator.Allocator, o: *Object, nam
 ```
 
 the bytes of `o` with the section `name` holding the `len` bytes at `data` added, laid out in
-the format the target's objects are written in; `o` is left as it was
+the format the target's objects are written in. `o` is left as it was
 
-### lays_stack
-
-```mach
-pub fun lays_stack(t: *mach.target.resolved.Target) bool
-```
-
-whether an image of `t` holds its main stack as a section of its own: an ELF or flat image
-no loader maps, so no loader gives it a stack and no header records one
-
-### stacks_below_base
+### stack_of
 
 ```mach
-pub fun stacks_below_base(t: *mach.target.resolved.Target) bool
+pub fun stack_of(t: *mach.target.resolved.Target) Stack
 ```
 
-whether an image of `t` lays its main stack out in its own memory below its base, as its
-format's writer states, so the stack reserve the link is handed is where its data starts
-
-### stack_object
-
-```mach
-pub fun stack_object(b: *Back, a: *std.allocator.Allocator, size: u64) res[Object, mach.base.fail.Fail]
-```
-
-an object holding the image's stack, `size` zero-filled bytes in STACK_SECTION, kept by the
-link whether referenced or not, so a stated stack is always laid out
+what an image of `t` makes of the sizes of its main stack, as mink's writer of the format
+states for the target's system: none for a target of no system or no writer
 
 ### refers
 
@@ -492,14 +480,6 @@ pub fun refers(o: *Object, name: str) bool
 ```
 
 whether `o` refers to the symbol `name` and leaves its definition to another object
-
-### section_bytes
-
-```mach
-pub fun section_bytes(o: *Object, name: str, len: *usize) *u8
-```
-
-the bytes of the first section of `o` named `name`, nil and zero for none
 
 ### section_names
 
@@ -577,6 +557,19 @@ pub fun object_emptied(o: *Object)
 give back everything `o` owns and leave an empty object in its place, which its owner's
 release gives back again as nothing
 
+### object_empty
+
+```mach
+pub fun object_empty(a: *std.allocator.Allocator) Object
+```
+
+an object that holds nothing, which stands for one whose file is not read back yet
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator the object is released to |
+| **returns** | the object, released with object_dnit |
+
 ### symbol_count
 
 ```mach
@@ -585,14 +578,6 @@ pub fun symbol_count(o: *Object) usize
 
 how many symbols `o` holds
 
-### exported
-
-```mach
-pub fun exported(o: *Object, i: usize) bool
-```
-
-whether symbol `i` of `o` is one the object defines and links outside it
-
 ### weakened
 
 ```mach
@@ -600,7 +585,7 @@ pub fun weakened(a: *std.allocator.Allocator, o: *Object, name: str) res[opt[Obj
 ```
 
 a copy of `o` in which its definition of `name`, when it has a global one, yields to
-another as a weak definition; none when `o` defines no such symbol
+another as a weak definition. none when `o` defines no such symbol
 
 ### archive_variant
 
@@ -684,12 +669,12 @@ release the file names and the absent entry a link read record owns
 ### link
 
 ```mach
-pub fun link(b: *Back, a: *std.allocator.Allocator, diags: *mach.base.diagnostic.DiagnosticStore, kind: *mink.catalog.output.Kind, requests: *Request, count: usize, output_path: str, gc: bool, image: *Image, threads: u32) res[Linked, mach.base.fail.Fail]
+pub fun link(b: *Back, a: *std.allocator.Allocator, diags: *mach.base.diagnostic.DiagnosticStore, kind: *mink.catalog.output.Kind, requests: *Request, count: usize, output_path: str, image: *Image, threads: u32) res[Linked, mach.base.fail.Fail]
 ```
 
 the image of `kind` in the target's format mink links from the `count` requests at `requests`, a library
 named by name found by mink's search, named `output_path` where its format records a name, its
-unreferenced sections left out with `gc`, laid out as `image` states, with what the link read.
+unreferenced sections left out, laid out as `image` states, with what the link read.
 mink's notes go to `diags`: a refused link's are notes of the refusal, which is reported there,
 and a finished link's are warnings. its divisible steps run on `threads` threads, `a` shared
 between them

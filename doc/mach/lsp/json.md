@@ -31,8 +31,8 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 
 | Functions | |
 | :--- | :--- |
-| [`buf_init`](#buf_init) | construct an empty buffer over `alloc`; no allocation until the first push |
-| [`buf_dnit`](#buf_dnit) | release a buffer's storage; safe on an already-released or failed buffer |
+| [`buf_init`](#buf_init) | construct an empty buffer over `alloc` |
+| [`buf_dnit`](#buf_dnit) | release a buffer's storage |
 | [`buf_push`](#buf_push) | append `s` verbatim (no escaping) |
 | [`buf_push_byte`](#buf_push_byte) | append one byte verbatim |
 | [`buf_writer`](#buf_writer) | a `std.io.writer` view over `b`, so the std JSON escaper can emit into it |
@@ -44,7 +44,6 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 | [`buf_str`](#buf_str) | the buffer's contents as a nul-terminated string BORROWED from the buffer - invalidated by any later push and freed by `buf_dnit` |
 | [`reader_init`](#reader_init) | construct a message reader over `backing` |
 | [`reader_dnit`](#reader_dnit) | release the reader's arena |
-| [`reader_alloc`](#reader_alloc) | the reader's arena as an Allocator, for values that live as long as the message |
 | [`read`](#read) | parse one message body into the reader's arena |
 | [`release`](#release) | roll the arena back, retiring every tree parsed since the last release |
 | [`member`](#member) | the object member `key` of `v`, or nil when absent or `v` is not an object |
@@ -60,7 +59,6 @@ Source: [`src/lsp/json.mach`](../../../src/lsp/json.mach)
 | [`free_str`](#free_str) | release a string returned by `text` |
 | [`quote`](#quote) | `s` as an owned, quoted, escaped JSON string literal |
 | [`format_usize`](#format_usize) | `value` rendered in base 10 as an owned string |
-| [`format_i64`](#format_i64) | `value` rendered in base 10 as an owned string, with a sign for negatives |
 | [`id_text`](#id_text) | a request id rendered as its JSON token text, owned by `alloc` |
 | [`buf_push_range`](#buf_push_range) | append the bytes of `s` in `[from, to)` |
 | [`dup`](#dup) | an owned copy of `s` |
@@ -98,7 +96,7 @@ check once at the end rather than at every push).
 | `data` | `*u8` | the bytes written so far, or nil before the first push |
 | `len` | `usize` | bytes written |
 | `cap` | `usize` | allocated bytes in `data` |
-| `failed` | `bool` | an allocation failed; the contents are incomplete and `buf_str` is nil |
+| `failed` | `bool` | an allocation failed. the contents are incomplete and `buf_str` is nil |
 
 ### Message
 
@@ -116,7 +114,7 @@ must outlive the Message. `arena_reset` releases the tree.
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `root` | `json.value.Value` | parsed root value; an object for any well-formed message |
+| `root` | `json.value.Value` | parsed root value. an object for any well-formed message |
 | `valid` | `bool` | whether the body parsed at all |
 
 ### Reader
@@ -146,7 +144,7 @@ arena back so the next message reuses the same chunks instead of allocating.
 pub fun buf_init(alloc: *Allocator) Buf
 ```
 
-construct an empty buffer over `alloc`; no allocation until the first push
+construct an empty buffer over `alloc`. no allocation until the first push
 
 | Parameter | |
 | :--- | :--- |
@@ -159,7 +157,7 @@ construct an empty buffer over `alloc`; no allocation until the first push
 pub fun buf_dnit(b: *Buf)
 ```
 
-release a buffer's storage; safe on an already-released or failed buffer
+release a buffer's storage. safe on an already-released or failed buffer
 
 ### buf_push
 
@@ -188,7 +186,7 @@ a `std.io.writer` view over `b`, so the std JSON escaper can emit into it
 | Parameter | |
 | :--- | :--- |
 | `b` | the buffer to wrap |
-| `w` | writer initialized in place; borrows `b`, which must outlive it |
+| `w` | writer initialized in place. borrows `b`, which must outlive it |
 
 ### buf_push_quoted
 
@@ -275,7 +273,7 @@ construct a message reader over `backing`
 | Parameter | |
 | :--- | :--- |
 | `rd` | reader to initialize |
-| `backing` | allocator the arena draws chunks from; must outlive the reader |
+| `backing` | allocator the arena draws chunks from. must outlive the reader |
 | **returns** | true when the arena was created |
 
 ### reader_dnit
@@ -285,19 +283,6 @@ pub fun reader_dnit(rd: *Reader)
 ```
 
 release the reader's arena
-
-### reader_alloc
-
-```mach
-pub fun reader_alloc(rd: *Reader) *Allocator
-```
-
-the reader's arena as an Allocator, for values that live as long as the message
-
-| Parameter | |
-| :--- | :--- |
-| `rd` | the reader |
-| **returns** | the arena allocator, or nil when the reader failed to initialize |
 
 ### read
 
@@ -450,15 +435,15 @@ are re-emitted as-is rather than decoded and re-escaped.
 ### free_str
 
 ```mach
-pub fun free_str(s: str, alloc: *Allocator)
+pub fun free_str(alloc: *Allocator, s: str)
 ```
 
 release a string returned by `text`
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the string to release; nil is a no-op |
 | `alloc` | the allocator it was taken from |
+| `s` | the string to release. nil is a no-op |
 
 ### quote
 
@@ -473,7 +458,7 @@ payloads that still size themselves before filling.
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the text to quote; nil renders as `""` |
+| `s` | the text to quote. nil renders as `""` |
 | `alloc` | allocator backing the result |
 | **returns** | owned nul-terminated literal including its quotes, or nil |
 
@@ -484,14 +469,6 @@ pub fun format_usize(value: usize, alloc: *Allocator) str
 ```
 
 `value` rendered in base 10 as an owned string
-
-### format_i64
-
-```mach
-pub fun format_i64(value: i64, alloc: *Allocator) str
-```
-
-`value` rendered in base 10 as an owned string, with a sign for negatives
 
 ### id_text
 
@@ -519,7 +496,7 @@ pub fun buf_push_range(b: *Buf, s: str, from: usize, to: usize)
 
 append the bytes of `s` in `[from, to)`
 
-Splicing a document for an incremental edit needs a substring append; going
+Splicing a document for an incremental edit needs a substring append. going
 through a temporary owned copy would allocate the whole prefix twice.
 
 ### dup

@@ -24,8 +24,9 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 | [`validate`](#validate) | report everything wrong with an `#[abi_type]` attribute on `d` |
 | [`type_of`](#type_of) | the interned ABI type an `#[abi_type]` declaration stands for |
 | [`exclusion_message`](#exclusion_message) | the message every misplaced ABI type value is reported with |
-| [`type_carries_abi_type`](#type_carries_abi_type) | whether `t` is an ABI type, or one under any chain of secret, pointer and array |
+| [`type_carries_abi_type`](#type_carries_abi_type) | whether a value of `t` is an ABI type or holds one: under any chain of secret, pointer and array, or in a field of a generic's instance or of a record or union no declaration names |
 | [`check_abi_type_placement`](#check_abi_type_placement) | report every place in declaration `d` that holds an ABI type where it cannot: a tag payload, a record or union field, a function result, a module binding, or a parameter that holds one under a wrapper, since only a parameter of the ABI type itself is allowed |
+| [`check_signature`](#check_signature) | report each parameter and the result of the function `f` that holds an ABI type where it cannot: a parameter may be the ABI type itself and nothing that holds it, and a result neither |
 
 ---
 
@@ -117,13 +118,15 @@ the message every misplaced ABI type value is reported with
 pub fun type_carries_abi_type(sc: *mach.front.sema.context.SemaContext, t: mach.type.kind.TypeId) bool
 ```
 
-whether `t` is an ABI type, or one under any chain of secret, pointer and array
+whether a value of `t` is an ABI type or holds one: under any chain of secret, pointer and array,
+or in a field of a generic's instance or of a record or union no declaration names. a declared
+aggregate that holds one is refused at its field
 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
 | `t` | the type asked about |
-| **returns** | true when an ABI type is reached through those wrappers |
+| **returns** | true when it does, false for nil and the error type |
 
 ### check_abi_type_placement
 
@@ -140,4 +143,19 @@ under a wrapper, since only a parameter of the ABI type itself is allowed
 | `sc` | the walk |
 | `did` | the id of `d`, which keys the type of a module binding |
 | `d` | the declaration checked |
+
+### check_signature
+
+```mach
+pub fun check_signature(sc: *mach.front.sema.context.SemaContext, f: *mach.front.ast.decl.DeclFun, instance: bool)
+```
+
+report each parameter and the result of the function `f` that holds an ABI type where it cannot:
+a parameter may be the ABI type itself and nothing that holds it, and a result neither
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk, whose type arguments the signature is read under |
+| `f` | the function |
+| `instance` | whether to judge only what the type arguments decide, the rest being the declaration's own to report |
 

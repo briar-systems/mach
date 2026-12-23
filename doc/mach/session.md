@@ -4,19 +4,19 @@
 
 the compiler session: the state one process keeps across its builds
 
-a session owns the stores the phases read and write, each worked by its own module: the
-diagnostics, the interned names, the types and their facts, the query database, the module
-registry, the open buffers, the embedded files and what is retained between builds. it loads a
-file's text as an input of the query database, and expires every view borrowed from it when an
-input changes.
+a session owns the stores the phases read and write, which it hands them as one `Stores`
+(mach.session.stores), and beside them the driver's own state, which no phase is handed: the
+diagnostics, the query database, the open buffers and what is retained between builds. each is
+worked by its own module. a session loads a file's text as an input of the query database, and
+expires every view borrowed from it when an input changes.
 
 Source: [`src/session.mach`](../../src/session.mach)
 
-Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/intern.md), [`mach.base.source`](base/source.md), [`mach.base.source.provider.overlay`](base/source/provider/overlay.md), [`mach.session.embed`](session/embed.md), [`mach.session.module`](session/module.md), [`mach.session.query`](session/query.md), [`mach.session.retention`](session/retention.md), [`mach.type`](type.md), [`mach.type.query`](type/query.md).
+Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/intern.md), [`mach.base.source`](base/source.md), [`mach.base.source.provider.overlay`](base/source/provider/overlay.md), [`mach.session.query`](session/query.md), [`mach.session.retention`](session/retention.md), [`mach.session.stores`](session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Session`](#session) | `rec` | the compiler's state across builds: the stores the phases read and write, each owned and worked by its own module, and the generation of the views borrowed from them |
+| [`Session`](#session) | `rec` | the compiler's state across builds: the stores the phases read and write, and the driver's own |
 
 | Functions | |
 | :--- | :--- |
@@ -46,47 +46,36 @@ pub rec Session {
     view_generation: u64;
     alloc:           *std.allocator.Allocator;
     build_alloc:     *std.allocator.Allocator;
-    # the freeing allocator scratch work draws from and returns to: it outlives
-    # the session and is shared by its codegen workers, so it is safe across
-    # threads. `alloc` unless the session's owner names its root
-    backing: *std.allocator.Allocator;
-    # the spans a module's own heap draws from and gives back to, which the session's
-    # owner names for a session that compiles; nil for one that never does
-    spans: *std.allocator.heap.Pool;
-    # the texts every location the session hands out names: its own, or one it shares with
-    # the other sessions of an invocation, which outlives them
-    sources:      *mach.base.source.SourceMap;
-    owns_sources: bool;
-    diags:        mach.base.diagnostic.DiagnosticStore;
-    # the shared stores, each held behind a handle the session owns, so a worker can be handed a
-    # view whose handles name its own layer over them
-    interner: *mach.base.intern.Interner;
-    types:    *mach.type.TypeInterner;
-    # the facts derived from the type store, read and written only by mach.type.query
-    type_facts: *mach.type.query.Facts;
-
-    queries:        mach.session.query.QueryDb;
-    parse_sequence: u64;
-
-    # the identities of the modules the session has loaded
-    modules: mach.session.module.Registry;
-
-    # the open buffers' texts, standing in for their files
-    overlays: mach.base.source.provider.overlay.Store;
-
-    embeds: mach.session.embed.EmbedCache;
-
-    # which modules the session keeps products for between builds
-    retention: mach.session.retention.Retention;
-
-    # the environment the processes the session starts inherit: the process's own unless the
-    # session's owner names another
-    environ: std.system.os.Environment;
+    backing:         *std.allocator.Allocator;
+    spans:           *std.allocator.heap.Pool;
+    stores:          mach.session.stores.Stores;
+    owns_sources:    bool;
+    diags:           mach.base.diagnostic.DiagnosticStore;
+    queries:         mach.session.query.QueryDb;
+    parse_sequence:  u64;
+    overlays:        mach.base.source.provider.overlay.Store;
+    retention:       mach.session.retention.Retention;
+    environ:         std.system.os.Environment;
 }
 ```
 
-the compiler's state across builds: the stores the phases read and write, each owned and
-worked by its own module, and the generation of the views borrowed from them
+the compiler's state across builds: the stores the phases read and write, and the driver's own
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `view_generation` | `u64` | counts the changes that expired every view borrowed from the session |
+| `alloc` | `*std.allocator.Allocator` | owns what the session holds |
+| `build_alloc` | `*std.allocator.Allocator` | what a build's project allocates from |
+| `backing` | `*std.allocator.Allocator` | the freeing allocator scratch work draws from and returns to: it outlives the session and is shared by its codegen workers, so it is safe across threads. `alloc` unless the session's owner names its root |
+| `spans` | `*std.allocator.heap.Pool` | the spans a module's own heap draws from and gives back to, which the session's owner names for a session that compiles, nil for one that never does |
+| `stores` | `mach.session.stores.Stores` | what a phase is handed of the session. the session owns each store, except the texts of a map it shares with the other sessions of an invocation, which outlives them |
+| `owns_sources` | `bool` | `stores.sources` is the session's own |
+| `diags` | `mach.base.diagnostic.DiagnosticStore` | what the phases report outside a query |
+| `queries` | `mach.session.query.QueryDb` | the query database, the driver's alone |
+| `parse_sequence` | `u64` | the last number given to a parse of a source |
+| `overlays` | `mach.base.source.provider.overlay.Store` | the open buffers' texts, standing in for their files |
+| `retention` | `mach.session.retention.Retention` | which modules the session keeps products for between builds |
+| `environ` | `std.system.os.Environment` | the environment the processes the session starts inherit: the process's own unless the session's owner names another |
 
 ## Functions
 

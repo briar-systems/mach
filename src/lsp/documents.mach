@@ -2,7 +2,7 @@
 #
 # the LSP identifies documents by URI while compiler overlays are keyed by
 # canonical filesystem paths. this module owns the live document text, path,
-# and revision; the editor FileId is only the single-file fallback.
+# and revision. the editor FileId is only the single-file fallback.
 #
 # the editor session is borrowed from the server and reused across documents -
 # it owns the per-buffer analysis and the underlying session owns the source
@@ -15,6 +15,7 @@
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
@@ -32,6 +33,7 @@ use pathlib: std.types.path;
 use src: mach.base.source;
 use mach.editor;
 use manifest_load: mach.manifest.load;
+use mach.session;
 
 use mach.lsp.uris;
 
@@ -88,10 +90,11 @@ pub rec Document {
 
 # the registry of tracked documents over a borrowed editor session
 # ---
-# es:    borrowed editor session that owns buffer analysis
-# alloc: allocator for the entry array and owned URIs
-# docs:  contiguous array of Document slots
-# len:   number of slots in `docs`
+# es:       borrowed editor session that owns buffer analysis
+# alloc:    allocator for the entry array and owned URIs
+# docs:     contiguous array of Document slots
+# len:      number of slots in `docs`
+# revision: the newest input revision handed out, by `stamp`
 pub rec Store {
     es:       *editor.EditorSession;
     alloc:    *Allocator;
@@ -118,7 +121,7 @@ pub fun init(es: *editor.EditorSession, alloc: *Allocator) Store {
 # release every owned URI and the entry array. the borrowed editor
 # session is left untouched
 # ---
-# st: the store to tear down; all owned fields are zeroed
+# st: the store to tear down. all owned fields are zeroed
 pub fun dnit(st: *Store) {
     if (st.docs != nil && st.len > 0) {
         var i: usize = 0;
@@ -137,10 +140,12 @@ pub fun dnit(st: *Store) {
 # register a document's text as an editor buffer, returning its entry.
 # a re-open of an already-tracked URI replaces the buffer text in place
 # ---
-# st:   the store
-# uri:  document URI
-# text: full document text
-# ret:  the tracked Document on success, or an error string
+# st:      the store
+# uri:     document URI
+# path:    canonical filesystem path
+# text:    full document text
+# version: client document version, or -1
+# ret:     the tracked Document, or an error string
 pub fun open(st: *Store, uri: str, path: str, text: str, version: i64) res[*Document, str] {
     val existing: *Document = find(st, uri);
     if (existing != nil) {
@@ -172,23 +177,23 @@ pub fun open(st: *Store, uri: str, path: str, text: str, version: i64) res[*Docu
         ret res[*Document, str].err{fail.describe(res_editor_made.err)};
     }
     val fid: src.FileId = res_editor_made.ok;
-    d.uri       = res_dup_uri.ok;
-    d.path      = res_dup_path.ok;
-    d.text      = res_dup_text.ok;
-    d.file_id   = fid;
-    st.revision = st.revision + 1;
-    d.revision  = st.revision;
-    d.version   = version;
-    d.in_use    = true;
+    d.uri      = res_dup_uri.ok;
+    d.path     = res_dup_path.ok;
+    d.text     = res_dup_text.ok;
+    d.file_id  = fid;
+    d.revision = stamp(st);
+    d.version  = version;
+    d.in_use   = true;
     ret res[*Document, str].ok{d};
 }
 
 # replace the text of an already-open document
 # ---
-# st:   the store
-# uri:  document URI; must already be open
-# text: replacement text
-# ret:  the tracked Document on success, or an error string
+# st:      the store
+# uri:     document URI. must already be open
+# text:    replacement text
+# version: client document version, or -1
+# ret:     the tracked Document, or an error string
 pub fun change(st: *Store, uri: str, text: str, version: i64) res[*Document, str] {
     val d: *Document = find(st, uri);
     if (d == nil) { ret res[*Document, str].err{"documents: change of unopened document"}; }
@@ -203,10 +208,9 @@ pub fun change(st: *Store, uri: str, text: str, version: i64) res[*Document, str
         ret res[*Document, str].err{fail.describe(res_update.err)};
     }
     strutil.str_free(st.alloc, d.text);
-    d.text      = res_dup.ok;
-    st.revision = st.revision + 1;
-    d.revision  = st.revision;
-    d.version   = version;
+    d.text     = res_dup.ok;
+    d.revision = stamp(st);
+    d.version  = version;
     ret res[*Document, str].ok{d};
 }
 
@@ -228,11 +232,10 @@ fun replace(st: *Store, d: *Document, path: str, text: str, version: i64) res[*D
     }
     strutil.str_free(st.alloc, d.path);
     strutil.str_free(st.alloc, d.text);
-    d.path      = res_str_dup.ok;
-    d.text      = res_str_dup_alloc.ok;
-    st.revision = st.revision + 1;
-    d.revision  = st.revision;
-    d.version   = version;
+    d.path     = res_str_dup.ok;
+    d.text     = res_str_dup_alloc.ok;
+    d.revision = stamp(st);
+    d.version  = version;
     ret res[*Document, str].ok{d};
 }
 
@@ -246,22 +249,50 @@ fun replace(st: *Store, d: *Document, path: str, text: str, version: i64) res[*D
 # ret: the buffer's source file, or nil
 pub fun live_file(st: *Store, d: *Document) *src.SourceFile {
     if (st == nil || d == nil) { ret nil; }
-    val opt_sources_entry: opt[*src.SourceFile] = src.get(st.es.s.sources, d.file_id);
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(st.es.s.stores.sources, d.file_id);
     if (sel opt_sources_entry.some) { ret opt_sources_entry.some; }
     ret nil;
 }
 
-# retire a tracked document, freeing its URI. the editor buffer's
-# cached analysis is dropped on the next reuse of its FileId. a no-op for an
+# retire a tracked document, freeing what it owns and closing its editor buffer
+# unless another document of the same file still reads it. a no-op for an
 # untracked URI
 # ---
 # st:  the store
 # uri: document URI to close
-pub fun close(st: *Store, uri: str) {
+# ret: ok, or why the editor kept the buffer, the document being retired either way
+pub fun close(st: *Store, uri: str) err[str] {
     val d: *Document = find(st, uri);
-    if (d == nil) { ret; }
+    if (d == nil) { ret err[str].ok{}; }
+    val fid: src.FileId = d.file_id;
     free_owned(st, d);
     d.in_use = false;
+    if (holds_file(st, fid)) { ret err[str].ok{}; }
+
+    val err_closed: err[fail.Fail] = editor.close(st.es, fid);
+    if (sel err_closed.err) { ret err[str].err{fail.describe(err_closed.err)}; }
+    ret err[str].ok{};
+}
+
+# whether an open document reads the editor buffer `fid`
+fun holds_file(st: *Store, fid: src.FileId) bool {
+    var i: usize = 0;
+    for (i < st.len) {
+        if (st.docs[i].in_use && src.file_same(st.docs[i].file_id, fid)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the next input revision. every change to what a project build would read, an
+# open buffer's or a file's on disk, is numbered from this one counter, so a
+# build knows which changes it covered
+# ---
+# st:  the store
+# ret: a revision newer than every one handed out before
+pub fun stamp(st: *Store) u64 {
+    st.revision = st.revision + 1;
+    ret st.revision;
 }
 
 # stamp a close in the store's monotonic mutation domain while the document's
@@ -273,8 +304,7 @@ pub fun close(st: *Store, uri: str) {
 pub fun closing(st: *Store, uri: str) *Document {
     val d: *Document = find(st, uri);
     if (d == nil) { ret nil; }
-    st.revision = st.revision + 1;
-    d.revision  = st.revision;
+    d.revision = stamp(st);
     ret d;
 }
 
@@ -383,4 +413,65 @@ test a_document_is_classed_by_its_file_name {
     if (kind_of(?pa, nil) != KIND_SOURCE)                   { fail = true; }
     if (fail)                                               { ret 1; }
     ret 0;
+}
+
+# a store over a session of its own, for a test
+#[testing]
+rec Fixture {
+    s:  session.Session;
+    es: editor.EditorSession;
+    st: Store;
+}
+
+#[testing]
+fun fixture_init(f: *Fixture, alloc: *Allocator) bool {
+    val res_session: res[session.Session, fail.Fail] = session.init(alloc);
+    if (sel res_session.err) { ret false; }
+    f.s  = res_session.ok;
+    f.es = editor.init(?f.s);
+    f.st = init(?f.es, alloc);
+    ret true;
+}
+
+#[testing]
+fun fixture_dnit(f: *Fixture) {
+    dnit(?f.st);
+    editor.dnit(?f.es);
+    session.dnit(?f.s);
+}
+
+test close_frees_the_text_of_the_file_once_no_document_reads_it {
+    var pa: Allocator;
+    page.make(?pa);
+    var f: Fixture;
+    if (!fixture_init(?f, ?pa)) { ret 1; }
+    fin { fixture_dnit(?f); }
+
+    # two spellings of one file are two documents over one buffer
+    val res_first:  res[*Document, str] = open(?f.st, "file:///w/a.mach", "/w/a.mach", "val A: u8 = 1;\n", 1);
+    val res_second: res[*Document, str] = open(?f.st, "file:///w/%61.mach", "/w/a.mach", "val A: u8 = 1;\n", 1);
+    if (sel res_first.err)  { ret 2; }
+    if (sel res_second.err) { ret 3; }
+    val fid: src.FileId = res_first.ok.file_id;
+
+    val err_first: err[str] = close(?f.st, "file:///w/a.mach");
+    if (sel err_first.err)    { ret 4; }
+    if (!holds_text(?f, fid)) { ret 5; }
+    val err_second: err[str] = close(?f.st, "file:///w/%61.mach");
+    if (sel err_second.err)  { ret 6; }
+    if (holds_text(?f, fid)) { ret 7; }
+
+    # the file keeps its identity, so opening it again reads the new text under it
+    val res_again: res[*Document, str] = open(?f.st, "file:///w/a.mach", "/w/a.mach", "val B: u8 = 2;\n", 2);
+    if (sel res_again.err)                         { ret 8; }
+    if (!src.file_same(res_again.ok.file_id, fid)) { ret 9; }
+    if (!holds_text(?f, fid))                      { ret 10; }
+}
+
+# whether the session still holds the text of `fid`
+#[testing]
+fun holds_text(f: *Fixture, fid: src.FileId) bool {
+    val opt_file: opt[*src.SourceFile] = src.get(f.s.stores.sources, fid);
+    if (sel opt_file.none) { ret false; }
+    ret opt_file.some.present;
 }

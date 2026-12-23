@@ -25,6 +25,7 @@ The server reads its configuration once, from the `initialize` request. Each set
 | `trace` | `MACH_LSP_TRACE` | `"off"`, `"messages"` or `"bodies"` |
 | `traceFile` | `MACH_LSP_TRACE_FILE` | The file the trace is appended to |
 | `requestDeadlineMs` | `MACH_LSP_REQUEST_DEADLINE_MS` | An integer of at least `1000` |
+| `maxWorlds` | `MACH_LSP_MAX_WORLDS` | An integer of at least `0`, `2` by default |
 
 ```json
 { "initializationOptions": { "trace": "messages", "traceFile": "/home/me/mach-lsp.log" } }
@@ -33,7 +34,8 @@ The server reads its configuration once, from the `initialize` request. Each set
 - A relative `traceFile` is a path under the workspace root, the first of `workspaceFolders`, else `rootUri`. With neither, or when the path climbs out of the root, it is ignored. A relative `MACH_LSP_TRACE_FILE` is under the directory the server was started in.
 - A key the server does not know, or a value it cannot use, is ignored and noted in the trace. Configuration never fails `initialize`.
 - `workspace/didChangeConfiguration` is ignored.
-- `requestDeadlineMs` bounds how long the worker may spend on one message while a request waits for it. Past it, every waiting request is answered `ServerCancelled` and the worker is replaced. Loading a project does not count against it.
+- `requestDeadlineMs` bounds how long the worker may spend on one message while a request waits for it. Past it, every waiting request is answered `ServerCancelled` and the worker is replaced. Loading a project does not count against it. Once the editor closes the server's input, a worker that makes no progress for that long is ended, loading or not.
+- `maxWorlds` bounds how many targets besides the selected one keep the project loaded at a time. The server loads one for an open file only that target checks, and for a field rename or reference list. A module that reads `$bin` is also checked under each other artifact that reaches it, for at most `maxWorlds` of them, taken in the same order every time, and the rest are not reported. With `0` it loads none, and refuses a field rename it would need one for.
 
 ## Tracing
 
@@ -58,5 +60,8 @@ The server reads a project for one target and one profile, the ones `mach build 
 ## Limits
 
 - The server needs a host that starts processes and threads. The WASI compiler has neither, so its `mach lsp` is refused with `process.spawn`.
+- References and rename read every module some declared target loads or the editor has open, and every `$if` arm, whichever target takes it. A name is found by what introduced it, so an alias is renamed on its own and leaves what it stands for alone.
+- A field belongs to the type it is read from, which only a check gives. Where the selected target leaves that open, the server loads the project for the others, up to `maxWorlds` of which stay loaded.
+- A rename that cannot cover every use is refused, and the message says where: a file that does not parse, a module no declared target loads and the editor does not have open, a field read from a generic value, or a name that means different things under two targets. A name a dependency declares, the name of a module and a tag's case are refused too.
 - A module only another target reaches, through an artifact the selected target does not build or an `$if` arm it does not take, is parsed and not checked further.
-- The first semantic answer after opening a project waits for the whole project to load. Syntax-only features, and every request after the first load, answer from the last snapshot while a rebuild runs.
+- The first semantic answer after opening a project waits for the whole project to load. Syntax-only features, and most requests after the first load, answer from the last snapshot while a rebuild runs. References, incoming calls, renames and quick fixes wait for the rebuild, since their answer must cover every edit.

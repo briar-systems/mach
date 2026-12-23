@@ -14,11 +14,15 @@ made, empty when its lowering or its offer failed, or on the owner, as its entry
 when its unit begins without running. a unit reads the offers of the modules its lowered code refers to, which an
 instance's code, lowered in the unit that reaches it, extends past the modules the unit imports, its own module's
 where it is a test object, which declares what its normal object defines, and of every module an offer it chose a
-piece of refers to in turn, since a chosen body declares the functions of those modules and their bodies are in
-their offers. an offer so carries the modules its module's lowered code refers to (storage.Offer). its prepare reads
-no offer, and its run, once lowered, waits until each of them is handed over (`chosen`), never for an import's
-compile, so each offer it reads is the one its import's source makes whatever the thread count. the pieces chosen
-are the least set closed under that rule, which no order of reading changes, so the binary does not depend on
+piece of refers to in turn, since a chosen body declares the functions of those modules and their bodies are in their
+offers. an offer so carries the modules its module's lowered code refers to (storage.Offer). a unit follows them
+sixteen steps on from its own code (`STEPS_MOST`), so a chain of n modules costs each unit a fixed count of bodies and
+not up to n of them. a function past the last step stays a call, and the unit defining it expands what it calls. only
+an offer that holds an `inline("always")` function is read however far on its module lies, so each call of one is
+expanded. a generic instance does not count, since no offer holds one and each unit compiles its own copy. a unit's
+prepare reads no offer, and its run, once lowered, waits until each of them is handed over (`chosen`), never for an
+import's compile, so each offer it reads is the one its import's source makes whatever the thread count. the pieces
+chosen are the least set closed under those rules, which no order of reading changes, so the binary does not depend on
 timing. every module code refers to is one the unit imports, directly or not, so its unit runs first. the unit's
 completion on the owner, in unit order, then moves the offer its run made onto the module's entry (storage.Offer),
 whose bytes stay where the importers read them. the compile binds, in that order, the pieces of each offer chosen on
@@ -43,7 +47,10 @@ neighbours out. a function under an explicit `#[symbol]` is offered like any oth
 one strong definition the link keeps; only such a name can meet another module's, so a program that does not reuse a
 name across modules loses no offer by this. a malformed offer, one mirl's bind refuses, is a defect.
 
-an importer's object key takes each direct import's object key in place of its surface where the build makes offers
-(compile/cache, key_module), which takes that import's own in turn, so the keyed set holds every offer a unit may
-bind and a body edited in any module it imports, directly or not, rebuilds it. an artifact taken whole is one mirl module, whose inliner reads every body already, and
-makes none.
+an object's record lists every module whose offer its unit read while it chose, those nothing was chosen from among
+them, each under its offer's key (compile/cache, `bound_stand`): the configuration, the module's source without its
+tests, comments and layout, and the surfaces and templates of its imports, with where all of it stands in a build with
+debug information. an offer is made of the module's lowered code before its own unit binds any, so it follows from
+those, and the choice follows from the offers read and the unit alone. a body edited in any module an object's unit
+chose from, imported directly or not, so rebuilds the object, and one in a module it did not reach does not. an artifact
+taken whole is one mirl module, whose inliner reads every body already, and makes none.

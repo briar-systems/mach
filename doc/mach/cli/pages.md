@@ -46,6 +46,6 @@ record for every requirement it replaces, which a person reads under it
 | :--- | :--- |
 | `p` | the page |
 | `rows` | the dependencies and their overrides, as `mach dep list` reads them |
-| `realized` | the rows carry a pin and a state, which are columns; elsewhere both are null |
+| `realized` | the rows carry a pin and a state, which are columns. elsewhere both are null |
 | `empty` | what a person reads in the section's place when there are none |
 

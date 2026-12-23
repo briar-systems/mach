@@ -18,6 +18,7 @@ Source: [`src/report/testrun.mach`](../../../src/report/testrun.mach)
 | :--- | :--- |
 | [`gate_result`](#gate_result) | a result from its parts |
 | [`gate_tally_init`](#gate_tally_init) | an empty tally |
+| [`gate_tally_dnit`](#gate_tally_dnit) | release the results the tally holds and the detail each owns |
 | [`record_gate`](#record_gate) | record one result and count it under its kind |
 
 ---
@@ -144,6 +145,19 @@ an empty tally
 | :--- | :--- |
 | `a` | the allocator the result list grows in |
 | **returns** | the tally with every count zero |
+
+### gate_tally_dnit
+
+```mach
+pub fun gate_tally_dnit(gt: *GateTally, a: *std.allocator.Allocator)
+```
+
+release the results the tally holds and the detail each owns
+
+| Parameter | |
+| :--- | :--- |
+| `gt` | the tally |
+| `a` | the allocator record_gate copied the details through |
 
 ### record_gate
 

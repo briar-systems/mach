@@ -103,5 +103,5 @@ directory, so `-o` and `-w` keep the rules they keep in a project
 | :--- | :--- |
 | `s` | the session whose build allocator owns the manifest and whose interner holds its names |
 | `r` | what the command line states |
-| **returns** | the manifest, owned by the session's build allocator; err as the command line names no buildable project |
+| **returns** | the manifest, owned by the session's build allocator. err as the command line names no buildable project |
 

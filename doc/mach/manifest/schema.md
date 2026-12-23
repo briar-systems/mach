@@ -2,12 +2,11 @@
 
 # mach.manifest.schema
 
-the manifest's schema: every key's row with its shape, rule and rewrite, and the check
+the manifest's schema: every key's row with its shape and rule, and the check
 
-the check refuses a key no row names, a value of the wrong shape, a missing required
-key and a removed key, where each is written. the rows also say which keys `--set`
-writes and what a removed key's refusal carries as a fix. the readers of a checked table, and the rules
-for identifiers and project paths, are here too.
+the check refuses a key no row names, a value of the wrong shape and a missing required
+key, where each is written. the rows also say which keys `--set` writes. the readers of a
+checked table, and the rules for identifiers and project paths, are here too.
 
 Source: [`src/manifest/schema.mach`](../../../src/manifest/schema.mach)
 
@@ -15,10 +14,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Shape`](#shape) | `def` | the TOML shape a manifest key's value must have; a value of any other shape is refused where it is written |
+| [`Shape`](#shape) | `def` | the TOML shape a manifest key's value must have |
 | [`Rule`](#rule) | `def` | whether a manifest must write a key |
 | [`KeyRow`](#keyrow) | `rec` | one key of a manifest table |
-| [`Rewrite`](#rewrite) | `rec` | the mechanical rewrite of a key as a previous major wrote it |
 | [`Rows`](#rows) | `rec` | the rows of one table |
 | [`Setting`](#setting) | `rec` | a `--set` key and value, read as the manifest reads the key |
 | [`Given`](#given) | `rec` | a value given outside a manifest, read as the manifest reads its key and checked against the key's row |
@@ -26,6 +24,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`StrArr`](#strarr) | `rec` | a decoded array of strings, each interned |
 | [`Reach`](#reach) | `def` | what a dotted manifest key names |
 | [`Key`](#key) | `rec` | a dotted manifest key read against the schema, as `mach project` spells one |
+| [`Form`](#form) | `def` | how a referring key's strings name an entry |
 | [`Reference`](#reference) | `rec` | a key whose values name entries of a section, so a rename of an entry rewrites them and a removal of one is refused while any names it |
 
 | Functions | |
@@ -33,24 +32,23 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`root_rows`](#root_rows) | the rows of the document root |
 | [`rows_of`](#rows_of) | the rows of the table a root key names, the empty set for any other key |
 | [`row_of`](#row_of) | the row of `key` among `rows`, nil when no row names it |
-| [`check`](#check) | check a parsed manifest document against the schema: every key it writes is a row of its table, every value has its row's shape, every required key is written and no removed one is |
+| [`check`](#check) | check a parsed manifest document against the schema: every key it writes is a row of its table, every value has its row's shape, every required key is written |
 | [`setting`](#setting-1) | a `--set` key and value checked against the row of the key: the key is one a row marks `set`, and the value has the row's shape |
 | [`given`](#given-1) | a value given outside a manifest for the key `row` names, as `--set` and `mach project set` give one: a string-shaped key, and a member of a table whose keys are the author's, take the value as written, and any other reads it as a TOML value |
 | [`toml_key`](#toml_key) | `name` as a TOML key: bare where every byte of it may be, else a basic string |
 | [`toml_string`](#toml_string) | `text` as a TOML basic string: a quote and a backslash escaped by a backslash, and a control byte, which a basic string cannot hold, as its `\u00XX` escape |
 | [`section_check`](#section_check) | check one section of the document root, as `check` holds it, for a reader that needs only that section |
 | [`shape_text`](#shape_text) | what a value of `shape` is, as a refusal names it |
-| [`removed_note`](#removed_note) | what replaces the removed key `v` of `tab` as written: its rewrite's word where the value decides it, else the row's note |
 | [`key_text`](#key_text) | a string key as the manifest reads it: absent and empty are the same err (`is missing required key`), so both read as the empty string |
-| [`flag`](#flag) | a boolean key's value, false when it is not written; the schema check has refused any other shape |
+| [`flag`](#flag) | a boolean key's value, false when it is not written |
 | [`written_value`](#written_value) | the value of a key the schema check has seen written with its row's shape, nil when it is not written |
 | [`address_of`](#address_of) | the address a value states: an integer not negative, or a string holding a decimal number or one prefixed 0x, 0o or 0b that fits 64 bits |
 | [`written_address`](#written_address) | the address the schema check admitted under `key`, none when it is not written |
-| [`key_span`](#key_span) | the key token of a table's entry `i` as written; the zero span when absent |
-| [`element_span`](#element_span) | the literal of an array's element `i`; the zero span when absent |
+| [`key_span`](#key_span) | the key token of a table's entry `i` as written |
+| [`element_span`](#element_span) | the literal of an array's element `i` |
 | [`origin`](#origin) | where the table `sub` writes `key`, named for a refusal under `lead`, the table's label in mach.toml such as `[target.x]`, or under `--set` for a nil lead |
-| [`value_span`](#value_span) | the literal of the value `key` names in a table; the zero span when absent |
-| [`value_text`](#value_text) | a scalar value as a refusal quotes it; a refused allocation is the failure |
+| [`value_span`](#value_span) | the literal of the value `key` names in a table |
+| [`value_text`](#value_text) | a scalar value as a refusal quotes it |
 | [`is_valid_id`](#is_valid_id) | whether `s` is a portable identifier: non-empty, only ASCII letters, digits, '_' and '-' |
 | [`is_project_id`](#is_project_id) | whether `s` can head a `use` path, which is the rule for a project id: an identifier as the grammar spells one, a letter or '_' and then letters, digits and '_' |
 | [`project_id_refused`](#project_id_refused) | the refusal of a `[project].id` that is no project id, which the manifest writes where the caller places it |
@@ -84,9 +82,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `SHAPE_ADDRESS` | `Shape` | `7` | an address: an integer not negative, or a string holding one, which reaches past an integer's range |
 | `SHAPE_BOOLS` | `Shape` | `8` | a table whose every value is a boolean, under keys a later check reads, such as a profile's `passes` |
 | `RULE_REQUIRED` | `Rule` | `0` | every manifest writes it |
-| `RULE_OPTIONAL` | `Rule` | `1` | a manifest may leave it out; the row's note says what its absence means |
-| `RULE_DERIVED` | `Rule` | `2` | another value of the same table decides whether it is written; the row's note names that value |
-| `RULE_REMOVED` | `Rule` | `3` | no longer read and refused by name; the row's note says what replaces it |
+| `RULE_OPTIONAL` | `Rule` | `1` | a manifest may leave it out |
+| `RULE_DERIVED` | `Rule` | `2` | another value of the same table decides whether it is written |
 | `SET_PATH` | `str` | `"--set"` | the path a refusal of a `--set` value is placed in |
 | `PROJECT_ID_RULE` | `str` | `` "a project id must start with a letter or '_' and hold only letters, digits and '_', so that a `use` path can name it" `` | what a project id may hold, as a refusal of one says it |
 | `OUTPUT_CONSTRAINT` | `str` | `"-o must name a canonical path inside the project root, relative, with no . or .. component"` | the rule `-o` keeps wherever it names an output, which the cli prints and build refuses by |
@@ -95,6 +92,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `REACH_VALUE` | `Reach` | `2` | a key a row names, such as `target.linux-x86_64.abi` or `profile.release.passes` |
 | `REACH_MEMBER` | `Reach` | `3` | a key of a table whose keys are the author's, such as `profile.release.passes.licm` |
 | `KEY_DEPTH` | `usize` | `6` | the most segments a key spells, as `artifact.<name>.region.<name>.<key>` spells five |
+| `FORM_NAME` | `Form` | `0` | the string is the name, after the reference's prefix |
+| `FORM_TEMPLATE` | `Form` | `1` | the string is a template whose `{artifact.<name>.out}` groups name the entry |
 
 ## Types
 
@@ -104,7 +103,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 pub def Shape: u8
 ```
 
-the TOML shape a manifest key's value must have; a value of any other shape is
+the TOML shape a manifest key's value must have. a value of any other shape is
 refused where it is written
 
 ### Rule
@@ -125,7 +124,6 @@ pub rec KeyRow {
     shape:       Shape;
     rule:        Rule;
     note:        str;
-    migrate:     Migrate;
     set:         bool;
     description: str;
     domain:      mach.manifest.domain.Of;
@@ -140,36 +138,11 @@ one key of a manifest table
 | `key` | `str` | the key as written |
 | `shape` | `Shape` | the shape its value must have |
 | `rule` | `Rule` | whether a manifest must write it |
-| `note` | `str` | for a required key, a hint added to the refusal of its absence, "" for none; for an optional key, what its absence means; for a derived key, the value that decides it; for a removed key, what replaces it |
-| `migrate` | `Migrate` | the rewrite of the key as a previous major wrote it: for a removed key, the rewrite its refusal carries as a fix; for any other key, a rewrite its value as written calls for, which refuses the key as written; nil for none |
+| `note` | `str` | for a required key, a hint added to the refusal of its absence, "" for none. for an optional key, what its absence means. for a derived key, the value that decides it |
 | `set` | `bool` | `--set` writes the key over every table of its section for one invocation |
-| `description` | `str` | what the key states, for a person reading or editing it; nil for a removed key |
-| `domain` | `mach.manifest.domain.Of` | the values it admits where it is edited, read from what states them; nil for a boolean's two or a free value |
+| `description` | `str` | what the key states, for a person reading or editing it |
+| `domain` | `mach.manifest.domain.Of` | the values it admits where it is edited, read from what states them. nil for a boolean's two or a free value |
 | `sole` | `bool` | at most one entry of the section writes it true, so writing it true on one entry writes it out of every other |
-
-### Rewrite
-
-```mach
-pub rec Rewrite {
-    label:       str;
-    dropped:     bool;
-    replacement: str;
-    value:       str;
-    why:         str;
-    listed:      bool;
-}
-```
-
-the mechanical rewrite of a key as a previous major wrote it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `label` | `str` | what the rewrite does; nil when the value as written has none |
-| `dropped` | `bool` | the rewrite removes the key and its value |
-| `replacement` | `str` | the key written in place of the key as written, nil to keep it |
-| `value` | `str` | the value text written in place of the value as written, nil to keep it |
-| `why` | `str` | for a key this major still reads, why the key as written is refused. for a removed key, what replaces the key as written, where that depends on its value; nil where the row's note says it |
-| `listed` | `bool` | the value, one string as written, is written as an array of it |
 
 ### Rows
 
@@ -294,8 +267,16 @@ a dotted manifest key read against the schema, as `mach project` spells one
 | `count` | `usize` | how many |
 | `reach` | `Reach` | what it names |
 | `row` | `*KeyRow` | the row of what it names: a section's, the row of the section an entry is named under, a value's, or the row of the table a member is a key of |
-| `section` | `str` | the section of named tables the innermost entry it passes through is under, as `target` or `region`, or the root section it passes through, as `project`; "" where it passes through none |
+| `section` | `str` | the section of named tables the innermost entry it passes through is under, as `target` or `region`, or the root section it passes through, as `project`. "" where it passes through none |
 | `name` | `str` | that entry's name, "" for a root section or none |
+
+### Form
+
+```mach
+pub def Form: u8
+```
+
+how a referring key's strings name an entry
 
 ### Reference
 
@@ -305,18 +286,21 @@ pub rec Reference {
     key:     str;
     names:   str;
     prefix:  str;
+    form:    Form;
 }
 ```
 
 a key whose values name entries of a section, so a rename of an entry rewrites them and a
-removal of one is refused while any names it
+removal of one is refused while any names it. a family is named where an artifact is, by the
+names of its members, `<family>.<path>`
 
 | Field | Type | |
 | :--- | :--- | :--- |
 | `section` | `str` | the section whose entries write the key |
-| `key` | `str` | the key, an array of strings |
+| `key` | `str` | the key, a string, an array of strings or a table of strings |
 | `names` | `str` | the section its values name entries of |
-| `prefix` | `str` | what a value spells before the entry's name, as `artifact.` in a `need`, "" for none |
+| `prefix` | `str` | what a value spells before the entry's name, as `artifact.` in a `need`, "" for none and for a template |
+| `form` | `Form` | how each string names the entry |
 
 ## Functions
 
@@ -356,7 +340,7 @@ pub fun check(alloc: *std.allocator.Allocator, doc: *toml.value.Table) err[mach.
 
 check a parsed manifest document against the schema: every key it writes is a
 row of its table, every value has its row's shape, every required key is
-written and no removed one is. one rule holds for every key whoever reads the
+written. one rule holds for every key whoever reads the
 manifest. the first violation is refused, pointing at the key or value it
 concerns, or at the table a missing key belongs to
 
@@ -382,7 +366,7 @@ reads it as a TOML value
 | `sources` | receives the setting's text, a file of its own, which a refusal points into |
 | `key` | the key, as a manifest writes it |
 | `value` | the value, as written |
-| **returns** | the setting; a user failure naming the key when no row names it, when its row is not one `--set` writes, or when the value does not have its row's shape |
+| **returns** | the setting. a user failure naming the key when no row names it, when its row is not one `--set` writes, or when the value does not have its row's shape |
 
 ### given
 
@@ -404,7 +388,7 @@ shape, a member of a table of booleans against a boolean's
 | `row` | the key's row |
 | `member` | the key of the row's table the value is given for, nil for the row's own value |
 | `value` | the value, as written |
-| **returns** | the value read; a user failure naming `label` when it is not of the shape it must be |
+| **returns** | the value read. a user failure naming `label` when it is not of the shape it must be |
 
 ### toml_key
 
@@ -447,15 +431,6 @@ pub fun shape_text(shape: Shape) str
 
 what a value of `shape` is, as a refusal names it
 
-### removed_note
-
-```mach
-pub fun removed_note(row: *KeyRow, tab: *toml.value.Table, v: *toml.value.Value) str
-```
-
-what replaces the removed key `v` of `tab` as written: its rewrite's word where the value
-decides it, else the row's note
-
 ### key_text
 
 ```mach
@@ -471,7 +446,7 @@ a string key as the manifest reads it: absent and empty are the same err
 pub fun flag(t: *toml.value.Table, key: str) bool
 ```
 
-a boolean key's value, false when it is not written; the schema check has
+a boolean key's value, false when it is not written. the schema check has
 refused any other shape
 
 ### written_value
@@ -506,7 +481,7 @@ the address the schema check admitted under `key`, none when it is not written
 pub fun key_span(tab: *toml.value.Table, i: usize) toml.value.Span
 ```
 
-the key token of a table's entry `i` as written; the zero span when absent
+the key token of a table's entry `i` as written. the zero span when absent
 
 ### element_span
 
@@ -514,7 +489,7 @@ the key token of a table's entry `i` as written; the zero span when absent
 pub fun element_span(arr: *toml.value.Array, i: usize) toml.value.Span
 ```
 
-the literal of an array's element `i`; the zero span when absent
+the literal of an array's element `i`. the zero span when absent
 
 ### origin
 
@@ -541,7 +516,7 @@ until the manifest or the `--set` text resolves it
 pub fun value_span(tab: *toml.value.Table, key: str) toml.value.Span
 ```
 
-the literal of the value `key` names in a table; the zero span when absent
+the literal of the value `key` names in a table. the zero span when absent
 
 ### value_text
 
@@ -549,7 +524,7 @@ the literal of the value `key` names in a table; the zero span when absent
 pub fun value_text(alloc: *std.allocator.Allocator, v: *toml.value.Value) res[str, mach.base.fail.Fail]
 ```
 
-a scalar value as a refusal quotes it; a refused allocation is the failure
+a scalar value as a refusal quotes it. a refused allocation is the failure
 
 ### is_valid_id
 
@@ -627,7 +602,7 @@ does, and elsewhere a `\` is a byte of a name and is kept, for `is_project_path`
 | :--- | :--- |
 | `a` | owns the result |
 | `path` | the path as written |
-| **returns** | the respelled copy; err when it cannot be allocated |
+| **returns** | the respelled copy. err when it cannot be allocated |
 
 ### check_path
 
@@ -653,7 +628,7 @@ intern every element of an array of strings the schema check has admitted
 | `arr` | the array, nil when the key is absent |
 | `label` | the table, as a refusal names it |
 | `key` | the key the array is written under |
-| **returns** | the ids; err for an array too long to count, or a refused allocation |
+| **returns** | the ids. err for an array too long to count, or a refused allocation |
 
 ### holder
 
@@ -675,7 +650,7 @@ pub fun key_of(alloc: *std.allocator.Allocator, text: str) res[Key, mach.base.fa
 | :--- | :--- |
 | `alloc` | owns the key's segments and a refusal's text |
 | `text` | the key, its segments joined by dots |
-| **returns** | the key; a user failure when a segment names no row of its table, names a removed key, names an entry by a name its section does not admit, or follows a value holding no keys |
+| **returns** | the key. a user failure when a segment names no row of its table, names an entry by a name its section does not admit, or follows a value holding no keys |
 
 ### key_path
 

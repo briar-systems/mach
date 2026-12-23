@@ -354,6 +354,10 @@ public/secret aliasing leak unconstructable with no alias analysis:
   comparison, so a tag whose payloads disagree lays them out in separate areas
   (it may be larger than one area would be; see
   [tag.md](tag.md#layout-and-representation))
+- an [`#[intrinsic]`](attributes.md#intrinsicowner-set-name--a-function-that-is-an-instruction-or-an-operation)
+  declaration, which becomes the operation it names, may not take a secret, by
+  value or from memory the operation reads, and return a public value or write
+  public memory
 
 ```mach error overlapping fields are part secret
 fun erase(p: *^u8) ptr {

@@ -11,7 +11,7 @@ of constant values, which its interface publishes
 
 Source: [`src/front/sema/constant.mach`](../../../../src/front/sema/constant.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.comptime.failure`](../comptime/failure.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.context`](context.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.comptime.failure`](../comptime/failure.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.context`](context.md), [`mach.type.kind`](../../type/kind.md).
 
 | Functions | |
 | :--- | :--- |
@@ -22,8 +22,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](..
 | [`rejected`](#rejected) | whether the evaluator rejected the initializer of the module `val` `did` when it was bound |
 | [`unevaluable`](#unevaluable) | whether the initializer of the module `val` `did` was no constant when it was bound |
 | [`settle`](#settle) | every constant still unbound once all are tried is none, so no later read, inside a body or an instance, evaluates one again |
-| [`own_value`](#own_value) | the node of the value the module `val` `sym` declares, built in the module's store on first ask: the constant sema bound, or its initializer evaluated member by member; NONE for a declaration with no initializer of its own |
-| [`array_value`](#array_value) | the value of the array `sym` names that a `$each` reads: a module constant's, this module's built once and another module's as it published it, or the value of a `val` local to a body, built in the walk that reads it since each instance of the body may give it another; none for a binding with no array, record or case literal value |
+| [`own_value`](#own_value) | the node of the value the module `val` `sym` declares, built in the module's store on first ask: the constant sema bound, or its initializer evaluated member by member |
+| [`array_value`](#array_value) | the value of the array `sym` names that a `$each` reads: a module constant's, this module's built once and another module's as it published it, or the value of a `val` local to a body, built in the walk that reads it since each instance of the body may give it another |
 | [`store_of`](#store_of) | the store of constant values of the module with stable index `module_index`: this module's, or the one another module's interface publishes |
 | [`is_aggregate`](#is_aggregate) | an array literal, a string literal typed as an array of its bytes, or a record or case literal spelled with its head type |
 | [`type_at`](#type_at) | the type the walk gave an expression |
@@ -37,7 +37,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](..
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `CONSTANT_PENDING` | `u8` | `0` | pending: not bound yet, and tried again on the next read; none: no constant, for good; refused: no constant, for good, since the evaluator rejected its initializer; unevaluable: no constant, for good, since its initializer needs a value no constant gives |
+| `CONSTANT_PENDING` | `u8` | `0` | pending: not bound yet, and tried again on the next read |
 
 ## Functions
 
@@ -112,19 +112,20 @@ pub fun own_value(sc: *mach.front.sema.context.SemaContext, sym: *mach.front.res
 ```
 
 the node of the value the module `val` `sym` declares, built in the module's store on first
-ask: the constant sema bound, or its initializer evaluated member by member; NONE for a
+ask: the constant sema bound, or its initializer evaluated member by member. NONE for a
 declaration with no initializer of its own
 
 ### array_value
 
 ```mach
-pub fun array_value(sc: *mach.front.sema.context.SemaContext, sym: *mach.front.resolve.Symbol) res[opt[mach.front.comptime.value.CTValue], mach.base.fail.Fail]
+pub fun array_value(sc: *mach.front.sema.context.SemaContext, sym: *mach.front.resolve.Symbol, span: mach.base.source.Span) res[opt[mach.front.comptime.value.CTValue], mach.base.fail.Fail]
 ```
 
 the value of the array `sym` names that a `$each` reads: a module constant's, this module's
 built once and another module's as it published it, or the value of a `val` local to a body,
-built in the walk that reads it since each instance of the body may give it another; none for
-a binding with no array, record or case literal value
+built in the walk that reads it since each instance of the body may give it another. none for
+a binding with no array, record or case literal value. a function instance it holds is asked for
+at `span`, where it is read
 
 ### store_of
 

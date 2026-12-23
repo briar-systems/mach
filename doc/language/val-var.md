@@ -104,14 +104,15 @@ as constant data at compile time. Its initializer is a literal of that type, or
 names a constant `val` (this module's or an imported one, bare or through a field,
 an element or a window `A[start, n]` of one), and each member is built the same
 way, down to leaves that are compile-time scalars, strings, `nil`, a function
-named bare, or the address `?place` of a module-level function, `val` or `var`
-or of a field or element of one. An address leaf keeps its symbol, so it crosses
-modules like any other member. An initializer, or a leaf of one, that has no
-compile-time value, such as a call or the address of a place behind a pointer,
-is rejected at that leaf with `global.init_not_constant`, noting the reason it
-has none. An operator over vectors is no such form: `val SUM: f32x4 = A + B;` is
-refused with `comptime.operand_type`, saying that a vector operator is not
-evaluated at compile time.
+named bare, an instance of a generic one as `f[i64]`, or the address `?place` of a
+module-level function, `val` or `var` or of a field or element of one. An address
+leaf keeps its symbol, so it crosses modules like any other member. An
+initializer, or a leaf of one, that has no compile-time value, such as a call or
+the address of a place behind a pointer, is rejected at that leaf with
+`global.init_not_constant`, noting the reason it has none. An operator over
+vectors is no such form: `val SUM: f32x4 = A + B;` is refused with
+`comptime.operand_type`, saying that a vector operator is not evaluated at
+compile time.
 
 A scalar read through such a constant is a compile-time constant too: a field, a
 nested member, or an element of a record or array `val`, this module's or an
@@ -154,8 +155,10 @@ naming both widths), where `?place` is any address a constant may hold
 (above). The constant added is any compile-time integer that fits in an `i64`,
 written after the address, or before it when added. The whole may be cast to
 another integer, which is the width the link fills. That width must be 4 or 8
-bytes: a narrower one is refused at the initializer, naming that reason. A number
-that does not fit the width is refused by the link. Pointer arithmetic itself
+bytes: a narrower one is refused at the initializer, naming that reason. A cast on
+the way that keeps fewer bits than the integer filled is refused too, as
+`(?start)::u64::u16::u64` is for a `u64`, since the link writes the whole address. A
+number that does not fit the width is refused by the link. Pointer arithmetic itself
 stays refused: `?start + 1` is not one of these forms.
 
 An address with a constant is one absolute relocation of the integer's width,

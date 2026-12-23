@@ -13,7 +13,7 @@ that array, holding the literal's bytes and nothing else, when the counts agree.
 
 Source: [`src/front/sema/coerce.mach`](../../../../src/front/sema/coerce.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.wide`](../../base/wide.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.sema.context`](context.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.prim`](../../type/prim.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.sema.context`](context.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.prim`](../../type/prim.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -49,7 +49,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.wide`](../..
 pub rec CoerceResult {
     kind:    CoerceKind;
     ty:      mach.type.kind.TypeId;
-    value:   mach.base.wide.Wide;
+    value:   u128;
     negated: bool;
     bounds:  mach.type.prim.IntRange;
 
@@ -65,7 +65,7 @@ what coercing a literal-shaped expression to a type found
 | :--- | :--- | :--- |
 | `kind` | `CoerceKind` | COERCE_COERCED when it takes the type, COERCE_OUT_OF_RANGE when a value does not fit, COERCE_BYTES_LENGTH when a string literal's byte count is not its array's length, COERCE_BYTES_ELEMENT when its array's element is no u8, or not applicable when the expression is no literal shape for that type |
 | `ty` | `mach.type.kind.TypeId` | the type coerced to, TYPE_ERROR when not applicable, the array a string literal missed |
-| `value` | `mach.base.wide.Wide` | out of range, the magnitude of the value that does not fit |
+| `value` | `u128` | out of range, the magnitude of the value that does not fit |
 | `negated` | `bool` | out of range, whether that value is negative |
 | `bounds` | `mach.type.prim.IntRange` | out of range, the range of the integer type it missed |
 | `literal` | `bool` | out of range, whether the value is a written literal rather than a comptime value |
@@ -77,7 +77,7 @@ what coercing a literal-shaped expression to a type found
 ### out_of_range
 
 ```mach
-pub fun out_of_range(to: mach.type.kind.TypeId, value: mach.base.wide.Wide, negated: bool, bounds: mach.type.prim.IntRange, literal: bool) CoerceResult
+pub fun out_of_range(to: mach.type.kind.TypeId, value: u128, negated: bool, bounds: mach.type.prim.IntRange, literal: bool) CoerceResult
 ```
 
 an out-of-range result for `value` against type `to`

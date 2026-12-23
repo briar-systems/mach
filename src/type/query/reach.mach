@@ -12,13 +12,14 @@ use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
 
 use mach.base.fail;
+use mach.base.intern;
 use report_phase: mach.report.phase;
-use mach.session;
 use mach.type;
 use type_field: mach.type.field;
 use type_kind:  mach.type.kind;
 use type_query: mach.type.query;
 use mach.type.query.deep;
+use mach.type.query.expansive;
 use mach.type.query.mention;
 use mach.type.query.subst;
 use type_scan: mach.type.scan;
@@ -34,7 +35,7 @@ fun query_walk(q: *type_query.Query, scan: *type_scan.Scan, edges: visit.Edges,
     ret visit.Walk[type_query.Query]{types: q.types, status: q.status, scan: scan, once: true, edges: edges, ctx: q, leaf: leaf};
 }
 
-# a secret anywhere a type is spelled, through the declaration an instance names; a
+# a secret anywhere a type is spelled, through the declaration an instance names. a
 # nominal with no field table, or a kind no case covers, cannot be shown clear. a type whose
 # answer the store settled is not walked again, and every type entered is kept, so a walk that
 # finds no secret settles them all
@@ -57,8 +58,8 @@ fun secret_leaf(sp: *Spelled, tid: type_kind.TypeId, t: *type.Type) visit.Verdic
         ret visit.FOUND;
     }
     val k: type_kind.TypeKind = t.kind;
-    if (k == type_kind.TYPE_SECRET)                                                                                               { ret visit.FOUND; }
-    if (k == type_kind.TYPE_POINTER || k == type_kind.TYPE_ARRAY || k == type_kind.TYPE_RUNTIME_ARRAY || k == type_kind.TYPE_FUN) { ret visit.DESCEND; }
+    if (k == type_kind.TYPE_SECRET)                                                        { ret visit.FOUND; }
+    if (k == type_kind.TYPE_POINTER || type_kind.is_arrayed(k) || k == type_kind.TYPE_FUN) { ret visit.DESCEND; }
     if (k == type_kind.TYPE_INSTANCE) {
         if (type_kind.is_error(t.data.instance.nominal)) { ret visit.FOUND; }
         ret visit.DESCEND;
@@ -107,16 +108,16 @@ fun spelled_set(q: *type_query.Query, tid: type_kind.TypeId, secret: bool) {
 }
 
 # whether any of a module's `len` resolved types reaches a secret
-pub fun module_secret(s: *session.Session, resolved: *type_kind.TypeId, len: u32) res[bool, fail.Fail] {
+pub fun module_secret(types: *type.TypeInterner, facts: *type_query.Facts, resolved: *type_kind.TypeId, len: u32) res[bool, fail.Fail] {
     var status: report_phase.PhaseStatus = report_phase.accepted();
-    var q:      type_query.Query         = type_query.Query{types: s.types, facts: s.type_facts, status: ?status};
+    var q:      type_query.Query         = type_query.Query{types: types, facts: facts, status: ?status};
     ret type_query.answer[bool](?q, module_secret_in(?q, resolved, len));
 }
 
 fun tag_leaf(q: *type_query.Query, tid: type_kind.TypeId, t: *type.Type) visit.Verdict {
-    if (type.is_tag(q.types, tid))                                                                                   { ret visit.FOUND; }
-    if (t.kind == type_kind.TYPE_SECRET || t.kind == type_kind.TYPE_ARRAY || t.kind == type_kind.TYPE_RUNTIME_ARRAY) { ret visit.DESCEND; }
-    if (t.kind == type_kind.TYPE_REC || t.kind == type_kind.TYPE_UNI)                                                { ret visit.DESCEND; }
+    if (type.is_tag(q.types, tid))                                       { ret visit.FOUND; }
+    if (t.kind == type_kind.TYPE_SECRET || type_kind.is_arrayed(t.kind)) { ret visit.DESCEND; }
+    if (t.kind == type_kind.TYPE_REC || t.kind == type_kind.TYPE_UNI)    { ret visit.DESCEND; }
     if (t.kind == type_kind.TYPE_INSTANCE) {
         subst.ensure(q, tid);
         ret visit.DESCEND;
@@ -125,9 +126,9 @@ fun tag_leaf(q: *type_query.Query, tid: type_kind.TypeId, t: *type.Type) visit.V
 }
 
 # whether `tid` holds a tag value in its own storage
-pub fun tag_value(s: *session.Session, tid: type_kind.TypeId) res[bool, fail.Fail] {
+pub fun tag_value(types: *type.TypeInterner, facts: *type_query.Facts, tid: type_kind.TypeId) res[bool, fail.Fail] {
     var status: report_phase.PhaseStatus = report_phase.accepted();
-    var q:      type_query.Query         = type_query.Query{types: s.types, facts: s.type_facts, status: ?status};
+    var q:      type_query.Query         = type_query.Query{types: types, facts: facts, status: ?status};
     var scan:   type_scan.Scan;
     if (!type_query.scan_begin(?q, ?scan)) { ret type_query.answer[bool](?q, false); }
     fin { type_query.scan_end(?q, ?scan); }
@@ -135,9 +136,86 @@ pub fun tag_value(s: *session.Session, tid: type_kind.TypeId) res[bool, fail.Fai
     ret type_query.answer[bool](?q, visit.reaches[type_query.Query](?w, tid));
 }
 
+# a walk for an ABI type in what a value stores
+rec Stored {
+    q: *type_query.Query;
+    # an aggregate met had no field table yet, so a clear answer is this moment's only
+    unsettled: bool;
+}
+
+fun abi_leaf(st: *Stored, tid: type_kind.TypeId, t: *type.Type) visit.Verdict {
+    val k: type_kind.TypeKind = t.kind;
+    if (k == type_kind.TYPE_ABI)                                                              { ret visit.FOUND; }
+    if (k == type_kind.TYPE_SECRET || k == type_kind.TYPE_POINTER || type_kind.is_arrayed(k)) { ret visit.DESCEND; }
+    # a declared aggregate is refused at its own field, and one no declaration states is held here
+    if (k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI) {
+        if (intern.str_is_nil(t.data.nominal.syntax)) { ret visit.PRUNE; }
+        if (!has_table(st.q, tid)) {
+            st.unsettled = true;
+            ret visit.PRUNE;
+        }
+        ret visit.DESCEND;
+    }
+    if (k != type_kind.TYPE_INSTANCE) { ret visit.PRUNE; }
+    # the instances of a generic that grows its argument have no end to walk to, and each holds
+    # what its arguments do
+    if (expansive.nominal(st.q, t.data.instance.nominal)) {
+        if (arguments_abi(st.q, t)) { ret visit.FOUND; }
+        ret visit.PRUNE;
+    }
+    subst.ensure(st.q, tid);
+    if (!has_table(st.q, tid)) {
+        st.unsettled = true;
+        ret visit.PRUNE;
+    }
+    ret visit.DESCEND;
+}
+
+fun spelled_abi_leaf(q: *type_query.Query, tid: type_kind.TypeId, t: *type.Type) visit.Verdict {
+    if (t.kind == type_kind.TYPE_ABI) { ret visit.FOUND; }
+    ret visit.DESCEND;
+}
+
+# whether an argument of the instance `t` spells an ABI type
+fun arguments_abi(q: *type_query.Query, t: *type.Type) bool {
+    var i: u32 = 0;
+    for (i < t.data.instance.args_len) {
+        val opt_arg: opt[type_kind.TypeId] = type.get_param(q.types, t.data.instance.args_start + i);
+        if (sel opt_arg.some) {
+            var w: visit.Walk[type_query.Query] = query_walk(q, nil, visit.EDGE_BASE | visit.EDGE_ELEMENT | visit.EDGE_POINTEE | visit.EDGE_ARGUMENT, spelled_abi_leaf);
+            w.once = false;
+            if (visit.reaches[type_query.Query](?w, opt_arg.some)) { ret true; }
+        }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# whether a value of `tid` is an ABI type or stores one, in the fields of an instance or of an
+# aggregate no declaration names, or points at one. a declared aggregate's own fields are its
+# declaration's to answer for
+pub fun abi_type(types: *type.TypeInterner, facts: *type_query.Facts, tid: type_kind.TypeId) res[bool, fail.Fail] {
+    val opt_known: opt[bool] = type.projected_get(types, tid, type.PROJECTED_STORES_ABI);
+    if (sel opt_known.some) { ret res[bool, fail.Fail].ok{opt_known.some}; }
+    var status: report_phase.PhaseStatus = report_phase.accepted();
+    var q:      type_query.Query         = type_query.Query{types: types, facts: facts, status: ?status};
+    var scan:   type_scan.Scan;
+    if (!type_query.scan_begin(?q, ?scan)) { ret type_query.answer[bool](?q, false); }
+    fin { type_query.scan_end(?q, ?scan); }
+    var st: Stored             = Stored{q: ?q, unsettled: false};
+    var w:  visit.Walk[Stored] = visit.Walk[Stored]{types: q.types, status: q.status, scan: ?scan, once: true,
+        edges: visit.EDGES_VALUE | visit.EDGE_POINTEE, ctx: ?st, leaf: abi_leaf};
+    val found:  bool                 = visit.reaches[Stored](?w, tid);
+    val answer: res[bool, fail.Fail] = type_query.answer[bool](?q, found);
+    if (sel answer.err || (st.unsettled && !found)) { ret answer; }
+    val err_kept: err[fail.Fail] = type.projected_set(types, tid, type.PROJECTED_STORES_ABI, found);
+    if (sel err_kept.err) { ret res[bool, fail.Fail].err{err_kept.err}; }
+    ret answer;
+}
+
 fun vector_leaf(q: *type_query.Query, tid: type_kind.TypeId, t: *type.Type) visit.Verdict {
-    if (type.is_vector(q.types, tid))                                                                                { ret visit.FOUND; }
-    if (t.kind == type_kind.TYPE_SECRET || t.kind == type_kind.TYPE_ARRAY || t.kind == type_kind.TYPE_RUNTIME_ARRAY) { ret visit.DESCEND; }
+    if (type.is_vector(q.types, tid))                                    { ret visit.FOUND; }
+    if (t.kind == type_kind.TYPE_SECRET || type_kind.is_arrayed(t.kind)) { ret visit.DESCEND; }
     if (t.kind == type_kind.TYPE_REC || t.kind == type_kind.TYPE_UNI || t.kind == type_kind.TYPE_TAG || t.kind == type_kind.TYPE_INSTANCE) {
         if (!has_table(q, tid)) { ret visit.PRUNE; }
         ret visit.DESCEND;
@@ -161,7 +239,7 @@ fun union_leaf(q: *type_query.Query, tid: type_kind.TypeId, t: *type.Type) visit
         if (!has_table(q, tid))                                   { ret visit.FOUND; }
         ret visit.DESCEND;
     }
-    if (k == type_kind.TYPE_POINTER || k == type_kind.TYPE_ARRAY || k == type_kind.TYPE_RUNTIME_ARRAY || k == type_kind.TYPE_SECRET || k == type_kind.TYPE_FUN
+    if (k == type_kind.TYPE_POINTER || type_kind.is_arrayed(k) || k == type_kind.TYPE_SECRET || k == type_kind.TYPE_FUN
         || k == type_kind.TYPE_INSTANCE) {
         ret visit.DESCEND;
     }
@@ -177,4 +255,130 @@ pub fun generic_union(q: *type_query.Query, nominal: type_kind.TypeId) bool {
     var w: visit.Walk[type_query.Query] = query_walk(q, ?scan,
         visit.EDGES_SPELLING | visit.EDGE_DECLARATION | visit.EDGE_FIELD, union_leaf);
     ret visit.reaches[type_query.Query](?w, nominal);
+}
+
+# what one question about storage by value has met. every type is entered once, and an instance
+# is entered as its generic's own fields, never substituted: whether an argument is stored is a
+# fact of the generic, the same at each instance, so a generic that grows through itself has a
+# finite answer
+# ---
+# q:         the query
+# scan:      the types entered
+# work:      the types met and not entered yet
+# instances: the instances entered
+# params:    the type parameters stored by value in some generic entered
+rec Storage {
+    q:         *type_query.Query;
+    scan:      type_scan.Scan;
+    work:      Vector[type_kind.TypeId];
+    instances: Vector[type_kind.TypeId];
+    params:    Vector[type_kind.TypeId];
+}
+
+# `tid` pushed onto one of the storage walk's lists, false, with the failure recorded, when it
+# cannot be
+fun storage_push(st: *Storage, list: *Vector[type_kind.TypeId], tid: type_kind.TypeId) bool {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](list, tid);
+    if (sel res_pushed.err) {
+        type_query.refused(st.q, res_pushed.err);
+        ret false;
+    }
+    ret true;
+}
+
+# meets the argument instance `instance` gives type parameter `param`, when the instance's generic
+# is the one that owns it
+fun storage_argument(st: *Storage, instance: type_kind.TypeId, param: type_kind.TypeId) {
+    val opt_instance: opt[*type.Type] = type.get(st.q.types, instance);
+    if (sel opt_instance.none) { ret; }
+    val it:        *type.Type      = opt_instance.some;
+    val opt_param: opt[*type.Type] = type.get(st.q.types, param);
+    if (sel opt_param.none) { ret; }
+    val p:           *type.Type      = opt_param.some;
+    val opt_nominal: opt[*type.Type] = type.get(st.q.types, it.data.instance.nominal);
+    if (sel opt_nominal.none) { ret; }
+    val nom: *type.Type        = opt_nominal.some;
+    var who: type.GenericOwner = type.GenericOwner{owner: nom.data.nominal.owner, name: nom.data.nominal.name, kind: nom.kind};
+    if (!type.param_owned_by(?p.data.generic_param, ?who))       { ret; }
+    if (p.data.generic_param.index >= it.data.instance.args_len) { ret; }
+
+    val opt_arg: opt[type_kind.TypeId] = type.get_param(st.q.types, it.data.instance.args_start + p.data.generic_param.index);
+    if (sel opt_arg.none) {
+        type_query.failed(st.q, fail.message("type walk: an argument list runs past the store"));
+        ret;
+    }
+    storage_push(st, ?st.work, opt_arg.some);
+}
+
+# enters `tid`, meeting what it stores by value
+fun storage_enter(st: *Storage, tid: type_kind.TypeId) {
+    val opt_type: opt[*type.Type] = type.get(st.q.types, tid);
+    if (sel opt_type.none) { ret; }
+    val t: *type.Type = opt_type.some;
+    if (t.kind == type_kind.TYPE_SECRET)        { storage_push(st, ?st.work, t.data.secret.base); }
+    or (t.kind == type_kind.TYPE_ARRAY)         { storage_push(st, ?st.work, t.data.array.base); }
+    or (t.kind == type_kind.TYPE_OPEN_ARRAY)    { storage_push(st, ?st.work, t.data.open.base); }
+    or (t.kind == type_kind.TYPE_RUNTIME_ARRAY) { storage_push(st, ?st.work, t.data.runtime.base); }
+    or (t.kind == type_kind.TYPE_REC || t.kind == type_kind.TYPE_UNI || t.kind == type_kind.TYPE_TAG) {
+        val n: u32 = type.field_count(st.q.types, tid);
+        var i: u32 = 0;
+        for (i < n) {
+            val opt_field: opt[*type_field.Entry] = type.field_at(st.q.types, tid, i);
+            if (sel opt_field.some && !storage_push(st, ?st.work, opt_field.some.ty)) { ret; }
+            i = i + 1;
+        }
+    }
+    or (t.kind == type_kind.TYPE_INSTANCE) {
+        # each stored parameter already met may be this generic's, and each met later looks here
+        if (!storage_push(st, ?st.work, t.data.instance.nominal)) { ret; }
+        if (!storage_push(st, ?st.instances, tid))                { ret; }
+        var p: usize = 0;
+        for (p < st.params.len) {
+            storage_argument(st, tid, st.params.data[p]);
+            p = p + 1;
+        }
+    }
+    or (t.kind == type_kind.TYPE_GENERIC_PARAM) {
+        if (!storage_push(st, ?st.params, tid)) { ret; }
+        var n: usize = 0;
+        for (n < st.instances.len) {
+            storage_argument(st, st.instances.data[n], tid);
+            n = n + 1;
+        }
+    }
+}
+
+# whether a value of type `tid` stores one of record, union or tag `target` in its own bytes,
+# through arrays, fields and the arguments a generic stores. an argument a generic holds only
+# behind a pointer, or not at all, is not stored, and an array of no elements stores its element,
+# since it takes its alignment
+# ---
+# q:      the query
+# tid:    the type asked about
+# target: the record, union or tag, or the generic one is declared by
+# ret:    the answer, false once the query has failed
+pub fun stores(q: *type_query.Query, tid: type_kind.TypeId, target: type_kind.TypeId) bool {
+    if (type_kind.is_nil(target) || type_kind.is_error(target)) { ret false; }
+    var st: Storage;
+    st.q = q;
+    if (!type_query.scan_begin(q, ?st.scan)) { ret false; }
+    st.work      = collections_vector.init[type_kind.TypeId](q.types.a);
+    st.instances = collections_vector.init[type_kind.TypeId](q.types.a);
+    st.params    = collections_vector.init[type_kind.TypeId](q.types.a);
+    fin {
+        collections_vector.dnit[type_kind.TypeId](?st.params);
+        collections_vector.dnit[type_kind.TypeId](?st.instances);
+        collections_vector.dnit[type_kind.TypeId](?st.work);
+        type_query.scan_end(q, ?st.scan);
+    }
+
+    var at: type_kind.TypeId = tid;
+    for {
+        if (type_kind.same(at, target))             { ret true; }
+        if (type_query.scan_fresh(q, ?st.scan, at)) { storage_enter(?st, at); }
+        if (sel q.status.kind.internal)             { ret false; }
+        val opt_next: opt[type_kind.TypeId] = collections_vector.pop[type_kind.TypeId](?st.work);
+        if (sel opt_next.none) { ret false; }
+        at = opt_next.some;
+    }
 }

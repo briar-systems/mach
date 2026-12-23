@@ -47,16 +47,21 @@ Rewritten by `mach migrate`:
 | `[project] mach` that only 7 admits, as `^7` | `^8`, the range `mach init` writes. A range 8 admits, as `>=7.17.0, <9`, is left as written |
 | `lgdtw`, `lgdtd`, `lidtw`, `lidtd`, `sgdtw`, `sgdtd`, `sidtw`, `sidtd` in an x86 `asm` body | `lgdt`, `lidt`, `sgdt`, `sidt`, which take the addressing of the width they are read at |
 | `ljmp sel, off`, `lcall sel, off` | `jmp sel:off`, `call sel:off` |
+| `ljmp [m]`, `lcall [m]`, with or without a size word | `jmp far word [m]`, `call far word [m]` under `.code16` and `.code32`, `jmp far qword [m]`, `call far qword [m]` in 64-bit code |
 | `jmp fword [m]`, `call fword [m]` | `jmp far dword [m]`, `call far dword [m]` |
 
 Mach 7's masc took a width suffix only at the width it names and a far pair only
-below `.code64`, so each rewrite encodes the bytes the old spelling did, at the
-width it was read at. A mnemonic is matched in any case and written in lowercase.
+below `.code64`. It ignored a size word on `ljmp` and `lcall` through memory and
+took the pointer's size from the code width, m16:16 under `.code32` as under
+`.code16`. Each rewrite encodes the bytes the old spelling did, at the width it was
+read at, so a `ljmp dword [m]` becomes `jmp far word [m]` under `.code32`. Write
+`dword` by hand if m16:32 was meant. A mnemonic is matched in any case and written in lowercase.
 
 Reported, and left for you to change:
 
 | 7 | 8 |
 |---|---|
+| an `ljmp` or `lcall` whose operands are neither a `sel, off` pair nor a `[m]` it can see, such as a `{name}` | `jmp sel:off` or `jmp far word [m]`, with `dword` or `qword` by the pointer's offset |
 | a `[dep]` git dependency with no `pin`, pinned by a gitlink | `pin` in `mach.toml`. Once migrated, run `mach dep update <path> --all` to write every pin, then remove the gitlinks (`git rm --cached dep/<id>`) and `.gitmodules`. `dep/` may then be left out of the repository |
 | a `git` source that is no `https://` or `file://` URL: a local path, `ssh://`, `git://`, `http://` or git's `host:path` | a `path` dependency or a `file://` URL for a local directory, and an `https://` URL with a token for a private host, a choice only the author can make |
 | `#[intrinsic("mirl", "ir", "atomic.sub", ...)]` | `atomic.add`, with each call passing the negated value |

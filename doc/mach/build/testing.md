@@ -18,7 +18,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 | Functions | |
 | :--- | :--- |
-| [`collect_scope`](#collect_scope) | col is the unit's test declarations in module order; the scope owns it from here |
+| [`collect_scope`](#collect_scope) | col is the unit's test declarations in module order |
 | [`scope_dnit`](#scope_dnit) | release what the scope holds and leave it empty, which a scope already empty survives |
 | [`record_tests`](#record_tests) | record each selected test in `bo`, in selection order, as the runner reads it |
 | [`link_dispatcher`](#link_dispatcher) | synthesize the dispatcher over the selected tests, write its object to `dispatcher`, and link it with the test objects and the normal objects into `artifact`, answering what the link read |
@@ -56,7 +56,7 @@ the tests a test build collected and the ones its run selects
 pub fun collect_scope(p: *mach.compile.project.Project, col: mach.lower.testrunner.Collected, sc: *TestScope) err[mach.base.fail.Fail]
 ```
 
-col is the unit's test declarations in module order; the scope owns it from here
+col is the unit's test declarations in module order. the scope owns it from here
 
 ### scope_dnit
 
@@ -75,7 +75,7 @@ release what the scope holds and leave it empty, which a scope already empty sur
 
 ```mach
 pub fun record_tests(p: *mach.compile.project.Project, sc: *TestScope, exe: *u8, target: str, profile: str,
-    bo: *mach.build.outcome.BuildOutcome, oa: *std.allocator.Allocator) err[mach.base.fail.Fail]
+    bo: *mach.build.outcome.BuildOutcome) err[mach.base.fail.Fail]
 ```
 
 record each selected test in `bo`, in selection order, as the runner reads it
@@ -88,7 +88,6 @@ record each selected test in `bo`, in selection order, as the runner reads it
 | `target` | the name of the target they were built for |
 | `profile` | the profile they were built under |
 | `bo` | the outcome that records them, keeping its own copies |
-| `oa` | the outcome's allocator, which recording does not read |
 | **returns** | ok, or the failure of the first test that could not be recorded |
 
 ### link_dispatcher

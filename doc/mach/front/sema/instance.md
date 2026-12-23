@@ -11,16 +11,16 @@ typing, which the module's typing tables hold, each instance has a root frame, a
 `$each` iteration has a frame under the frame its statement was typed in. a frame holds
 what its typing decided differently from its parent's: expression and binding types, the
 instance each call names, the verdict of each comptime gate, the constant array each
-`$each` over one reads, and each type node a comptime parameter or loop variable sizes. a lookup walks a frame and its parents, and a miss falls to the
-module's typing tables
+`$each` over one reads, and each type node a comptime parameter or loop variable sizes. a
+lookup walks a frame and its parents, and a miss falls to the module's typing tables
 
 Source: [`src/front/sema/instance.mach`](../../../../src/front/sema/instance.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.session.module`](../../session/module.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.session.module`](../../session/module.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Kind`](#kind) | `def` |  |
+| [`Kind`](#kind) | `def` | what sets an instance apart from its template: its type arguments alone, the values of its `$` parameters too, or the types of a pack |
 | [`Instance`](#instance) | `rec` | one instance of a declaration, keyed by its kind, origin, declaration and arguments |
 | [`Frame`](#frame) | `rec` | one typing of a stretch of syntax, holding what it decided apart from its parent |
 | [`Set`](#set) | `rec` | a module's instances and every frame of their typing |
@@ -28,13 +28,17 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 | Functions | |
 | :--- | :--- |
+| [`reads`](#reads) | the modules the instance `item` names: its declaring module first, then every module declaring a type its arguments or pack name |
+| [`value_reads`](#value_reads) | the modules declaring a function `item`'s comptime values name, or a type an instance among them names, each pushed onto `out`: the instance's code calls such a function under its own name |
 | [`init`](#init) | an instance set holding only frame 0, the module's own typing |
+| [`of_function`](#of_function) | the instance of the generic function `decl` of `origin` a type instance stands for |
 | [`dnit`](#dnit) | release an instance set; a nil set, or one never made, holds nothing |
 | [`count`](#count) | how many instances `set` holds, zero for a nil set |
 | [`at`](#at) | the instance `id`, which must be below `count` |
 | [`add`](#add) | the instance `item` names, added when no instance has its key; the arrays it points at are copied, and its frame and chain are the set's to fill |
 | [`copy`](#copy) | an owned copy of `src`, every instance's arrays and every frame's tables its own, drawn from `alloc`: a set read where `src` is not, as an importer's lowering reads the set its module's template publishes |
 | [`find`](#find) | the instance with `item`'s key, if the set holds one |
+| [`key_same`](#key_same) | whether `a` and `b`, of one set or of two, are one instance: the same declaration at the same arguments |
 | [`iteration_at`](#iteration_at) | the frame of iteration `index` of the `$each` at `stmt` typed in frame `parent` |
 | [`iteration_add`](#iteration_add) | the frame of an iteration, made the first time it is typed |
 | [`frame_is_iteration`](#frame_is_iteration) | an iteration's frame, rather than an instance's or the module's |
@@ -66,7 +70,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `KIND_TYPE` | `Kind` | `0` |  |
 | `KIND_VALUE` | `Kind` | `1` |  |
 | `KIND_PACK` | `Kind` | `2` |  |
-| `NONE` | `u32` | `0xFFFFFFFF` |  |
+| `NONE` | `u32` | `0xFFFFFFFF` | no frame, instance or other index of this module's tables |
 | `FRAME_TEMPLATE` | `u32` | `0` | the module's own typing, held by its typing tables |
 | `CASE_UNTYPED` | `u32` | `0` | a tag place read whole that no walk has typed yet |
 | `CASE_NONE` | `u32` | `1` | a tag place read whole where no live guard fixes its case, on some walk that typed it |
@@ -78,6 +82,9 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 ```mach
 pub def Kind: u8
 ```
+
+what sets an instance apart from its template: its type arguments alone, the values of its `$`
+parameters too, or the types of a pack
 
 ### Instance
 
@@ -199,6 +206,32 @@ the instance an `add` names
 
 ## Functions
 
+### reads
+
+```mach
+pub fun reads(modules: *mach.session.module.Registry, types: *mach.type.TypeInterner, item: *Instance, out: *std.collections.vector.Vector[mach.session.module.ModuleId]) err[mach.base.fail.Fail]
+```
+
+the modules the instance `item` names: its declaring module first, then every module declaring
+a type its arguments or pack name
+
+| Parameter | |
+| :--- | :--- |
+| `modules` | the registry of the loaded modules |
+| `types` | the table the instance's types are read in |
+| `item` | the instance |
+| `out` | receives the modules, one named twice pushed twice |
+| **returns** | ok, or the allocator's refusal |
+
+### value_reads
+
+```mach
+pub fun value_reads(modules: *mach.session.module.Registry, types: *mach.type.TypeInterner, item: *Instance, out: *std.collections.vector.Vector[mach.session.module.ModuleId]) err[mach.base.fail.Fail]
+```
+
+the modules declaring a function `item`'s comptime values name, or a type an instance among them
+names, each pushed onto `out`: the instance's code calls such a function under its own name
+
 ### init
 
 ```mach
@@ -211,6 +244,23 @@ an instance set holding only frame 0, the module's own typing
 | :--- | :--- |
 | `alloc` | the allocator the set is held in |
 | **returns** | the set, released with `dnit`, or the failure of allocating its first frame |
+
+### of_function
+
+```mach
+pub fun of_function(types: *mach.type.TypeInterner, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId, canon: mach.base.intern.StrId, key: mach.type.kind.TypeId) opt[Instance]
+```
+
+the instance of the generic function `decl` of `origin` a type instance stands for
+
+| Parameter | |
+| :--- | :--- |
+| `types` | the type store holding `key` |
+| `origin` | the module declaring the generic |
+| `decl` | its declaration there |
+| `canon` | the name its module defines it under |
+| `key` | its signature and type arguments, as one type instance |
+| **returns** | the instance, whose arguments the type store owns, with no site, frame or chain; none when `key` is no type instance |
 
 ### dnit
 
@@ -279,6 +329,20 @@ pub fun find(set: *Set, item: *Instance) opt[u32]
 ```
 
 the instance with `item`'s key, if the set holds one
+
+### key_same
+
+```mach
+pub fun key_same(a: *Instance, b: *Instance) bool
+```
+
+whether `a` and `b`, of one set or of two, are one instance: the same declaration at the same arguments
+
+| Parameter | |
+| :--- | :--- |
+| `a` | an instance |
+| `b` | an instance of the same build |
+| **returns** | true when their kinds, origins, declarations, type arguments, pack types and values agree |
 
 ### iteration_at
 

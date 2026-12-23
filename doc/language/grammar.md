@@ -220,13 +220,18 @@ tokens and are otherwise discarded.
 
 The lexer has no fall-through quote or reserved class: any byte that begins
 none of the token forms above is an **unexpected character**. The lexer
-records it, emits a one-byte `ERROR` token (`KIND_ERROR`) for it, and
-continues. A control byte (below `0x20`, other than the tab and line breaks
+records it, emits an `ERROR` token (`KIND_ERROR`) for it, and continues. The
+token is one byte long, except that a run of non-ASCII bytes is one token and
+one error. A control byte (below `0x20`, other than the tab and line breaks
 above, or `0x7f`) is refused as `source.control_char`. Every other such byte
 is refused as `source.unexpected_char`. A non-ASCII byte (`0x80` and above)
 reads `this character is not allowed. source text must be ASCII`, and a
 printable ASCII byte that begins no token, such as the backtick or a lone
 backslash, reads `this character begins no token`.
+
+A UTF-8 byte order mark at the start of a source file or of `mach.toml` is not
+skipped. It is one error that names it, `source.unexpected_char` in a source and
+`toml.malformed` in a manifest, and the rest of a source is read as usual.
 
 The backtick `` ` `` is not a token: it is an unexpected character wherever it
 appears, refused as `source.unexpected_char`. `#[` is the two-byte attribute-open token (`KIND_ATTRIBUTE_OPEN`) that

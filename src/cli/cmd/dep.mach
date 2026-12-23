@@ -11,7 +11,7 @@
 # the tag. `closure` is checked only against the closure's projects whose copy is at its pin: when
 # one is missing, stale or unreadable, `closure` is `-` (null in records) for every release, never
 # `ok`, and a sentence names each such project and points at `mach dep pull`. `latest` marks the
-# highest candidate that is no pre-release, in the view of a remote; a declared dependency marks
+# highest candidate that is no pre-release, in the view of a remote. a declared dependency marks
 # its `pinned` release instead. commits are shown by their first 12 characters, as `dep list`
 # shows pins.
 
@@ -42,11 +42,11 @@ use std.types.string.str_is_empty;
 use A: std.allocator;
 
 use mach.cli.args;
-use cli_diagnostic: mach.cli.diagnostic;
 use mach.cli.exit;
 use mach.cli.pages;
+use cli_report:        mach.cli.report;
+use report_dependency: mach.cli.report.dependency;
 use mach.cli.util;
-use mach.compile.project;
 use manifest_dep:       mach.manifest.dep;
 use manifest_load:      mach.manifest.load;
 use manifest_operation: mach.manifest.operation;
@@ -75,7 +75,7 @@ val REF: std_args.Flag = std_args.Flag{long: "ref", short: 0, value: "branch/<n>
 # `--range <range>`
 val RANGE: std_args.Flag = std_args.Flag{long: "range", short: 0, value: "range", repeat: false, negatable: false, help: "select releases in a version range (default: ^ of the newest compatible)"};
 # `--purge`
-val PURGE: std_args.Flag = std_args.Flag{long: "purge", short: 0, value: nil, repeat: false, negatable: false, help: "also delete the dependency directory"};
+val PURGE: std_args.Flag = std_args.Flag{long: "purge", short: 0, value: nil, repeat: false, negatable: false, help: "also delete the directories the removal orphans"};
 # `--lowest`
 val LOWEST: std_args.Flag = std_args.Flag{long: "lowest", short: 0, value: nil, repeat: false, negatable: false, help: "select the lowest release every range accepts"};
 # `--release`
@@ -208,7 +208,7 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     # one operand of `info` is a source, which no project need hold
     if (action == ?INFO && args.operand(inv, 1) == nil) { ret dep_info(cx, nil, args.operand(inv, 0)); }
     val project: *u8                                  = args.operand(inv, 0);
-    val res_loc: res[util.ProjectLocation, fail.Fail] = util.resolve_project_location(cx.a, project::str);
+    val res_loc: res[util.ProjectLocation, fail.Fail] = util.resolve_project_location(cx.a, cx.report, project::str);
     if (sel res_loc.err) {
         val res_said: res[str, std_format.FormatError] = std_format.sprint(cx.a, "mach dep {} cannot find project '{}' ({})", action.name, project::str, fail.describe(res_loc.err));
         if (sel res_said.err) { ret res[i64, fail.Fail].err{res_loc.err}; }
@@ -217,9 +217,9 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     val root: str = res_loc.ok.root;
     val name: *u8 = args.operand(inv, 1);
 
-    val a:       *A.Allocator           = cx.a;
-    val environ: system_os.Environment  = cx.environ;
-    val r:       *cli_diagnostic.Report = cx.report;
+    val a:       *A.Allocator          = cx.a;
+    val environ: system_os.Environment = cx.environ;
+    val r:       *cli_report.Report    = cx.report;
     if (action == ?LIST)     { ret dep_list(a, r, root, environ); }
     if (action == ?INFO)     { ret dep_info(cx, root, name); }
     if (action == ?ADD)      { ret dep_add(a, r, root, name, ?parsed, environ); }
@@ -230,13 +230,96 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     ret verify_project(a, r, root, parsed.release, environ);
 }
 
-# a session for a dependency action, running git in environ
-fun dep_session(a: *A.Allocator, r: *cli_diagnostic.Report, environ: system_os.Environment) res[session.Session, fail.Fail] {
+# one dependency action: the session it runs in, the report the package manager writes to and,
+# where the action works the closure itself, the operation open on it. it holds pointers into
+# itself, so it is filled in place by `action_begin` and never copied
+# ---
+# s:    the session, running git in the caller's environment
+# rep:  the report, rendered into the command's own
+# op:   the operation on the project's closure, live while `open`
+# open: `op` has yet to be ended
+pub rec Action {
+    s:    session.Session;
+    rep:  report.Report;
+    op:   package_closure.Operation;
+    open: bool;
+}
+
+# start `act`'s session and report and, when `root` is given, an operation on the project there
+# ---
+# act:     filled in, released with `action_dnit`
+# a:       owns what the action allocates
+# r:       the command's report
+# environ: the environment git runs in
+# root:    the project whose closure the action works, nil for one that opens no operation
+# ret:     the failure that kept the action from starting, nothing then held
+pub fun action_begin(act: *Action, a: *A.Allocator, r: *cli_report.Report, environ: system_os.Environment, root: str) err[fail.Fail] {
     val res_init_in: res[session.Session, fail.Fail] = session.init_in(a, r.sources);
-    if (sel res_init_in.err) { ret res[session.Session, fail.Fail].err{fail.prefixed(a, "cannot start a session", res_init_in.err)}; }
-    var s: session.Session = res_init_in.ok;
-    s.environ = environ;
-    ret res[session.Session, fail.Fail].ok{s};
+    if (sel res_init_in.err) { ret err[fail.Fail].err{fail.prefixed(a, "cannot start a session", res_init_in.err)}; }
+    act.s         = res_init_in.ok;
+    act.s.environ = environ;
+    act.rep       = report_dependency.dependency_report(a, r);
+    act.open      = false;
+    if (root == nil) { ret err[fail.Fail].ok{}; }
+
+    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?act.s, a, root, ?act.rep);
+    if (sel res_opened.err) {
+        action_dnit(act);
+        ret err[fail.Fail].err{res_opened.err};
+    }
+    act.op   = res_opened.ok;
+    act.open = true;
+    ret err[fail.Fail].ok{};
+}
+
+# end `act`'s operation, if it has one open, and render how the action ran
+# ---
+# act: the action
+# ran: how its work went
+# ret: exit.OK, or the code `exit.of` maps the rendered failure to
+pub fun action_end(act: *Action, ran: err[fail.Fail]) i64 {
+    var outcome: err[fail.Fail] = ran;
+    if (act.open) {
+        act.open = false;
+        outcome  = package_closure.ended(?act.op, ran);
+    }
+    ret report_dependency.dependency_outcome(?act.rep, outcome);
+}
+
+# release what `act` holds. an operation left open, by a return that reports its own failure, is
+# released with it
+# ---
+# act: the action
+pub fun action_dnit(act: *Action) {
+    if (act.open) {
+        act.open = false;
+        package_closure.dnit(?act.op);
+    }
+    report.dnit(?act.rep);
+    session.dnit(?act.s);
+}
+
+# run a fetching call under the live line: `fetch_begin` before it and `fetch_end` after it,
+# which logs the stage with its time and the sources it read
+# ---
+# act: the action whose report counts the fetches
+# r:   the command's report
+# ret: when the stage began
+fun fetch_begin(act: *Action, r: *cli_report.Report) readout.Instant {
+    # each remote's releases are fetched as the walk finds it, so the live line counts none
+    report.stage(?act.rep, 0);
+    cli_report.live_begin(r, report_dependency.FETCH_LABEL);
+    ret readout.sample();
+}
+
+# close the stage `fetch_begin` opened at `began`
+fun fetch_end(act: *Action, r: *cli_report.Report, began: readout.Instant) {
+    cli_report.live_end(r);
+    if (act.rep.fetches == 0) { ret; }
+    var t:  layout.Text;
+    var tw: io_writer.Writer = layout.text_writer(?t);
+    std_format.format(?tw, "{} {}", act.rep.fetches::u64, layout.noun(act.rep.fetches::u64, "source", "sources"));
+    cli_report.log_stage(r, report_dependency.FETCH_LABEL, readout.elapsed(began), layout.text_end(?t));
 }
 
 # `mach dep pull`: realize the dependency closure of a project (package_pull.project_closure)
@@ -247,18 +330,16 @@ fun dep_session(a: *A.Allocator, r: *cli_diagnostic.Report, environ: system_os.E
 # environ: the environment git runs in
 # ret:     exit.OK when realized, the code `exit.of` maps the rendered failure to, or the failure
 #          that kept the pull from starting
-fun pull_project(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, quiet: bool, environ: system_os.Environment) res[i64, fail.Fail] {
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, package_pull.project_closure(?s, a, root, quiet, ?rep))};
+fun pull_project(a: *A.Allocator, r: *cli_report.Report, root: str, quiet: bool, environ: system_os.Environment) res[i64, fail.Fail] {
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, environ, nil);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+    ret res[i64, fail.Fail].ok{action_end(?act, package_pull.project_closure(?act.s, a, root, quiet, ?act.rep))};
 }
 
 # `mach dep verify`: check that every dependency of a project is realized and consistent
-# without changing anything (package_verify.project_closure); prints "ok" on success
+# without changing anything (package_verify.project_closure). prints "ok" on success
 # ---
 # a:       owns what the check allocates
 # root:    the project root directory
@@ -266,54 +347,40 @@ fun pull_project(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, quiet: b
 # environ: the environment git runs in
 # ret:     exit.OK when verified, exit.USER for a directory outside the closure, otherwise the
 #          code `exit.of` maps the rendered failure to, or the failure that kept it from starting
-fun verify_project(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, release: bool, environ: system_os.Environment) res[i64, fail.Fail] {
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    val rc: i64 = cli_diagnostic.dependency_outcome(?rep, package_verify.project_closure(?s, a, root, release, ?rep));
-    if (rc == exit.OK && cli_diagnostic.results_shown(r)) { layout.result(cli_diagnostic.out(r), layout.VERIFIED, root, nil, 0); }
+fun verify_project(a: *A.Allocator, r: *cli_report.Report, root: str, release: bool, environ: system_os.Environment) res[i64, fail.Fail] {
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, environ, nil);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+    val rc: i64 = action_end(?act, package_verify.project_closure(?act.s, a, root, release, ?act.rep));
+    if (rc == exit.OK && cli_report.results_shown(r)) { layout.result(cli_report.out(r), layout.VERIFIED, root, nil, 0); }
     ret res[i64, fail.Fail].ok{rc};
 }
 
 # `mach dep outdated`: each version-selected identity's pinned release, the highest this
 # compiler and every range accept, and the highest release published
-fun dep_outdated(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, offline: bool, environ: system_os.Environment) res[i64, fail.Fail] {
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
+fun dep_outdated(a: *A.Allocator, r: *cli_report.Report, root: str, offline: bool, environ: system_os.Environment) res[i64, fail.Fail] {
     val res_mt_path: res[str, A.Error] = types_path.join(a, root, MANIFEST);
     if (sel res_mt_path.err) { ret res[i64, fail.Fail].err{fail.refused(res_mt_path.err)}; }
     val res_parse_file: res[manifest_load.Doc, fail.Fail] = package_closure.parse_file(a, r.sources, res_mt_path.ok);
     if (sel res_parse_file.err) { ret res[i64, fail.Fail].err{res_parse_file.err}; }
-    var mt:         manifest_load.Doc                         = res_parse_file.ok;
-    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, a, root, ?rep);
-    if (sel res_opened.err) { ret res[i64, fail.Fail].err{res_opened.err}; }
-    var op: package_closure.Operation = res_opened.ok;
-    # each remote's releases are fetched as the walk finds it, so the live line counts none
-    report.stage(?rep, 0);
-    cli_diagnostic.live_begin(r, cli_diagnostic.FETCH_LABEL);
-    val began:        readout.Instant                          = readout.sample();
-    val res_computed: res[package_resolve.Outdated, fail.Fail] = package_resolve.outdated(?op, ?mt, offline);
-    cli_diagnostic.live_end(r);
-    if (rep.fetches != 0) {
-        var t:  layout.Text;
-        var tw: io_writer.Writer = layout.text_writer(?t);
-        std_format.format(?tw, "{} {}", rep.fetches::u64, layout.noun(rep.fetches::u64, "source", "sources"));
-        cli_diagnostic.log_stage(r, cli_diagnostic.FETCH_LABEL, readout.elapsed(began), layout.text_end(?t));
-    }
-    if (sel res_computed.err) { ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, err[fail.Fail].err{res_computed.err}))}; }
-    val err_ended: err[fail.Fail] = package_closure.dnit(?op);
-    if (sel err_ended.err) { ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, err_ended)}; }
+    var mt:        manifest_load.Doc = res_parse_file.ok;
+    var act:       Action;
+    val err_begun: err[fail.Fail]    = action_begin(?act, a, r, environ, root);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+
+    val began:        readout.Instant                          = fetch_begin(?act, r);
+    val res_computed: res[package_resolve.Outdated, fail.Fail] = package_resolve.outdated(?act.op, ?mt, offline);
+    fetch_end(?act, r, began);
+    if (sel res_computed.err) { ret res[i64, fail.Fail].ok{action_end(?act, err[fail.Fail].err{res_computed.err})}; }
+    val rc: i64 = action_end(?act, err[fail.Fail].ok{});
+    if (rc != exit.OK) { ret res[i64, fail.Fail].ok{rc}; }
+
     var shown: package_resolve.Outdated = res_computed.ok;
     var i:     usize                    = 0;
     for (i < shown.notes.len) {
-        report.note(?rep, shown.notes.data[i]);
+        report.note(?act.rep, shown.notes.data[i]);
         i = i + 1;
     }
     var header: [5]str = [5]str{"dependency", "pinned", "compatible", "latest", ""};
@@ -335,7 +402,7 @@ fun dep_outdated(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, offline:
         page.put(?pg, line, page.text("latest", row.latest));
         page.put(?pg, line, page.shows(page.flag("held", held), mark));
     }
-    val err_shown: err[fail.Fail] = cli_diagnostic.report_page(r, ?pg);
+    val err_shown: err[fail.Fail] = cli_report.report_page(r, ?pg);
     if (sel err_shown.err) { ret res[i64, fail.Fail].err{err_shown.err}; }
     ret res[i64, fail.Fail].ok{exit.OK};
 }
@@ -353,28 +420,22 @@ fun not_project_id(a: *A.Allocator, name: *u8) res[i64, fail.Fail] {
 
 # `mach dep update`: move one named root-declared or transitive identity, or every one under
 # `--all`, its range resolved to the lowest admitted release under `--lowest` (package_edit.update)
-fun dep_update(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
+fun dep_update(a: *A.Allocator, r: *cli_report.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
     val all: bool = parsed.all;
     if (!all && name == nil)                                      { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.CLI_OPERAND, "mach dep update needs <path> and then a <name> or --all")}; }
     if (all && name != nil)                                       { ret res[i64, fail.Fail].err{fail.user(diagnostic_kind.CLI_FLAG_CONFLICT, "give a name or --all, not both")}; }
     if (name != nil && !manifest_schema.is_project_id(name::str)) { ret not_project_id(a, name); }
 
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, a, root, ?rep);
-    if (sel res_opened.err) { ret res[i64, fail.Fail].err{res_opened.err}; }
-    var op:      package_closure.Operation = res_opened.ok;
-    val err_run: err[fail.Fail]            = package_edit.update(?op, all, name::str, parsed.quiet, parsed.lowest, parsed.offline);
-    ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, err_run))};
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, environ, root);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+    ret res[i64, fail.Fail].ok{action_end(?act, package_edit.update(?act.op, all, name::str, parsed.quiet, parsed.lowest, parsed.offline))};
 }
 
 # `mach dep add`: declare the dependency `name` with its one `--git` or `--path` source, then
 # realize it
-fun dep_add(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
+fun dep_add(a: *A.Allocator, r: *cli_report.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
     val opt_git:  opt[*u8] = parsed.git;
     val opt_path: opt[*u8] = parsed.path;
     val opt_ref:  opt[*u8] = parsed.ref;
@@ -403,62 +464,56 @@ fun dep_add(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, name: *u8, pa
         spec.ref     = "";
         spec.version = "";
     }
-    ret mutate_manifest(a, r, root, ?spec, name::str, true, false, parsed.quiet, true, parsed.offline, environ);
+    ret mutate_manifest(a, r, root, ?spec, name::str, true, false, parsed.quiet, parsed.offline, environ);
 }
 
 # `mach dep remove`: drop the dependency table `name`, its directory too under `--purge`
-fun dep_remove(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
+fun dep_remove(a: *A.Allocator, r: *cli_report.Report, root: str, name: *u8, parsed: *Options, environ: system_os.Environment) res[i64, fail.Fail] {
     if (!manifest_schema.is_valid_id(name::str)) { ret invalid_name(); }
     var spec: manifest_operation.DepTableSpec;
     spec.name   = name::str;
     spec.source = manifest_operation.DEP_SOURCE_PATH;
     spec.value  = "";
     spec.ref    = "";
-    ret mutate_manifest(a, r, root, ?spec, name::str, false, parsed.purge, parsed.quiet, true, false, environ);
+    ret mutate_manifest(a, r, root, ?spec, name::str, false, parsed.purge, parsed.quiet, false, environ);
 }
 
 # change the manifest's dependency table `spec` names through the package manager
 # (package_edit.change) and render how it ended
 # ---
+# a:       allocator of the operation
+# r:       the report it is rendered through
+# root:    the project root
+# spec:    the table to add, or the name to remove
+# name:    the dependency's name
 # adding:  add the table rather than remove it
-# purge:   also delete the dependency directory of a removed table
+# purge:   also delete the directories a removed table orphans
 # quiet:   suppress results
-# realize: realize the closure after the change
 # offline: fetch nothing
+# environ: the environment git runs under
 # ret:     the code dependency_outcome gives, or the failure that kept the change from starting
-fun mutate_manifest(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, spec: *manifest_operation.DepTableSpec, name: str, adding: bool, purge: bool,
-    quiet: bool, realize: bool, offline: bool, environ: system_os.Environment) res[i64, fail.Fail] {
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, a, root, ?rep);
-    if (sel res_opened.err) { ret res[i64, fail.Fail].err{res_opened.err}; }
-    var op:      package_closure.Operation = res_opened.ok;
-    val err_run: err[fail.Fail]            = package_edit.change(?op, spec, name, adding, purge, quiet, realize, offline);
-    ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, err_run))};
+fun mutate_manifest(a: *A.Allocator, r: *cli_report.Report, root: str, spec: *manifest_operation.DepTableSpec, name: str, adding: bool, purge: bool,
+    quiet: bool, offline: bool, environ: system_os.Environment) res[i64, fail.Fail] {
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, environ, root);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+    ret res[i64, fail.Fail].ok{action_end(?act, package_edit.change(?act.op, spec, name, adding, purge, quiet, offline))};
 }
 
 # `mach dep list`: a line on stdout for each declared dependency with its source and state, and
 # one for each requirement it overrides
-fun dep_list(a: *A.Allocator, r: *cli_diagnostic.Report, root: str, environ: system_os.Environment) res[i64, fail.Fail] {
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, a, root, ?rep);
-    if (sel res_opened.err) { ret res[i64, fail.Fail].err{res_opened.err}; }
-    var op:   package_closure.Operation = res_opened.ok;
-    var rows: Vector[package_list.Row]  = collections_vector.init[package_list.Row](a);
-    val rc:   i64                       = cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, package_list.lines(?op, ?rows)));
+fun dep_list(a: *A.Allocator, r: *cli_report.Report, root: str, environ: system_os.Environment) res[i64, fail.Fail] {
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, environ, root);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+    var rows: Vector[package_list.Row] = collections_vector.init[package_list.Row](a);
+    val rc:   i64                      = action_end(?act, package_list.lines(?act.op, ?rows));
     if (rc != exit.OK && rows.len == 0) { ret res[i64, fail.Fail].ok{rc}; }
     var pg: page.Page = page.init(a, nil);
     pages.dependencies(?pg, ?rows, true, "no dependencies");
-    val err_shown: err[fail.Fail] = cli_diagnostic.report_page(r, ?pg);
+    val err_shown: err[fail.Fail] = cli_report.report_page(r, ?pg);
     if (sel err_shown.err) { ret res[i64, fail.Fail].err{err_shown.err}; }
     ret res[i64, fail.Fail].ok{rc};
 }
@@ -475,10 +530,10 @@ val NEWEST: usize = 3;
 # ret:  exit.OK, the code `exit.of` maps the rendered failure to, or the failure that kept it from
 #       starting
 fun dep_info(cx: *args.Call, root: str, name: *u8) res[i64, fail.Fail] {
-    val a:   *A.Allocator           = cx.a;
-    val r:   *cli_diagnostic.Report = cx.report;
-    val inv: *std_args.Parsed       = cx.inv;
-    var ask: package_info.Ask       = package_info.Ask{url: nil, name: nil, version: opt_value(args.value(inv, ?VERSION))::str, offline: std_args.given(inv, ?args.OFFLINE)};
+    val a:   *A.Allocator       = cx.a;
+    val r:   *cli_report.Report = cx.report;
+    val inv: *std_args.Parsed   = cx.inv;
+    var ask: package_info.Ask   = package_info.Ask{url: nil, name: nil, version: opt_value(args.value(inv, ?VERSION))::str, offline: std_args.given(inv, ?args.OFFLINE)};
     if (str_is_empty(ask.version)) { ask.version = nil; }
     if (root == nil) {
         if (!manifest_dep.git_url(name::str)) {
@@ -503,33 +558,20 @@ fun dep_info(cx: *args.Call, root: str, name: *u8) res[i64, fail.Fail] {
 
     var where: str = root;
     if (where == nil) { where = "."; }
-    val res_dep_session: res[session.Session, fail.Fail] = dep_session(a, r, cx.environ);
-    if (sel res_dep_session.err) { ret res[i64, fail.Fail].err{res_dep_session.err}; }
-    var s: session.Session = res_dep_session.ok;
-    fin { session.dnit(?s); }
-    var rep: report.Report = cli_diagnostic.dependency_report(a, r);
-    fin { report.dnit(?rep); }
-    val res_opened: res[package_closure.Operation, fail.Fail] = package_closure.init(?s, a, where, ?rep);
-    if (sel res_opened.err) { ret res[i64, fail.Fail].err{res_opened.err}; }
-    var op: package_closure.Operation = res_opened.ok;
-    # each remote's releases are fetched as the read finds it, so the live line counts none
-    report.stage(?rep, 0);
-    cli_diagnostic.live_begin(r, cli_diagnostic.FETCH_LABEL);
-    val began:    readout.Instant                   = readout.sample();
-    val res_info: res[package_info.Info, fail.Fail] = package_info.of(?op, ?ask);
-    cli_diagnostic.live_end(r);
-    if (rep.fetches != 0) {
-        var t:  layout.Text;
-        var tw: io_writer.Writer = layout.text_writer(?t);
-        std_format.format(?tw, "{} {}", rep.fetches::u64, layout.noun(rep.fetches::u64, "source", "sources"));
-        cli_diagnostic.log_stage(r, cli_diagnostic.FETCH_LABEL, readout.elapsed(began), layout.text_end(?t));
-    }
-    if (sel res_info.err) { ret res[i64, fail.Fail].ok{cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, err[fail.Fail].err{res_info.err}))}; }
-    val rc: i64 = cli_diagnostic.dependency_outcome(?rep, package_closure.ended(?op, err[fail.Fail].ok{}));
+    var act:       Action;
+    val err_begun: err[fail.Fail] = action_begin(?act, a, r, cx.environ, where);
+    if (sel err_begun.err) { ret res[i64, fail.Fail].err{err_begun.err}; }
+    fin { action_dnit(?act); }
+
+    val began:    readout.Instant                   = fetch_begin(?act, r);
+    val res_info: res[package_info.Info, fail.Fail] = package_info.of(?act.op, ?ask);
+    fetch_end(?act, r, began);
+    if (sel res_info.err) { ret res[i64, fail.Fail].ok{action_end(?act, err[fail.Fail].err{res_info.err})}; }
+    val rc: i64 = action_end(?act, err[fail.Fail].ok{});
     if (rc != exit.OK) { ret res[i64, fail.Fail].ok{rc}; }
     var info: package_info.Info = res_info.ok;
     if (shown.releases && ask.offline && root != nil && !info.path) {
-        report.notef(?rep, a, "the releases of {} are read from it, and --offline reads nothing from it, so they are left out", info.source);
+        report.notef(?act.rep, a, "the releases of {} are read from it, and --offline reads nothing from it, so they are left out", info.source);
     }
 
     var pg:        page.Page      = page.init(a, "dep_info");
@@ -552,7 +594,7 @@ fun dep_info(cx: *args.Call, root: str, name: *u8) res[i64, fail.Fail] {
     }
     if (shown.requirers && info.declared) { requirer_section(a, ?pg, ?info); }
     if (shown.releases && info.listed)    { release_section(a, ?pg, ?info, ask.version, shown.all); }
-    val err_shown: err[fail.Fail] = cli_diagnostic.report_page(r, ?pg);
+    val err_shown: err[fail.Fail] = cli_report.report_page(r, ?pg);
     if (sel err_shown.err) { ret res[i64, fail.Fail].err{err_shown.err}; }
     ret res[i64, fail.Fail].ok{exit.OK};
 }
@@ -747,19 +789,23 @@ fun refusal(a: *A.Allocator, info: *package_info.Info, one: *package_info.Releas
         if (sel res_said.err)  { ret one.excluded; }
         ret res_said.ok;
     }
+    var said: str = nil;
     if (one.compiler == package_info.REFUSED) {
         val res_said: res[str, std_format.FormatError] = std_format.sprint(a, "{} states mach {}, which does not admit this mach {}", one.version, one.mach, info.compiler);
-        if (sel res_said.err)      { ret one.mach; }
-        if (one.refusers.len == 0) { ret res_said.ok; }
+        if (sel res_said.err) { ret one.mach; }
+        said = res_said.ok;
     }
-    if (one.refusers.len == 0) { ret nil; }
-    var said: str   = nil;
-    var i:    usize = 0;
+
+    # every requirer that refuses it adds its clause to what is already said
+    var i: usize = 0;
     for (i < one.refusers.len) {
         val q:        *package_info.Requirer = ?info.requirers.data[one.refusers.data[i]];
         var res_part: res[str, std_format.FormatError];
-        if (q.root)           { res_part = std_format.sprint(a, "{} is outside the declared {}", one.version, q.range); }
-        or (said == nil)      { res_part = std_format.sprint(a, "{} is refused by the closure: {} {} requires {}", one.version, q.id, q.version, q.range); }
+        if (said == nil) {
+            if (q.root) { res_part = std_format.sprint(a, "{} is outside the declared {}", one.version, q.range); }
+            or          { res_part = std_format.sprint(a, "{} is refused by the closure: {} {} requires {}", one.version, q.id, q.version, q.range); }
+        }
+        or (q.root)           { res_part = std_format.sprint(a, "{}, and is outside the declared {}", said, q.range); }
         or                    { res_part = std_format.sprint(a, "{}, and {} {} requires {}", said, q.id, q.version, q.range); }
         if (sel res_part.err) { ret said; }
         said = res_part.ok;

@@ -6,13 +6,13 @@ retained per-root compiler snapshots for cross-module language features
 
 Each project root owns a separately allocated stable Session and at most one
 live editor project snapshot. Open documents retain their own canonical path,
-text, and revision; a snapshot is opened through editor.project_init with every
+text, and revision. A snapshot is opened through editor.project_init with every
 governing buffer read in place of its file, so imports, comptime context,
 resolve, sema, and diagnostics share `mach check`'s exact semantics.
 
 ModuleId, FileId, interner, type, and query identities never cross Root
 boundaries. Documents inside an already-loaded ancestor dependency graph route
-to that graph; otherwise the nearest manifest owns them.
+to that graph. Otherwise the nearest manifest owns them.
 
 A root is one world: a project read under one target, its modules attributed
 to one artifact where several reach them. The world a project's
@@ -63,29 +63,37 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`dnit`](#dnit) | release every retained project and its stable per-root Session |
 | [`root_for`](#root_for) | the root governing the document at `uri`, loading it on first use, or nil when the document resolves single-file (no ancestor `mach.toml`, or a remembered failed load) |
 | [`root_for_loaded`](#root_for_loaded) | the root governing the document at `uri` ONLY when it is already loaded - never triggering a build |
+| [`free_names`](#free_names) | release names from `other_targets` |
+| [`other_targets`](#other_targets) | the targets `root`'s project declares, but for the one its snapshot reads |
+| [`target_world`](#target_world) | the world that reads `target` of `home`'s project, current with every open buffer, loaded or rebuilt here when it is not |
+| [`trim_around`](#trim_around) | release worlds of other targets past the bound, keeping `home` |
 | [`load_splits`](#load_splits) | load every world, besides the document's own, that checks the document `d` as another artifact and is not tracked yet |
 | [`splits_of`](#splits_of) | the loaded worlds, besides `own`, that check the document `d` as another artifact |
 | [`document_file`](#document_file) | the file id the document `d` has in world `r`, or nil when `r` did not load it or its snapshot predates the document's text, whose spans it would misplace |
 | [`free_build_output`](#free_build_output) | release a build result that was never installed |
 | [`pump`](#pump) | collect a finished rebuild and start the next one |
+| [`reconcile`](#reconcile) | bring the root of `uri` up to date with disk now, whenever it was last scanned, so a request that needs a current root can tell that it is not one |
 | [`retry_failed`](#retry_failed) | load every root whose last load failed and whose files have changed since |
 | [`document_changed`](#document_changed) | mirror a changed document into every already-tracked root it belongs to and mark those snapshots stale |
 | [`document_closed`](#document_closed) | mark every root a closing document belonged to stale |
-| [`invalidate_uri`](#invalidate_uri) | drop every loaded root whose tree contains the changed file, so the next request rebuilds it from disk |
+| [`invalidate_uri`](#invalidate_uri) | advance the input revision of every root whose tree or graph holds the changed file: the LSP triggers are `workspace/didChangeWatchedFiles` and a save |
 | [`root_covers_document`](#root_covers_document) | whether `d` is mirrored into `r`'s session, and so shares its snapshot |
 | [`site_of`](#site_of) | where symbol `sym` is declared, as an Ast / SourceFile / URI triple |
 | [`defining_symbol_in`](#defining_symbol_in) | the declaration-bearing symbol `sym` names within `root`: `sym` itself when it carries its declaration, otherwise the defining module's own symbol, or nil when that module is not loaded |
 | [`file_text`](#file_text) | the source of `fid` in `root`'s session, read against the client's buffer when an open document holds it and has moved past the snapshot |
-| [`module_id_at`](#module_id_at) | the identity of the module at snapshot index `i` in [0, module_count), the id its symbols carry as their origin; nil when there is none |
+| [`module_id_at`](#module_id_at) | the identity of the module at snapshot index `i` in [0, module_count), the id its symbols carry as their origin |
 | [`free_site`](#free_site) | release a Site's URI when it owns one |
 | [`document_view`](#document_view) | analyze through the retained project containing `d` and return its exact ModuleEntry, current or not |
-| [`document_view_loaded`](#document_view_loaded) | return a document view only when an already-loaded project captured its latest input; this never loads, rebuilds, or runs sema and is safe on notifications |
 | [`root_current`](#root_current) | whether `root`'s snapshot covers the current text of every buffer it mirrors |
 | [`document_behind`](#document_behind) | whether `d`'s text has moved past the snapshot that analyzes it |
-| [`catch_up`](#catch_up) | start the build that will bring `d`'s root up to date, when the slot is free |
-| [`current_pending`](#current_pending) | whether a request on `d` that needs a current root can wait for one: the root is behind, and a build that would bring it up to date is scheduled or running |
+| [`catch_up`](#catch_up) | start the build that will bring the root of `uri` up to date, when the slot is free |
+| [`current_pending`](#current_pending) | whether a request on `uri` that needs a current root can wait for one: the root is behind, and a build that would bring it up to date is scheduled or running |
+| [`refusal`](#refusal) | why nothing about `uri` can be answered from a snapshot that covers its buffers, or nil when one covers it |
+| [`load_refusal`](#load_refusal) | what kept the project of the document at `uri` from loading, whose own analysis nothing stands in for |
 | [`module_count`](#module_count) | the number of loaded modules in `root`, or 0 when root is nil / not loaded |
 | [`module_view`](#module_view) | a borrowed view of loaded module `mid` in `root` for the use-site walk, or none when there is no project, the id is out of range, the module did not resolve, or its source is missing |
+| [`module_tree`](#module_tree) | as `module_view`, for every loaded module that has a tree |
+| [`module_parsed`](#module_parsed) | whether the snapshot's parse of loaded module `mid` was accepted, so its tree holds all of it |
 | [`ahead_document`](#ahead_document) | the open document mirroring module `mid` of `root` whose text has moved past the snapshot, or nil when no open buffer is ahead of what the snapshot saw of that module |
 | [`type_of`](#type_of) | the semantic type of expression `eid` in SemaResult `sr`, or TYPE_NIL when `sr` is nil or `eid` is out of range |
 | [`decl_type_of`](#decl_type_of) | the declared (or inferred) type of decl `did` in SemaResult `sr`, or TYPE_NIL when unavailable |
@@ -97,7 +105,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 | [`type_site_in`](#type_site_in) | the declaring site of a nominal TypeId, whatever its declaration kind - the back-link `textDocument/typeDefinition` follows from a value to the declaration that names its type |
 | [`type_site_from`](#type_site_from) | build a TypeSite for the decl `decl` in `a` (backed by `file`), or none when the decl is absent or declares no type name |
 | [`module_uri`](#module_uri) | a freshly built, normalized `file://` URI for loaded module `mid`'s source file in `root` (from the root's path snapshot), owned by the caller, or nil when there is no project, the id is out of range, or allocation fails |
-| [`diagnostics_of`](#diagnostics_of) | the diagnostics a root's live snapshot recorded, located through the root's Session sources; nil when no snapshot is live |
+| [`diagnostics_of`](#diagnostics_of) | the diagnostics a root's live snapshot recorded, located through the root's Session sources |
 | [`root_session`](#root_session) | the session a root's types and interners belong to |
 | [`root_count`](#root_count) | how many root slots the workspace holds |
 | [`root_at`](#root_at) | the own world in slot `i`, or nil when the slot is empty or holds a world of another target, whose modules its own world holds too |
@@ -116,8 +124,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.int
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `PUMP_IDLE` | `u8` | `0` | what `pump` did, so the caller knows whether diagnostics moved |
-| `PUMP_SWAPPED` | `u8` | `1` |  |
+| `PUMP_IDLE` | `u8` | `0` | what `pump` did, so the caller knows whether diagnostics moved: nothing |
+| `PUMP_SWAPPED` | `u8` | `1` | a snapshot was swapped in |
 
 ## Types
 
@@ -135,7 +143,7 @@ pub rec Site {
 
 where a resolved symbol's declaration lives - the Ast and SourceFile to
 read its spans from, and the document URI to report. for a buffer-local symbol
-this is the request's own buffer; for a cross-module symbol it is the defining
+this is the request's own buffer. for a cross-module symbol it is the defining
 dependency module's on-disk file
 
 | Field | Type | |
@@ -143,6 +151,7 @@ dependency module's on-disk file
 | `a` | `*mach.front.ast.Ast` | Ast owning the symbol's decl (spans are decl-ids into this tree) |
 | `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length (span text, positions) |
 | `uri` | `str` | document URI of `text.file` |
+| `sym` | `*mach.front.resolve.Symbol` | the declared symbol |
 | `owned` | `bool` | whether `uri` is heap-owned by this Site and must be freed |
 
 ### Root
@@ -175,8 +184,9 @@ pub rec Root {
     input_revision:     u64;
     snapshot_revision:  u64;
     attempted_revision: u64;
-    dirty:              bool;
     manifest_notes:     mach.lsp.notes.Notes;
+    failure:            str;
+    refusal:            mach.editor.Envelope;
     last_disk_scan_ns:  i64;
     wins:               *mach.lsp.textdiff.Windows;
     wins_rev:           *u64;
@@ -196,6 +206,7 @@ one project root and its compiler-owned semantic snapshot
 | `mod_splits` | `*Splits` | per module, the artifacts whose worlds check it besides this one, for the modules of open documents |
 | `used_ns` | `i64` | when a document was last routed to this world |
 | `loaded` | `bool` | whether snap is live |
+| `analyzed_once` | `bool` | a build has loaded this root |
 | `snap` | `mach.editor.ProjectSnapshot` | retained editor project snapshot, valid only while loaded |
 | `mod_paths` | `*str` | canonical source path per snapshot module index |
 | `mod_ids` | `*mach.session.module.StableModuleId` | stable module identity per snapshot module index |
@@ -209,13 +220,14 @@ one project root and its compiler-owned semantic snapshot
 | `spare` | `*mach.session.Session` | the idle Session the next build runs into |
 | `spare_snap` | `mach.editor.ProjectSnapshot` | a dead snapshot still held by `spare`, released by that build |
 | `spare_has_snap` | `bool` | whether spare_snap is live |
-| `spare_cold` | `bool` | the spare has never built, so its first build is a cold one |
-| `input_revision` | `u64` | newest covered document revision mirrored into s |
-| `snapshot_revision` | `u64` | input revision captured by p attempted_revision:last input revision analyzed, including a failed attempt |
-| `dirty` | `bool` | explicit watcher/save invalidation requiring one attempt |
+| `spare_cold` | `bool` | the spare has never built and no warm-up of it has started |
+| `input_revision` | `u64` | newest revision of what a build reads: a covered buffer's or a change seen on disk |
+| `snapshot_revision` | `u64` | input revision captured by the serving snapshot attempted_revision:last input revision analyzed, including a failed attempt |
 | `manifest_notes` | `mach.lsp.notes.Notes` | what the client was last shown on this root's mach.toml |
+| `failure` | `str` | owned text of the load failure the client was last told, nil once a build has loaded |
+| `refusal` | `mach.editor.Envelope` | what kept the last build from loading, zero once one has |
 | `last_disk_scan_ns` | `i64` | last fallback fingerprint scan time |
-| `wins` | `*mach.lsp.textdiff.Windows` | per module, where the snapshot's text differs from the open buffer holding that module; valid for `wins_rev`, released whenever the snapshot is replaced |
+| `wins` | `*mach.lsp.textdiff.Windows` | per module, where the snapshot's text differs from the open buffer holding that module. valid for `wins_rev`, released whenever the snapshot is replaced |
 | `wins_rev` | `*u64` | per module, the document revision `wins` was computed for, 0 when none |
 | `wins_len` | `u32` | length of `wins` and `wins_rev` |
 
@@ -239,19 +251,19 @@ the artifacts whose worlds check one module besides the world it belongs to
 
 ```mach
 pub rec Workspace {
-    s:             *mach.session.Session;
-    alloc:         *Allocator;
-    roots:         *Root;
-    root_cap:      u32;
-    load_epoch:    u32;
-    sema_epoch:    u32;
-    docs:          *mach.lsp.documents.Store;
-    builder:       mach.lsp.build.Builder;
-    building:      bool;
-    building_root: u32;
-    target:        str;
-    max_worlds:    i64;
-    remarks:       mach.lsp.remarks.Store;
+    s:          *mach.session.Session;
+    alloc:      *Allocator;
+    roots:      **Root;
+    root_cap:   u32;
+    load_epoch: u32;
+    sema_epoch: u32;
+    docs:       *mach.lsp.documents.Store;
+    builder:    mach.lsp.build.Builder;
+    building:   *Root;
+    target:     str;
+    max_worlds: i64;
+    refused:    str;
+    remarks:    mach.lsp.remarks.Store;
 }
 ```
 
@@ -261,16 +273,16 @@ project roots and the standalone-editor fallback
 | :--- | :--- | :--- |
 | `s` | `*mach.session.Session` | fallback Session for documents outside projects |
 | `alloc` | `*Allocator` | workspace allocator |
-| `roots` | `*Root` | movable Root slots; each Root.s itself has a stable allocation |
-| `root_cap` | `u32` | roots allocation length |
+| `roots` | `**Root` | one pointer per slot, each Root allocated on its own, so a *Root stays valid until `free_root` releases it |
+| `root_cap` | `u32` | how many slots `roots` holds |
 | `load_epoch` | `u32` | successful snapshot build counter |
 | `sema_epoch` | `u32` | semantic snapshot build counter |
 | `docs` | `*mach.lsp.documents.Store` | borrowed live document store |
 | `builder` | `mach.lsp.build.Builder` | the worker rebuilds run on, one build at a time |
-| `building` | `bool` | a build is in flight or finished and uncollected |
-| `building_root` | `u32` | index of the root being built; Root slots move, so the build is tied to an index rather than a pointer |
+| `building` | `*Root` | the root whose build is in flight or finished and uncollected, or nil |
 | `target` | `str` | owned name of the target a project's own world reads when its manifest declares it, nil for mach's own selection |
 | `max_worlds` | `i64` | how many worlds of another target stay loaded |
+| `refused` | `str` | owned text `refusal` last composed, or nil |
 | `remarks` | `mach.lsp.remarks.Store` | the remark file each project's last build that asked for mirl's report wrote |
 
 ### ModuleView
@@ -318,7 +330,16 @@ compiler-owned snapshot of one open document.
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `stale` | `bool` | the snapshot predates the document's current text; `text` then maps the snapshot's offsets into the client's buffer |
+| `root` | `*Root` | the root that analyzes it |
+| `module` | `mach.session.module.StableModuleId` | its module's identity there |
+| `a` | `*mach.front.ast.Ast` | the module's parsed Ast |
+| `rr` | `*mach.front.resolve.ResolveResult` | its resolve result |
+| `sr` | `*mach.front.sema.product.SemaResult` | its sema result, or nil when sema did not run |
+| `text` | `mach.lsp.positions.Text` | the analyzed file, read against the client's buffer when stale |
+| `interner` | `*mach.base.intern.Interner` | the session's string interner |
+| `revision` | `u64` | the input revision the snapshot captured |
+| `file_id` | `mach.base.source.FileId` | the module's source file in that session |
+| `stale` | `bool` | the snapshot predates the document's current text. `text` then maps the snapshot's offsets into the client's buffer |
 | `parse_ok` | `bool` | the snapshot's own parse of this module was accepted |
 
 ### RecordSite
@@ -348,6 +369,9 @@ module's Ast / source so field spans can be read directly
 | :--- | :--- | :--- |
 | `origin` | `mach.session.module.StableModuleId` | ModuleId of the declaring module |
 | `decl` | `mach.front.ast.id.DeclId` | DeclId of the rec / uni declaration in `origin`'s Ast |
+| `file` | `mach.base.source.FileId` | FileId of the declaring module's source |
+| `name` | `mach.base.intern.StrId` | the declared name |
+| `name_span` | `mach.base.source.Span` | where the declaration spells it |
 | `a` | `*mach.front.ast.Ast` | the declaring module's parsed Ast (field spans index into it) |
 | `text` | `mach.lsp.positions.Text` | SourceFile backing `a`, paired with its length |
 | `fields_start` | `u32` | start index into `a.typed_names` of the first field |
@@ -467,6 +491,12 @@ pub fun interner(w: *Workspace, root: *Root) *mach.base.intern.Interner
 
 the governing root's string interner, or the standalone fallback when root is nil
 
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `root` | the governing compiler root, or nil |
+| **returns** | the session's string interner |
+
 ### load_epoch
 
 ```mach
@@ -474,7 +504,7 @@ pub fun load_epoch(w: *Workspace) u32
 ```
 
 the workspace's current load epoch - a counter bumped on every
-successful root build. the server snapshots it around a feature request; a
+successful root build. the server snapshots it around a feature request. a
 change means a lazy project load completed, so the open buffers it now governs
 can have their diagnostics re-published with semantic (dep-aware) results
 without waiting for an edit
@@ -508,7 +538,7 @@ release every retained project and its stable per-root Session
 
 | Parameter | |
 | :--- | :--- |
-| `w` | workspace to tear down; all owned fields are zeroed |
+| `w` | workspace to tear down. all owned fields are zeroed |
 
 ### root_for
 
@@ -538,7 +568,7 @@ pub fun root_for_loaded(w: *Workspace, uri: str) *Root
 the root governing the document at `uri` ONLY when it is
 already loaded - never triggering a build. unlike `root_for`, this neither
 loads a fresh root nor speculatively loads a vendoring ancestor nor reloads a
-stale one; it returns nil when no loaded root holds the document. the
+stale one. it returns nil when no loaded root holds the document. the
 diagnostics publish path uses this so opening or editing a buffer publishes
 instantly (parse-only) instead of blocking on a ~tens-of-seconds project build.
 the project still loads lazily on the first feature request, where
@@ -552,6 +582,53 @@ elsewhere wins, else the document's own root when it is loaded
 | `uri` | the document's URI |
 | **returns** | a borrowed pointer to the governing loaded Root, or nil |
 
+### free_names
+
+```mach
+pub fun free_names(alloc: *Allocator, names: *Vector[str])
+```
+
+release names from `other_targets`
+
+### other_targets
+
+```mach
+pub fun other_targets(alloc: *Allocator, root: *Root, out: *Vector[str]) bool
+```
+
+the targets `root`'s project declares, but for the one its snapshot reads
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the names |
+| `root` | a loaded root |
+| `out` | receives the names, released with `free_names` whatever is returned |
+| **returns** | false when the manifest could not be read |
+
+### target_world
+
+```mach
+pub fun target_world(w: *Workspace, home: *Root, target: str) res[*Root, str]
+```
+
+the world that reads `target` of `home`'s project, current with every open buffer, loaded or
+rebuilt here when it is not
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `home` | a loaded world of the project |
+| `target` | a declared target |
+| **returns** | the world, good until `trim_around`, or why there is none, borrowed likewise |
+
+### trim_around
+
+```mach
+pub fun trim_around(w: *Workspace, home: *Root)
+```
+
+release worlds of other targets past the bound, keeping `home`
+
 ### load_splits
 
 ```mach
@@ -559,8 +636,12 @@ pub fun load_splits(w: *Workspace, d: *mach.lsp.documents.Document)
 ```
 
 load every world, besides the document's own, that checks the document `d` as
-another artifact and is not tracked yet. loading moves Root slots, so this
-runs before anything holds a Root for the request
+another artifact and is not tracked yet
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `d` | the open document |
 
 ### splits_of
 
@@ -590,6 +671,12 @@ pub fun document_file(r: *Root, d: *mach.lsp.documents.Document) mach.base.sourc
 the file id the document `d` has in world `r`, or nil when `r` did not load it
 or its snapshot predates the document's text, whose spans it would misplace
 
+| Parameter | |
+| :--- | :--- |
+| `r` | a root, or nil |
+| `d` | the open document |
+| **returns** | the file id, or nil |
+
 ### free_build_output
 
 ```mach
@@ -600,6 +687,10 @@ release a build result that was never installed
 
 `s` is borrowed from the Root and is deliberately not touched: an abandoned
 result leaves the spare Session exactly where it was, ready for the next build.
+
+| Parameter | |
+| :--- | :--- |
+| `o` | the result, or nil |
 
 ### pump
 
@@ -630,6 +721,21 @@ has already arrived is never made to wait behind a warm-up.
 | `idle` | no message is waiting to be handled, so a warm-up may take the slot |
 | **returns** | PUMP_SWAPPED when a snapshot changed and diagnostics must republish |
 
+### reconcile
+
+```mach
+pub fun reconcile(w: *Workspace, uri: str)
+```
+
+bring the root of `uri` up to date with disk now, whenever it was last scanned,
+so a request that needs a current root can tell that it is not one. never
+builds, so it is safe on any request
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `uri` | a document of the root, open or not, or nil |
+
 ### retry_failed
 
 ```mach
@@ -638,13 +744,14 @@ pub fun retry_failed(w: *Workspace) bool
 
 load every root whose last load failed and whose files have changed since
 
-A root with a snapshot is rebuilt by `pump` once a change marks it dirty. A
+A root with a snapshot is rebuilt by `pump` once its input moves. A
 root without one is otherwise retried only when a request reaches it, so a
 manifest fixed outside the editor would keep showing its refusal until then.
 A retry that is refused again counts too: the reason its buffers show can move.
 
 | Parameter | |
 | :--- | :--- |
+| `w` | the workspace |
 | **returns** | whether any root was retried |
 
 ### document_changed
@@ -656,6 +763,12 @@ pub fun document_changed(w: *Workspace, d: *mach.lsp.documents.Document) res[boo
 mirror a changed document into every already-tracked root it belongs to and
 mark those snapshots stale. a not-yet-tracked root picks it up during load.
 
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `d` | the open document |
+| **returns** | ok |
+
 ### document_closed
 
 ```mach
@@ -665,17 +778,21 @@ pub fun document_closed(w: *Workspace, d: *mach.lsp.documents.Document)
 mark every root a closing document belonged to stale. the serving snapshot
 keeps reading the buffer's last text until the rebuild, which reads the file
 
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `d` | the open document |
+
 ### invalidate_uri
 
 ```mach
 pub fun invalidate_uri(w: *Workspace, uri: str)
 ```
 
-drop every loaded root whose tree contains the changed file, so
-the next request rebuilds it from disk. the LSP trigger is
-`workspace/didChangeWatchedFiles`; a changed `mach.toml` / `mach.lock` or any
-source under a root (including a vendored dependency under `dep/`) invalidates
-that root. each dropped root's cached results are evicted per-root by free_root
+advance the input revision of every root whose tree or graph holds the changed
+file: the LSP triggers are `workspace/didChangeWatchedFiles` and a save. the
+serving snapshot is kept, and answers until the rebuild this schedules has
+produced a replacement
 
 | Parameter | |
 | :--- | :--- |
@@ -709,7 +826,7 @@ pub fun site_of(w: *Workspace, root: *Root, own: mach.session.module.StableModul
 
 where symbol `sym` is declared, as an Ast / SourceFile / URI triple.
 a buffer-local symbol (origin equals the buffer's module) reports against the
-request buffer; a cross-module symbol reports against the defining dependency
+request buffer. a cross-module symbol reports against the defining dependency
 module's on-disk file, read from `root`'s own project module array (whose ids
 are private to that root), with a freshly built `file://` URI the caller must
 free (see `free_site`). none when there is no project, or the defining module
@@ -757,7 +874,7 @@ not a loaded module pairs as it is
 | `w` | the workspace |
 | `root` | the loaded root whose session `fid` belongs to |
 | `fid` | a file id in that session |
-| **returns** | the pairing; its file is nil when `fid` is unknown |
+| **returns** | the pairing. its file is nil when `fid` is unknown |
 
 ### module_id_at
 
@@ -766,7 +883,13 @@ pub fun module_id_at(root: *Root, i: u32) mach.session.module.StableModuleId
 ```
 
 the identity of the module at snapshot index `i` in [0, module_count), the
-id its symbols carry as their origin; nil when there is none
+id its symbols carry as their origin. nil when there is none
+
+| Parameter | |
+| :--- | :--- |
+| `root` | a root, or nil |
+| `i` | a snapshot module index |
+| **returns** | the module's identity, or the nil id |
 
 ### free_site
 
@@ -794,7 +917,7 @@ A snapshot built before `d`'s current text describes EARLIER text. It is
 still returned, marked `stale`, with its `text` read against the client's
 buffer: every offset it reports is carried through the one window where the
 two texts differ, and nothing inside that window crosses. A feature that
-can answer from earlier semantics does so with no further knowledge; one that
+can answer from earlier semantics does so with no further knowledge. One that
 cannot - a rename, a reference list - refuses a stale view, and the server
 holds it until the rebuild already scheduled here lands.
 
@@ -806,20 +929,11 @@ permanently stale with nothing left to schedule. Keyed on the document, a
 failed rebuild leaves every buffer the last good snapshot still describes
 exactly where it was, which is what "a failure keeps serving" has to mean.
 
-### document_view_loaded
-
-```mach
-pub fun document_view_loaded(w: *Workspace, d: *mach.lsp.documents.Document) res[DocumentView, str]
-```
-
-return a document view only when an already-loaded project captured its latest
-input; this never loads, rebuilds, or runs sema and is safe on notifications
-
 | Parameter | |
 | :--- | :--- |
-| `w` | workspace containing retained roots |
-| `d` | live document |
-| **returns** | current compiler view, or an error requiring fallback diagnostics |
+| `w` | the workspace |
+| `d` | the open document |
+| **returns** | the view, or why there is none |
 
 ### root_current
 
@@ -847,22 +961,33 @@ pub fun document_behind(w: *Workspace, d: *mach.lsp.documents.Document) bool
 
 whether `d`'s text has moved past the snapshot that analyzes it
 
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `d` | the open document |
+| **returns** | true when the text is newer than the loaded snapshot |
+
 ### catch_up
 
 ```mach
-pub fun catch_up(w: *Workspace, d: *mach.lsp.documents.Document)
+pub fun catch_up(w: *Workspace, uri: str)
 ```
 
-start the build that will bring `d`'s root up to date, when the slot is free.
-never swaps a snapshot in, so it is safe while a request's tree is live
+start the build that will bring the root of `uri` up to date, when the slot is
+free. never swaps a snapshot in, so it is safe while a request's tree is live
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `uri` | a document of the root |
 
 ### current_pending
 
 ```mach
-pub fun current_pending(w: *Workspace, d: *mach.lsp.documents.Document) bool
+pub fun current_pending(w: *Workspace, uri: str) bool
 ```
 
-whether a request on `d` that needs a current root can wait for one: the root
+whether a request on `uri` that needs a current root can wait for one: the root
 is behind, and a build that would bring it up to date is scheduled or running.
 a failed attempt at this input is not pending, and waiting for it would wait
 forever
@@ -870,8 +995,40 @@ forever
 | Parameter | |
 | :--- | :--- |
 | `w` | the workspace |
-| `d` | an open document |
-| **returns** | true when a current snapshot for `d`'s root is on its way |
+| `uri` | a document of the root, open or not, or nil |
+| **returns** | true when a current snapshot for its root is on its way |
+
+### refusal
+
+```mach
+pub fun refusal(w: *Workspace, uri: str) str
+```
+
+why nothing about `uri` can be answered from a snapshot that covers its buffers, or nil when
+one covers it
+
+Asked once no such snapshot is on its way. The text is what the last build was refused with
+when there is one, and is good until the next refusal.
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `uri` | a document inside a project |
+| **returns** | the reason, borrowed, or nil |
+
+### load_refusal
+
+```mach
+pub fun load_refusal(w: *Workspace, uri: str) *mach.editor.Envelope
+```
+
+what kept the project of the document at `uri` from loading, whose own analysis nothing stands in for
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `uri` | a document inside a project |
+| **returns** | the refusal, borrowed until the project is built again, or nil when a loaded root answers for the document or no load of its project has been refused |
 
 ### module_count
 
@@ -904,6 +1061,32 @@ loaded project / session
 | `root` | the root governing the request, or nil |
 | `mid` | a loaded module id in [0, module_count) |
 | **returns** | some(ModuleView), or none |
+
+### module_tree
+
+```mach
+pub fun module_tree(w: *Workspace, root: *Root, mid: mach.session.module.StableModuleId) opt[ModuleView]
+```
+
+as `module_view`, for every loaded module that has a tree
+
+The load reads the union of what every declared target reaches, and `rr` and `sr` are nil for a
+module this root's own target does not.
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `root` | the root governing the request, or nil |
+| `mid` | a loaded module id |
+| **returns** | some(ModuleView), or none when the module has no tree or no source |
+
+### module_parsed
+
+```mach
+pub fun module_parsed(root: *Root, mid: mach.session.module.StableModuleId) bool
+```
+
+whether the snapshot's parse of loaded module `mid` was accepted, so its tree holds all of it
 
 ### ahead_document
 
@@ -997,7 +1180,7 @@ the buffer's live Ast for that case
 ### record_decl_in
 
 ```mach
-pub fun record_decl_in(w: *Workspace, root: *Root, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_text: mach.lsp.positions.Text, tid: mach.type.kind.TypeId) opt[RecordSite]
+pub fun record_decl_in(w: *Workspace, root: *Root, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_rr: *mach.front.resolve.ResolveResult, own_text: mach.lsp.positions.Text, tid: mach.type.kind.TypeId) opt[RecordSite]
 ```
 
 `record_decl` extended to resolve a record / union declared in
@@ -1005,14 +1188,16 @@ the active buffer. a buffer's own nominal type is interned under its synthetic
 module id (`own`), which is not in the loaded module array, so `record_decl`
 alone would miss a field access on a record the edited buffer itself declares.
 when the nominal's origin is `own`, the declaration is read from the buffer's
-live Ast / text (`own_a` / `own_text`); otherwise it defers to a loaded module
+live Ast / text (`own_a` / `own_text`). otherwise it defers to a loaded module
 
 | Parameter | |
 | :--- | :--- |
 | `w` | the workspace |
 | `root` | the root the type was resolved under, or nil |
 | `own` | the buffer's own module id |
+| `own_fid` | the buffer's file id |
 | `own_a` | the buffer's live Ast |
+| `own_rr` | the buffer's resolution, or nil |
 | `own_text` | the buffer's text, as the request reads it |
 | `tid` | a TypeId, typically read from a SemaResult via `type_of` |
 | **returns** | some(RecordSite), or none |
@@ -1031,8 +1216,16 @@ snapshot: the buffer names a module and a type as bytes, and this is where
 those bytes cross into the snapshot's identity. It admits any type-declaring
 kind, so a `tag` (whose members are named through the type) resolves as well
 as a rec / uni. A public symbol that carries its own DeclId is a local
-declaration; one that does not is a `fwd` re-export, followed to the module
+declaration. One that does not is a `fwd` re-export, followed to the module
 that declares it, however many hops sit between them.
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `root` | a loaded root |
+| `module_fqn` | the module's fully qualified name |
+| `type_name` | a type declared there |
+| **returns** | where it is declared, or none |
 
 ### record_site_at
 
@@ -1061,7 +1254,7 @@ name, the identity every other module's references are matched against
 ### type_site_in
 
 ```mach
-pub fun type_site_in(w: *Workspace, root: *Root, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_text: mach.lsp.positions.Text, tid: mach.type.kind.TypeId) opt[TypeSite]
+pub fun type_site_in(w: *Workspace, root: *Root, own: mach.session.module.StableModuleId, own_fid: mach.base.source.FileId, own_a: *mach.front.ast.Ast, own_rr: *mach.front.resolve.ResolveResult, own_text: mach.lsp.positions.Text, tid: mach.type.kind.TypeId) opt[TypeSite]
 ```
 
 the declaring site of a nominal TypeId, whatever its declaration
@@ -1086,6 +1279,7 @@ consulted first - the same split `record_decl_in` makes.
 | `own` | the buffer's own module id |
 | `own_fid` | the buffer's own FileId |
 | `own_a` | the buffer's live Ast |
+| `own_rr` | the buffer's resolution, or nil |
 | `own_text` | the buffer's text, as the request reads it |
 | `tid` | a TypeId, typically read from a SemaResult |
 | **returns** | some(TypeSite), or none for a type with no nominal declaration |
@@ -1099,6 +1293,15 @@ pub fun type_site_from(origin: mach.session.module.StableModuleId, decl: mach.fr
 build a TypeSite for the decl `decl` in `a` (backed by `file`), or
 none when the decl is absent or declares no type name. the one place a new
 type-declaring kind is admitted
+
+| Parameter | |
+| :--- | :--- |
+| `origin` | module declaring the type |
+| `decl` | its declaration |
+| `fid` | its source file |
+| `a` | the module's Ast |
+| `text` | the file and its length |
+| **returns** | the site |
 
 ### module_uri
 
@@ -1124,7 +1327,12 @@ pub fun diagnostics_of(root: *Root) *mach.base.diagnostic.DiagnosticStore
 ```
 
 the diagnostics a root's live snapshot recorded, located through the root's
-Session sources; nil when no snapshot is live
+Session sources. nil when no snapshot is live
+
+| Parameter | |
+| :--- | :--- |
+| `root` | a root, or nil |
+| **returns** | its snapshot's diagnostics, or nil |
 
 ### root_session
 
@@ -1134,8 +1342,13 @@ pub fun root_session(r: *Root) *mach.session.Session
 
 the session a root's types and interners belong to
 
-Rendering a type needs the session that interned it; a type id is meaningless
+Rendering a type needs the session that interned it. a type id is meaningless
 against any other.
+
+| Parameter | |
+| :--- | :--- |
+| `r` | a root, or nil |
+| **returns** | the session, or nil |
 
 ### root_count
 
@@ -1145,8 +1358,13 @@ pub fun root_count(w: *Workspace) u32
 
 how many root slots the workspace holds
 
-Slots are stable addresses, so an index is a durable handle across a walk;
+Slots are never removed, so an index is a durable handle across a walk.
 some slots are empty and some hold roots that failed to load.
+
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| **returns** | the slot count |
 
 ### root_at
 
@@ -1157,6 +1375,12 @@ pub fun root_at(w: *Workspace, i: u32) *Root
 the own world in slot `i`, or nil when the slot is empty or holds a world of
 another target, whose modules its own world holds too
 
+| Parameter | |
+| :--- | :--- |
+| `w` | the workspace |
+| `i` | a slot index |
+| **returns** | the own world, or nil |
+
 ### world_target
 
 ```mach
@@ -1166,6 +1390,11 @@ pub fun world_target(r: *Root) str
 the declared target a world of another target reads, or nil for a project's
 own world and a world led by an artifact
 
+| Parameter | |
+| :--- | :--- |
+| `r` | a root, or nil |
+| **returns** | the target name, or nil |
+
 ### world_lead
 
 ```mach
@@ -1173,6 +1402,11 @@ pub fun world_lead(r: *Root) str
 ```
 
 the artifact whose entry a world loads first, or nil
+
+| Parameter | |
+| :--- | :--- |
+| `r` | a root, or nil |
+| **returns** | the artifact name, or nil |
 
 ### root_is_loaded
 
@@ -1182,21 +1416,25 @@ pub fun root_is_loaded(r: *Root) bool
 
 whether `r` holds a live snapshot that can be queried without rebuilding
 
+| Parameter | |
+| :--- | :--- |
+| `r` | a root, or nil |
+| **returns** | true when a snapshot is live |
+
 ### module_fqn
 
 ```mach
-pub fun module_fqn(w: *Workspace, root: *Root, mid: mach.session.module.StableModuleId) str
+pub fun module_fqn(root: *Root, mid: mach.session.module.StableModuleId) str
 ```
 
 the interned FQN of a loaded module, or nil
 
-The name a module alias stands for. `module_uri` gives where it lives; this
+The name a module alias stands for. `module_uri` gives where it lives. this
 gives what it is called, so hover can say `module std.text.string` rather than
 echoing the `use` line the cursor is already on.
 
 | Parameter | |
 | :--- | :--- |
-| `w` | the workspace |
 | `root` | the root owning the module |
 | `mid` | module id within that root |
 | **returns** | borrowed FQN text, or nil when the module is not loaded |
@@ -1204,7 +1442,7 @@ echoing the `use` line the cursor is already on.
 ### module_by_fqn
 
 ```mach
-pub fun module_by_fqn(w: *Workspace, root: *Root, fqn: str) opt[mach.session.module.StableModuleId]
+pub fun module_by_fqn(root: *Root, fqn: str) opt[mach.session.module.StableModuleId]
 ```
 
 the loaded module in `root` called `fqn`, or none
@@ -1215,7 +1453,6 @@ but the path it names is text, and this finds what that text means here.
 
 | Parameter | |
 | :--- | :--- |
-| `w` | the workspace |
 | `root` | the root to search, or nil |
 | `fqn` | a module path as written, `std.print` |
 | **returns** | some(ModuleId), or none when no loaded module has that name |
@@ -1245,16 +1482,15 @@ for the same physical file
 ### is_project_module
 
 ```mach
-pub fun is_project_module(w: *Workspace, root: *Root, mid: mach.session.module.StableModuleId) bool
+pub fun is_project_module(root: *Root, mid: mach.session.module.StableModuleId) bool
 ```
 
 whether loaded module `mid` in `root` belongs to the user's
 own editable project rather than a dependency. False when the whole root is
-vendored; otherwise the snapshot's own root-membership answer.
+vendored. Otherwise the snapshot's own root-membership answer.
 
 | Parameter | |
 | :--- | :--- |
-| `w` | the workspace |
 | `root` | the root governing the request, or nil |
 | `mid` | a loaded module id |
 | **returns** | true for a project-owned module |

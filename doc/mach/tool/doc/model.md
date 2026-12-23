@@ -9,22 +9,22 @@ the model is the contract between the builder (`mach.tool.doc.build`) and a
 renderer (`mach.tool.doc.markdown`). it holds what the source files declare and how
 the declarations relate, read from their syntax trees alone, and nothing of how a
 page shows it: headings, anchors, links and escaping are a renderer's. modules are ordered by path and directories by path, the project's
-root directory first; entries are in source order. every string and vector lives
+root directory first. entries are in source order. every string and vector lives
 in the arena the model was built in
 
 Source: [`src/tool/doc/model.mach`](../../../../src/tool/doc/model.mach)
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Kind`](#kind) | `def` | what an entry declares |
+| [`Kind`](#kind) | `def` | what an entry declares, KIND_FWD for a name every arm forwards |
 | [`Section`](#section) | `def` | where a module page shows an entry, in the order the page shows them |
 | [`Component`](#component) | `rec` | one component line of a doc comment: the name as written (`x`, `$order`, `[T]`, `ret`) and its description |
-| [`Doc`](#doc) | `rec` | a doc comment without its comment marks: its summary, the first sentence of its first paragraph as `mach.front.doc.summary_len` reads it, every paragraph of its prose, the first included, and its components; all empty when there is none |
+| [`Doc`](#doc) | `rec` | a doc comment without its comment marks: its summary, the first sentence of its first paragraph as `mach.front.doc.summary_len` reads it, every paragraph of its prose, the first included, and its components, all empty when there is none |
 | [`Clause`](#clause) | `rec` | one `$if` or `$or` arm a declaration sits in: its condition as written, "" for a final bare `$or`, and the conditions of the arms before it in its chain, none of which holds where it applies |
 | [`Piece`](#piece) | `rec` | one run of source text: as written, or, where `path` is not "", an import alias the source spells as `text` that names the module at `path` |
-| [`Text`](#text) | `rec` | source text in pieces, every import alias in it marked with what it names; the layout (line breaks, alignment) is the source's |
-| [`Arm`](#arm) | `rec` | one declaration of an entry |
-| [`Element`](#element) | `rec` | an element a component line can document: a parameter (`$name` when it is comptime), a generic (`[T]`), a field or a case, with its type, empty for a generic or a case with no payload; a binding's one element is itself, with its declared type |
+| [`Text`](#text) | `rec` | source text in pieces, every import alias in it marked with what it names |
+| [`Arm`](#arm) | `rec` | one declaration of an entry, or one `fwd` that forwards its name |
+| [`Element`](#element) | `rec` | an element a component line can document: a parameter (`$name` when it is comptime), a generic (`[T]`), a field or a case, with its type, empty for a generic or a case with no payload |
 | [`Provider`](#provider) | `rec` | one module a `fwd` takes its declaration from: the arms that select it (the forward's own and those of the `use` that binds its alias, outermost first), the dotted path it names, the module of this project that path lies in or NONE, and the entry there it names, NONE for a whole module or a name that module does not document |
 | [`Entry`](#entry) | `rec` | one public name of a module |
 | [`Group`](#group) | `rec` | the entries of one section of a module page, in source order |
@@ -46,20 +46,20 @@ Source: [`src/tool/doc/model.mach`](../../../../src/tool/doc/model.mach)
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
 | `NONE` | `u32` | `0xFFFFFFFF` | an absent index |
-| `KIND_FUN` | `Kind` | `0` |  |
-| `KIND_REC` | `Kind` | `1` |  |
-| `KIND_UNI` | `Kind` | `2` |  |
-| `KIND_TAG` | `Kind` | `3` |  |
-| `KIND_DEF` | `Kind` | `4` |  |
-| `KIND_VAL` | `Kind` | `5` |  |
-| `KIND_VAR` | `Kind` | `6` |  |
-| `KIND_FWD` | `Kind` | `7` |  |
-| `SECTION_CONSTANTS` | `Section` | `0` |  |
-| `SECTION_VARIABLES` | `Section` | `1` |  |
-| `SECTION_TYPES` | `Section` | `2` |  |
-| `SECTION_FUNCTIONS` | `Section` | `3` |  |
-| `SECTION_FORWARDS` | `Section` | `4` |  |
-| `SECTION_COUNT` | `Section` | `5` |  |
+| `KIND_FUN` | `Kind` | `0` | a function |
+| `KIND_REC` | `Kind` | `1` | a record |
+| `KIND_UNI` | `Kind` | `2` | a union |
+| `KIND_TAG` | `Kind` | `3` | a tag |
+| `KIND_DEF` | `Kind` | `4` | a `def` |
+| `KIND_VAL` | `Kind` | `5` | a `val` |
+| `KIND_VAR` | `Kind` | `6` | a `var` |
+| `KIND_FWD` | `Kind` | `7` | a `fwd` |
+| `SECTION_CONSTANTS` | `Section` | `0` | every `val` |
+| `SECTION_VARIABLES` | `Section` | `1` | every `var` |
+| `SECTION_TYPES` | `Section` | `2` | every record, union, tag and `def` |
+| `SECTION_FUNCTIONS` | `Section` | `3` | every function |
+| `SECTION_FORWARDS` | `Section` | `4` | every name only `fwd` lines export |
+| `SECTION_COUNT` | `Section` | `5` | how many sections there are |
 
 ## Types
 
@@ -69,7 +69,7 @@ Source: [`src/tool/doc/model.mach`](../../../../src/tool/doc/model.mach)
 pub def Kind: u8
 ```
 
-what an entry declares
+what an entry declares, KIND_FWD for a name every arm forwards
 
 ### Section
 
@@ -103,7 +103,7 @@ pub rec Doc {
 
 a doc comment without its comment marks: its summary, the first sentence of its first
 paragraph as `mach.front.doc.summary_len` reads it, every paragraph of its prose, the
-first included, and its components; all empty when there is none
+first included, and its components, all empty when there is none
 
 ### Clause
 
@@ -138,28 +138,34 @@ pub rec Text {
 }
 ```
 
-source text in pieces, every import alias in it marked with what it names; the
+source text in pieces, every import alias in it marked with what it names. the
 layout (line breaks, alignment) is the source's
 
 ### Arm
 
 ```mach
 pub rec Arm {
+    kind:       Kind;
     clauses:    Vector[Clause];
     attributes: Vector[str];
     signature:  Text;
     value:      str;
+    providers:  Vector[Provider];
+    origins:    Vector[Provider];
 }
 ```
 
-one declaration of an entry
+one declaration of an entry, or one `fwd` that forwards its name
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `clauses` | `Vector[Clause]` | the arms it sits in, outermost first; none at the top level |
+| `kind` | `Kind` | what it declares, KIND_FWD for a forward |
+| `clauses` | `Vector[Clause]` | the arms it sits in, outermost first, none at the top level |
 | `attributes` | `Vector[str]` | each `#[...]` as written but `#[deprecated]`, which is the entry's deprecation |
 | `signature` | `Text` | the declaration without its attributes: a function without its body, a record, union or tag with its fields or cases, a `def` with its base, a binding without its value, a `fwd` with its path |
 | `value` | `str` | a binding's initializer as written, an aggregate literal (array, record, tag or vector) as its head with its body elided, `T{...}`; "" for every other kind |
+| `providers` | `Vector[Provider]` | for a forward, every module it may take the name from, one per module its alias is bound to in some arm |
+| `origins` | `Vector[Provider]` | for a forward, every way it resolves, a forward of a forward followed |
 
 ### Element
 
@@ -172,7 +178,7 @@ pub rec Element {
 
 an element a component line can document: a parameter (`$name` when it is comptime), a
 generic (`[T]`), a field or a case, with its type, empty for a generic or a case with no
-payload; a binding's one element is itself, with its declared type
+payload. a binding's one element is itself, with its declared type
 
 ### Provider
 
@@ -198,31 +204,31 @@ followed, under the arms of every link on the way
 pub rec Entry {
     name:        str;
     kind:        Kind;
-    external:    bool;
     doc:         Doc;
     deprecated:  bool;
     deprecation: str;
     arms:        Vector[Arm];
     elements:    Vector[Element];
-    providers:   Vector[Provider];
     origins:     Vector[Provider];
 }
 ```
 
 one public name of a module
 
-a `fwd` with no doc of its own takes that of the declaration its first origin ends at, or
-that of the module a lone whole-module origin names
+an entry with no doc of its own and an arm that forwards it takes that of the declaration its first
+origin ends at, when that is of the entry's kind or every arm is a forward, or that of the module a
+lone whole-module origin names
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `external` | `bool` | an `ext fun` |
+| `name` | `str` | the name it is exported under |
+| `kind` | `Kind` | what the first of its arms that is no forward declares, KIND_FWD when every one is |
 | `doc` | `Doc` | its own doc comment, or else that of an arm declaring it, or else that of the `$if` around it |
-| `deprecation` | `str` | the message of `#[deprecated]`, "" without one; deprecated says it is there |
-| `arms` | `Vector[Arm]` | one per declaration, in source order: a name several `$if` arms declare is one entry |
-| `elements` | `Vector[Element]` | what its first declaration's component lines can name |
-| `providers` | `Vector[Provider]` | for a `fwd`, every module it may take its declaration from, one per module its alias is bound to in some arm |
-| `origins` | `Vector[Provider]` | for a `fwd`, every way it resolves, a forward of a forward followed |
+| `deprecated` | `bool` | whether an arm is marked `#[deprecated]`, or, when every arm is a forward, what they forward is |
+| `deprecation` | `str` | the message of `#[deprecated]`, "" without one |
+| `arms` | `Vector[Arm]` | one per declaration or `fwd`, in source order: a name several `$if` arms declare or forward is one entry |
+| `elements` | `Vector[Element]` | what the component lines of its first declaration can name |
+| `origins` | `Vector[Provider]` | the origins of every arm that forwards it, each once |
 
 ### Group
 
@@ -261,7 +267,7 @@ one module of the project, one source file under its source root
 | `leaf` | `str` | its last segment |
 | `file` | `str` | its source file relative to the project root |
 | `dir` | `u32` | the directory holding it |
-| `declares` | `bool` | it declares anything but `use` lines; a module that does not has no page, and its docstring describes the directory of its name |
+| `declares` | `bool` | it declares anything but `use` lines. a module that does not has no page, and its docstring describes the directory of its name |
 | `groups` | `Vector[Group]` | one per section that has entries, in section order |
 | `mentions` | `Vector[u32]` | the modules of this project its entries' signatures name, ascending |
 

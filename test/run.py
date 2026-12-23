@@ -4,7 +4,10 @@
 # the diagnostic it names, a manifest among them (a `mach.toml` whose header names it, checked
 # as a project manifest is and refused with exit 1), every artifact holds to its target's rules, every project under
 # project/ runs its steps on the host, and every project manifest of the tree (its own, each
-# package's under dep/ and any under test/) loads.
+# package's under dep/ and any under test/) loads. every error kind the compiler has is named by a
+# refuse/ file or by a project step asserting `error[<kind>]`, or is listed in uncovered_kinds, which
+# only shrinks: a kind that gains a case leaves it. every target file has an -optimized one beside
+# it, or a line in target/unoptimized saying why not.
 #
 #   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [filter...]
 #
@@ -19,7 +22,8 @@
 # tried on the host alone without one, and a run/, gpu/ or reactor/ file on every target taking its kind.
 # a `# flags:` line adds its words to the file's build after the target's, as `--set simd=require`.
 # an `# errors:` line in a refuse/ file's header is how many errors the build reports, as `1` for a
-# mistake that must be reported once.
+# mistake that must be reported once. an `# at:` line is the `line:column` its first error stands at,
+# and a `# says:` line text that error's message holds, as the names a refusal must give.
 # a `# has:`, `# lacks:` or `# inside:` line is a rule of a target file's kind on the file's own
 # artifact, on every target that builds it, as a code shape that only one file's program has.
 # a path a `# flags:` line names, from test/, is an input the build links, such as a foreign
@@ -32,7 +36,10 @@
 # `@windows-x86_64 0 run . --target win`, so it can run a program built for one system. `,` joins
 # several. a step `has <file> | <parts>`, `lacks` or `each` holds a target file's
 # rule of that kind of the `mink dump` of a file the steps before it built, as
-# `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. its
+# `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. a step `copy <from> | <to>` copies a
+# file of the copy over another, so the steps after it build an edited project. a step
+# `text <file> | <regex>` finds the regular expression in a text file the steps before it wrote, any
+# character of it matched by `.`, as `text out/ir/a.mirl | (s\d+).* in \1;`. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
 # words or in a manifest of the copy is the copy's absolute path, and `file://{work}` its file URL,
 # `file:///D:/a/b` for `D:\a\b` on windows, and each `<name>.bundle` in the copy is cloned to a
@@ -68,12 +75,14 @@ if os.name == 'posix':
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+# the error kinds no case names yet
+UNCOVERED = 'uncovered_kinds'
 
 
 def header(path):
     # the leading `# key: value` comment lines of a test file
     out = {}
-    for line in open(path, encoding='utf-8'):
+    for line in open(path, encoding='utf-8-sig'):
         m = re.match(r'#\s*([a-z]+):\s*(.*\S)\s*$', line)
         if not m:
             break
@@ -225,7 +234,8 @@ def judge(rules, dump):
 
 
 def errors(text):
-    # the codes of the error records of a build's NDJSON diagnostics, in order
+    # the code, the message and the `line:column`, None without one, of each error record of a build's
+    # NDJSON diagnostics, in order
     out = []
     for line in text.splitlines():
         if line.startswith('{'):
@@ -234,7 +244,8 @@ def errors(text):
             except ValueError:
                 continue
             if r.get('record') == 'diagnostic' and r.get('severity') == 'error':
-                out.append((r.get('code', '?'), r.get('message', '')))
+                at = r.get('primary')
+                out.append((r.get('code', '?'), r.get('message', ''), f'{at["line"]}:{at["column"]}' if at else None))
     return out
 
 
@@ -353,7 +364,7 @@ def built_by(cfg, path, target, suffix, *extra):
 def build(cfg, path, target):
     p, out = built_by(cfg, path, target, '', '--report', 'json')
     if p is None:
-        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s')], out
+        return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s', None)], out
     return p.returncode, errors(p.stdout + p.stderr), out
 
 
@@ -456,15 +467,41 @@ def one_refusal(cfg, target, path, kind):
     # a refuse/ file built for a target: whether it was refused as it must be, and its failures
     rel = os.path.relpath(path, HERE)
     rc, errs, _ = build(cfg, path, target)
-    codes = [c for c, _ in errs]
+    codes = [c for c, _, _ in errs]
     if rc == 0:
         return False, [fail(rel, target, f'builds, and must be refused with {kind}')]
     if not codes or codes[0] != kind:
         got = f'{codes[0]} ({errs[0][1]})' if codes else 'no diagnostic'
         return False, [fail(rel, target, f'is refused with {got}, not {kind}')]
+    at, says = header(path).get('at'), header(path).get('says')
+    if at and errs[0][2] != at:
+        return False, [fail(rel, target, f'is refused at {errs[0][2] or "no place"}, not {at}')]
+    if says and says not in errs[0][1]:
+        return False, [fail(rel, target, f'is refused without `{says}`: {errs[0][1]}')]
     if 'errors' in header(path) and len(codes) != int(header(path)['errors']):
         return False, [fail(rel, target, f'reports {len(codes)} errors ({", ".join(codes)}), not {header(path)["errors"]}')]
     return True, []
+
+
+def kind_coverage(root, refused):
+    # why uncovered_kinds does not hold, and the error kinds no case names. a kind is covered by a refuse/ file
+    # or by a project step asserting `error[<kind>]`, and every other one is listed, so the list only shrinks
+    kfile = os.path.join(root, 'src', 'base', 'diagnostic', 'kind.mach')
+    if not os.path.isfile(kfile):
+        return [], []
+    kinds = re.findall(r'key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read())
+    covered = set(refused)
+    for path in projects():
+        for step in steps(path):
+            text = step[3]
+            if isinstance(text, str) and not text.startswith('!'):
+                covered.update(re.findall(r'error\[([a-z0-9_.]+)\]', text))
+    listed = [l.strip() for l in open(os.path.join(HERE, UNCOVERED), encoding='utf-8') if l.strip() and not l.startswith('#')]
+    uncovered = [k for k in kinds if k not in covered]
+    print(f'error kinds: {len(kinds)}, with a case: {len(kinds) - len(uncovered)}, listed without one: {len(listed)}')
+    fails = [f'{k}: no refuse/ file or project step names it, and {UNCOVERED} does not list it' for k in uncovered if k not in listed]
+    fails += [f'{UNCOVERED} lists {k}, which has a case or is no live error kind, so remove the line' for k in listed if k not in uncovered]
+    return fails, uncovered
 
 
 def projects():
@@ -478,7 +515,9 @@ def projects():
 def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
     # whether the text is one no line may hold, the tools it runs only under), and for a rule step
-    # (line number, its verb, the file it dumps, its parts, None, the tools it runs only under)
+    # (line number, its verb, the file it dumps, its parts, None, the tools it runs only under), and
+    # for a copy or text step (line number, `copy` or `text`, the file it reads, where to or the
+    # expression, None, no tools)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -493,6 +532,11 @@ def steps(path):
             if len(words) != 2 or not bar or not text.strip():
                 sys.exit(f'{path}/steps:{n}: a rule step is `[@<tool>] {words[0]} <file> | <parts>`')
             out.append((n, words[0], words[1], parts(text), None, tools))
+            continue
+        if words and words[0] in ('copy', 'text') and not tools:
+            if len(words) != 2 or not text.strip():
+                sys.exit(f'{path}/steps:{n}: a {words[0]} step is `{words[0]} <file> | <{"to" if words[0] == "copy" else "regex"}>`')
+            out.append((n, words[0], words[1], text.strip(), None, tools))
             continue
         if len(words) < 2 or not words[0].isdigit():
             sys.exit(f'{path}/steps:{n}: a step is `[@<tool>] <exit> <subcommand> [args...]`')
@@ -550,6 +594,17 @@ def project_steps(cfg, path, skipped):
         if not isinstance(code, str):
             argv = [work_spelled(word, work, False) for word in argv]
             text = text.replace('{sep}', os.sep) if text is not None else None
+        if code == 'copy':
+            shutil.copyfile(os.path.join(work, argv), os.path.join(work, text))
+            continue
+        if code == 'text':
+            try:
+                written = open(os.path.join(work, argv), encoding='utf-8').read()
+            except OSError as e:
+                return f'{rel} step {n} ({argv}) reads nothing: {e.strerror}'
+            if not re.search(text, written, re.DOTALL):
+                return f'{rel} step {n} ({argv}) holds nothing `{text}` matches'
+            continue
         if isinstance(code, str):
             d = subprocess.run([cfg.mink, 'dump', argv], capture_output=True, text=True, errors='replace', cwd=work)
             if d.returncode != 0:
@@ -596,7 +651,7 @@ def main():
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    ap.add_argument('--kinds', action='store_true', help='list the error kinds no refuse/ file names')
+    ap.add_argument('--kinds', action='store_true', help='list the error kinds no case names')
     ap.add_argument('filter', nargs='*')
     cfg = ap.parse_args()
     # the builds run in test/, so a tool named by a path is named from anywhere
@@ -620,6 +675,13 @@ def main():
     for name in listed:
         if name not in declined and not any(t.system == name for t in targets):
             fails.append(f'{name}: the compiler lists it, and no file of test/target builds for it or declines it')
+
+    # every target is built optimized too, or says why not
+    names = {t.name for t in targets}
+    single = {l.split()[0] for l in open(os.path.join(tdir, 'unoptimized'), encoding='utf-8') if l.strip() and not l.startswith('#')}
+    lone = {n for n in names if not n.endswith('-optimized') and n + '-optimized' not in names}
+    fails += [f'{n}: no {n}-optimized.target, and test/target/unoptimized does not list it' for n in sorted(lone - single)]
+    fails += [f'test/target/unoptimized lists {n}, which has an optimized leg or is no target, so remove the line' for n in sorted(single - lone)]
 
     refusals = []
     rtop = os.path.join(HERE, 'refuse')
@@ -702,14 +764,10 @@ def main():
         fails += broken
         print(f'manifests: {len(loads) - len(broken)} loaded or refused, {len(broken)} failed')
 
-    kfile = os.path.join(cfg.root, 'src', 'base', 'diagnostic', 'kind.mach')
-    kinds = re.findall(r'key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read()) if os.path.isfile(kfile) else []
-    named = {k for _, k in refusals}
-    unnamed = [k for k in kinds if k not in named]
-    if kinds:
-        print(f'error kinds: {len(kinds)}, with a refuse/ file: {len(kinds) - len(unnamed)}')
+    kinds_fails, uncovered = kind_coverage(cfg.root, {k for _, k in refusals})
+    fails += kinds_fails
     if cfg.kinds:
-        print('\n'.join(unnamed))
+        print('\n'.join(uncovered))
     for f in fails:
         print('FAIL ' + f)
     if fails:

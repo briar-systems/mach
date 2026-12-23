@@ -9,7 +9,7 @@
 # so the reading thread owns stdin and this queue, and one worker thread owns
 # everything the compiler touches: the sessions, the snapshots, the document
 # registry, and the feature handlers. exactly one thread ever reaches compiler
-# state, so nothing there needs locking; the queue is the only shared structure
+# state, so nothing there needs locking. the queue is the only shared structure
 # and the only thing a lock protects.
 #
 # the worker blocks on a futex rather than polling, so an idle server costs no
@@ -19,10 +19,14 @@
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
-use std.types.string.str_len;
+use std.types.string.str_equals;
+
+use std.collections.vector;
+use std.collections.vector.Vector;
 
 use std.allocator.Allocator;
 use std.allocator.allocate;
@@ -33,12 +37,13 @@ use std.sync.atomic;
 use std.sync.mutex;
 use std.sync.thread;
 use std.system.os;
+use strutil: std.text.string;
 
 use mach.lsp.frontend;
 
 # what the worker does with one dequeued body
 #
-# ctx is the opaque pointer handed to `start`; body is owned by the callback
+# ctx is the opaque pointer handed to `start`, and body is owned by the callback
 # for the duration of the call and released by the queue afterwards.
 pub def JobFn: fun(ptr, str, usize);
 
@@ -61,7 +66,7 @@ rec Job {
 
 # the queue and the worker thread draining it
 #
-# `lock` guards `jobs`, `head`, `count`, and `closed`. `seq` is the futex word
+# `lock` guards `jobs`, `head`, `count`, `taken`, and `closed`. `seq` is the futex word
 # the worker sleeps on and is written under the lock but read without it, so a
 # waiter can compare against a value it sampled before locking.
 # ---
@@ -71,9 +76,11 @@ rec Job {
 # cap:    ring length
 # head:   index of the next job to pop
 # count:  queued jobs
+# taken:  jobs handed to the worker since `init`. jobs are numbered from 1 in push order, so
+#         this is also the number of the job the worker took last
 # seq:    futex word, advanced on every push, signal, and close
 # closed: no further pushes are accepted and the worker should drain and exit
-# woken:  a signal is pending; collapses, since it carries no payload
+# woken:  a signal is pending, which collapses, since it carries no payload
 # th:     the worker thread handle
 # live:   whether `th` was spawned and still needs joining
 pub rec Queue {
@@ -83,7 +90,8 @@ pub rec Queue {
     cap:    usize;
     head:   usize;
     count:  usize;
-    seq:    i64;
+    taken:  u64;
+    seq:    u32;
     closed: bool;
     woken:  bool;
     th:     thread.Thread;
@@ -112,17 +120,17 @@ rec Bound {
 # binding lives here rather than in a caller frame. One server runs one queue.
 var BOUND: Bound;
 
-# how many messages may wait before a push is refused
+# how many slots the ring starts with. it doubles when they are all taken
 #
-# The queue holds whole message bodies, and `didChange` carries a document's
-# full text, so this bounds memory as well as latency. A client that outruns
-# the worker by more than this is answered rather than buffered without limit.
-pub val CAPACITY: usize = 256;
+# A queued message is never refused. A dropped `didChange` would leave the
+# document's text behind the client's for good under incremental sync, and a
+# dropped request would never be answered.
+val INITIAL_CAPACITY: usize = 64;
 
 # construct an empty queue over `alloc`
 # ---
 # q:     queue to initialize
-# alloc: allocator backing the ring and queued bodies; must outlive the queue
+# alloc: allocator backing the ring and queued bodies, which must outlive the queue
 # ret:   true on success
 pub fun init(q: *Queue, alloc: *Allocator) bool {
     q.alloc  = alloc;
@@ -131,21 +139,39 @@ pub fun init(q: *Queue, alloc: *Allocator) bool {
     q.cap    = 0;
     q.head   = 0;
     q.count  = 0;
+    q.taken  = 0;
     q.seq    = 0;
     q.closed = false;
     q.woken  = false;
     q.live   = false;
 
-    val res_allocate: res[*Job, allocator.Error] = allocate[Job](alloc, CAPACITY);
+    ret grow(q, INITIAL_CAPACITY);
+}
+
+# move the ring into `cap` slots, the queued jobs first and in order
+#
+# The caller holds the lock, or is the only one that can reach the queue.
+# ---
+# q:   the queue
+# cap: the new ring length, more than the jobs queued
+# ret: false when out of memory, with the ring unchanged
+fun grow(q: *Queue, cap: usize) bool {
+    val res_allocate: res[*Job, allocator.Error] = allocate[Job](q.alloc, cap);
     if (sel res_allocate.err) { ret false; }
-    q.jobs = res_allocate.ok;
-    q.cap  = CAPACITY;
+    val jobs: *Job = res_allocate.ok;
+
     var i: usize = 0;
-    for (i < q.cap) {
-        q.jobs[i].body = nil;
-        q.jobs[i].len  = 0;
-        i              = i + 1;
+    for (i < cap) {
+        jobs[i].body = nil;
+        jobs[i].len  = 0;
+        if (i < q.count) { jobs[i] = q.jobs[(q.head + i) % q.cap]; }
+        i = i + 1;
     }
+
+    if (q.jobs != nil) { deallocate[Job](q.alloc, q.jobs, q.cap); }
+    q.jobs = jobs;
+    q.cap  = cap;
+    q.head = 0;
     ret true;
 }
 
@@ -167,8 +193,8 @@ pub fun start(q: *Queue, f: JobFn, sf: SignalFn, fx: ptr) bool {
     var c: thread.Config;
     thread.config_default(?c);
     c.stack_reserve = frontend.STACK_RESERVE;
-    thread.spawn_with_config(worker_main, (?BOUND)::*u8, ?c, ?q.th);
-    if (q.th.tid < 0) { ret false; }
+    val err_spawned: thread.Operation = thread.spawn_with_config(worker_main, (?BOUND)::*u8, ?c, ?q.th);
+    if (sel err_spawned.err) { ret false; }
     q.live = true;
     ret true;
 }
@@ -181,7 +207,7 @@ pub fun start(q: *Queue, f: JobFn, sf: SignalFn, fx: ptr) bool {
 # q:    the queue
 # body: nul-terminated message body
 # len:  body length in bytes
-# ret:  true when queued; false when closed, full, or out of memory
+# ret:  true when queued, false when closed or out of memory
 pub fun push(q: *Queue, body: str, len: usize) bool {
     if (body == nil) { ret false; }
 
@@ -192,7 +218,7 @@ pub fun push(q: *Queue, body: str, len: usize) bool {
     copy[len] = 0;
 
     mutex.lock(?q.lock);
-    if (q.closed || q.count == q.cap) {
+    if (q.closed || (q.count == q.cap && !grow(q, q.cap * 2))) {
         mutex.unlock(?q.lock);
         deallocate[u8](q.alloc, copy, len + 1);
         ret false;
@@ -201,7 +227,7 @@ pub fun push(q: *Queue, body: str, len: usize) bool {
     q.jobs[slot].body = copy::str;
     q.jobs[slot].len  = len;
     q.count           = q.count + 1;
-    atomic.store(?q.seq, atomic.load(?q.seq) + 1);
+    atomic.store_u32(?q.seq, atomic.load_u32(?q.seq) + 1);
     mutex.unlock(?q.lock);
 
     os.thread_wake(?q.seq);
@@ -213,19 +239,23 @@ pub fun push(q: *Queue, body: str, len: usize) bool {
 # Safe from any thread and from a thread that owns no allocator: a signal takes
 # no memory and collapses with any other still pending, so a producer that
 # finishes twice before the worker looks costs one callback, not two.
+# ---
+# q: the queue
 pub fun signal(q: *Queue) {
     mutex.lock(?q.lock);
     q.woken = true;
-    atomic.store(?q.seq, atomic.load(?q.seq) + 1);
+    atomic.store_u32(?q.seq, atomic.load_u32(?q.seq) + 1);
     mutex.unlock(?q.lock);
     os.thread_wake(?q.seq);
 }
 
 # refuse further pushes and wake the worker so it drains and exits
+# ---
+# q: the queue
 pub fun close(q: *Queue) {
     mutex.lock(?q.lock);
     q.closed = true;
-    atomic.store(?q.seq, atomic.load(?q.seq) + 1);
+    atomic.store_u32(?q.seq, atomic.load_u32(?q.seq) + 1);
     mutex.unlock(?q.lock);
     os.thread_wake(?q.seq);
 }
@@ -234,6 +264,8 @@ pub fun close(q: *Queue) {
 #
 # Every accepted message is handled before this returns, so a shutdown does not
 # strand a reply the client is waiting for.
+# ---
+# q: the queue
 pub fun join(q: *Queue) {
     close(q);
     if (q.live) {
@@ -243,6 +275,8 @@ pub fun join(q: *Queue) {
 }
 
 # release the ring and any body still queued
+# ---
+# q: the queue
 pub fun dnit(q: *Queue) {
     if (q.live)        { join(q); }
     if (q.jobs == nil) { ret; }
@@ -261,6 +295,9 @@ pub fun dnit(q: *Queue) {
 # how many messages are waiting
 #
 # A sample, not a reservation: the worker may pop between the read and its use.
+# ---
+# q:   the queue
+# ret: the queued message count
 pub fun depth(q: *Queue) usize {
     mutex.lock(?q.lock);
     val n: usize = q.count;
@@ -268,9 +305,27 @@ pub fun depth(q: *Queue) usize {
     ret n;
 }
 
+# the number of the newest job the queue has accepted, 0 before the first
+pub fun accepted(q: *Queue) u64 {
+    mutex.lock(?q.lock);
+    val n: u64 = q.taken + q.count::u64;
+    mutex.unlock(?q.lock);
+    ret n;
+}
+
+# the number of the job the worker took last, 0 before the first
+pub fun taken(q: *Queue) u64 {
+    mutex.lock(?q.lock);
+    val n: u64 = q.taken;
+    mutex.unlock(?q.lock);
+    ret n;
+}
+
 # what `pop_blocking` handed back
-pub val TAKE_JOB:    u8 = 0;
+pub val TAKE_JOB: u8 = 0;
+# a signal and no job
 pub val TAKE_SIGNAL: u8 = 1;
+# the queue is closed and empty
 pub val TAKE_CLOSED: u8 = 2;
 
 # release one job's owned body
@@ -294,7 +349,7 @@ fun free_job(q: *Queue, j: *Job) {
 # ret: TAKE_JOB, TAKE_SIGNAL, or TAKE_CLOSED once closed and drained
 fun pop_blocking(q: *Queue, out: *Job) u8 {
     for (true) {
-        val sampled: i64 = atomic.load(?q.seq);
+        val sampled: u32 = atomic.load_u32(?q.seq);
 
         mutex.lock(?q.lock);
         if (q.count > 0) {
@@ -303,6 +358,7 @@ fun pop_blocking(q: *Queue, out: *Job) u8 {
             q.jobs[q.head].len  = 0;
             q.head              = (q.head + 1) % q.cap;
             q.count             = q.count - 1;
+            q.taken             = q.taken + 1;
             mutex.unlock(?q.lock);
             ret TAKE_JOB;
         }
@@ -341,7 +397,6 @@ fun worker_main(arg: *u8) {
 }
 
 use std.allocator.page;
-use std.types.string.str_equals;
 
 use std.allocator;
 
@@ -424,25 +479,41 @@ test every_pushed_body_reaches_the_worker_once_in_order {
     ret 0;
 }
 
-# the bound is what stops a client from buying unbounded memory with didChange
-test a_full_queue_refuses_a_push_instead_of_growing {
+# no message is refused however far the reader runs ahead, and growing the ring
+# keeps the push order, across the wrap of a ring that has been popped from
+test a_queue_past_its_ring_keeps_every_body_in_order {
     var pa: Allocator;
     page.make(?pa);
     var q: Queue;
     if (!init(?q, ?pa)) { ret 1; }
+    fin { dnit(?q); }
 
-    var fail: bool  = false;
-    var i:    usize = 0;
-    for (i < CAPACITY) {
-        if (!push(?q, "j", 1)) { fail = true; }
+    # move the head off the first slot so the jobs wrap
+    if (!push(?q, "x", 1)) { ret 2; }
+    var first: Job;
+    if (pop_blocking(?q, ?first) != TAKE_JOB) { ret 3; }
+    free_job(?q, ?first);
+
+    val n: usize = INITIAL_CAPACITY * 4;
+    var i: usize = 0;
+    for (i < n) {
+        var body: [2]u8;
+        body[0] = (i % 26)::u8 + 'a';
+        body[1] = 0;
+        if (!push(?q, (?body[0])::str, 1)) { ret 4; }
         i = i + 1;
     }
-    if (push(?q, "overflow", 8)) { fail = true; }
-    if (depth(?q) != CAPACITY)   { fail = true; }
+    if (depth(?q) != n) { ret 5; }
 
-    dnit(?q);
-    if (fail) { ret 1; }
-    ret 0;
+    i = 0;
+    for (i < n) {
+        var j: Job;
+        if (pop_blocking(?q, ?j) != TAKE_JOB) { ret 6; }
+        val got: u8 = j.body[0];
+        free_job(?q, ?j);
+        if (got != (i % 26)::u8 + 'a') { ret 7; }
+        i = i + 1;
+    }
 }
 
 # a signal carries no payload, so signals that land before the worker looks are
@@ -479,123 +550,185 @@ test pending_signals_collapse {
     ret 0;
 }
 
+# one withdrawn request
+# ---
+# id:    the request id as its wire token text, owned
+# after: the newest job the queue had accepted when the withdrawal arrived. a client withdraws
+#        only a request it has sent, so the request is that job or an earlier one
+rec Cancel {
+    id:    str;
+    after: u64;
+}
+
 # ids of requests the client has withdrawn
 #
-# The reading thread records a cancellation the moment it arrives; the worker
+# The reading thread records a cancellation the moment it arrives. The worker
 # consults this before starting queued work. That ordering is the entire point:
 # a cancellation handled in queue order would be dequeued after the request it
 # withdraws had already run, which is no cancellation at all.
 #
-# Ids are stored as their wire token text, so a string id and the number that
-# spells the same digits stay distinct. The set is small and short-lived - an
-# id is removed when it is answered - so a linear scan is the right structure.
-pub rec Cancels {
-    lock:  mutex.Mutex;
-    ids:   *Job;
-    cap:   usize;
-    count: usize;
-    alloc: *Allocator;
-}
-
-# how many outstanding cancellations are remembered
+# Many cancellations cross the answer they are about, so many name a request
+# that is already done and no lookup will ever consume them. `cancels_retire`
+# drops those: a record outlives the jobs accepted before it only while its
+# request is held. That bounds the set by what the client sends during one job,
+# so it needs no cap, and records nobody wants never cost a live request its
+# cancellation.
 #
-# A client that cancels faster than the worker retires requests is dropping
-# cancellations, not accumulating memory; the request is then answered normally,
-# which is permitted.
-pub val CANCEL_CAP: usize = 64;
-
-pub fun cancels_init(c: *Cancels, alloc: *Allocator) bool {
-    c.lock  = mutex.make();
-    c.alloc = alloc;
-    c.count = 0;
-    c.cap   = 0;
-    c.ids   = nil;
-    val res_allocate: res[*Job, allocator.Error] = allocate[Job](alloc, CANCEL_CAP);
-    if (sel res_allocate.err) { ret false; }
-    c.ids = res_allocate.ok;
-    c.cap = CANCEL_CAP;
-    var i: usize = 0;
-    for (i < c.cap) {
-        c.ids[i].body = nil;
-        c.ids[i].len  = 0;
-        i             = i + 1;
-    }
-    ret true;
+# Ids are stored as their wire token text, so a string id and the number that
+# spells the same digits stay distinct. The set is small and short-lived, so a
+# linear scan is the right structure.
+# ---
+# lock:    guards `entries`
+# entries: the withdrawals still on record, one per id, in no order
+# alloc:   the allocator backing the ids
+pub rec Cancels {
+    lock:    mutex.Mutex;
+    entries: Vector[Cancel];
+    alloc:   *Allocator;
 }
 
+# make `c` an empty set over `alloc`, which must outlive it
+pub fun cancels_init(c: *Cancels, alloc: *Allocator) {
+    c.lock    = mutex.make();
+    c.entries = vector.init[Cancel](alloc);
+    c.alloc   = alloc;
+}
+
+# release every record and the set's storage
 pub fun cancels_dnit(c: *Cancels) {
-    if (c.ids == nil) { ret; }
     var i: usize = 0;
-    for (i < c.count) {
-        if (c.ids[i].body != nil) { deallocate[u8](c.alloc, c.ids[i].body::*u8, c.ids[i].len + 1); }
+    for (i < c.entries.len) {
+        strutil.str_free(c.alloc, c.entries.data[i].id);
         i = i + 1;
     }
-    deallocate[Job](c.alloc, c.ids, c.cap);
-    c.ids   = nil;
-    c.cap   = 0;
-    c.count = 0;
+    vector.dnit[Cancel](?c.entries);
 }
 
 # remember that `id_token` has been withdrawn
 # ---
-# c:        the registry
+# c:        the set
 # id_token: the request id as it appeared on the wire
-# ret:      true when recorded; false when full or out of memory
-pub fun cancel_add(c: *Cancels, id_token: str) bool {
-    if (id_token == nil || c.ids == nil) { ret false; }
-    val len:          usize                     = str_len(id_token);
-    val res_allocate: res[*u8, allocator.Error] = allocate[u8](c.alloc, len + 1);
-    if (sel res_allocate.err) { ret false; }
-    val copy: *u8 = res_allocate.ok;
-    if (len > 0) { mem.raw_copy(copy::ptr, id_token::ptr, len); }
-    copy[len] = 0;
-
+# after:    the newest job accepted before the withdrawal, as `accepted` gives it
+# ret:      true when recorded, false when out of memory
+pub fun cancel_add(c: *Cancels, id_token: str, after: u64) bool {
+    if (id_token == nil) { ret false; }
     mutex.lock(?c.lock);
-    if (c.count == c.cap) {
-        mutex.unlock(?c.lock);
-        deallocate[u8](c.alloc, copy, len + 1);
+    fin { mutex.unlock(?c.lock); }
+
+    val opt_known: opt[usize] = cancel_index(c, id_token);
+    if (sel opt_known.some) {
+        c.entries.data[opt_known.some].after = after;
+        ret true;
+    }
+
+    val res_copy: res[str, allocator.Error] = strutil.str_dup(c.alloc, id_token);
+    if (sel res_copy.err) { ret false; }
+    val res_pushed: res[usize, allocator.Error] = vector.push[Cancel](?c.entries, Cancel{id: res_copy.ok, after: after});
+    if (sel res_pushed.err) {
+        strutil.str_free(c.alloc, res_copy.ok);
         ret false;
     }
-    c.ids[c.count].body = copy::str;
-    c.ids[c.count].len  = len;
-    c.count             = c.count + 1;
-    mutex.unlock(?c.lock);
     ret true;
 }
 
 # whether `id_token` was cancelled, leaving the record for `cancel_take`
+# ---
+# c:        the set
+# id_token: a request id as it appeared on the wire
+# ret:      true when the id is withdrawn
 pub fun cancel_has(c: *Cancels, id_token: str) bool {
-    if (id_token == nil || c.ids == nil) { ret false; }
-    var found: bool = false;
+    if (id_token == nil) { ret false; }
     mutex.lock(?c.lock);
-    var i: usize = 0;
-    for (i < c.count && !found) {
-        if (c.ids[i].body != nil && str_equals(c.ids[i].body, id_token)) { found = true; }
-        i = i + 1;
-    }
-    mutex.unlock(?c.lock);
-    ret found;
+    fin { mutex.unlock(?c.lock); }
+    val opt_found: opt[usize] = cancel_index(c, id_token);
+    ret sel opt_found.some;
 }
 
-# whether `id_token` was cancelled, removing it if so
-#
-# Consuming the entry keeps the set bounded and means a later request that
-# happens to reuse the id is not cancelled by a stale entry.
+# whether `id_token` was cancelled, removing the record if so
+# ---
+# c:        the set
+# id_token: a request id as it appeared on the wire
+# ret:      true when the id was withdrawn, which forgets it
 pub fun cancel_take(c: *Cancels, id_token: str) bool {
-    if (id_token == nil || c.ids == nil) { ret false; }
-    var found: bool = false;
+    if (id_token == nil) { ret false; }
     mutex.lock(?c.lock);
+    fin { mutex.unlock(?c.lock); }
+    val opt_found: opt[usize] = cancel_index(c, id_token);
+    if (sel opt_found.none) { ret false; }
+    cancel_drop(c, opt_found.some);
+    ret true;
+}
+
+# whether the worker still owes an answer, past the job that brought it, to the request with this id
+pub def OwedFn: fun(ptr, str) bool;
+
+# drop every record whose request is over: each job it could name is done, and
+# its request is not kept for later. runs on the worker, which alone knows both
+# ---
+# c:    the set
+# done: the newest job the worker has finished
+# owed: whether a request is kept for later
+# fx:   opaque context handed to `owed`
+pub fun cancels_retire(c: *Cancels, done: u64, owed: OwedFn, fx: ptr) {
+    mutex.lock(?c.lock);
+    fin { mutex.unlock(?c.lock); }
     var i: usize = 0;
-    for (i < c.count && !found) {
-        if (c.ids[i].body != nil && str_equals(c.ids[i].body, id_token)) {
-            deallocate[u8](c.alloc, c.ids[i].body::*u8, c.ids[i].len + 1);
-            c.ids[i]                = c.ids[c.count - 1];
-            c.ids[c.count - 1].body = nil;
-            c.count                 = c.count - 1;
-            found                   = true;
-        }
+    for (i < c.entries.len) {
+        val e: *Cancel = ?c.entries.data[i];
+        if (e.after <= done && !owed(fx, e.id)) { cancel_drop(c, i); }
+        or                                      { i = i + 1; }
+    }
+}
+
+# where `id_token` is on record. the caller holds the lock
+fun cancel_index(c: *Cancels, id_token: str) opt[usize] {
+    var i: usize = 0;
+    for (i < c.entries.len) {
+        if (str_equals(c.entries.data[i].id, id_token)) { ret opt[usize].some{i}; }
         i = i + 1;
     }
-    mutex.unlock(?c.lock);
-    ret found;
+    ret opt[usize].none{};
+}
+
+# release the record at `at`, whose place the last one takes. the caller holds the lock
+fun cancel_drop(c: *Cancels, at: usize) {
+    strutil.str_free(c.alloc, c.entries.data[at].id);
+    vector.swap_remove[Cancel](?c.entries, at);
+}
+
+#[testing]
+fun owed_is_h(ctx: ptr, id: str) bool {
+    ret str_equals(id, "h");
+}
+
+# a cancellation that crossed its answer is dropped once the jobs before it are
+# done, while one for a queued or a held request stays until it is consumed
+test cancels_retire__keeps_only_live_requests {
+    var pa: Allocator;
+    page.make(?pa);
+    var c: Cancels;
+    cancels_init(?c, ?pa);
+    fin { cancels_dnit(?c); }
+
+    # far more stale ones than a client has in flight, beside the two that matter
+    var id: [4]u8;
+    var i:  usize = 0;
+    for (i < 200) {
+        id[0] = '0' + (i / 100)::u8;
+        id[1] = '0' + (i / 10 % 10)::u8;
+        id[2] = '0' + (i % 10)::u8;
+        id[3] = 0;
+        if (!cancel_add(?c, (?id[0])::str, 3)) { ret 1; }
+        i = i + 1;
+    }
+    if (!cancel_add(?c, "h", 2))      { ret 2; }
+    if (!cancel_add(?c, "queued", 5)) { ret 3; }
+
+    cancels_retire(?c, 3, owed_is_h, nil);
+    if (cancel_has(?c, "007"))      { ret 4; }
+    if (c.entries.len != 2)         { ret 5; }
+    if (!cancel_take(?c, "h"))      { ret 6; }
+    if (!cancel_take(?c, "queued")) { ret 7; }
+    if (cancel_take(?c, "queued"))  { ret 8; }
+    ret 0;
 }

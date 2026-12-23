@@ -1,27 +1,25 @@
 # the link records of a cell: for each output a link wrote, by its canonical path, the key of the
-# link that wrote it, the sha-256 of the bytes it wrote, the files beyond its keyed inputs it read,
-# whether it read a file a search found and the optional entry symbol it left absent, which a
-# build that skips the link warns of again. a build that compiled nothing and keys its link as the
-# record of its output does skips the link when the file there still hashes to the recorded
-# digest. the records live at `<out>/.cache/link`, written after the output they describe is in
-# place, so an interrupted build leaves a record naming the old bytes, never one naming bytes that
-# were not written. a store that is missing, truncated or damaged reads as empty. the layout is
-# `"MLK3"`, the record count, the records, then the sha-256 of everything before it. a record is
-# its path (length then bytes), its 32-byte link key, its 32-byte digest, a byte that is one when
-# the link read a file a search found, the absent entry symbol (length then bytes, length zero for
-# none), the count of the files it read and each file's path (length then bytes), every number a
-# little-endian u32
+# link that wrote it, the sha-256 of the bytes it wrote, the files beyond its keyed inputs it read
+# or its diagnostics stand in, whether it read a file a search found and the diagnostics it
+# reported, which a build that skips the link reports again. a build that compiled nothing and keys
+# its link as the record of its output does skips the link when the file there still hashes to the
+# recorded digest. the records live at `<out>/.cache/link`, a sealed file (compile/cache/sealed)
+# written after the output they describe is in place, so an interrupted build leaves a record naming
+# the old bytes, never one naming bytes that were not written. the body is the record count, then
+# the records. a record is its path (length then bytes), its 32-byte link key, its 32-byte digest,
+# a byte that is one when the link read a file a search found, the encoded diagnostic store (length
+# then bytes, length zero for none), the count of the files it read and each file's path (length
+# then bytes), every number a little-endian u32
+
 use mach.base.fail;
-use crypto.hash.sha256;
 use mach.base.wire;
-use mach.host.output;
+use mach.compile.cache.sealed;
 use A: std.allocator;
 use std.collections.map;
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
-use std.crypto.hash.fnv1a;
-use fs: std.filesystem;
 use std.memory;
+use std.text.string.str_dup;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -31,40 +29,60 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
-use std.types.string.str_equals;
 use std.types.string.str_len;
 
-val MAGIC:        u32   = 0x334B4C4D;
-val HEADER:       usize = 8;
-val RECORD_FIXED: usize = 4 + 1 + 32 + 32 + 1 + 4 + 4;
-val FILE_FIXED:   usize = 4 + 1;
-val TRAILER:      usize = 32;
+#[testing]
+use std.allocator.page;
+#[testing]
+use fs: std.filesystem;
+#[testing]
+use std.types.string.str_equals;
 
-# what wrote the output at a path: the link's key, the digest of the bytes it wrote, whether it
-# read a file a search found, the optional entry symbol it left absent, nil for none, and the files
-# beyond its keyed inputs it read, which a record owns and a caller's lends
+# the magic of the records' file, `"MLK4"`
+val MAGIC: u32 = 0x344B4C4D;
+
+# the least bytes a record takes: its path's length and a byte of it, its key, its digest, its search
+# byte, its reports' length and its file count
+val RECORD_FIXED: usize = 4 + 1 + 32 + 32 + 1 + 4 + 4;
+
+# the least bytes a file takes: its path's length and a byte of it
+val FILE_FIXED: usize = 4 + 1;
+
+# what wrote the output at a path. a record owns its reports and files, and a caller lends them
+# ---
+# key:         the link's key
+# digest:      the sha-256 of the bytes it wrote
+# searched:    it read a file a search found
+# reports:     the diagnostics it reported, as diagnostic.encode writes them, nil for none
+# reports_len: their length in bytes
+# files:       the files its record depends on beyond its keyed inputs
 pub rec Written {
-    key:      [32]u8;
-    digest:   [32]u8;
-    searched: bool;
-    absent:   str;
-    files:    Vector[str];
+    key:         [32]u8;
+    digest:      [32]u8;
+    searched:    bool;
+    reports:     *u8;
+    reports_len: usize;
+    files:       Vector[str];
 }
 
+# one output's record
+# ---
+# path:    the output's canonical path
+# written: what wrote it
 rec Record {
     path:    str;
     written: Written;
 }
 
-# the link records of a cell, indexed by the hash of their paths
+# the link records of a cell
 # ---
-# alloc:   the allocator owning every record's path and files
+# alloc:   the allocator owning every record's path, reports and files
 # records: the records in the order they were put
-# index:   each recorded path's hash to its record's position
+# index:   each recorded path to its record's position
 pub rec Store {
     alloc:   *A.Allocator;
     records: Vector[Record];
-    index:   map.Map[u64, u32];
+    index:   map.Map[str, u32];
 }
 
 # an empty store
@@ -72,23 +90,28 @@ pub rec Store {
 # a:   the allocator the store's records are kept in
 # ret: the store, released with dnit
 pub fun init(a: *A.Allocator) Store {
-    ret Store{alloc: a, records: collections_vector.init[Record](a), index: map.init[u64, u32](a)};
-}
-
-fun files_dnit(a: *A.Allocator, files: *Vector[str]) {
-    var i: usize = 0;
-    for (i < files.len) {
-        str_free(a, files.data[i]);
-        i = i + 1;
-    }
-    collections_vector.dnit[str](files);
+    ret Store{alloc: a, records: collections_vector.init[Record](a), index: map.init[str, u32](a)};
 }
 
 # release what a record's `w` owns
 fun written_dnit(a: *A.Allocator, w: *Written) {
-    if (w.absent != nil) { str_free(a, w.absent); }
-    w.absent = nil;
-    files_dnit(a, ?w.files);
+    if (w.reports != nil) { A.deallocate[u8](a, w.reports, w.reports_len); }
+    w.reports     = nil;
+    w.reports_len = 0;
+
+    var i: usize = 0;
+    for (i < w.files.len) {
+        str_free(a, w.files.data[i]);
+        i = i + 1;
+    }
+    collections_vector.dnit[str](?w.files);
+}
+
+# release what the record `r` owns
+fun record_dnit(a: *A.Allocator, r: *Record) {
+    str_free(a, r.path);
+    r.path = nil;
+    written_dnit(a, ?r.written);
 }
 
 # release a store's records, their paths and their files
@@ -97,211 +120,196 @@ fun written_dnit(a: *A.Allocator, w: *Written) {
 pub fun dnit(st: *Store) {
     var i: usize = 0;
     for (i < st.records.len) {
-        str_free(st.alloc, st.records.data[i].path);
-        written_dnit(st.alloc, ?st.records.data[i].written);
+        record_dnit(st.alloc, ?st.records.data[i]);
         i = i + 1;
     }
     collections_vector.dnit[Record](?st.records);
-    map.dnit[u64, u32](?st.index);
+    map.dnit[str, u32](?st.index);
 }
 
-fun path_hash(bytes: *u8, len: usize) u64 {
-    ret fnv1a.step_bytes(fnv1a.FNV_INIT, bytes, len);
-}
-
+# the position of the record of `path`, none when no link is recorded there
 fun find(st: *Store, path: str) opt[u32] {
-    var h:         u64       = path_hash(path::*u8, str_len(path));
-    val opt_found: opt[*u32] = map.get[u64, u32](?st.index, ?h);
+    var key:       str       = path;
+    val opt_found: opt[*u32] = map.get[str, u32](?st.index, ?key);
     if (sel opt_found.none) { ret opt[u32].none{}; }
-    val at: u32 = @opt_found.some;
-    if (!str_equals(st.records.data[at].path, path)) { ret opt[u32].none{}; }
-    ret opt[u32].some{at};
+    ret opt[u32].some{@opt_found.some};
 }
 
-# what the record of `path` says wrote it, its files the store's, none when no link is recorded
-# there
+# what the record of `path` says wrote it
+# ---
+# st:   the store
+# path: the output's canonical path
+# ret:  what wrote it, its reports and files still the store's, none when no link is recorded there
 pub fun written(st: *Store, path: str) opt[Written] {
     val opt_at: opt[u32] = find(st, path);
     if (sel opt_at.none) { ret opt[Written].none{}; }
     ret opt[Written].some{st.records.data[opt_at.some].written};
 }
 
-fun holds_nul(bytes: *u8, len: usize) bool {
-    var i: usize = 0;
-    for (i < len) {
-        if (bytes[i] == 0) { ret true; }
-        i = i + 1;
-    }
-    ret false;
+# hold a copy of the `len` bytes at `reports` in `w`, which holds none
+fun reports_hold(a: *A.Allocator, w: *Written, reports: *u8, len: usize) err[fail.Fail] {
+    if (len == 0) { ret err[fail.Fail].ok{}; }
+    val res_allocated: res[*u8, A.Error] = A.allocate[u8](a, len);
+    if (sel res_allocated.err) { ret err[fail.Fail].err{fail.refused(res_allocated.err)}; }
+    memory.raw_copy(res_allocated.ok::ptr, reports::ptr, len);
+    w.reports     = res_allocated.ok;
+    w.reports_len = len;
+    ret err[fail.Fail].ok{};
 }
 
-fun dup_bytes(a: *A.Allocator, bytes: *u8, len: usize) res[str, A.Error] {
-    val res_allocate: res[*u8, A.Error] = A.allocate[u8](a, len + 1);
-    if (sel res_allocate.err) { ret res[str, A.Error].err{res_allocate.err}; }
-    val buf: *u8 = res_allocate.ok;
-    memory.raw_copy(buf::ptr, bytes::ptr, len);
-    buf[len] = 0;
-    ret res[str, A.Error].ok{buf::str};
+# hold `file`, which `a` allocated, in `w`, a refusal releasing it
+fun file_hold(a: *A.Allocator, w: *Written, file: str) err[fail.Fail] {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[str](?w.files, file);
+    if (sel res_pushed.err) {
+        str_free(a, file);
+        ret err[fail.Fail].err{fail.refused(res_pushed.err)};
+    }
+    ret err[fail.Fail].ok{};
 }
 
-# `w` with a copy of its absent entry and its files the store owns
-fun owned(st: *Store, w: *Written) res[Written, A.Error] {
-    var out: Written = @w;
-    out.absent = nil;
-    out.files  = collections_vector.init[str](st.alloc);
-    if (w.absent != nil) {
-        val res_absent: res[str, A.Error] = dup_bytes(st.alloc, w.absent::*u8, str_len(w.absent));
-        if (sel res_absent.err) { ret res[Written, A.Error].err{res_absent.err}; }
-        out.absent = res_absent.ok;
+# `w` with a copy of its reports and its files, which `a` owns
+fun written_copy(a: *A.Allocator, w: *Written) res[Written, fail.Fail] {
+    var out:  Written = Written{key: w.key, digest: w.digest, searched: w.searched, files: collections_vector.init[str](a)};
+    var held: bool    = false;
+    fin {
+        if (!held) { written_dnit(a, ?out); }
     }
+
+    val err_reports: err[fail.Fail] = reports_hold(a, ?out, w.reports, w.reports_len);
+    if (sel err_reports.err) { ret res[Written, fail.Fail].err{err_reports.err}; }
     var i: usize = 0;
     for (i < w.files.len) {
-        val res_copy: res[str, A.Error] = dup_bytes(st.alloc, w.files.data[i]::*u8, str_len(w.files.data[i]));
-        if (sel res_copy.err) {
-            written_dnit(st.alloc, ?out);
-            ret res[Written, A.Error].err{res_copy.err};
-        }
-        val res_push: res[usize, A.Error] = collections_vector.push[str](?out.files, res_copy.ok);
-        if (sel res_push.err) {
-            str_free(st.alloc, res_copy.ok);
-            written_dnit(st.alloc, ?out);
-            ret res[Written, A.Error].err{res_push.err};
-        }
+        val res_copy: res[str, A.Error] = str_dup(a, w.files.data[i]);
+        if (sel res_copy.err) { ret res[Written, fail.Fail].err{fail.refused(res_copy.err)}; }
+        val err_file: err[fail.Fail] = file_hold(a, ?out, res_copy.ok);
+        if (sel err_file.err) { ret res[Written, fail.Fail].err{err_file.err}; }
         i = i + 1;
     }
-    ret res[Written, A.Error].ok{out};
+    held = true;
+    ret res[Written, fail.Fail].ok{out};
 }
 
-# the record of `path` set to `w`, a copy of its files the store's; a path whose hash another path
-# holds is not recorded, so its link always runs
-pub fun put(st: *Store, path: str, w: *Written) err[A.Error] {
+# set the record of `path` to `w`
+# ---
+# st:   the store
+# path: the output's canonical path, copied
+# w:    what wrote the output, its reports and files copied
+# ret:  ok, or the allocator's refusal, which leaves the store as it was
+pub fun put(st: *Store, path: str, w: *Written) err[fail.Fail] {
+    val res_kept: res[Written, fail.Fail] = written_copy(st.alloc, w);
+    if (sel res_kept.err) { ret err[fail.Fail].err{res_kept.err}; }
+    var kept: Written = res_kept.ok;
+
     val opt_at: opt[u32] = find(st, path);
     if (sel opt_at.some) {
-        val res_owned: res[Written, A.Error] = owned(st, w);
-        if (sel res_owned.err) { ret err[A.Error].err{res_owned.err}; }
         written_dnit(st.alloc, ?st.records.data[opt_at.some].written);
-        st.records.data[opt_at.some].written = res_owned.ok;
-        ret err[A.Error].ok{};
+        st.records.data[opt_at.some].written = kept;
+        ret err[fail.Fail].ok{};
     }
-    var h:         u64       = path_hash(path::*u8, str_len(path));
-    val opt_taken: opt[*u32] = map.get[u64, u32](?st.index, ?h);
-    if (sel opt_taken.some) { ret err[A.Error].ok{}; }
-    val res_copy: res[str, A.Error] = dup_bytes(st.alloc, path::*u8, str_len(path));
-    if (sel res_copy.err) { ret err[A.Error].err{res_copy.err}; }
-    val res_owned: res[Written, A.Error] = owned(st, w);
-    if (sel res_owned.err) {
-        str_free(st.alloc, res_copy.ok);
-        ret err[A.Error].err{res_owned.err};
-    }
-    var kept:     Written             = res_owned.ok;
-    val res_push: res[usize, A.Error] = collections_vector.push[Record](?st.records, Record{path: res_copy.ok, written: kept});
-    if (sel res_push.err) {
-        str_free(st.alloc, res_copy.ok);
+
+    val res_copy: res[str, A.Error] = str_dup(st.alloc, path);
+    if (sel res_copy.err) {
         written_dnit(st.alloc, ?kept);
-        ret err[A.Error].err{res_push.err};
+        ret err[fail.Fail].err{fail.refused(res_copy.err)};
     }
-    val res_insert: res[bool, A.Error] = map.insert[u64, u32](?st.index, h, (st.records.len - 1)::u32);
-    if (sel res_insert.err) { ret err[A.Error].err{res_insert.err}; }
-    ret err[A.Error].ok{};
+    ret add(st, Record{path: res_copy.ok, written: kept});
 }
 
-# the store `bytes` hold: every record, or none at all when the bytes are not a complete store.
-# err only when allocation fails
-pub fun decode(a: *A.Allocator, bytes: *u8, len: usize) res[Store, A.Error] {
-    var st:     Store = init(a);
-    var handed: bool  = false;
-    fin {
-        if (!handed) { dnit(?st); }
+# add the record `r`, whose path the store does not hold. the store owns what the record does from the call
+# on, and a refusal releases it and leaves the store as it was
+fun add(st: *Store, r: Record) err[fail.Fail] {
+    val res_indexed: res[bool, A.Error] = map.insert[str, u32](?st.index, r.path, st.records.len::u32);
+    if (sel res_indexed.err) {
+        record_dnit(st.alloc, ?r);
+        ret err[fail.Fail].err{fail.refused(res_indexed.err)};
     }
-    if (bytes == nil || len < HEADER + TRAILER) {
-        handed = true;
-        ret res[Store, A.Error].ok{st};
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Record](?st.records, r);
+    if (sel res_pushed.err) {
+        map.remove[str, u32](?st.index, ?r.path);
+        record_dnit(st.alloc, ?r);
+        ret err[fail.Fail].err{fail.refused(res_pushed.err)};
     }
-    var sum: [32]u8;
-    sha256.hash(bytes, len - TRAILER, ?sum[0]);
-    if (!memory.raw_equal((?sum[0])::ptr, (bytes::usize + len - TRAILER)::ptr, 32)) {
-        handed = true;
-        ret res[Store, A.Error].ok{st};
-    }
-    var r: wire.Source = wire.source(bytes, len - TRAILER);
-    if (wire.take_u32(?r) != MAGIC) {
-        handed = true;
-        ret res[Store, A.Error].ok{st};
-    }
-    val count: u32 = wire.take_count(?r, RECORD_FIXED);
+    ret err[fail.Fail].ok{};
+}
+
+# take the next record into the empty `out`, whose files are held in `a`. what was taken before a refusal
+# or a rejected source is in `out`, the caller's to release
+fun take_record(r: *wire.Source, a: *A.Allocator, out: *Record) err[fail.Fail] {
+    val res_path: res[str, fail.Fail] = wire.copy_text(r, a);
+    if (sel res_path.err) { ret err[fail.Fail].err{res_path.err}; }
+    out.path = res_path.ok;
+
+    val w: *Written = ?out.written;
+    wire.take_into(r, ?w.key[0], 32);
+    wire.take_into(r, ?w.digest[0], 32);
+    w.searched = wire.take_u8(r) != 0;
+
+    var reports_len: usize          = 0;
+    val reports:     *u8            = wire.take_sized(r, ?reports_len);
+    val err_reports: err[fail.Fail] = reports_hold(a, w, reports, reports_len);
+    if (sel err_reports.err) { ret err_reports; }
+
+    val files: u32 = wire.take_count(r, FILE_FIXED);
     var i:     u32 = 0;
-    for (i < count && !r.bad) {
-        var path_len: usize = 0;
-        val path_at:  *u8   = wire.take_sized(?r, ?path_len);
-        var w:        Written;
-        wire.take_into(?r, ?w.key[0], 32);
-        wire.take_into(?r, ?w.digest[0], 32);
-        w.searched = wire.take_u8(?r) != 0;
-        var absent_len: usize = 0;
-        val absent_at:  *u8   = wire.take_sized(?r, ?absent_len);
-        if (r.bad || path_len == 0 || holds_nul(path_at, path_len) || holds_nul(absent_at, absent_len)) {
-            wire.reject(?r);
-            brk;
-        }
-        w.absent = nil;
-        w.files  = collections_vector.init[str](a);
-        fin { written_dnit(a, ?w); }
-        if (absent_len != 0) {
-            val res_absent: res[str, A.Error] = dup_bytes(a, absent_at, absent_len);
-            if (sel res_absent.err) { ret res[Store, A.Error].err{res_absent.err}; }
-            w.absent = res_absent.ok;
-        }
-        val files: u32 = wire.take_count(?r, FILE_FIXED);
-        var f:     u32 = 0;
-        for (f < files && !r.bad) {
-            var file_len: usize = 0;
-            val file_at:  *u8   = wire.take_sized(?r, ?file_len);
-            if (r.bad || file_len == 0 || holds_nul(file_at, file_len)) {
-                wire.reject(?r);
-                brk;
-            }
-            val res_file: res[str, A.Error] = dup_bytes(a, file_at, file_len);
-            if (sel res_file.err) { ret res[Store, A.Error].err{res_file.err}; }
-            val res_push: res[usize, A.Error] = collections_vector.push[str](?w.files, res_file.ok);
-            if (sel res_push.err) {
-                str_free(a, res_file.ok);
-                ret res[Store, A.Error].err{res_push.err};
-            }
-            f = f + 1;
-        }
-        if (r.bad) { brk; }
-        val res_path: res[str, A.Error] = dup_bytes(a, path_at, path_len);
-        if (sel res_path.err) { ret res[Store, A.Error].err{res_path.err}; }
-        val opt_at: opt[u32] = find(?st, res_path.ok);
-        if (sel opt_at.some) {
-            str_free(a, res_path.ok);
-            wire.reject(?r);
-            brk;
-        }
-        val err_put: err[A.Error] = put(?st, res_path.ok, ?w);
-        str_free(a, res_path.ok);
-        if (sel err_put.err) { ret res[Store, A.Error].err{err_put.err}; }
+    for (i < files) {
+        val res_file: res[str, fail.Fail] = wire.copy_text(r, a);
+        if (sel res_file.err) { ret err[fail.Fail].err{res_file.err}; }
+        if (r.bad)            { ret err[fail.Fail].ok{}; }
+        val err_held: err[fail.Fail] = file_hold(a, w, res_file.ok);
+        if (sel err_held.err) { ret err_held; }
         i = i + 1;
     }
-    if (r.bad || !wire.done(?r)) {
-        dnit(?st);
-        st = init(a);
+    ret err[fail.Fail].ok{};
+}
+
+# take the records of a sealed file's body into the empty store `st`, the source rejected where they are no
+# records or two name one path
+fun take_store(r: *wire.Source, st: *Store) err[fail.Fail] {
+    val count: u32 = wire.take_count(r, RECORD_FIXED);
+    var i:     u32 = 0;
+    for (i < count && !r.bad) {
+        var taken:     Record         = Record{written: Written{files: collections_vector.init[str](st.alloc)}};
+        val err_taken: err[fail.Fail] = take_record(r, st.alloc, ?taken);
+        if (sel err_taken.err) {
+            record_dnit(st.alloc, ?taken);
+            ret err_taken;
+        }
+        if (!r.bad) {
+            val opt_twice: opt[u32] = find(st, taken.path);
+            if (sel opt_twice.some) { wire.reject(r); }
+        }
+        if (r.bad) {
+            record_dnit(st.alloc, ?taken);
+            brk;
+        }
+        val err_added: err[fail.Fail] = add(st, taken);
+        if (sel err_added.err) { ret err_added; }
+        i = i + 1;
     }
-    handed = true;
-    ret res[Store, A.Error].ok{st};
+    ret err[fail.Fail].ok{};
 }
 
-# the store at `file`, empty when there is none or it cannot be read
-pub fun load(a: *A.Allocator, file: str) res[Store, A.Error] {
-    val res_read: res[Vector[u8], fs.FsError] = fs.read_bytes(a, file);
-    if (sel res_read.err) { ret res[Store, A.Error].ok{init(a)}; }
-    var bytes: Vector[u8] = res_read.ok;
-    fin { collections_vector.dnit[u8](?bytes); }
-    ret decode(a, bytes.data, bytes.len);
+# the store at `file`
+# ---
+# a:    the allocator the store's records are kept in
+# file: the path of the records' file
+# ret:  the store, empty when there is none or it cannot be read, or the allocator's refusal
+pub fun load(a: *A.Allocator, file: str) res[Store, fail.Fail] {
+    var st:        Store                = init(a);
+    val res_whole: res[bool, fail.Fail] = sealed.load[Store](a, MAGIC, file, ?st, take_store);
+    if (sel res_whole.err) {
+        dnit(?st);
+        ret res[Store, fail.Fail].err{res_whole.err};
+    }
+    if (!res_whole.ok) {
+        dnit(?st);
+        ret res[Store, fail.Fail].ok{init(a)};
+    }
+    ret res[Store, fail.Fail].ok{st};
 }
 
+# the store's records as the body of its sealed file
 fun put_store(w: *wire.Sink, st: *Store) {
-    wire.put_u32(w, MAGIC);
     wire.put_u32(w, st.records.len::u32);
     var i: usize = 0;
     for (i < st.records.len) {
@@ -310,9 +318,8 @@ fun put_store(w: *wire.Sink, st: *Store) {
         wire.put_bytes(w, ?r.written.key[0], 32);
         wire.put_bytes(w, ?r.written.digest[0], 32);
         wire.put_u8(w, r.written.searched::u8);
-        var absent_len: usize = 0;
-        if (r.written.absent != nil) { absent_len = str_len(r.written.absent); }
-        wire.put_sized(w, r.written.absent::*u8, absent_len);
+        wire.put_sized(w, r.written.reports, r.written.reports_len);
+
         wire.put_u32(w, r.written.files.len::u32);
         var f: usize = 0;
         for (f < r.written.files.len) {
@@ -323,29 +330,64 @@ fun put_store(w: *wire.Sink, st: *Store) {
     }
 }
 
-rec StoreWrite {
-    bytes: *u8;
-    len:   usize;
+# write the store to `file`, whatever changed: a link stores its records once, right after it put its own
+# ---
+# st:   the store
+# root: the output root the file lies beneath
+# file: the path of the records' file
+# ret:  ok once the file holds the store, or why it could not be written
+pub fun store(st: *Store, root: str, file: str) err[fail.Fail] {
+    ret sealed.store[Store](st.alloc, MAGIC, root, file, st, put_store);
 }
 
-fun write_store(w: *StoreWrite, t: *output.Temporary) err[fail.Fail] {
-    ret output.fill(t, w.bytes, w.len, 0o644);
-}
+# a record reads back whole from the file, and two paths of one 64-bit fnv-1a hash are each recorded
+test store__records_read_back {
+    var a:        A.Allocator;
+    val err_made: err[A.Error] = page.make(?a);
+    if (sel err_made.err) { ret 77; }
+    val res_temp: res[fs.TempFile, fs.FsError] = fs.temp_create(?a, "mach_links");
+    if (sel res_temp.err) { ret 77; }
+    var tf: fs.TempFile = res_temp.ok;
+    fin { fs.temp_close_and_remove(?tf); }
 
-# write the store to `file` through a sibling temporary
-pub fun store(st: *Store, out_dir: str, file: str) err[fail.Fail] {
-    val err_reserve: err[fail.Fail] = output.reserve(st.alloc, out_dir, file);
-    if (sel err_reserve.err) { ret err_reserve; }
-    var measure: wire.Sink = wire.measure();
-    put_store(?measure, st);
-    val total:        usize             = measure.len + TRAILER;
-    val res_allocate: res[*u8, A.Error] = A.allocate[u8](st.alloc, total);
-    if (sel res_allocate.err) { ret err[fail.Fail].err{fail.refused(res_allocate.err)}; }
-    val buf: *u8 = res_allocate.ok;
-    fin { A.deallocate[u8](st.alloc, buf, total); }
-    var w: wire.Sink = wire.fixed(buf, measure.len);
-    put_store(?w, st);
-    sha256.hash(buf, w.len, (buf::usize + w.len)::*u8);
-    var write: StoreWrite = StoreWrite{bytes: buf, len: total};
-    ret output.through_temporary[StoreWrite](st.alloc, file, ?write, write_store);
+    var st: Store = init(?a);
+    fin { dnit(?st); }
+    val first:  str     = "8yn0iYCKYHlIj4-BwPqk";
+    val second: str     = "GReLUrM4wMqfg9yzV3KQ";
+    var bare:   Written = Written{files: collections_vector.init[str](?a)};
+    bare.key[0] = 1;
+    var full: Written = Written{searched: true, reports: "said"::*u8, reports_len: 4, files: collections_vector.init[str](?a)};
+    full.key[0]     = 2;
+    full.digest[31] = 3;
+    fin { collections_vector.dnit[str](?full.files); }
+    val res_one: res[usize, A.Error] = collections_vector.push[str](?full.files, "libone.a");
+    val res_two: res[usize, A.Error] = collections_vector.push[str](?full.files, "libtwo.a");
+    if ((sel res_one.err) || (sel res_two.err)) { ret 1; }
+
+    # the first path is put twice and keeps what the second put says
+    val err_first:  err[fail.Fail] = put(?st, first, ?bare);
+    val err_second: err[fail.Fail] = put(?st, second, ?bare);
+    val err_again:  err[fail.Fail] = put(?st, first, ?full);
+    if ((sel err_first.err) || (sel err_second.err) || (sel err_again.err)) { ret 2; }
+    val err_stored: err[fail.Fail] = store(?st, "", tf.path);
+    if (sel err_stored.err) { ret 3; }
+
+    val res_loaded: res[Store, fail.Fail] = load(?a, tf.path);
+    if (sel res_loaded.err) { ret 4; }
+    var back: Store = res_loaded.ok;
+    fin { dnit(?back); }
+    if (back.records.len != 2) { ret 5; }
+
+    val opt_first: opt[Written] = written(?back, first);
+    if (sel opt_first.none) { ret 6; }
+    val got: Written = opt_first.some;
+    if (got.key[0] != 2 || got.digest[31] != 3 || !got.searched)                                  { ret 7; }
+    if (got.reports_len != 4 || !memory.raw_equal(got.reports::ptr, "said"::ptr, 4))              { ret 8; }
+    if (got.files.len != 2)                                                                       { ret 9; }
+    if (!str_equals(got.files.data[0], "libone.a") || !str_equals(got.files.data[1], "libtwo.a")) { ret 10; }
+
+    val opt_second: opt[Written] = written(?back, second);
+    if (sel opt_second.none)                                                { ret 11; }
+    if (opt_second.some.key[0] != 1 || opt_second.some.searched)            { ret 12; }
+    if (opt_second.some.reports_len != 0 || opt_second.some.files.len != 0) { ret 13; }
 }

@@ -28,11 +28,12 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.manifest.runner`]
 
 ```mach
 pub rec Config {
-    runner:  *mach.manifest.runner.Runner;
-    threads: u32;
-    timeout: std.chrono.duration.Duration;
-    level:   u8;
-    bytes:   bool;
+    runner:      *mach.manifest.runner.Runner;
+    threads:     u32;
+    timeout:     std.chrono.duration.Duration;
+    level:       u8;
+    bytes:       bool;
+    dispatchers: Slice[str];
 }
 ```
 
@@ -43,8 +44,9 @@ how a run executes its tests
 | `runner` | `*mach.manifest.runner.Runner` | what each test is launched through, or nil for the test to run itself |
 | `threads` | `u32` | how many tests run at once, at least one |
 | `timeout` | `std.chrono.duration.Duration` | each test's bound, positive |
-| `level` | `u8` | the readout level; a passing test's output is kept only at the items level |
+| `level` | `u8` | the readout level. a passing test's output is kept only at the items level |
 | `bytes` | `bool` | whether a test's captured output is kept for the renderer |
+| `dispatchers` | `Slice[str]` | every dispatcher built for the run, the logs beside each cleared before it starts |
 
 ### Counts
 
@@ -81,5 +83,5 @@ with its summary
 | `arts` | the tests |
 | `n` | how many there are |
 | `config` | how they run |
-| **returns** | the run's counts; err when the run could not start, before any test ran |
+| **returns** | the run's counts. err when the run could not start, before any test ran |
 

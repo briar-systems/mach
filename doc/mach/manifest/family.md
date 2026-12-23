@@ -58,5 +58,5 @@ manifest already realized
 | `itn` | interns the names and paths |
 | `m` | the manifest, parsed |
 | `root` | the project's checkout, which holds `[project].src` |
-| **returns** | ok; err when a glob cannot be walked, matches no source, or matches a source whose path makes no member name |
+| **returns** | ok, err when a glob cannot be walked, matches no source, or matches a source whose path makes no member name |
 

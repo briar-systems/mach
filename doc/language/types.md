@@ -28,6 +28,11 @@ rather than silently changing what the name means:
 pub def f16: u16; # error: `f16` is a built-in type
 ```
 
+A `use` or `fwd` binds a name as a declaration does, so one that gives a type
+such a name is refused the same way, also where importers would reach it as
+`m.f16`. A name spelled as a vector (`f32x4`) is refused for a type with
+`decl.vector_spelled_name`, declared or imported.
+
 A value, function or field may take the name, since it never stands in type
 position:
 
@@ -183,7 +188,8 @@ Constants at these widths are held in 128 bits:
   refused with `const.out_of_range`. A signed one extends to the full width by
   its sign.
 - Comptime evaluation reads a value of one of them as an untyped integer, exact
-  to 128 bits, with any overflow past that refused.
+  to 128 bits, with any overflow past that refused. So a comptime cast of a `u128` past
+  `2^127 - 1` to one of them is refused with `comptime.cast_range`.
 
 `u1` is the truth value: one byte holding 0 or 1, with its layout read from mirl's
 row of the one-bit integer. Comparisons, `&&`, `||`, `!` and `sel` produce it, and a
@@ -349,6 +355,31 @@ for one narrower than 16 bytes, matching the psABI alignment of `__m256` and
 
 The first rung is what makes `[N]f32x3` a usable packed vertex buffer: padding
 `f32x3` to 16 bytes would make it indistinguishable from `f32x4` in memory.
+
+A record holding a vector keeps that layout, so it is not always the record C
+lays out: C aligns a vector type to its whole size. A `u8` followed by one of
+these has this size and alignment:
+
+| member after the `u8` | Mach | C |
+|---|---|---|
+| `f32x2` | 12, 4 | 16, 8 |
+| `u16x4` | 10, 2 | 16, 8 |
+| `u8x32`, 16-byte vector register | 48, 16 | 64, 32 |
+
+A record shared with C states the alignment on a record around the vector, since
+`#[align]` applies to a type and not to a field:
+
+```mach
+#[align(8)]
+rec Float2 {
+    v: f32x2;
+}
+
+rec Vertex {
+    kind: u8;
+    uv:   Float2;  # at offset 8, as a C two-float vector member is
+}
+```
 
 Arrays of vectors (`[4]f32x4`) and pointers to vectors (`*f32x4`) are ordinary
 composite types over a vector element.
@@ -685,7 +716,8 @@ the storage class of every pointer on that target.
   interface variable, or an element or member of one. `?place` makes one, and so
   does an access through one. It has no address. It can be handed to a function,
   but it cannot be stored in memory, returned, compared, ordered, cast to an
-  integer or stepped across whole objects.
+  integer or stepped across whole objects. Indexing one at a constant `0` steps nothing,
+  so `p[0]` is `@p` and `p[0][i]` indexes the array `p` points to.
 - A **physical** pointer is an address in a buffer the host passes by its device
   address (`vkGetBufferDeviceAddress`). A pointer read from memory is one, since
   memory holds no logical pointer. So is one made from an integer (`addr::*Node`),
@@ -724,12 +756,12 @@ laid out by the std430 rules a `#[gpu.storage]` block follows (see [attributes.m
 for vectors where the environment states relaxed block layout, and refused with
 `spirv.interface` at the first access that reaches it where mach's layout disagrees with them. The stride
 it is indexed and stepped by is the pointee's size rounded up to its alignment, held to the same rules
-as an array's in a storage block is, and refused at the first index or step where they disagree. A
+as an array's in a storage block is, and refused at the first index or step where they disagree, but for a constant `0`, which steps nothing. A
 `*Rec` of `rec Rec { a: f32x4; b: f32; }` is 20 bytes at a stride of 20 where std430 strides it by 32, so
 `p[i]` is refused and `p.b` is not: pad the record to 32 bytes, or raise it with `#[align(16)]`. A record that reaches itself through
 pointers, like `Node` above, is a recursive type, and so is a set of records that
 reach each other. A tag behind one is held as it is in a storage buffer, its
-discriminant first and its payload as its largest case. An 8- or 16-bit scalar or an `f16`
+discriminant first and its payloads in the bytes they share (see [tag.md](tag.md#tags-in-shaders)). An 8- or 16-bit scalar or an `f16`
 behind one needs the storage feature of its width, as in a storage buffer, and the width's own
 feature (`Int8`, `Int16` or `Float16`) as well, since the module makes the pointer to it with
 `OpBitcast`, and the storage features make a pointer to such a type only as the result of a

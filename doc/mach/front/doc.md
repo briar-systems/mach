@@ -24,8 +24,10 @@ Uses types from [`mach.base.source`](../base/source.md).
 | :--- | :--- |
 | [`has_component_block`](#has_component_block) | whether a doc comment holds a `# ---` separator line |
 | [`paragraph_iter`](#paragraph_iter) | an iterator over the prose paragraphs of a doc comment, read with `paragraph_next` |
-| [`paragraph_next`](#paragraph_next) | the next paragraph, the lines up to a blank `#` line, written to `out`; false once none is left |
-| [`summary_len`](#summary_len) | the length of the summary of `prose`, a doc comment's first paragraph without its comment marks: the text before its first sentence end, a `.` followed by white space or the end of the text, outside a code span, and not the last `.` of `e.g.`, `i.e.`, `etc.` or `vs.`; the whole text when no sentence ends in it |
+| [`paragraph_next`](#paragraph_next) | the next paragraph, the lines up to a blank `#` line, written to `out`, false once none is left |
+| [`summary_len`](#summary_len) | the length of the summary of `prose`, a doc comment's first paragraph without its comment marks: the text before its first sentence end, a `.` followed by white space or the end of the text, outside a code span, and not the last `.` of `e.g.`, `i.e.`, `etc.` or `vs.`, or the whole text when no sentence ends in it |
+| [`code_span_len`](#code_span_len) | the length of the markdown code span the run of backticks at `at` opens, which the next run of exactly as many closes, so one of any other length inside it is code |
+| [`run_len`](#run_len) | how many bytes from `at` before `end` repeat the one at `at` |
 | [`prose`](#prose) | the text of `span`, every line without its indentation, its `#` and the one blank after it, lines kept apart by a newline |
 | [`flowed`](#flowed) | the text of `span`, every line without its `#` and every blank around its words, lines joined by one space: a component description that wraps over continuation lines |
 | [`component_iter`](#component_iter) | an iterator over the component lines after a doc comment's separator, read with `component_next` |
@@ -119,7 +121,7 @@ an iterator over the prose paragraphs of a doc comment, read with `paragraph_nex
 pub fun paragraph_next(it: *ParagraphIter, out: *mach.base.source.Span) bool
 ```
 
-the next paragraph, the lines up to a blank `#` line, written to `out`; false once none is left
+the next paragraph, the lines up to a blank `#` line, written to `out`, false once none is left
 
 ### summary_len
 
@@ -130,7 +132,31 @@ pub fun summary_len(prose: str) usize
 the length of the summary of `prose`, a doc comment's first paragraph without its
 comment marks: the text before its first sentence end, a `.` followed by white space or
 the end of the text, outside a code span, and not the last `.` of `e.g.`, `i.e.`, `etc.`
-or `vs.`; the whole text when no sentence ends in it
+or `vs.`, or the whole text when no sentence ends in it
+
+### code_span_len
+
+```mach
+pub fun code_span_len(text: str, at: usize, end: usize) usize
+```
+
+the length of the markdown code span the run of backticks at `at` opens, which the next run of
+exactly as many closes, so one of any other length inside it is code
+
+| Parameter | |
+| :--- | :--- |
+| `text` | the text of one paragraph or table cell |
+| `at` | where the opening run begins, its first backtick |
+| `end` | offset one past the paragraph's or cell's last byte |
+| **returns** | the span's length with both runs, 0 when no run closes it and the opening one is plain text |
+
+### run_len
+
+```mach
+pub fun run_len(text: str, at: usize, end: usize) usize
+```
+
+how many bytes from `at` before `end` repeat the one at `at`
 
 ### prose
 

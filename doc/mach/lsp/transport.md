@@ -22,8 +22,8 @@ Source: [`src/lsp/transport.mach`](../../../src/lsp/transport.mach)
 | [`write_failed`](#write_failed) | whether any response write has failed during this process |
 | [`read_message`](#read_message) | read one bounded frame from stdin |
 | [`read_message_from`](#read_message_from) | read one bounded frame from `handle` |
-| [`send_message`](#send_message) | frame and write `body` |
-| [`write_frame_to`](#write_frame_to) | write one Content-Length frame to `fd` |
+| [`send_message`](#send_message) | frame `body` and write it to stdout |
+| [`write_frame_to`](#write_frame_to) | write one `Content-Length` frame to `handle`, without the stdout write-failure latch, which belongs to the client stream alone |
 
 ---
 
@@ -62,15 +62,15 @@ read_message outcomes
 ### message_free
 
 ```mach
-pub fun message_free(msg: *Message, alloc: *Allocator)
+pub fun message_free(alloc: *Allocator, msg: *Message)
 ```
 
 release a message's owned body and zero it
 
 | Parameter | |
 | :--- | :--- |
-| `msg` | message returned by read_message |
 | `alloc` | allocator passed to read_message |
+| `msg` | message returned by read_message |
 
 ### write_failed
 
@@ -82,7 +82,7 @@ whether any response write has failed during this process
 
 | Parameter | |
 | :--- | :--- |
-| **returns** | true after the first failed allocation or stdout write |
+| **returns** | true after the first failed stdout write |
 
 ### read_message
 
@@ -120,16 +120,15 @@ and the clean-EOF distinction are the same wherever the bytes come from.
 ### send_message
 
 ```mach
-pub fun send_message(body: str, alloc: *Allocator) bool
+pub fun send_message(body: str) bool
 ```
 
-frame and write `body`
+frame `body` and write it to stdout
 
 | Parameter | |
 | :--- | :--- |
 | `body` | nil-terminated JSON payload |
-| `alloc` | allocator for the combined header/body frame |
-| **returns** | true when fully written, false on allocation or stdout failure |
+| **returns** | true when fully written, false when this or an earlier write to stdout failed |
 
 ### write_frame_to
 
@@ -137,16 +136,13 @@ frame and write `body`
 pub fun write_frame_to(handle: usize, body: str, len: usize) bool
 ```
 
-write one Content-Length frame to `fd`
-
-The supervisor's counterpart to `send_message`: same framing, but to a child's
-input rather than this process's stdout, and without the process-wide
-write-failure latch, which belongs to the client stream alone.
+write one `Content-Length` frame to `handle`, without the stdout write-failure latch, which
+belongs to the client stream alone
 
 | Parameter | |
 | :--- | :--- |
 | `handle` | descriptor to write to |
 | `body` | message body |
 | `len` | body length in bytes |
-| **returns** | true when the whole frame was written |
+| **returns** | true when the whole frame was written, or `body` is nil |
 

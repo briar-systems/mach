@@ -17,7 +17,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`host_tuple`](#host_tuple) | the host as `mach info` names it, by `tuple_of` |
 | [`tuple_of`](#tuple_of) | the one spelling of a (sys, arch) pair, "\<sys>-\<arch>", e.g. "linux-x86_64" |
 | [`parse_targets`](#parse_targets) | decode every `[target.<name>]` table of `t` into `m.targets`, nothing when there is none |
-| [`target_set`](#target_set) | every key `--set` writes over a target that the table `sub` holds, decoded over `d` with where it was written; a key `sub` does not hold leaves `d` as it is |
+| [`target_set`](#target_set) | every key `--set` writes over a target that the table `sub` holds, decoded over `d` with where it was written |
 | [`find_target_by_name`](#find_target_by_name) | the target `m` declares under `name`, nil when none is |
 | [`resolve_declared`](#resolve_declared) | resolve a declared target with every key it states: the one place a `[target.<name>]` table becomes mink's spelling and narrowing |
 | [`target_matches_host`](#target_matches_host) | whether a target's `sys` and `arch` name the host the compiler runs on |
@@ -39,7 +39,7 @@ the host as `mach info` names it, by `tuple_of`
 | Parameter | |
 | :--- | :--- |
 | `alloc` | owns the returned string |
-| **returns** | the formatted tuple; err when the allocator refused it |
+| **returns** | the formatted tuple. err when the allocator refused it |
 
 ### tuple_of
 
@@ -54,7 +54,7 @@ the one spelling of a (sys, arch) pair, "\<sys>-\<arch>", e.g. "linux-x86_64"
 | `alloc` | owns the returned string |
 | `os_name` | the system's name |
 | `isa_name` | the architecture's name |
-| **returns** | the formatted tuple; err when the allocator refused it |
+| **returns** | the formatted tuple. err when the allocator refused it |
 
 ### parse_targets
 
@@ -70,7 +70,7 @@ decode every `[target.<name>]` table of `t` into `m.targets`, nothing when there
 | `itn` | interns the names and values |
 | `t` | the manifest's root table |
 | `m` | the manifest the targets are set on |
-| **returns** | ok, or the refusal of a table named `native`, of a retired spelling, or of the first target that does not decode |
+| **returns** | ok, or the refusal of a table named `native`, of an `arch` that names an instruction set, or of the first target that does not decode |
 
 ### target_set
 
@@ -79,7 +79,7 @@ pub fun target_set(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Inter
 ```
 
 every key `--set` writes over a target that the table `sub` holds, decoded over `d` with where
-it was written; a key `sub` does not hold leaves `d` as it is
+it was written. a key `sub` does not hold leaves `d` as it is
 
 | Parameter | |
 | :--- | :--- |
@@ -113,8 +113,8 @@ table becomes mink's spelling and narrowing
 | `itn` | resolves the target's strings |
 | `d` | the target |
 | `linkage` | the name of the linkage of the executable under build, nil for the host's default, which mink resolves against the host |
-| `linkage_from` | where `linkage` was written, which a refusal of it names and points at; nil where it was written nowhere |
-| **returns** | the target; err the owners' refusal, naming the target |
+| `linkage_from` | where `linkage` was written, which a refusal of it names and points at. nil where it was written nowhere |
+| **returns** | the target. err the owners' refusal, naming the target |
 
 ### target_matches_host
 

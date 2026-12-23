@@ -20,7 +20,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty tree for one file, every table allocated from `a` |
-| [`dnit`](#dnit) | release a tree; a nil tree holds nothing |
+| [`dnit`](#dnit) | release a tree |
 | [`copy`](#copy) | an owned copy of `src` from `alloc`, every node at the id it has in `src` |
 | [`table_push`](#table_push) | appends `value` to an AST table and answers the index it takes |
 | [`add_module`](#add_module) | append a module node |
@@ -32,9 +32,15 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`get_stmt`](#get_stmt) | the statement node an id names |
 | [`add_decl`](#add_decl) | append a declaration node |
 | [`get_decl`](#get_decl) | the declaration node an id names |
+| [`module_scope`](#module_scope) | every declaration at module scope in source order, a `$if` before the declarations of its arms, every arm's whichever the build takes |
+| [`list_scope`](#list_scope) | every declaration of one declaration list, a module's or an arm's, and of the arms in it, in source order, a `$if` before the declarations of its arms |
 | [`decl_name_span`](#decl_name_span) | the span of the name a declaration binds |
 | [`add_type`](#add_type) | append a type-syntax node |
 | [`get_type`](#get_type) | the type-syntax node an id names |
+| [`type_children`](#type_children) | how many type nodes `t` holds directly, so a walk over the types a type spells reads each kind's table here alone: `type_child` answers each, and the walk recurses or not as it chooses |
+| [`type_child`](#type_child) | one of the type nodes `t` holds directly, in the order they are written |
+| [`expr_children`](#expr_children) | how many expression nodes `e` holds directly, so a walk over the sub-expressions of an expression reads each kind's layout here alone: `expr_child` answers each, and the walk recurses or not as it chooses |
+| [`expr_child`](#expr_child) | one of the expression nodes `e` holds directly, in the order they are written but for a call's bracket read as an index, which stands ahead of its arguments |
 | [`add_typed_name`](#add_typed_name) | append a typed name to the side list of parameters and fields |
 | [`add_field_init`](#add_field_init) | append a field init to the side list of literals |
 | [`add_generic_name`](#add_generic_name) | append a generic parameter name to its side list |
@@ -48,9 +54,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`rollback`](#rollback) | truncate every table back to the lengths of a mark nothing is truncated when any table is already shorter than its mark |
 | [`same_shape`](#same_shape) | whether two trees have the same shape: the same number of every node, and the same expression, statement, declaration and type kinds, and declaration flags, in the same order |
 | [`span_contains`](#span_contains) | whether a span holds a byte offset, which an empty span never does |
-| [`offset_to_expr`](#offset_to_expr) | the tightest expression enclosing a byte offset a linear scan of every expression; among equal spans the later one wins; an empty span never matches |
-| [`offset_to_decl`](#offset_to_decl) | the tightest declaration enclosing a byte offset a linear scan of every declaration; among equal spans the later one wins; an empty span never matches |
-| [`offset_to_type`](#offset_to_type) | the tightest type expression enclosing a byte offset a linear scan of every type node; among equal spans the later one wins; an empty span never matches |
+| [`offset_to_expr`](#offset_to_expr) | the tightest expression enclosing a byte offset a linear scan of every expression |
+| [`offset_to_decl`](#offset_to_decl) | the tightest declaration enclosing a byte offset a linear scan of every declaration |
+| [`offset_to_type`](#offset_to_type) | the tightest type expression enclosing a byte offset a linear scan of every type node |
 
 ---
 
@@ -135,7 +141,7 @@ an empty tree for one file, every table allocated from `a`
 pub fun dnit(a: *Ast)
 ```
 
-release a tree; a nil tree holds nothing
+release a tree. a nil tree holds nothing
 
 ### copy
 
@@ -279,6 +285,39 @@ the declaration node an id names
 | `id_` | the declaration id |
 | **returns** | a pointer into the declaration table, valid until the table next grows, or none when the id is out of range |
 
+### module_scope
+
+```mach
+pub fun module_scope(a: *Ast, into: *Vector[mach.front.ast.id.DeclId]) err[std.allocator.Error]
+```
+
+every declaration at module scope in source order, a `$if` before the declarations of its arms, every arm's whichever
+the build takes. a declaration in a body is not one
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `into` | an empty list, which takes the declarations |
+| **returns** | ok, or the allocator's refusal, which leaves `into` with some of them |
+
+### list_scope
+
+```mach
+pub fun list_scope(a: *Ast, start: u32, len: u32, reached: *bool, into: *Vector[mach.front.ast.id.DeclId]) err[std.allocator.Error]
+```
+
+every declaration of one declaration list, a module's or an arm's, and of the arms in it, in source order, a `$if`
+before the declarations of its arms
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `start` | the list's first entry in the declaration id table |
+| `len` | how many entries |
+| `reached` | a mark for each declaration of the tree, whose unmarked ones are left out with all an unmarked `$if` holds, nil to take every one |
+| `into` | the list the declarations are appended to |
+| **returns** | ok, or the allocator's refusal, which leaves `into` with some of them |
+
 ### decl_name_span
 
 ```mach
@@ -320,6 +359,66 @@ the type-syntax node an id names
 | `a` | the tree |
 | `id_` | the type-syntax id |
 | **returns** | a pointer into the type table, valid until the table next grows, or none when the id is out of range |
+
+### type_children
+
+```mach
+pub fun type_children(t: *mach.front.ast.type.Type) u32
+```
+
+how many type nodes `t` holds directly, so a walk over the types a type spells reads each kind's
+table here alone: `type_child` answers each, and the walk recurses or not as it chooses
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the type-syntax node |
+| **returns** | how many, a function type's result included, which may be TYPE_NIL |
+
+### type_child
+
+```mach
+pub fun type_child(a: *Ast, t: *mach.front.ast.type.Type, i: u32) mach.front.ast.id.TypeId
+```
+
+one of the type nodes `t` holds directly, in the order they are written
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `t` | the type-syntax node |
+| `i` | which of them, below `type_children(t)` |
+| **returns** | its id, TYPE_NIL for a function type that states no result or an `i` past the last |
+
+### expr_children
+
+```mach
+pub fun expr_children(e: *mach.front.ast.expr.Expr) opt[u32]
+```
+
+how many expression nodes `e` holds directly, so a walk over the sub-expressions of an expression reads each kind's
+layout here alone: `expr_child` answers each, and the walk recurses or not as it chooses. a kind with an effect, or
+one that reads through a pointer, is told apart by the walk that cares
+
+| Parameter | |
+| :--- | :--- |
+| `e` | the expression node |
+| **returns** | how many, a child that is not written (EXPR_NIL) included, none for a kind not read here, a syntax error among them, which a walk takes to be anything |
+
+### expr_child
+
+```mach
+pub fun expr_child(a: *Ast, e: *mach.front.ast.expr.Expr, i: u32) opt[mach.front.ast.id.ExprId]
+```
+
+one of the expression nodes `e` holds directly, in the order they are written but for a call's bracket read as
+an index, which stands ahead of its arguments
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `e` | the expression node |
+| `i` | which of them, below `expr_children(e)` |
+| **returns** | its id, EXPR_NIL for a child the node does not write, none for an `i` past the last or one the tree's expression id table does not hold |
 
 ### add_typed_name
 
@@ -479,7 +578,7 @@ pub fun offset_to_expr(a: *Ast, offset: usize) mach.front.ast.id.ExprId
 ```
 
 the tightest expression enclosing a byte offset
-a linear scan of every expression; among equal spans the later one wins;
+a linear scan of every expression. among equal spans the later one wins.
 an empty span never matches
 
 | Parameter | |
@@ -495,7 +594,7 @@ pub fun offset_to_decl(a: *Ast, offset: usize) mach.front.ast.id.DeclId
 ```
 
 the tightest declaration enclosing a byte offset
-a linear scan of every declaration; among equal spans the later one wins;
+a linear scan of every declaration. among equal spans the later one wins.
 an empty span never matches
 
 | Parameter | |
@@ -511,7 +610,7 @@ pub fun offset_to_type(a: *Ast, offset: usize) mach.front.ast.id.TypeId
 ```
 
 the tightest type expression enclosing a byte offset
-a linear scan of every type node; among equal spans the later one wins;
+a linear scan of every type node. among equal spans the later one wins.
 an empty span never matches
 
 | Parameter | |

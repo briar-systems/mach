@@ -21,23 +21,31 @@ use A: std.allocator;
 use mach.base.fail;
 use mach.base.float;
 use mach.base.intern;
-use mach.base.wide;
+use ast_id:        mach.front.ast.id;
 use comptime_deep: mach.front.comptime.deep;
+use sema_instance: mach.front.sema.instance;
 use mach.lower.builder;
 use lower_context: mach.lower.context;
+use lower_entry:   mach.lower.entry;
 use mach.lower.irt;
+use mach.lower.irtype;
 use mach.lower.mangle;
+use lower_object:    mach.lower.object;
+use lower_queue:     mach.lower.queue;
+use lower_signature: mach.lower.signature;
+use lower_symbol:    mach.lower.symbol;
+use lower_trust:     mach.lower.trust;
 use mach.lower.value;
-use mach.session;
 use mach.session.module;
 use mach.type;
 use mach.type.shape;
 
-use base_source:    mach.base.source;
-use comptime_value: mach.front.comptime.value;
-use type_field:     mach.type.field;
-use type_kind:      mach.type.kind;
-use mbuild:         mirl.build.builder;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use base_source:     mach.base.source;
+use comptime_value:  mach.front.comptime.value;
+use type_field:      mach.type.field;
+use type_kind:       mach.type.kind;
+use mbuild:          mirl.build.builder;
 use mirl.ir.constant.Address;
 use mirl.ir.constant.Aggregate;
 use mirl.ir.constant.Bits;
@@ -67,12 +75,19 @@ rec Image {
     relocs: collections_vector.Vector[Reloc];
 }
 
+# a constant's bytes are laid out as the host lays its type out, whatever space its global lives in
 fun size_of(ctx: *lower_context.LowerContext, ty: Type) res[u64, fail.Fail] {
-    ret irt.size(?ctx.builder.layout, ty);
+    ret irt.size(?ctx.builder.layout, ty, shape.host_space(ctx.builder.target));
 }
 
 # node `node` of `store` as a constant of the mirl type `ity`, which a global of `ity` is
 # initialised with
+# ---
+# ctx:   the lowering context
+# store: the store the node is in
+# node:  the node
+# ity:   the mirl type
+# ret:   the constant, or the refusal
 pub fun aggregate(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node, ity: Type) res[value.Value, fail.Fail] {
     val res_size: res[u64, fail.Fail] = size_of(ctx, ity);
     if (sel res_size.err) { ret res[value.Value, fail.Fail].err{res_size.err}; }
@@ -161,8 +176,8 @@ fun constant_of_image(ctx: *lower_context.LowerContext, image: *Image, ity: Type
 
 # the bytes of `image` from `base` as a constant of the type `ty` laid out there: zero where
 # they and no address are, a number of the bits its bytes hold, an address where one is placed,
-# and an aggregate of its members' or elements' constants. a union has no constant of its own
-# members to be held as, so one that is not zero is refused
+# and an aggregate of its members' or elements' constants, a tag's payloads by `payload`. a `uni` has no constant of
+# its own fields to be held as, so one that is not zero is refused
 fun typed(ctx: *lower_context.LowerContext, image: *Image, ty: Type, base: u64) res[id.Constant, fail.Fail] {
     val res_size: res[u64, fail.Fail] = size_of(ctx, ty);
     if (sel res_size.err) { ret res[id.Constant, fail.Fail].err{res_size.err}; }
@@ -178,9 +193,9 @@ fun typed(ctx: *lower_context.LowerContext, image: *Image, ty: Type, base: u64) 
     }
     if (!placed && !relocated(image, base, size) && all_zero((image.blob::usize + base::usize)::*u8, size)) { ret made(ctx, ConstantData.zero{ty}); }
     if (irt.is_int(?ctx.m.types, ty) || irt.is_float(?ctx.m.types, ty)) {
-        if (size == 0 || size > 16) { ret res[id.Constant, fail.Fail].err{fail.message("lower: a constant scalar has an unsupported size")}; }
-        var words: [2]u64 = [2]u64{0, 0};
-        var i:     u64    = 0;
+        if (size == 0 || size > builder.WORDS_MAX::u64 * 8) { ret res[id.Constant, fail.Fail].err{fail.message("lower: a constant scalar has an unsupported size")}; }
+        var words: [builder.WORDS_MAX]u64;
+        var i:     u64 = 0;
         for (i < size) {
             words[i / 8] = words[i / 8] | (image.blob[base + i]::u64 << ((i % 8) * 8));
             i            = i + 1;
@@ -200,7 +215,7 @@ fun typed(ctx: *lower_context.LowerContext, image: *Image, ty: Type, base: u64) 
         if (sel res_stride.err) { ret res[id.Constant, fail.Fail].err{res_stride.err}; }
         stride = res_stride.ok;
     }
-    or { ret res[id.Constant, fail.Fail].err{fail.message("lower: a constant under logical addressing holds a union or another type with no constant of its own")}; }
+    or { ret res[id.Constant, fail.Fail].err{fail.user(diagnostic_kind.SPIRV_UNSUPPORTED, "a constant of a `uni` other than zero cannot be made for a shader, because its fields share their bytes and the target has no constant of one. give it a value in code, or use a `tag`")}; }
     var elements: collections_vector.Vector[id.Constant] = collections_vector.init[id.Constant](ctx.s.alloc);
     fin { collections_vector.dnit[id.Constant](?elements); }
     var k: u64 = 0;
@@ -213,13 +228,47 @@ fun typed(ctx: *lower_context.LowerContext, image: *Image, ty: Type, base: u64) 
             if (sel res_offset.err) { ret res[id.Constant, fail.Fail].err{res_offset.err}; }
             at = base + res_offset.ok;
         }
-        val res_part: res[id.Constant, fail.Fail] = typed(ctx, image, part, at);
-        if (sel res_part.err) { ret res_part; }
+        var res_part: res[id.Constant, fail.Fail];
+        if (record && irt.is_cased(?ctx.m.types, part)) { res_part = payload(ctx, image, irt.member(?ctx.m.types, ty, shape.TAG_DISCRIMINANT), base, part, at); }
+        or                                              { res_part = typed(ctx, image, part, at); }
+        if (sel res_part.err)                           { ret res_part; }
         val res_pushed: res[usize, A.Error] = collections_vector.push[id.Constant](?elements, res_part.ok);
         if (sel res_pushed.err) { ret res[id.Constant, fail.Fail].err{fail.refused(res_pushed.err)}; }
         k = k + 1;
     }
     ret made(ctx, ConstantData.aggregate{Aggregate{type: ty, elements: Slice[id.Constant]{data: elements.data, size: elements.len}}});
+}
+
+# the bytes of `image` from `base` as a constant of the union `area` a tag holds payloads in: the payload of the case
+# its discriminant, a `disc` at `head`, holds, and a zero of every other. a case with no payload there leaves it zero
+fun payload(ctx: *lower_context.LowerContext, image: *Image, disc: Type, head: u64, area: Type, base: u64) res[id.Constant, fail.Fail] {
+    val res_wide: res[u64, fail.Fail] = size_of(ctx, disc);
+    if (sel res_wide.err) { ret res[id.Constant, fail.Fail].err{res_wide.err}; }
+    var code: u64 = 0;
+    var i:    u64 = 0;
+    for (i < res_wide.ok) {
+        code = code | (image.blob[head + i]::u64 << (i * 8));
+        i    = i + 1;
+    }
+    var held:     bool                                   = false;
+    var elements: collections_vector.Vector[id.Constant] = collections_vector.init[id.Constant](ctx.s.alloc);
+    fin { collections_vector.dnit[id.Constant](?elements); }
+    var k: u32 = 0;
+    for (k < irt.member_count(?ctx.m.types, area)) {
+        val part:     Type = irt.member(?ctx.m.types, area, k);
+        var res_part: res[id.Constant, fail.Fail];
+        if (irt.case_of(?ctx.m.types, area, k) == code) {
+            res_part = typed(ctx, image, part, base);
+            held     = true;
+        }
+        or                    { res_part = made(ctx, ConstantData.zero{part}); }
+        if (sel res_part.err) { ret res_part; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[id.Constant](?elements, res_part.ok);
+        if (sel res_pushed.err) { ret res[id.Constant, fail.Fail].err{fail.refused(res_pushed.err)}; }
+        k = k + 1;
+    }
+    if (!held) { ret made(ctx, ConstantData.zero{area}); }
+    ret made(ctx, ConstantData.aggregate{Aggregate{type: area, elements: Slice[id.Constant]{data: elements.data, size: elements.len}}});
 }
 
 # the address placed at `offset`, none where none is
@@ -294,6 +343,11 @@ fun byte_run(ctx: *lower_context.LowerContext, blob: *u8, at: u64, len: u64) res
 }
 
 # bytes as a constant of their own: a byte array, which a string leaf and an embedded file are
+# ---
+# ctx:  the lowering context
+# data: the bytes
+# len:  how many there are
+# ret:  the constant, or the refusal
 pub fun bytes_constant(ctx: *lower_context.LowerContext, data: *u8, len: u64) res[value.Value, fail.Fail] {
     val res_run: res[Pair, fail.Fail] = byte_run(ctx, data, 0, len);
     if (sel res_run.err) { ret res[value.Value, fail.Fail].err{res_run.err}; }
@@ -324,10 +378,26 @@ fun place(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: c
     if (n.kind == comptime_deep.NODE_REFUSED)                                { ret err[fail.Fail].err{fail.message("lower: a constant value holds a leaf with no compile-time value")}; }
     if (n.kind == comptime_deep.NODE_ADDRESS)                                { ret place_address(ctx, store, node, base, image); }
     if (n.kind == comptime_deep.NODE_LINKED)                                 { ret place_linked(ctx, store, node, ity, base, image); }
+    if (n.kind == comptime_deep.NODE_IMAGE)                                  { ret place_image(ctx, store, node, ity, base, image); }
     if (n.kind == comptime_deep.NODE_LITERAL && !intern.str_is_nil(n.head))  { ret place_tag(ctx, store, node, ity, base, image); }
     if (irt.is_struct(?ctx.m.types, ity) || irt.is_union(?ctx.m.types, ity)) { ret place_record(ctx, store, node, ity, base, image); }
     if (irt.is_array(?ctx.m.types, ity) || irt.is_vector(?ctx.m.types, ity)) { ret place_elements(ctx, store, node, ity, base, image); }
     ret place_scalar(ctx, store, node, ity, base, image);
+}
+
+# a union read from the bytes of another constant is those bytes
+fun place_image(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node, ity: Type, base: u64, image: *Image) err[fail.Fail] {
+    val size:     u64                 = comptime_deep.shape_at(store, node).size::u64;
+    val res_size: res[u64, fail.Fail] = size_of(ctx, ity);
+    if (sel res_size.err)    { ret err[fail.Fail].err{res_size.err}; }
+    if (size != res_size.ok) { ret err[fail.Fail].err{fail.message("lower: a constant union's bytes are not as many as its type holds")}; }
+    val data: *u8 = comptime_deep.image(store, node);
+    var i:    u64 = 0;
+    for (i < size) {
+        image.blob[base + i] = data[i];
+        i                    = i + 1;
+    }
+    ret err[fail.Fail].ok{};
 }
 
 # the field or case `name` declares on the semantic type `owner`, looked for from member `from`
@@ -350,7 +420,7 @@ fun member_index(ctx: *lower_context.LowerContext, owner: type_kind.TypeId, name
 # the byte offset of member `i` of the structure or union `ity`
 fun member_offset(ctx: *lower_context.LowerContext, ity: Type, i: u32) res[u64, fail.Fail] {
     if (irt.is_union(?ctx.m.types, ity)) { ret res[u64, fail.Fail].ok{0}; }
-    ret irt.offset(?ctx.builder.layout, ity, i);
+    ret irt.offset(?ctx.builder.layout, ity, shape.host_space(ctx.builder.target), i);
 }
 
 # a tag holds its case code in its discriminant and its payload in the area that holds it
@@ -361,20 +431,21 @@ fun place_tag(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, nod
     val disc:    Type                = irt.member(?ctx.m.types, ity, shape.TAG_DISCRIMINANT);
     val res_dsz: res[u64, fail.Fail] = size_of(ctx, disc);
     if (sel res_dsz.err) { ret err[fail.Fail].err{res_dsz.err}; }
-    write_bits(image.blob, base, wide.from_u64(opt_case_ix.some::u64), res_dsz.ok);
+    var code: u64 = opt_case_ix.some::u64;
+    write_words(image.blob, base, ?code, res_dsz.ok);
     val opt_payload: opt[comptime_deep.Member] = comptime_deep.member_at(store, node, 0);
-    if (sel opt_payload.none)                                             { ret err[fail.Fail].ok{}; }
-    if (!lower_context.tag_case_has_payload(ctx, n.ty, opt_case_ix.some)) { ret err[fail.Fail].err{fail.message("lower: a constant tag holds a payload its case does not")}; }
-    val res_carried: res[shape.Carried, fail.Fail] = lower_context.tag_carried(ctx, n.ty, opt_case_ix.some);
+    if (sel opt_payload.none)                                      { ret err[fail.Fail].ok{}; }
+    if (!irtype.tag_case_has_payload(ctx, n.ty, opt_case_ix.some)) { ret err[fail.Fail].err{fail.message("lower: a constant tag holds a payload its case does not")}; }
+    val res_carried: res[shape.Carried, fail.Fail] = irtype.tag_carried(ctx, n.ty, opt_case_ix.some);
     if (sel res_carried.err) { ret err[fail.Fail].err{res_carried.err}; }
-    val res_offset: res[u64, fail.Fail] = irt.offset(?ctx.builder.layout, ity, res_carried.ok.area);
+    val res_offset: res[u64, fail.Fail] = irt.offset(?ctx.builder.layout, ity, shape.host_space(ctx.builder.target), res_carried.ok.area);
     if (sel res_offset.err) { ret err[fail.Fail].err{res_offset.err}; }
     val area: Type = irt.member(?ctx.m.types, ity, res_carried.ok.area);
     val held: Type = irt.member(?ctx.m.types, area, res_carried.ok.member);
     ret place(ctx, store, opt_payload.some.node, held, base + res_offset.ok, image);
 }
 
-# a record's named fields at their offsets; a field the literal leaves out stays zero
+# a record's named fields at their offsets. a field the literal leaves out stays zero
 fun place_record(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node, ity: Type, base: u64, image: *Image) err[fail.Fail] {
     val n: *comptime_deep.Shape = comptime_deep.shape_at(store, node);
     if (n.kind != comptime_deep.NODE_LITERAL) { ret err[fail.Fail].err{fail.message("lower: a constant record is no record literal")}; }
@@ -401,10 +472,10 @@ fun place_record(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, 
 # the layout states it, a vector's lane size
 fun element_stride(ctx: *lower_context.LowerContext, ity: Type) res[u64, fail.Fail] {
     if (irt.is_vector(?ctx.m.types, ity)) { ret size_of(ctx, irt.element(?ctx.m.types, ity)); }
-    ret irt.stride(?ctx.builder.layout, ity);
+    ret irt.stride(?ctx.builder.layout, ity, shape.host_space(ctx.builder.target));
 }
 
-# an array's or a vector's elements at the element stride; an element the literal leaves out
+# an array's or a vector's elements at the element stride. an element the literal leaves out
 # stays zero
 fun place_elements(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node, ity: Type, base: u64, image: *Image) err[fail.Fail] {
     val n:     *comptime_deep.Shape = comptime_deep.shape_at(store, node);
@@ -428,15 +499,19 @@ fun place_scalar(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, 
     val res_size: res[u64, fail.Fail]    = size_of(ctx, ity);
     if (sel res_size.err)                     { ret err[fail.Fail].err{res_size.err}; }
     if (v.kind == comptime_value.CT_KIND_STR) { ret place_string(ctx, v.data.s, base, image); }
-    if (res_size.ok == 0 || res_size.ok > 16) { ret err[fail.Fail].err{fail.message("lower: a constant scalar has an unsupported size")}; }
+    val size: u64 = res_size.ok;
+    if (size == 0 || size > builder.WORDS_MAX::u64 * 8) { ret err[fail.Fail].err{fail.message("lower: a constant scalar has an unsupported size")}; }
+    var words: [builder.WORDS_MAX]u64;
     if (v.kind == comptime_value.CT_KIND_INT) {
-        write_bits(image.blob, base, v.data.w, res_size.ok);
+        builder.words_of(builder.const_folded(?ctx.builder, v.data.w, ity), size, ?words[0]);
+        write_words(image.blob, base, ?words[0], size);
         ret err[fail.Fail].ok{};
     }
     if (v.kind == comptime_value.CT_KIND_FLOAT) {
         val fmt: float.Format = irt.float_format(?ctx.m.types, ity);
         if (fmt == float.FORMAT_NONE) { ret err[fail.Fail].err{fail.message("lower: a constant float of a type that is not a float")}; }
-        write_bits(image.blob, base, wide.from_u64(float.bits_at(v.data.f, fmt)), res_size.ok);
+        words[0] = float.bits_at(v.data.f, fmt);
+        write_words(image.blob, base, ?words[0], size);
         ret err[fail.Fail].ok{};
     }
     ret err[fail.Fail].err{fail.message("lower: a constant leaf holds no runtime value")};
@@ -450,8 +525,12 @@ fun place_string(ctx: *lower_context.LowerContext, text: intern.StrId, base: u64
 }
 
 # the read-only global holding an interned string's bytes, NULs included, and the terminator
-# the interner keeps after them; its address is the value. the bytes are never written, so
+# the interner keeps after them. its address is the value. the bytes are never written, so
 # every use of one text in a module shares one global
+# ---
+# ctx:  the lowering context
+# text: the interned string
+# ret:  the global's address, or the failure to make it
 pub fun string_global(ctx: *lower_context.LowerContext, text: intern.StrId) res[value.Value, fail.Fail] {
     val opt_known: opt[*value.Value] = map.get[intern.StrId, value.Value](?ctx.strings, ?text);
     if (sel opt_known.some) { ret res[value.Value, fail.Fail].ok{@opt_known.some}; }
@@ -459,7 +538,7 @@ pub fun string_global(ctx: *lower_context.LowerContext, text: intern.StrId) res[
     if (sel opt_bytes.none) { ret res[value.Value, fail.Fail].err{fail.message("lower: a constant string is not interned")}; }
     val res_bytes: res[value.Value, fail.Fail] = bytes_constant(ctx, opt_bytes.some.data::*u8, (opt_bytes.some.len + 1)::u64);
     if (sel res_bytes.err) { ret res_bytes; }
-    val res_constant_global: res[value.Value, fail.Fail] = lower_context.constant_global(ctx, res_bytes.ok);
+    val res_constant_global: res[value.Value, fail.Fail] = lower_object.constant_global(ctx, res_bytes.ok);
     if (sel res_constant_global.err) { ret res_constant_global; }
     val res_kept: res[bool, A.Error] = map.insert[intern.StrId, value.Value](?ctx.strings, text, res_constant_global.ok);
     if (sel res_kept.err) { ret res[value.Value, fail.Fail].err{fail.refused(res_kept.err)}; }
@@ -473,17 +552,18 @@ pub fun string_global(ctx: *lower_context.LowerContext, text: intern.StrId) res[
 # name:    the val's linkage name
 # text:    the string
 # linkage: the val's linkage, which the bytes share
-# defines: this module defines the val, so it defines the bytes, at `span`; any other declares them
+# defines: this module defines the val, so it defines the bytes, at `span`. any other declares them
+# span:    where the val is declared
 # ret:     the address of the bytes
 pub fun string_bytes(ctx: *lower_context.LowerContext, name: intern.StrId, text: intern.StrId, linkage: Linkage, defines: bool, span: base_source.Span) res[value.Value, fail.Fail] {
-    val res_named: res[intern.StrId, fail.Fail] = lower_context.bytes_name(ctx, name);
+    val res_named: res[intern.StrId, fail.Fail] = lower_symbol.bytes_name(ctx, name);
     if (sel res_named.err) { ret res[value.Value, fail.Fail].err{res_named.err}; }
     val opt_bytes: opt[View] = intern.bytes(ctx.s.interner, text);
     if (sel opt_bytes.none) { ret res[value.Value, fail.Fail].err{fail.message("lower: a constant string is not interned")}; }
     val res_bytes: res[value.Value, fail.Fail] = bytes_constant(ctx, opt_bytes.some.data::*u8, (opt_bytes.some.len + 1)::u64);
     if (sel res_bytes.err) { ret res_bytes; }
     var g: GlobalData;
-    g.name      = lower_context.symbol_name(ctx, res_named.ok);
+    g.name      = lower_symbol.symbol_name(ctx, res_named.ok);
     g.type      = res_bytes.ok.ty;
     g.initial   = opt[id.Constant].none{};
     g.alignment = opt[u64].none{};
@@ -499,15 +579,15 @@ pub fun string_bytes(ctx: *lower_context.LowerContext, name: intern.StrId, text:
         val err_built: err[fail.Fail] = lower_context.builder_state(ctx);
         if (sel err_built.err) { ret res[value.Value, fail.Fail].err{err_built.err}; }
         g.initial = opt[id.Constant].some{c};
-        val res_defined: res[u32, fail.Fail] = lower_context.define_global(ctx, res_named.ok, g, span);
+        val res_defined: res[u32, fail.Fail] = lower_object.define_global(ctx, res_named.ok, g, span);
         if (sel res_defined.err) { ret res[value.Value, fail.Fail].err{res_defined.err}; }
         at = res_defined.ok;
     }
     or {
-        val opt_known: opt[u32] = lower_context.global_named(ctx, res_named.ok);
+        val opt_known: opt[u32] = lower_symbol.global_named(ctx, res_named.ok);
         if (sel opt_known.some) { at = opt_known.some; }
         or {
-            val res_added: res[u32, fail.Fail] = lower_context.add_global(ctx, g);
+            val res_added: res[u32, fail.Fail] = lower_object.add_global(ctx, g);
             if (sel res_added.err) { ret res[value.Value, fail.Fail].err{res_added.err}; }
             at = res_added.ok;
         }
@@ -530,7 +610,7 @@ fun place_linked(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, 
     val n:        *comptime_deep.Shape  = comptime_deep.shape_at(store, node);
     val res_plus: res[Aimed, fail.Fail] = aimed(ctx, store, comptime_deep.member(store, node, 0).node);
     if (sel res_plus.err) { ret err[fail.Fail].err{res_plus.err}; }
-    var addend: i64            = res_plus.ok.addend + comptime_deep.scalar(store, comptime_deep.member(store, node, 1).node).data.w.lo:~i64;
+    var addend: i64            = res_plus.ok.addend + comptime_deep.scalar(store, comptime_deep.member(store, node, 1).node).data.w::u64:~i64;
     var minus:  opt[id.Symbol] = opt[id.Symbol].none{};
     if (n.len == 3) {
         val res_less: res[Aimed, fail.Fail] = aimed(ctx, store, comptime_deep.member(store, node, 2).node);
@@ -549,45 +629,25 @@ rec Aimed {
 
 fun aimed(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node) res[Aimed, fail.Fail] {
     val n:   *comptime_deep.Shape = comptime_deep.shape_at(store, node);
-    val mid: module.ModuleId      = module.module_id_for_stable(?ctx.s.modules, module.stable_id(n.symbol.module));
+    val mid: module.ModuleId      = module.module_id_for_stable(ctx.s.modules, module.stable_id(n.symbol.module));
     if (module.is_nil(mid)) { ret res[Aimed, fail.Fail].err{fail.message("lower: a constant address names a module the session has not loaded")}; }
-    val res_name: res[intern.StrId, fail.Fail] = mangle.declaration_linkage_name(ctx.linkage, ctx.named, ctx.s, mid, n.symbol.canon, n.symbol.decl);
-    if (sel res_name.err) { ret res[Aimed, fail.Fail].err{res_name.err}; }
-    val err_meant: err[fail.Fail] = lower_context.hold_reference(ctx, res_name.ok, mid, n.symbol.decl);
-    if (sel err_meant.err) { ret res[Aimed, fail.Fail].err{err_meant.err}; }
     var target: id.Symbol = id.Symbol.global{0};
     if (n.symbol.function) {
-        # a function named where a function type of the other convention is expected is its entry of that convention
-        val res_conv: res[u8, fail.Fail] = lower_context.convention_of(ctx, mid, n.symbol.decl);
-        if (sel res_conv.err) { ret res[Aimed, fail.Fail].err{res_conv.err}; }
-        val wanted:  type_kind.TypeId                 = type.strip_secret(ctx.s.types, n.ty);
-        val res_own: res[type_kind.TypeId, fail.Fail] = type.with_convention(ctx.s.types, wanted, res_conv.ok);
-        if (sel res_own.err) { ret res[Aimed, fail.Fail].err{res_own.err}; }
-        val res_sig: res[lower_context.FnSig, fail.Fail] = lower_context.fn_sig_of_type(ctx, res_own.ok);
-        if (sel res_sig.err) { ret res[Aimed, fail.Fail].err{res_sig.err}; }
-        val res_trusted: res[lower_context.Trusted, fail.Fail] = lower_context.trusted_of(ctx, mid, n.symbol.decl);
-        if (sel res_trusted.err) { ret res[Aimed, fail.Fail].err{res_trusted.err}; }
-        val res_linked: res[Linkage, fail.Fail] = lower_context.function_reference_linkage(ctx, mid, n.symbol.decl);
-        if (sel res_linked.err) { ret res[Aimed, fail.Fail].err{res_linked.err}; }
-        val res_ensure_extern_function: res[u32, fail.Fail] = lower_context.ensure_extern_function(ctx, res_name.ok, res_sig.ok, res_linked.ok, res_trusted.ok);
-        if (sel res_ensure_extern_function.err) { ret res[Aimed, fail.Fail].err{res_ensure_extern_function.err}; }
-        target = id.Symbol.function{res_ensure_extern_function.ok};
-        if (!type_kind.same(res_own.ok, wanted)) {
-            val res_entered: res[lower_context.FnSig, fail.Fail] = lower_context.fn_sig_of_type(ctx, wanted);
-            if (sel res_entered.err) { ret res[Aimed, fail.Fail].err{res_entered.err}; }
-            val callee:    value.Value         = value.fn(res_ensure_extern_function.ok, builder.ptr_type(?ctx.builder), res_sig.ok.sig);
-            val res_entry: res[u32, fail.Fail] = lower_context.entry_function(ctx, res_name.ok, callee, res_sig.ok, res_entered.ok);
-            if (sel res_entry.err) { ret res[Aimed, fail.Fail].err{res_entry.err}; }
-            target = id.Symbol.function{res_entry.ok};
-        }
+        val res_function: res[u32, fail.Fail] = function_aimed(ctx, n, mid);
+        if (sel res_function.err) { ret res[Aimed, fail.Fail].err{res_function.err}; }
+        target = id.Symbol.function{res_function.ok};
     }
     or {
+        val res_name: res[intern.StrId, fail.Fail] = mangle.declaration_linkage_name(ctx.linkage, ctx.named, ctx.s, mid, n.symbol.canon, n.symbol.decl);
+        if (sel res_name.err) { ret res[Aimed, fail.Fail].err{res_name.err}; }
+        val err_meant: err[fail.Fail] = lower_symbol.hold_reference(ctx, res_name.ok, mid, n.symbol.decl);
+        if (sel err_meant.err) { ret res[Aimed, fail.Fail].err{err_meant.err}; }
         # declared with the type it is defined with, as every other reference to it declares it
-        val res_type: res[Type, fail.Fail] = lower_context.lower_type(ctx, n.symbol.ty);
+        val res_type: res[Type, fail.Fail] = irtype.lower_type(ctx, n.symbol.ty);
         if (sel res_type.err) { ret res[Aimed, fail.Fail].err{res_type.err}; }
-        val res_held: res[u64, fail.Fail] = lower_context.origin_align(ctx, mid, n.symbol.decl, n.symbol.ty, res_type.ok);
+        val res_held: res[u64, fail.Fail] = lower_object.origin_align(ctx, mid, n.symbol.decl, n.symbol.ty, res_type.ok);
         if (sel res_held.err) { ret res[Aimed, fail.Fail].err{res_held.err}; }
-        val res_ensure_extern_global: res[u32, fail.Fail] = lower_context.ensure_extern_global(ctx, res_name.ok, res_type.ok, opt[mirl_global.Tls].none{}, n.symbol.ty, lower_context.external_linkage(), false, res_held.ok);
+        val res_ensure_extern_global: res[u32, fail.Fail] = lower_object.ensure_extern_global(ctx, res_name.ok, res_type.ok, opt[mirl_global.Tls].none{}, n.symbol.ty, lower_symbol.external_linkage(), false, res_held.ok);
         if (sel res_ensure_extern_global.err) { ret res[Aimed, fail.Fail].err{res_ensure_extern_global.err}; }
         target = id.Symbol.global{res_ensure_extern_global.ok};
     }
@@ -598,7 +658,7 @@ fun aimed(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: c
         val step:        *comptime_deep.Shape = comptime_deep.shape_at(store, m.node);
         val opt_ordinal: opt[u64]             = comptime_value.ct_int_u64(comptime_deep.scalar(store, m.node));
         if (sel opt_ordinal.none) { ret res[Aimed, fail.Fail].err{fail.message("lower: a constant address step holds no ordinal")}; }
-        val res_owner: res[Type, fail.Fail] = lower_context.lower_type(ctx, step.ty);
+        val res_owner: res[Type, fail.Fail] = irtype.lower_type(ctx, step.ty);
         if (sel res_owner.err) { ret res[Aimed, fail.Fail].err{res_owner.err}; }
         if (!intern.str_is_nil(m.name)) {
             val res_off: res[u64, fail.Fail] = member_offset(ctx, res_owner.ok, opt_ordinal.some::u32);
@@ -615,18 +675,85 @@ fun aimed(ctx: *lower_context.LowerContext, store: *comptime_deep.Store, node: c
     ret res[Aimed, fail.Fail].ok{Aimed{symbol: target, addend: addend}};
 }
 
+# how a function an address names is referred to: its link name, the signature its code has, the
+# linkage of the reference and what its declaration states
+rec Named {
+    name:    intern.StrId;
+    sig:     lower_signature.FnSig;
+    linkage: Linkage;
+    trusted: lower_trust.Trusted;
+}
+
+# the function module `mid` declares that the address shape `n` names
+fun function_declared(ctx: *lower_context.LowerContext, n: *comptime_deep.Shape, mid: module.ModuleId) res[Named, fail.Fail] {
+    val res_name: res[intern.StrId, fail.Fail] = mangle.declaration_linkage_name(ctx.linkage, ctx.named, ctx.s, mid, n.symbol.canon, n.symbol.decl);
+    if (sel res_name.err) { ret res[Named, fail.Fail].err{res_name.err}; }
+    val err_meant: err[fail.Fail] = lower_symbol.hold_reference(ctx, res_name.ok, mid, n.symbol.decl);
+    if (sel err_meant.err) { ret res[Named, fail.Fail].err{err_meant.err}; }
+    val res_conv: res[u8, fail.Fail] = lower_symbol.convention_of(ctx, mid, n.symbol.decl);
+    if (sel res_conv.err) { ret res[Named, fail.Fail].err{res_conv.err}; }
+    val res_own: res[type_kind.TypeId, fail.Fail] = type.with_convention(ctx.s.types, type.strip_secret(ctx.s.types, n.ty), res_conv.ok);
+    if (sel res_own.err) { ret res[Named, fail.Fail].err{res_own.err}; }
+    val res_sig: res[lower_signature.FnSig, fail.Fail] = lower_signature.fn_sig_of_type(ctx, res_own.ok);
+    if (sel res_sig.err) { ret res[Named, fail.Fail].err{res_sig.err}; }
+    val res_linked: res[Linkage, fail.Fail] = lower_symbol.function_reference_linkage(ctx, mid, n.symbol.decl);
+    if (sel res_linked.err) { ret res[Named, fail.Fail].err{res_linked.err}; }
+    val res_trusted: res[lower_trust.Trusted, fail.Fail] = lower_trust.trusted_of(ctx, mid, n.symbol.decl);
+    if (sel res_trusted.err) { ret res[Named, fail.Fail].err{res_trusted.err}; }
+    ret res[Named, fail.Fail].ok{Named{name: res_name.ok, sig: res_sig.ok, linkage: res_linked.ok, trusted: res_trusted.ok}};
+}
+
+# the instance of a generic function module `mid` declares that the address shape `n` names, which
+# this object then lowers. sema asked for it in the set being read wherever it read the constant
+fun function_instanced(ctx: *lower_context.LowerContext, n: *comptime_deep.Shape, mid: module.ModuleId) res[Named, fail.Fail] {
+    val opt_item: opt[sema_instance.Instance] = sema_instance.of_function(ctx.s.types, mid, ast_id.decl(n.symbol.decl), n.symbol.canon, n.symbol.instance);
+    if (ctx.instances == nil) { ret res[Named, fail.Fail].err{fail.message("lower: a constant names a function instance outside any typing")}; }
+    if (sel opt_item.none)    { ret res[Named, fail.Fail].err{fail.message("lower: a constant's function instance holds no type arguments")}; }
+    var asked:    sema_instance.Instance = opt_item.some;
+    val opt_held: opt[u32]               = sema_instance.find(ctx.instances, ?asked);
+    if (sel opt_held.none) { ret res[Named, fail.Fail].err{fail.message("lower: sema asked for no instance of a function a constant names")}; }
+    val item:     *sema_instance.Instance      = sema_instance.at(ctx.instances, opt_held.some);
+    val res_name: res[intern.StrId, fail.Fail] = lower_context.instance_link_name(ctx, item);
+    if (sel res_name.err) { ret res[Named, fail.Fail].err{res_name.err}; }
+    val err_reached: err[fail.Fail] = lower_queue.reach_instance(ctx, opt_held.some, res_name.ok, lower_context.building_constant_time(ctx));
+    if (sel err_reached.err) { ret res[Named, fail.Fail].err{err_reached.err}; }
+    val res_sig: res[lower_signature.FnSig, fail.Fail] = lower_signature.instance_ref_sig(ctx, item);
+    if (sel res_sig.err) { ret res[Named, fail.Fail].err{res_sig.err}; }
+    val res_trusted: res[lower_trust.Trusted, fail.Fail] = lower_trust.trusted_of(ctx, mid, n.symbol.decl);
+    if (sel res_trusted.err) { ret res[Named, fail.Fail].err{res_trusted.err}; }
+    ret res[Named, fail.Fail].ok{Named{name: res_name.ok, sig: res_sig.ok, linkage: lower_symbol.instance_reference_linkage(ctx), trusted: res_trusted.ok}};
+}
+
+# the module's function the address shape `n` names, declared by module `mid`: a function or an instance
+# of a generic one, or, where a function type of the other convention is expected, its entry of that
+# convention
+fun function_aimed(ctx: *lower_context.LowerContext, n: *comptime_deep.Shape, mid: module.ModuleId) res[u32, fail.Fail] {
+    var res_named: res[Named, fail.Fail];
+    if (type_kind.is_nil(n.symbol.instance)) { res_named = function_declared(ctx, n, mid); }
+    or                                       { res_named = function_instanced(ctx, n, mid); }
+    if (sel res_named.err)                   { ret res[u32, fail.Fail].err{res_named.err}; }
+    val named:        Named               = res_named.ok;
+    val res_declared: res[u32, fail.Fail] = lower_object.ensure_extern_function(ctx, named.name, named.sig, named.linkage, named.trusted);
+    if (sel res_declared.err) { ret res_declared; }
+    val wanted: type_kind.TypeId = type.strip_secret(ctx.s.types, n.ty);
+    if (type.convention_of(ctx.s.types, wanted) == type.convention_of(ctx.s.types, named.sig.sem)) { ret res_declared; }
+    val res_entered: res[lower_signature.FnSig, fail.Fail] = lower_signature.fn_sig_of_type(ctx, wanted);
+    if (sel res_entered.err) { ret res[u32, fail.Fail].err{res_entered.err}; }
+    ret lower_entry.entry_function(ctx, named.name, value.fn(res_declared.ok, builder.ptr_type(?ctx.builder), named.sig.sig), named.sig, res_entered.ok);
+}
+
 fun reloc_add(image: *Image, r: Reloc) err[fail.Fail] {
     val res_pushed: res[usize, A.Error] = collections_vector.push[Reloc](?image.relocs, r);
     if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     ret err[fail.Fail].ok{};
 }
 
-# little-endian bytes of a constant: the low limb first, then the high limb
-# once the leaf is wider than 8 bytes
-fun write_bits(blob: *u8, base: u64, bits: wide.Wide, size: u64) {
+# the `size` bytes of a constant at `base` of `blob`, little-endian from its words, the low
+# word first
+fun write_words(blob: *u8, base: u64, words: *u64, size: u64) {
     var i: u64 = 0;
     for (i < size) {
-        blob[base + i] = wide.shr_u(bits, (i * 8)::u32).lo::u8;
+        blob[base + i] = (words[i / 8] >> ((i % 8) * 8))::u8;
         i              = i + 1;
     }
 }

@@ -157,13 +157,10 @@ ref = "branch/main"
 | `src`     | string | Source root, project-root-relative. Module paths resolve under it. |
 | `work`    | string | The work directory template: everything a build writes besides its artifacts, referenced as `{project.work}` by artifact `out`, step `argv`, `in` and `out`, and local link paths. Expanded over `{target.name}`/`{target.arch}`/`{target.sys}`/`{target.abi}`/`{profile.name}` (see [Path templates](#path-templates)). `-w` names another work directory for one build or test. |
 | `mach`    | string | The compiler versions this project builds with, as a [version range](#version-ranges) (`"^8"`). Required in every manifest, a dependency's included. See [Compiler range](#compiler-range). |
-| `out`     | removed | Refused as a removed key: the work directory is `work`. Its refusal carries the rename as a fix. |
 
 `[project]` is exactly the five keys with a type, and every one is required. Any other
 key, `name` and `description` included, is an unknown-key error
-(`mach.toml: unknown key 'name' in [project]`). The previous major's `out` is
-refused by name, with the rename to `work` as its fix, and so is `{project.out}`
-in any template, with `{project.work}` as its fix. `[profile.<name>]`
+(`mach.toml: unknown key 'name' in [project]`). `[profile.<name>]`
 likewise carries no `emit_ir` or `emit_asm`: emission is `--emit ir`, `--emit ir-opt`
 and `--emit asm` on the command line.
 
@@ -178,6 +175,7 @@ expanded `work`, in one layout:
 | `ir/`, `ir-opt/`, `asm/` | the human-readable views `--emit ir`, `--emit ir-opt` and `--emit asm` write, a subtree per artifact |
 | `.cache/` | compiler-only state, read and written by nothing but the compiler |
 | `.cache/steps/` | one fingerprint stamp per [build step](#stepname--build-steps) |
+| `.cache/outputs/` | one claim per artifact output a build of the cell writes, which a failed build and `mach clean` may remove |
 | `.stage/` | build step scratch space, one directory per step, reset before the step runs |
 | `test/<artifact>/dispatch.o` | the test dispatcher object of a tested artifact |
 | `test/<artifact>/<artifact>` | the test dispatcher executable |
@@ -189,16 +187,21 @@ Test objects sit in `obj/` beside the module objects, as
 under the work directory when it is written from `{project.work}`.
 
 `mach clean` removes `obj/`, `ir/`, `ir-opt/`, `asm/`, `.cache/`, `.stage/`, `test/` and
-`dep/` along with every artifact output, for every cell `mach build --all` plans,
+`dep/` along with every artifact output a build has claimed (see
+[build.md](build.md)), for every cell `mach build --all` plans,
 dependency requirement cells included, so the build after it is a cold one that
 reuses nothing. Each path it removed is a `removed` result, or under `--report
 json` or `lines` a `removed` record
 ([report-records.md](report-records.md#removal-records)). It plans as that build does, so a manifest the build refuses is
-refused by `mach clean` too. A build given `-w` or `-o` writes where only that
+refused by `mach clean` too. An artifact output is removed as the one file it is, never as a directory. A build given `-w` or `-o` writes where only that
 command names, so `mach clean` does not reach what it wrote. A dependency never pulled was never built, so it
 adds nothing to remove and `mach clean` does not refuse it. A step output may not
 name a path inside `obj/<project.id>/`, `.cache/` or `.stage/` (see
 [build steps](#stepname--build-steps)).
+
+`mach clean` removes nothing from the source root or `dep/`. A work directory that
+puts one of the trees above inside either of them, or over it, is refused with
+`clean.path_invalid` before anything is removed.
 
 ### Compiler range
 
@@ -292,7 +295,7 @@ to whichever *declared* target matches the host.
 | Key   | Required | Meaning |
 |-------|----------|---------|
 | `arch` | yes      | Architecture, such as `x86_64` or `riscv64`. Read by `$project.target.arch`. |
-| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc`, `rva22u64` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. An `isa` that names an architecture is v6's spelling of `arch`, refused with the rename `mach migrate` writes. See [RISC-V baselines](#risc-v-baselines). |
+| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc`, `rva22u64` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. See [RISC-V baselines](#risc-v-baselines). |
 | `sys`  | yes      | System. Read by `$project.target.sys`. |
 | `abi` | yes      | Application binary interface. Read by `$project.target.abi`. Its calling convention, and the alignment floor it states for a module array variable (see [types.md](types.md#array)). |
 | `of`  | absent: the system's format | Object-format override; defers to the system's format when omitted. See [Object-format override](#object-format-override). |
@@ -301,8 +304,6 @@ to whichever *declared* target matches the host.
 | `stack_reserve` | absent: the format's default (8 MiB on PE), no stack on a freestanding ELF or flat image, and the system's base (64 KiB) on a wasm module | Main stack size in bytes, not negative: the reserve a PE or Mach-O header records, the size of the `.stack` section of a freestanding ELF or flat image, or the size of the stack a wasm module lays out below its data. See [Image stack size](#image-stack-size). |
 | `stack_commit` | absent: the format's default | Main stack commit in bytes, not negative, on PE only. See [Image stack size](#image-stack-size). |
 | `code_model` | absent: the host's default for the target | The code model the target's code is built under (string), by the psABI name mink's catalog gives it, such as `medany` on linux and freestanding `riscv64` or `medlow` on freestanding `riscv32`. Any target may state it. A model that forms a symbol's absolute address, as `medlow` on `riscv64` does within the 2 GiB about address zero, cannot reach an image linked above that, so a link whose image runs where its code model cannot reach is refused naming the model and the first address out of its reach. A model the target's host does not offer is refused naming those it does, and one mirl does not carry is refused with mirl's reason. `mach info targets` lists each target's models, its default first, and `--code-model` narrows an entry build's target to one. |
-| `default` | removed | Refused as a removed key, with its removal as the fix. A target has no default: with no `-t` a command takes the declared target matching the host. See [`native` target resolution](build.md#native-target-resolution). |
-| `os`, `baseline`, `extensions` | removed | v6's names of `sys`, `isa` and `ext`, refused naming the rename. |
 | `ext` | absent: none selected | Array of instruction-set extension names the target may assume, such as `["sha", "ssse3"]`. Each name must be in the architecture's vocabulary. See [Instruction-set extensions](#instruction-set-extensions). |
 | `facts` | absent: the host's own facts, and none it leaves optional | Array of the optional facts of the target's host that the consumer of its modules holds, such as `["scalarBlockLayout"]` for a Vulkan device that enables that feature. A host offers some facts it cannot state of every module, a feature its system leaves optional in every version, and a target declares those its consumer enables by name. A name the host does not offer is refused at the key naming those it does, and a name written twice is refused. `mach project info` lists the facts the target's host offers. See [Declared facts](#declared-facts). |
 | `runner` | absent: the host runs its own programs, and no other target's | Array of argv templates the target's programs are launched through by `mach run` and `mach test`, whether or not the target is the host. See [Execution command](#execution-command). |
@@ -654,23 +655,12 @@ and the catalog's rows mach has no target for, the `x86` architecture with its
 `sysv32` convention and the `opencl` system with its `kernel` convention, are not
 values here. `arm64ec` is the architecture of `windows-arm64ec`, under its own
 `arm64ec` convention, and `riscv32e` is the RV32E base, under `ilp32e`, on
-`freestanding` alone. A spelling mink names otherwise is refused where it is written,
-naming the new spelling:
-
-| Key | Retired | Written now |
-|-----|---------|-------------|
-| `of` | `raw` | `flat` |
-| `of` | `spv` | `spirv` |
-| `sys` (on `arch = "spirv"`) | `freestanding` | `vulkan` |
-| `abi` (on `arch = "spirv"`) | `spirv` | `shader` |
-| `abi` (on `arch = "aarch64"`, `sys = "darwin"`) | `aapcs64` | `darwinpcs` |
-| `arch` | a RISC-V selection such as `rv32imc` | `arch = "riscv32"` and `isa = "rv32imc"` |
-
-v6 wrote a RISC-V selection as `isa = "rv32imc"` with no architecture at all, and
-the `arch` that enters it is written beside it.
+`freestanding` alone. An `arch` written as an instruction set, such as `rv32imc`, is refused where it
+is written, naming the architecture that enters it, with the rewrite into `arch`
+and `isa` as its fix:
 
 ```
-error[target.retired_spelling] mach.toml: [target.metal].of = "raw" is a retired spelling. write "flat"
+error[target.retired_spelling] mach.toml: [target.metal].arch = "rv32imc" names an instruction set. write `arch = "riscv32"` and `isa = "rv32imc"`
 ```
 
 `gnu` is `linux`'s environment, `macos` is `darwin`'s, `msvc` is `windows`'s,
@@ -1071,15 +1061,13 @@ host or another invocation can read, so the carrier cannot be observed. A vector
 carried lane by lane the same way, so a `u8x4`, `i16x4` or `u16x8` value, and
 without `Float16` an `f16x4`, needs no feature either, and its lanes are wrapped and
 extended at their own width where the program can tell, a reinterpret with `:~`
-included. A member of an aggregate keeps its declared width, since a pointer steps
-through an aggregate's members by their size and a carrier would show. So an 8-bit
-or 16-bit member, or a vector of them, in a local, in module memory or in
-`#[gpu.shared]` memory needs its feature. Without it the module is refused, naming
-it. A narrow array held in module memory, such as a module `[4]u8`, is refused this
-way whether or not its elements are addressed, the refusal naming the capability. So
-is a pointer stepped through a carried local or module value as bytes, whose
-carrier's bytes have no address of their own. Memory the host shares keeps its width
-too, under the storage feature below rather than `Int8` or `Int16`, and a load from
+included. An 8- or 16-bit integer member of an aggregate, or a vector of them, is held in
+32 bits the same way in a local, in module memory and in `#[gpu.shared]` memory, since a
+shader reaches it as a member and never by its byte, so a module `[4]u8` needs no feature.
+An `f16` member needs `Float16`. A pointer stepped through a carried value as bytes, or a
+read or write of one as another type of its bits, is refused, naming the capability, since
+the carrier's bytes are not the integer's. Memory the host shares keeps the declared
+width, under the storage feature below rather than `Int8` or `Int16`, and a load from
 it or a store to it converts to and from the wider integer the function computes in.
 Nothing carries a 64-bit type, so a module holding a `u64`, `i64` or `f64` anywhere
 needs `Int64` or `Float64`.
@@ -1283,7 +1271,7 @@ pub fun add(a: i32, b: i32) i32 {
   when main returns anything but 0, since a module has no process to exit. Other
   freestanding targets need `_start` too.
 - **A `bin` with no `_start`** is still a module of its exports, as it was before
-  `kind = "module"` built one on wasm. That form is deprecated and mach 8 refuses
+  `kind = "module"` built one on wasm. That form is deprecated and mach 9 refuses
   it: state `kind = "module"` for a module of exports. Until then the build warns
   at the artifact's `kind` (`artifact.entryless_bin`), each build of it, a link left
   up to date included, since the link decides it: an archive or a `-l` input can
@@ -1464,10 +1452,6 @@ naming come from `[target.*]` facts, and an absent optional feature such as a
 | `checks` | bool | **Optional.** Whether the build emits the run-time checks: of a guarded tag payload read ([tag.md](tag.md)), of a run-time array index ([types.md](types.md)), and of a `#[param]` promise ([attributes.md](attributes.md)). Stated, it decides them whatever `optimize` and `debug` say, so an optimised build can check and an unoptimised one can leave them out. Absent, the checks are on exactly when the build, `-O` or `--no-optimize` applied, does not optimise and the target can trap. A failed check runs the target's trap. SPIR-V has no trap that ends execution in every shader stage (the SPIR-V specification leaves executing `OpUnreachable` undefined), so a SPIR-V build takes no checks, and one whose profile or command line states `checks = true` is refused where it is stated (`target.unsupported_op`). `checks = false` is accepted on every target. `mach init` writes no `checks`, so its profiles take that default on every target. A non-boolean is a manifest error. The key needs mach 7.4.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. |
 | `fold` | string | **Optional.** How far the link folds identical code, `"none"`, `"safe"` or `"all"`: functions whose code, relocations and references are equal are laid out once, every reference to the others reaching the one kept. `"safe"` keeps apart each function whose address the program takes, by any reference that is not a call or a branch to it, and each one the image exports, so two different functions never compare equal. `"all"` folds those too, so function pointers to different functions may compare equal. On COFF a function's `.pdata` and `.xdata` fold with it, and every format drops the unwind record of a function folded away. The modes are mink's, which folds a function whether its object gives it a section of its own or, as a darwin object does, cuts one section at its symbols. An object mach writes states which of its symbols' addresses are significant in an address significance table, which `"safe"` reads, and an object that states none is read from its relocations, where a call or a branch to a function takes no address. On COFF, whose relocations do not tell a call from an address taken, that reading keeps every called function apart. Absent, the build, `-O` or `--no-optimize` applied, folds as `"safe"` when it optimises and as `"none"` when it does not, so a release profile folds and a debug one keeps every function at its own address. Any other string is a manifest error. The key needs mach 7.14.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. |
 | `allow` | array of strings | **Optional.** The warnings this profile silences, each entry a key or a family of keys from the [warning key table](#silencing-warnings), named once. An unknown key, an entry that covers only errors, a repeated entry or a non-string entry is a manifest error. Absent, nothing is silenced. |
-| `opt` | removed | Refused as a removed key: write `optimize = true` or `optimize = false`. |
-| `pass`, `skip` | removed | Refused as removed keys: `optimize` and the `passes` table set the passes a build runs. |
-| `vectorize` | removed | Refused as a removed key: `optimize` turns vectorization on. |
-| `float_reassoc` | removed | Refused as a removed key: reassociation is permitted with `relax = ["float-reassoc"]`. |
 
 Three keys (`optimize`, `debug`, `simd`) are required in every profile; the
 others are optional, with the meaning of their absence above. A missing key is a
@@ -1481,22 +1465,6 @@ error[manifest.missing_required] mach.toml: [profile.debug] is missing required 
 ```
 
 A relaxation that does not exist is refused where it is written.
-
-The previous major's keys are refused by name, each with what replaced it, and
-with the rewrite as a fix wherever the value has a
-mechanical one: `opt = 0` is `optimize = false`, `opt = 1` and `opt = 2` are
-`optimize = true`, `vectorize = true` and `vectorize = false` are removed, since
-`optimize` schedules vectorization and `passes.vectorise` turns it off, with
-`#[vectorize("never")]` still opting one function out, `float_reassoc = false` is
-removed and `float_reassoc = true` is `relax = ["float-reassoc"]`. `pass` and
-`skip` have no rewrite, since they listed passes by the previous major's names:
-
-```
-error[manifest.removed_key] mach.toml: [profile.release].opt is not allowed. write `optimize = true` or `optimize = false`
-   @ ./mach.toml:14:1
-14 | opt = 2
-   | ^^^
-```
 
 ### Passes
 
@@ -1520,13 +1488,16 @@ licm = false                           # every other pass runs, loop invariant m
 The optimization passes are `inline`, `split`, `promote`, `reassociate`,
 `fold`, `algebraic`, `reduce`, `effects`, `cse`, `forward`, `dse`, `bypass`,
 `thread`, `ifconvert`, `demanded`, `licm`, `vectorise`, `hoist`, `unroll`,
-`rotate`, `dce`, `switch`, `resplit`, `coalesce`, `strength`, `recurse`,
-`jam`, `unswitch`, `contract`, `carry`, `merge`, `lanes`, `fields`, `retype`,
-`reuse`, `pack`, `shrinkwrap`, `overflow`, `sink`, `logic` and `loopfit`. A key that names none of them is refused where it is written, with
-the list, whichever profile the build selects:
+`rotate`, `dce`, `switch`, `resplit`, `coalesce`, `strength`, `recurse`, `jam`,
+`unswitch`, `contract`, `carry`, `merge`, `lanes`, `fields`, `retype`, `reuse`,
+`pack`, `shrinkwrap`, `overflow`, `sink`, `logic`, `loopfit`, `pair`,
+`constants`, `lowpart`, `case`, `zero`, `fuse`, `remainder`, `based`, `moves`,
+`widen`, `recount`, `walk` and `tabulate`.
+A key that names none of them is refused where it is written, with the list,
+whichever profile the build selects:
 
 ```
-error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch, contract, carry, merge, lanes, fields, retype, reuse, pack, shrinkwrap, overflow, sink, logic, loopfit
+error[manifest.invalid_value] mach.toml: [profile.release].passes names "peel", which is no optimization pass. the optimization passes are inline, split, promote, reassociate, fold, algebraic, reduce, effects, cse, forward, dse, bypass, thread, ifconvert, demanded, licm, vectorise, hoist, unroll, rotate, dce, switch, resplit, coalesce, strength, recurse, jam, unswitch, contract, carry, merge, lanes, fields, retype, reuse, pack, shrinkwrap, overflow, sink, logic, loopfit, pair, constants, lowpart, case, zero, fuse, remainder, based, moves, widen, recount, walk, tabulate
    @ ./mach.toml:35:1
 35 | peel = false
    | ^^^^
@@ -1643,7 +1614,7 @@ reused for a different kind: see [the registry](diagnostics.md#the-registry).
 | `secret.target_unenforceable` | an `#[constant_time]` function compiles for a target whose instruction set masc says cannot guarantee constant-time execution (wasm) | no |
 | `readout.clock_refused` | the clock refuses a read while the back end times a module, so a row of the build's stage times is incomplete | no |
 | `link.report` | a link that succeeds reports something about the image as a whole, one warning per line mink reports | no |
-| `artifact.entryless_bin` | a `bin` links with no entry where its system takes an image with none, so it is a module of its exports, a form mach 8 refuses: a freestanding `wasm32` `bin` that defines no `_start` (see [Freestanding wasm](#freestanding-wasm)). State `kind = "module"` | no |
+| `artifact.entryless_bin` | a `bin` links with no entry where its system takes an image with none, so it is a module of its exports, a form mach 9 refuses: a freestanding `wasm32` `bin` that defines no `_start` (see [Freestanding wasm](#freestanding-wasm)). State `kind = "module"` | no |
 
 A kind decided by source warns or not from the source text alone, whatever the
 target, goal or profile. Only such a key is reported when an `#[expect]`
@@ -1817,12 +1788,8 @@ it for one invocation. The three levers are `--key` and `--no-key` pairs:
 | `checks` | `--checks`, `--no-checks` |
 
 The levers apply in one order: the built-in defaults, then the selected profile,
-then the command line. Both flags of a pair are refused. The previous major's
-`-g`, `-O0`, `-O2`, `--emit-asm`, `--emit-ir` and `--jobs` are refused naming
-`--debug`, `--no-optimize`, `-O`, `--emit asm`, `--emit ir` and `--threads`, and
-this major's short `-d`, `-e` and `-s` naming `--debug`, `--emit` and `--source`.
-`-k` is the short form of `--kind`. The previous major's `--pie` is refused naming
-`--linkage pie` and the `linkage` key.
+then the command line. Both flags of a pair are refused.
+`-k` is the short form of `--kind`.
 
 A `mach build` of a project whose flags change the selected profile, a profile
 key written with `--set` among them, writes a differently configured build, so it
@@ -1898,10 +1865,6 @@ under `-O` unless `--checks` or `--no-checks` says otherwise. A `mach build` of 
 writes a profile key with `--set` changes the selected profile, so it must name
 where its artifacts go, as below.
 
-The previous major's `--subsystem`, `--base`, `--stack-reserve`,
-`--stack-commit` and `--platform` are refused naming the `--set` that replaces
-each.
-
 ## `[artifact.<name>]`
 
 Every artifact is declared explicitly and named by its table key. `$bin.name`
@@ -1912,7 +1875,7 @@ reads the selected artifact's name.
 | `kind`    | yes | What the artifact is, by mink's product name: `"bin"` (an executable), `"static"` (a static library), `"shared"` (a shared library), `"object"` (each module's object, for a later link) or `"module"` (a module a runtime instantiates: a SPIR-V module, or a WebAssembly module its host calls through its exports). Any other value is refused listing mink's products (see below). |
 | `linkage` | absent: the target's default | How a `bin` is linked, by mink's linkage name: `"pie"`, `"dynamic"` or `"static"`. A name mink has no linkage of is refused listing those the target runs, and the key is refused on any other `kind`, naming it. A linkage the target's loader does not run is refused when the target resolves, pointing at the key and listing those it runs, its default first, as `mach info targets` shows them. |
 | `entry`   | yes | Entry source, relative to the project `src` dir (e.g. `main.mach` for `src/main.mach`). The entry module's FQN is `<id>.<entry without .mach>`, `/` turned into `.`. |
-| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. Use `{artifact.suffix}` for the target extension, or write a literal filename. No two artifacts may resolve to one file for a target and profile both are built for, which `output.collision` refuses. See [Artifact filenames and identity](#artifact-filenames-and-identity). |
+| `out`     | every kind but `object` | This artifact's output path, relative to the project root like every other path. An `object` artifact states none, since its objects stay under `obj/` for a later link: stating it is refused. Write `{project.work}/bin/demo` to place it under the build output, or any other project path to place it there. Use `{artifact.suffix}` for the target extension, or write a literal filename. No two artifacts may resolve to one file for a target and profile both are built for, which `output.collision` refuses, and none may name a directory or a file the build reads, which `output.path_invalid` refuses (see [build](build.md)). See [Artifact filenames and identity](#artifact-filenames-and-identity). |
 | `targets` | yes | Array of declared target names this artifact builds for; `["*"]` means every declared target. |
 | `link`    | absent: links nothing | Array of `[link.X]` names this artifact links (see below). A name with no table is a manifest error naming the artifact and the declared tables (`[artifact.p1].link names 'nosuch', which is no [link.*] table (the declared tables are [link.kernel32])`). |
 | `need`    | absent: needs nothing | Array of category-qualified requirements such as `step.generate`, `artifact.support`, and `artifact.shader-*`. Each glob matches only its named category. See [Artifact requirements](#artifact-requirements). |
@@ -2160,8 +2123,6 @@ spellings: `"console"`, `"windows"`, `"native"`, `"posix"`, `"efi_application"`,
 key declares the console subsystem. A graphical application sets `"windows"` to
 stop an empty console from opening behind it on launch.
 
-v6 spelled the graphical subsystem `"gui"`. v7 refuses it, naming `"windows"`.
-
 Only a PE image carries the field. A key written on an artifact that builds
 for a target whose format has none (ELF, Mach-O, a flat image, a wasm module) is refused as
 unsupported, naming the key, the target and the format:
@@ -2236,7 +2197,7 @@ project of many shaders needs one module of each. It takes every key an
 
 | Key     | Required | Meaning |
 |---------|----------|---------|
-| `entry` | yes | A glob of entry sources, relative to the project `src` dir, ending in `.mach`. A wildcard may appear only in its last segment, after an optional `**` segment that descends into every directory below it, as in `shader/*.mach` or `shader/**/*.mach`. Anything else is refused as `glob.shape`. |
+| `entry` | yes | A glob of entry sources, relative to the project `src` dir, ending in `.mach`. A wildcard may appear only in its last segment, right after an optional `**` segment that descends into every directory below it, as in `shader/*.mach` or `shader/**/*.mach`. Anything else is refused as `glob.shape`. |
 | `out`   | every kind but `object` | Each member's output path. It must name `{member}`, so that no two members write one file, as in `{project.work}/shader/{member}.spv`. |
 
 ```toml
@@ -2307,8 +2268,6 @@ the same entries, so nothing behaves differently as a dependency.
 | `load`    | absent: `"eager"` | `"eager"` has the image load the library at start, and `"delayed"` has a PE image load the DLL on the first call into it (see [Delay-loaded DLLs](#delay-loaded-dlls)). A `source = "system"` entry of the shared kind takes `"delayed"`, its `name` being the DLL the image loads, and so does a `source = "local"` entry, whose file names the DLLs it describes, as an import library does (see [A vendor DLL's import library](#a-vendor-dlls-import-library)). Any other value is a manifest error (`[link.k].load must be "eager" or "delayed"`). The key needs mach 7.15.0 or later, and an earlier compiler refuses it as `manifest.unknown_key`. `"delayed"` on a `source = "local"` entry needs mach 7.16.0 or later. |
 | `current_version`, `compatibility_version` | absent: `0.0.0` | The versions a Mach-O load command records for this library, each `X`, `X.Y` or `X.Y.Z` with `X` below 65536 and `Y` and `Z` below 256. Both or neither, and only on a `source = "system"` entry of the shared kind. dyld compares the compatibility version against the loaded library's current version. Other formats ignore them. |
 | `kind`    | absent: `"shared"` | What a `source = "system"` library named by a bare name must be: `"shared"` or `"static"`, with no fallback in either direction (see below), or `"module"`, an import module a wasm module's host supplies (see [Import modules](#import-modules)). Any other value is a manifest error (`[link.k].kind must be "shared", "static" or "module"`). Refused on any other source, and on a `name` that names a file, whose contents state its kind. |
-| `library` | removed | Refused as a removed key. The table key is the library's identity, and `#[library]` names the entry by that key. |
-| `os`, `isa` | removed | v6's names of `sys` and `arch`, refused naming the rename. |
 
 The `sys`/`arch`/`abi` axes select the build cells an entry applies to. Each is an
 array, like an artifact's `targets`: canonical values, `"*"` for any, and `[]`
@@ -2697,12 +2656,10 @@ file.
 | `argv` | yes | Nonempty array of strings, spawned directly with no shell. `argv[0]` names the executable, by path or resolved on the planner `PATH`. Templates expand in every element. To use a shell, spell it: `["sh", "-c", "…"]`. |
 | `env`  | absent: nothing added | Table of string values added to the step process's environment. |
 | `env_in` | absent: none | Declared input variable list: names of inherited environment variables the step reads, such as `CC`. Each name is nonempty, holds no `=`, and is distinct from every other under the rules for `env` names. |
-| `in`   | yes | Declared input file list. Accepts globs (`*`, `**`), expanded sorted for a stable fingerprint; a glob that matches nothing is a hard error. |
+| `in`   | yes | Declared input file list. Accepts globs, whose wildcards are only in the last segment, right after an optional `**` segment, as in `dir/*.c` or `dir/**/*.c` (anything else is `glob.shape`), expanded sorted for a stable fingerprint; a glob that matches nothing is a hard error. |
 | `out`  | yes | Declared output file list. Concrete paths only — a glob here is an error, since the demand match and cache key expand `out` verbatim. |
 | `need` | absent: needs nothing | Array of `step.<name>` requirements or `step.<pattern>` globs this step must run after. Steps may require only steps. Cycles are manifest errors. |
 | `timeout` | absent: no limit | Duration string (`"30ms"`, `"30s"`, `"5m"`, `"1h"`) after which the step's process group is terminated and the build fails. Omit for an unbounded step. |
-| `cmd` | removed | Refused as a removed key. Write the command as a nonempty `argv` array. |
-| `shell` | removed | Refused as a removed key. Put the shell executable and its arguments in `argv`. |
 
 Steps carry **no filters** and **never run automatically**. A step runs only when
 **demanded**:
@@ -2795,17 +2752,20 @@ compiler identity, the build configuration, the module's own source and embedded
 files, and the surface of every module it imports, directly or not. A module's
 surface is its source without the bodies of its tests and of its functions that
 are neither generic nor take a comptime parameter, since no importer compiles
-those. Editing such a body rebuilds that module alone, and editing a declaration
-rebuilds the module and the modules that import it. A build that runs the
-`inline` pass expands small function bodies of a module's direct imports into
-it (see [attributes.md](attributes.md#inlinemode--force-or-forbid-inlining)),
-so there a module's key takes the whole key of each module it imports directly
-in place of that module's surface: editing a body rebuilds the module and the
-modules that import it directly, and a module imported only through others
-reaches its importers through those modules' keys as before. With
-debug information the surface also covers where each retained declaration sits,
-so an edit that moves one to another line rebuilds its importers. A reused
-module reports again the warnings it reported when it was compiled, so a warm
+those, and without its comments and layout, which nothing compiled depends on.
+Editing such a body rebuilds that module, editing a comment rebuilds that module
+alone, and editing a declaration rebuilds the module and the modules that import
+it. A build that runs the `inline` pass expands small function bodies of other
+modules into a module (see
+[attributes.md](attributes.md#inlinemode--force-or-forbid-inlining)), so there an
+object also records every module whose bodies it chose from, and editing a body
+rebuilds the module and those whose objects chose from it. With debug information
+a line moved in a module also rebuilds the modules whose objects hold code of it,
+a copy of a generic or an expanded body, since their line tables name its places. An object
+whose link claims name an import (see
+[Libraries linked from their claims](#libraries-linked-from-their-claims)) is
+rebuilt when the `#[library]` pin of that import moves, in whichever module it
+stands. A reused module reports again the warnings it reported when it was compiled, so a warm
 build prints what a cold one prints. Each object
 carries its key in a section no link loads: `.mach.cache` on
 ELF (not allocated) and COFF (`IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE`), and
@@ -2815,7 +2775,9 @@ the compiler generated for the module, and a reused module links that image
 rather than what the object format spells, since COFF and Mach-O cannot spell
 everything a link reads, such as symbol sizes. A warm build therefore links the
 binary a cold one links, byte for byte. Each object's SHA-256 as written is kept
-in `{project.work}/.cache/objects` under its path in `obj/`, and a build reuses an
+in `{project.work}/.cache/objects` under its path in `obj/`, with where its key's
+section lies, so a reused object is read back whole only when something links it.
+A build reuses an
 object only when the bytes it reads hash to that digest: an object that is missing,
 has no recorded digest, holds other bytes than were written (one flipped bit
 included), has no key, a damaged one or another key is rebuilt, never linked
@@ -2824,7 +2786,10 @@ compiles every module into one object no module's key covers, so its builds reus
 no object and compile the artifact again. `obj/` holds one object per module, the latest, and each object is written
 to a sibling temporary and renamed into place, so an interrupted build leaves the
 previous object or the new one, never a torn file, and the digests are stored only
-after the objects they describe are in place. No timestamp decides anything: every
+after the objects they describe are in place. Builds of one target and profile share
+`obj/`, so a build holds each object it reads back to the SHA-256 it wrote or restored:
+where another build that ran beside it replaced one, the build is refused, naming the
+file, and never links the other build's code. No timestamp decides anything: every
 source file is read and hashed on every build, and a file's modification time,
 size and identity are never consulted. The surface digests of a source text are
 remembered in `{project.work}/.cache/digests` under the SHA-256 of the text, so a
@@ -2835,18 +2800,20 @@ being deleted by hand.
 
 **A link whose inputs did not change is not run again.** After each link the
 build records, in `{project.work}/.cache/link` under the output's canonical
-path, the link's key, the SHA-256 of the bytes it wrote and the other files it
-read. The key covers the whole configuration (the compiler binary's digest among
+path, the link's key, the SHA-256 of the bytes it wrote, the other files it
+read and the diagnostics it reported. The key covers the whole configuration (the compiler binary's digest among
 it, and so the linker's), the link configuration (the artifact's kind, its
 output path and product name, its resources by content, every link input given
 as a file by its digest, the library search directories and the layout), the
 key of every object the link takes, in link order, and every other file the
 link read, such as a `local` file the claims of a static archive name or a file
-a linker script names, by its path and the digest of its bytes. A build that
+a linker script names, and every file a diagnostic of the link points into, by
+its path and the digest of its bytes. A build that
 compiled nothing, whose key equals the record of its output, with every file
 read and hashed again, and whose output file still hashes to the recorded
 digest leaves the output as it is: same bytes, same modification time, same
-file. Every file's bytes are read and hashed every time; sizes and times decide
+file. It reports the diagnostics the link reported when it ran, so a warning
+does not disappear on the next build. Every file's bytes are read and hashed every time; sizes and times decide
 nothing. A link that reads a library found by name in a search directory always
 runs, since the key names such a library and not its contents: a `system` or
 `framework` entry linked from a file, `-l`, or a claim naming a library or a
@@ -2884,9 +2851,6 @@ has one value. A `MACH_TARGET_*` value inherited from an enclosing
 build or declared by the step is overwritten by the cell's own. The same three values are
 available in the `argv` templates as the `{target.*}` keys (see
 [Path templates](#path-templates)).
-
-`cmd` was the pre-4.x spelling of a step's command and is a removed key:
-``[step.s].cmd is not allowed. write the command as a nonempty `argv` array``.
 
 ## `[dep.<id>]`
 

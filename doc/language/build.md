@@ -185,9 +185,9 @@ Every cell that succeeded leaves its artifact on disk at its own path.
 Nothing is rolled back.
 
 A cell that fails, or is not built because an artifact it needs failed, leaves
-nothing at its output path that could be taken for its product: the artifact
-there is removed, whether this build or an earlier one wrote it, and so is its
-artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
+nothing at its output path that could be taken for its product: the file there is
+removed where this build of the cell or an earlier one claimed the path (see below),
+though never a directory, and so is its artifact's subtree of the `ir/`, `ir-opt/` and `asm/` trees of its work directory
 when `--emit ir`, `--emit ir-opt` or `--emit asm` asked for them, since a refusal
 can come after a module's text was written. Another artifact's views stay. Its
 objects in `obj/` stay, as the object cache keys each one by everything that
@@ -208,6 +208,17 @@ The
 exit code is `0` when all cells succeeded, and otherwise the code of the worst failure
 among them: `2` when any cell failed internally, else `3` when any failed for the
 environment, and `1` otherwise.
+
+An output path is refused with `output.path_invalid` before anything is built when
+it is a directory, or a file the build reads: a `mach.toml` or a module's source
+of the project or a dependency, the artifact's `icon` or `manifest`, a file the
+link takes, or a file a demanded step names in its `in`. A file a step takes only by
+a glob is not refused. A file a module embeds is refused once the load has read it.
+
+A cell claims its output path once its load has found nothing the build reads there.
+A cell that fails, like `mach clean`, removes the file at its output path only where
+a build of that cell has claimed it. A build that fails before its modules load
+cannot tell what they embed, so it leaves a file no build has claimed.
 
 Artifacts cannot share an output path: a manifest whose expanded `out` templates
 collide is rejected before the build starts, and so is a selection spanning
@@ -250,8 +261,8 @@ artifact is settled before its target: `mach build` and `mach check` with
 `-a`, `mach run` and `mach test` (which also settle on a sole artifact), and
 editor analysis. A plain `mach build` or `mach check` resolves `native` first and never
 reaches it. A manifest with no `[target.*]` table has the synthesized host
-target. `[target.*] default` is a removed key and is refused: declare a target
-for each host the project builds on, or pass `-t`.
+target. Declare a target for each host the
+project builds on, or pass `-t`.
 
 The same rule applies to `[profile.*]` and to `[artifact.*]` when a command
 needs one artifact.
@@ -306,9 +317,7 @@ mink's catalog row, which `mach info targets` lists first and marks `*`:
 mink's catalog parses and resolves the target and refuses a bad part by name,
 so `mach build main.mach -t freestanding-riscv32` is refused for naming no
 instruction set. A bare `linux-<arch>` is the raw-syscall host with no
-environment, so an entry build that links the C library names `--env gnu`. The
-previous major's `--arch` and `--sys` are refused naming `-t`, and `--of` is
-refused because the system implies the object format.
+environment, so an entry build that links the C library names `--env gnu`.
 `--set` writes a manifest key over the entry build's target, artifact or profile
 as over a project's, so `mach build main.mach --set simd=require` builds the file
 under `simd = "require"`, and `mach build main.mach -O --set passes.licm=false`
@@ -335,11 +344,11 @@ records with the closing summary. It exits `0` when the text parses with no erro
 and `1` when it reports one.
 
 The operand `-` reads stdin to its end, as `mach fmt -` does, and diagnostics name
-it `<stdin>`. A nul byte in it is refused with `source.nul_byte`. Only `--syntax`
-reads stdin: a full check names its entry's module from the entry's path, which
-stdin has none of, so `mach check -` is refused with `cli.operand`. `--syntax` takes
-`--report`, `-v` and `-q`, and every selection or entry flag beside it is refused
-with `cli.flag_inapplicable`.
+it `<stdin>`. A nul byte in a file or in stdin is refused with `source.nul_byte`, as a
+build refuses one in a module. Only `--syntax` reads stdin: a full check names its
+entry's module from the entry's path, which stdin has none of, so `mach check -` is
+refused with `cli.operand`. `--syntax` takes `--report`, `-v` and `-q`, and every
+selection or entry flag beside it is refused with `cli.flag_inapplicable`.
 
 ## See also
 

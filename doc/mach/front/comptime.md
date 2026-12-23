@@ -7,15 +7,14 @@ asks, over the scope it runs in
 
 Source: [`src/front/comptime.mach`](../../../src/front/comptime.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base/float.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.ast.expr`](ast/expr.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.ast.type`](ast/type.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.failure`](comptime/failure.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.front.comptime.value`](comptime/value.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.ast.expr`](ast/expr.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.ast.type`](ast/type.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.failure`](comptime/failure.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.front.comptime.value`](comptime/value.md).
 
 | Functions | |
 | :--- | :--- |
-| [`evaluate`](#evaluate) | the compile-time value of an expression, with no float format given by its context |
+| [`evaluate`](#evaluate) | the compile-time value of an expression that nothing around it gives a type |
 | [`evaluate_function`](#evaluate_function) | the function an argument of a `$` parameter of function type names, as the phase resolves it, or the function an enclosing `$` parameter binds |
-| [`evaluate_at_float_format`](#evaluate_at_float_format) | the compile-time value of an expression whose unsuffixed float literals read at `fmt` a secret is readable only under a `:>` or in lowering |
-| [`evaluate_secret_at_float_format`](#evaluate_secret_at_float_format) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
-| [`declared_float_format`](#declared_float_format) | the float format a declared type spells: a primitive float name, read through `^` |
+| [`evaluate_at`](#evaluate_at) | the compile-time value of an expression read at the type `at`, which its unsuffixed literals take a secret is readable only under a `:>` or in lowering |
+| [`evaluate_secret_at`](#evaluate_secret_at) | the value of the initializer of a constant whose declared type holds a secret, which may read other secret constants: the value it binds is secret in turn |
 | [`error_message`](#error_message) | the message of a `$error(...)` directive |
 | [`bind_pack_len`](#bind_pack_len) | bind the count of the pack function `d`'s pack under the pack's name in the open frame of `c`, which its instance reads as `.len` |
 | [`names_case`](#names_case) | a literal head names a tag case, `T.c{...}` or `T.[c]{...}`, read as its phase reads it: the parser records the case only for a head with generic arguments, and name resolution splits the others, so the answer is complete once the literal's head has been bound |
@@ -28,12 +27,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COMPTIME_TYPE_NEEDS_INSTANCE_MSG` | `str` | `"a type comparison on an unsubstituted generic parameter is only decidable at an instantiation"` |  |
-| `COMPTIME_IDENT_PER_INSTANCE_MSG` | `str` | `"identifier names a comptime parameter, which has a value only in each instance of its function"` |  |
-| `COMPTIME_FIELD_UNKNOWN_MEMBER_MSG` | `str` | `` "a field descriptor has only `.name`, `.type`, and `.offset`" `` |  |
-| `COMPTIME_CASE_UNKNOWN_MEMBER_MSG` | `str` | `` "a case descriptor has only `.name`, `.has_payload`, `.type`, `.offset`, and `.code`" `` |  |
-| `COMPTIME_DESCRIPTOR_LAYOUT_MSG` | `str` | `"this descriptor's offset has no answer, because the layout of its owning type could not be determined"` |  |
-| `COMPTIME_SECRET_MSG` | `str` | `` "a secret may not choose which code or layout exists, as a compile-time value does. declassify it where a public value is meant, as in `K:>u64`" `` |  |
+| `COMPTIME_TYPE_NEEDS_INSTANCE_MSG` | `str` | `"a type comparison on an unsubstituted generic parameter is only decidable at an instantiation"` | the refusal of a type comparison read before its type parameter is bound |
+| `COMPTIME_IDENT_PER_INSTANCE_MSG` | `str` | `"identifier names a comptime parameter, which has a value only in each instance of its function"` | the refusal of a comptime parameter read where no instance binds it |
+| `COMPTIME_FIELD_UNKNOWN_MEMBER_MSG` | `str` | `` "a field descriptor has only `.name`, `.type`, and `.offset`" `` | the refusal of a member no `$fields` descriptor has |
+| `COMPTIME_CASE_UNKNOWN_MEMBER_MSG` | `str` | `` "a case descriptor has only `.name`, `.has_payload`, `.type`, `.offset`, and `.code`" `` | the refusal of a member no `$cases` descriptor has |
+| `COMPTIME_DESCRIPTOR_LAYOUT_MSG` | `str` | `"this descriptor's offset has no answer, because the layout of its owning type could not be determined"` | the refusal of a descriptor's `.offset` whose type has no layout |
+| `COMPTIME_SECRET_MSG` | `str` | `` "a secret may not choose which code or layout exists, as a compile-time value does. declassify it where a public value is meant, as in `K:>u64`" `` | the refusal of a secret read as a compile-time value |
 
 ## Functions
 
@@ -50,7 +49,7 @@ pub fun evaluate[T](
     interner: *mach.base.intern.Interner) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-the compile-time value of an expression, with no float format given by its context
+the compile-time value of an expression that nothing around it gives a type
 
 | Parameter | |
 | :--- | :--- |
@@ -90,10 +89,10 @@ the function an enclosing `$` parameter binds. any other value is known only at 
 | `interner` | the interner its strings live in |
 | **returns** | the function value, or why it has none |
 
-### evaluate_at_float_format
+### evaluate_at
 
 ```mach
-pub fun evaluate_at_float_format[T](
+pub fun evaluate_at[T](
     c: *mach.front.comptime.scope.ComptimeCtx,
     cap_ctx: *T,
     caps: mach.front.comptime.capability.PhaseCapabilities[T],
@@ -101,10 +100,10 @@ pub fun evaluate_at_float_format[T](
     source: str,
     e: mach.front.ast.id.ExprId,
     interner: *mach.base.intern.Interner,
-    fmt: mach.base.float.Format) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+    at: mach.front.comptime.value.Expected) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-the compile-time value of an expression whose unsuffixed float literals read at `fmt`
+the compile-time value of an expression read at the type `at`, which its unsuffixed literals take
 a secret is readable only under a `:>` or in lowering
 
 | Parameter | |
@@ -116,13 +115,13 @@ a secret is readable only under a `:>` or in lowering
 | `source` | the tree's source text |
 | `e` | the expression |
 | `interner` | the interner its strings live in |
-| `fmt` | the float format its context gives, FORMAT_NONE for none |
+| `at` | the type the place it stands in reads it at, none where the place gives none |
 | **returns** | the value, or why it has none |
 
-### evaluate_secret_at_float_format
+### evaluate_secret_at
 
 ```mach
-pub fun evaluate_secret_at_float_format[T](
+pub fun evaluate_secret_at[T](
     c: *mach.front.comptime.scope.ComptimeCtx,
     cap_ctx: *T,
     caps: mach.front.comptime.capability.PhaseCapabilities[T],
@@ -130,26 +129,11 @@ pub fun evaluate_secret_at_float_format[T](
     source: str,
     e: mach.front.ast.id.ExprId,
     interner: *mach.base.intern.Interner,
-    fmt: mach.base.float.Format) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
+    at: mach.front.comptime.value.Expected) res[mach.front.comptime.value.CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
 the value of the initializer of a constant whose declared type holds a secret, which may read
 other secret constants: the value it binds is secret in turn
-
-### declared_float_format
-
-```mach
-pub fun declared_float_format(a: *mach.front.ast.Ast, source: str, t: mach.front.ast.id.TypeId) mach.base.float.Format
-```
-
-the float format a declared type spells: a primitive float name, read through `^`
-
-| Parameter | |
-| :--- | :--- |
-| `a` | the tree |
-| `source` | the tree's source text |
-| `t` | the declared type syntax |
-| **returns** | its format, FORMAT_NONE for a nil type, a generic name, a type that is no name or a name that is no float |
 
 ### error_message
 

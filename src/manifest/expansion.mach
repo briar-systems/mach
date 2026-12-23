@@ -1,0 +1,364 @@
+# what a `[step.<name>]`'s templates expand to for one cell: the paths it reads and writes, its
+# arguments, its prerequisites and its environment values. a build runs the expansion, and a
+# manifest edit holds the same one against every cell before it writes
+
+use mach.base.fail;
+use std.process.env;
+use std.text.string.str_dup;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_contains;
+use std.types.string.str_equals;
+use std.types.string.str_is_empty;
+use std.types.string.str_len;
+use std.types.string.str_starts_with;
+
+use A:            std.allocator;
+use types_path:   std.types.path;
+use types_string: std.types.string;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.intern;
+use base_source: mach.base.source;
+
+use manifest_model: mach.manifest.model;
+use mach.manifest.model.StepDef;
+use manifest_schema: mach.manifest.schema;
+use mach.manifest.template;
+
+# a declared step path, expanded and placed
+# ---
+# root: the root it is under, borrowed from the caller
+# rel:  the path under `root`, owned
+# abs:  the absolute path, owned
+pub rec Path {
+    root: str;
+    rel:  str;
+    abs:  str;
+}
+
+# an expanded list of values
+# ---
+# items: `count` strings and a closing nil, all owned, nil when `count` is 0
+# count: the number of strings
+pub rec Strings {
+    items: **u8;
+    count: u32;
+}
+
+# how many variables every step's environment states about its target
+pub val TARGET_ENV_N: usize = 3;
+
+# the variables every step's environment states about its target, in the order arch, system,
+# abi. a step's `env` cannot replace one
+pub val TARGET_ENV_KEYS: [TARGET_ENV_N]str = [TARGET_ENV_N]str{
+    "MACH_TARGET_ARCH",
+    "MACH_TARGET_SYS",
+    "MACH_TARGET_ABI",
+};
+
+val CWD_OP: fail.Op = fail.Op{verb: "read", role: "the working directory"};
+
+# release a placed path's strings, safe to repeat
+pub fun path_dnit(a: *A.Allocator, path: *Path) {
+    str_free(a, path.rel);
+    str_free(a, path.abs);
+    # nil, not "": str_free no-ops on nil and would hand a static empty literal
+    # to the allocator, so an empty reset makes a second free an invalid free
+    path.rel = nil;
+    path.abs = nil;
+}
+
+# release a list of strings. an empty list owns nothing
+pub fun strings_dnit(a: *A.Allocator, values: *Strings) {
+    if (values.items == nil) { ret; }
+    var i: u32 = 0;
+    for (i < values.count) {
+        str_free(a, values.items[i]::str);
+        i = i + 1;
+    }
+    A.deallocate[*u8](a, values.items, values.count::usize + 1);
+    values.items = nil;
+    values.count = 0;
+}
+
+# `root` as an absolute path, a relative one read against the working directory
+# ---
+# a:    owns the result and a refusal's text
+# root: the path
+# ret:  the absolute path, or the failure to read the working directory
+pub fun root_absolute(a: *A.Allocator, root: str) res[str, fail.Fail] {
+    if (types_path.is_abs(root)) {
+        val res_str_dup: res[str, A.Error] = str_dup(a, root);
+        if (sel res_str_dup.err) { ret res[str, fail.Fail].err{fail.refused(res_str_dup.err)}; }
+        ret res[str, fail.Fail].ok{res_str_dup.ok};
+    }
+    val res_cwd: res[types_string.OwnedString, env.EnvError] = env.current_dir(a);
+    if (sel res_cwd.err) { ret res[str, fail.Fail].err{fail.refusal(a, diagnostic_kind.FS_CURRENT_DIR, CWD_OP, fail.Cause.env{res_cwd.err})}; }
+    var cwd:        types_string.OwnedString = res_cwd.ok;
+    val res_joined: res[str, A.Error]        = types_path.resolve(a, cwd.data, root);
+    types_string.owned_dnit(?cwd);
+    if (sel res_joined.err) { ret res[str, fail.Fail].err{fail.refused(res_joined.err)}; }
+    val joined:    str               = res_joined.ok;
+    val res_clean: res[str, A.Error] = types_path.clean(a, joined);
+    str_free(a, joined);
+    if (sel res_clean.err) { ret res[str, fail.Fail].err{fail.refused(res_clean.err)}; }
+    ret res[str, fail.Fail].ok{res_clean.ok};
+}
+
+# the `i`th `in` entry of `step`, expanded and placed. a refusal points at the entry
+# ---
+# a:              owns the placed path's strings and the refusal's text
+# itn:            resolves the step's strings
+# step:           the step
+# i:              the entry
+# execution_root: the absolute root a project path is under
+# output_root:    the absolute root a `{project.work}` path is under
+# v:              the template values of the cell
+# ret:            the path, released with `path_dnit`, or the refusal
+pub fun input_path(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, i: u32, execution_root: str,
+    output_root: str, v: *template.Values) res[Path, fail.Fail] {
+    val res_placed: res[Path, fail.Fail] = path_place(a, intern.text(itn, step.in[i]), output_root, v, execution_root, output_root, "a build step input", true);
+    if (sel res_placed.err) { ret res[Path, fail.Fail].err{fail.at(res_placed.err, manifest_model.site_of(step.in_at, i))}; }
+    ret res_placed;
+}
+
+# the `i`th `out` entry of `step`, as `input_path` expands an `in` entry, never the output root
+# itself
+pub fun output_path(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, i: u32, execution_root: str,
+    output_root: str, v: *template.Values) res[Path, fail.Fail] {
+    val res_placed: res[Path, fail.Fail] = path_place(a, intern.text(itn, step.out[i]), output_root, v, execution_root, output_root, "a build step output", false);
+    if (sel res_placed.err) { ret res[Path, fail.Fail].err{fail.at(res_placed.err, manifest_model.site_of(step.out_at, i))}; }
+    ret res_placed;
+}
+
+# the arguments of `step`, the first of which must name an executable
+# ---
+# a:            owns the arguments and a refusal's text
+# itn:          resolves the step's strings
+# step:         the step
+# project_work: what `{project.work}` expands to
+# v:            the template values of the cell
+# ret:          the arguments, released with `strings_dnit`, or the refusal
+pub fun argv_expand(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, project_work: str,
+    v: *template.Values) res[Strings, fail.Fail] {
+    val res_argv: res[Strings, fail.Fail] = strings_expand(a, itn, step.argv, step.argv_at, step.argv_count, project_work, v);
+    if (sel res_argv.err) { ret res_argv; }
+    var argv: Strings = res_argv.ok;
+    if (argv.count == 0 || str_is_empty(argv.items[0]::str)) {
+        strings_dnit(a, ?argv);
+        ret res[Strings, fail.Fail].err{fail.user(diagnostic_kind.STEP_ARGV_EMPTY, "mach.toml: expanded build step argv[0] must name an executable")};
+    }
+    ret res[Strings, fail.Fail].ok{argv};
+}
+
+# the `need` entries of `step`, as `argv_expand` expands its arguments
+pub fun need_expand(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, project_work: str,
+    v: *template.Values) res[Strings, fail.Fail] {
+    ret strings_expand(a, itn, step.need, step.need_at, step.need_count, project_work, v);
+}
+
+# whether the environment name `key` is one of `TARGET_ENV_KEYS`, compared as the host
+# compares names
+pub fun target_env_key(a: *A.Allocator, key: str) res[bool, fail.Fail] {
+    var i: usize = 0;
+    for (i < TARGET_ENV_N) {
+        val res_order: res[i32, env.EnvError] = env.compare_names(key, TARGET_ENV_KEYS[i]);
+        if (sel res_order.err) { ret res[bool, fail.Fail].err{fail.refusal(a, diagnostic_kind.STEP_ENVIRONMENT, fail.Op{verb: "compare", role: "the environment variable name", path: key, given: true}, fail.Cause.env{res_order.err})}; }
+        if (res_order.ok == 0) { ret res[bool, fail.Fail].ok{true}; }
+        i = i + 1;
+    }
+    ret res[bool, fail.Fail].ok{false};
+}
+
+# the value of the `i`th `env` entry of `step`, owned by `a`. a refusal points at the entry
+pub fun env_value(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, i: u32, project_work: str,
+    v: *template.Values) res[str, fail.Fail] {
+    val res_value: res[str, fail.Fail] = template.expand(a, intern.text(itn, step.env_values[i]), template.CONTEXT_STEP_VALUE, project_work, v);
+    if (sel res_value.err) { ret res[str, fail.Fail].err{fail.at(res_value.err, manifest_model.site_of(step.env_at, i))}; }
+    ret res_value;
+}
+
+# refuse what a build refuses in expanding `step` for one cell, reading no file and no
+# environment
+# ---
+# a:            owns temporary expansions and a refusal's text
+# itn:          resolves the step's strings
+# step:         the step
+# root:         the absolute project directory
+# project_work: the cell's expanded `[project].work`
+# v:            the template values of the cell
+# ret:          ok, or the first refusal a build of the cell would make
+pub fun check(a: *A.Allocator, itn: *intern.Interner, step: *StepDef, root: str, project_work: str,
+    v: *template.Values) err[fail.Fail] {
+    val res_output_root: res[str, A.Error] = types_path.resolve(a, root, project_work);
+    if (sel res_output_root.err) { ret err[fail.Fail].err{fail.refused(res_output_root.err)}; }
+    val output_root: str = res_output_root.ok;
+    fin { str_free(a, output_root); }
+
+    var i: u32 = 0;
+    for (i < step.in_count) {
+        val res_in: res[Path, fail.Fail] = input_path(a, itn, step, i, root, output_root, v);
+        if (sel res_in.err) { ret err[fail.Fail].err{res_in.err}; }
+        var placed: Path = res_in.ok;
+        path_dnit(a, ?placed);
+        i = i + 1;
+    }
+
+    val res_argv: res[Strings, fail.Fail] = argv_expand(a, itn, step, project_work, v);
+    if (sel res_argv.err) { ret err[fail.Fail].err{res_argv.err}; }
+    var argv: Strings = res_argv.ok;
+    strings_dnit(a, ?argv);
+
+    i = 0;
+    for (i < step.env_count) {
+        val res_reserved: res[bool, fail.Fail] = target_env_key(a, intern.text(itn, step.env_keys[i]));
+        if (sel res_reserved.err) { ret err[fail.Fail].err{res_reserved.err}; }
+        if (!res_reserved.ok) {
+            val res_value: res[str, fail.Fail] = env_value(a, itn, step, i, project_work, v);
+            if (sel res_value.err) { ret err[fail.Fail].err{res_value.err}; }
+            str_free(a, res_value.ok);
+        }
+        i = i + 1;
+    }
+
+    i = 0;
+    for (i < step.out_count) {
+        val res_out: res[Path, fail.Fail] = output_path(a, itn, step, i, root, output_root, v);
+        if (sel res_out.err) { ret err[fail.Fail].err{res_out.err}; }
+        var placed: Path = res_out.ok;
+        path_dnit(a, ?placed);
+        i = i + 1;
+    }
+
+    val res_need: res[Strings, fail.Fail] = need_expand(a, itn, step, project_work, v);
+    if (sel res_need.err) { ret err[fail.Fail].err{res_need.err}; }
+    var need: Strings = res_need.ok;
+    strings_dnit(a, ?need);
+    ret err[fail.Fail].ok{};
+}
+
+# whether the absolute `path` is below the absolute `root`, or is `root` where `allow_root`
+fun absolute_path_in_root(path: str, root: str, allow_root: bool) bool {
+    if (!types_path.is_abs(path) || !types_path.is_abs(root)) { ret false; }
+    if (str_equals(path, root))                               { ret allow_root; }
+    val rn: usize = str_len(root);
+    if (!str_starts_with(path, root) || str_len(path) <= rn) { ret false; }
+    ret types_path.is_separator(path[rn]);
+}
+
+# the refusal of a step path placed outside its root
+fun outside_error(a: *A.Allocator, field: str) fail.Fail {
+    ret fail.formatted_user(a, diagnostic_kind.STEP_PATH_OUTSIDE, "mach.toml: {} must expand to a canonical path under the step's execution root, or start with '{{project.work}}/' and stay under the output root", field);
+}
+
+# expand a declared step path and place it: a project path under `execution_root`, or one that
+# starts with `{project.work}` under `output_root`, where it must stay. the bare marker names the
+# output root itself and is allowed only with `allow_output_root`
+# ---
+# a:                 owns the placed path's strings and the refusal's text
+# raw:               the path as the manifest writes it
+# project_work:      what `{project.work}` expands to
+# v:                 the template values
+# execution_root:    the root a project path is under
+# output_root:       the root a `{project.work}` path is under
+# field:             what the path is, for the refusal
+# allow_output_root: whether the path may name `output_root` itself
+# ret:               the placed path, whose `rel` and `abs` the caller frees with `path_dnit`, or the refusal
+fun path_place(a: *A.Allocator, raw: str, project_work: str, v: *template.Values,
+    execution_root: str, output_root: str, field: str,
+    allow_output_root: bool) res[Path, fail.Fail] {
+    val res_expanded: res[str, fail.Fail] = template.expand(a, raw, template.CONTEXT_PATH, project_work, v);
+    if (sel res_expanded.err) { ret res[Path, fail.Fail].err{res_expanded.err}; }
+    val expanded:      str  = res_expanded.ok;
+    var expanded_kept: bool = false;
+    fin {
+        if (!expanded_kept) { str_free(a, expanded); }
+    }
+    val marker:          str  = "{project.work}";
+    val absolute_output: bool = types_path.is_abs(project_work) && str_contains(raw, marker);
+    if (!absolute_output && manifest_schema.is_project_path(expanded)) {
+        val res_abs: res[str, A.Error] = types_path.resolve(a, execution_root, expanded);
+        if (sel res_abs.err) { ret res[Path, fail.Fail].err{fail.refused(res_abs.err)}; }
+        expanded_kept = true;
+        ret res[Path, fail.Fail].ok{Path{root: execution_root, rel: expanded, abs: res_abs.ok}};
+    }
+
+    val mn: usize = str_len(marker);
+    val rn: usize = str_len(raw);
+    if (!types_path.is_abs(expanded) || !str_starts_with(raw, marker)
+        || (rn != mn && (rn <= mn || raw[mn] != '/'::u8))) {
+        ret res[Path, fail.Fail].err{outside_error(a, field)};
+    }
+
+    var handed: bool = false;
+    var rel:    str  = nil;
+    fin {
+        if (!handed) { str_free(a, rel); }
+    }
+    if (rn == mn) {
+        if (!allow_output_root) { ret res[Path, fail.Fail].err{outside_error(a, field)}; }
+        val res_rel: res[str, A.Error] = str_dup(a, ".");
+        if (sel res_rel.err) { ret res[Path, fail.Fail].err{fail.refused(res_rel.err)}; }
+        rel = res_rel.ok;
+    }
+    or {
+        val suffix:  str                 = ?raw[mn + 1];
+        val res_rel: res[str, fail.Fail] = template.path_expand(a, suffix, template.CONTEXT_PATH, "", v, field);
+        if (sel res_rel.err) { ret res[Path, fail.Fail].err{res_rel.err}; }
+        rel = res_rel.ok;
+    }
+
+    val res_joined: res[str, A.Error] = types_path.resolve(a, output_root, rel);
+    if (sel res_joined.err) { ret res[Path, fail.Fail].err{fail.refused(res_joined.err)}; }
+    val joined:    str               = res_joined.ok;
+    val res_clean: res[str, A.Error] = types_path.clean(a, joined);
+    str_free(a, joined);
+    if (sel res_clean.err) { ret res[Path, fail.Fail].err{fail.refused(res_clean.err)}; }
+    val clean: str = res_clean.ok;
+    fin {
+        if (!handed) { str_free(a, clean); }
+    }
+    val res_clean_root: res[str, A.Error] = types_path.clean(a, output_root);
+    if (sel res_clean_root.err) { ret res[Path, fail.Fail].err{fail.refused(res_clean_root.err)}; }
+    val clean_root: str = res_clean_root.ok;
+    fin { str_free(a, clean_root); }
+    if (!absolute_path_in_root(clean, clean_root, allow_output_root)) { ret res[Path, fail.Fail].err{outside_error(a, field)}; }
+    handed = true;
+    ret res[Path, fail.Fail].ok{Path{root: output_root, rel: rel, abs: clean}};
+}
+
+# each of the `count` values at `ids`, written at `sites`, expanded. a refusal points at the value
+fun strings_expand(a: *A.Allocator, itn: *intern.Interner, ids: *intern.StrId, sites: *base_source.Location,
+    count: u32, project_work: str, v: *template.Values) res[Strings, fail.Fail] {
+    var out: Strings = Strings{items: nil, count: 0};
+    if (count == 0) { ret res[Strings, fail.Fail].ok{out}; }
+
+    val res_allocate: res[**u8, A.Error] = A.allocate[*u8](a, count::usize + 1);
+    if (sel res_allocate.err) { ret res[Strings, fail.Fail].err{fail.refused(res_allocate.err)}; }
+    out.items = res_allocate.ok;
+    out.count = count;
+    var cleared: usize = 0;
+    for (cleared <= count::usize) {
+        out.items[cleared] = nil;
+        cleared            = cleared + 1;
+    }
+
+    var i: u32 = 0;
+    for (i < count) {
+        val res_expand: res[str, fail.Fail] = template.expand(a, intern.text(itn, ids[i]), template.CONTEXT_STEP_VALUE, project_work, v);
+        if (sel res_expand.err) {
+            strings_dnit(a, ?out);
+            ret res[Strings, fail.Fail].err{fail.at(res_expand.err, manifest_model.site_of(sites, i))};
+        }
+        out.items[i] = res_expand.ok::*u8;
+        i            = i + 1;
+    }
+    ret res[Strings, fail.Fail].ok{out};
+}

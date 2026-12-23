@@ -108,11 +108,12 @@ var i: u64 = 0;
 for (i < $length_of(LOGO)) { ... }
 ```
 
-The binding is any `val` or `var` at file scope, a local, or a parameter, and
+The binding is any `val` or `var` at file scope, a local, a parameter, or a
+`$each` variable that stands for an element of a pack or of a constant array, and
 the answer is its type's whatever gave it that type: a written length, an array
-literal, a string literal or an `#[embed]` behind `[_]`. It folds wherever the
-intrinsic does, so a binding's length is an array length, a `$if` condition and
-a loop bound:
+literal, a string literal, an `#[embed]` behind `[_]` or the element of the
+iteration. It folds wherever the intrinsic does, so a binding's length is an
+array length, a `$if` condition and a loop bound:
 
 ```mach fragment
 val NAME: [_]u8 = "mach";                 # [4]u8
@@ -133,6 +134,8 @@ What the operand may be:
 - A dotted path is read as a module-qualified type, so a field path such as
   `r.t` is refused (`module.alias_expected`). Name the field's type, or bind
   the field first.
+- A `$fields` or `$cases` variable is a descriptor, not a value, so it is refused
+  (`name.not_type`). The field's type is its `f.type`.
 - An expression (`A[0, 2]`, a call) is refused as no type
   (`syntax.expected_type`).
 - `$type_of(A)` is not a type constructor and is refused where a type is
@@ -203,11 +206,80 @@ is deferred and re-folded once for each instantiation with `T` substituted, so
 `f[SomeRecord]` and `f[u64]` take different arms from one template. A template that
 is never instantiated has no instance to answer for and reports nothing.
 
+A layout intrinsic is answered per instantiation too. One that measures `T`, or a
+value whose type mentions it, sizes an array in the body of each instance, and a
+member of a `$each` descriptor sizes one in each iteration:
+
+```mach
+use std.runtime;
+
+rec Mixed { a: u32; b: u64; }
+
+fun bytes[T]() u64 {
+    var raw: [$size_of(T)]u8;
+    ret $length_of(raw);
+}
+
+fun each_field() u64 {
+    var n: u64 = 0;
+    $each f in $fields(Mixed) {
+        var raw: [$size_of(f.type) + f.offset]u8;
+        n = n * 100 + $length_of(raw);
+    }
+    ret n;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    if (bytes[u32]() != 4 || bytes[Mixed]() != 16) { ret 1; }
+    if (each_field() != 416)                       { ret 2; }
+    ret 0;
+}
+```
+
+A length that measures a type parameter is written wherever a type is, so in the
+fields of a generic record, union or tag, in a parameter and in a return type too.
+Each instance has its own:
+
+```mach
+use std.runtime;
+
+rec Raw[T] {
+    bytes: [$size_of(T)]u8;
+    align: [$align_of(T) * 2]u8;
+}
+
+fun first[T](raw: *[$size_of(T)]u8) u8 { ret raw[0][0]; }
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var raw: Raw[u32] = Raw[u32]{bytes: [4]u8{0, 7, 0, 0}};
+    if ($size_of(Raw[u64]) != 24 || first[u32](?raw.bytes) != 0) { ret 1; }
+    ret 0;
+}
+```
+
+There it reads what an instance's types answer and constants: the layout
+intrinsics, the type predicates, numbers, operators and casts. `$type_name`, a comptime
+parameter and a pack's `.len` size an array only in a body. An instance whose
+length is no integer from 0 to 4294967295, or has no value, is refused as
+`array.length_value` where the instance is spelled, with the length spelled at its
+types:
+
+```mach error the array length `8 / ($size_of(u8) - 1)` has no value
+rec Split[T] { parts: [8 / ($size_of(T) - 1)]T; }
+
+val BYTES: Split[u8] = Split[u8]{};
+```
+
 **Cycles are refused, not resolved.** A measurement whose answer is one of its own
 inputs, such as `#[align($size_of(Self))]` or two types each aligned to the other's size,
 is reported as a layout cycle naming the type that closes it. A pointer field does
 not create one: it stores an address of fixed width, so `rec Node { next: *Node; }`
-measures normally.
+measures normally. An array length is one of its record's inputs, so one that
+measures a type holding the array is refused the same way, whether the generic names
+itself, as in `rec R[T] { raw: [$size_of(R[T])]u8; }`, or an instance closes the
+circle, as `rec Loop { held: Raw[Loop]; }` does.
 
 ## Type predicates
 
@@ -419,7 +491,8 @@ spelling is the same one diagnostics print, so a name a program reads and a name
 error reports cannot drift. Composites spell compositely (`$type_name(*Pair)` is
 `"*Pair"`), and `^` spells too: `$type_name(^Pair)` is `"^Pair"`. Stripping it would
 be a drift on the one qualifier where a drift matters most, since a diagnostic about
-that type prints `^Pair`.
+that type prints `^Pair`. An anonymous record or union spells its fields, as in
+`rec { x: i64; y: u8; }`, and one more than four deep in others is cut to `rec { ... }`.
 
 ## `$type_id(T)`: a type's identity
 
@@ -790,7 +863,9 @@ $each x in ARR { ... }           # one iteration per element of a constant array
 `$each` is valid only in statement scope (inside a function body). It is not
 a loop. The body is duplicated at compile time, not iterated at runtime.
 Enclosing runtime variables (e.g. an index or accumulator) are shared across
-all unrolled copies.
+all unrolled copies. A copy is no block, so a `fin` directly in the body is refused
+with `fin.each`, and stands in a block of its own inside it instead (see
+[statements.md](statements.md#fin-deferred-block)).
 
 See [variadics.md](variadics.md) for the pack form (`$each a in va`).
 

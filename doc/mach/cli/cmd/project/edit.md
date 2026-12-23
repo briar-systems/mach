@@ -41,7 +41,7 @@ one node of the section tree
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `key` | `u64` | the tree key, never 0 |
+| `key` | `u64` | the tree key, never 0, the same for one section or entry across every read of the tree |
 | `parent` | `u64` | the parent's key, 0 for a section |
 | `kind` | `Node` | what it stands for |
 | `section` | `str` | the section's key |
@@ -76,6 +76,7 @@ pub rec App {
     cx:       *mach.cli.args.Call;
     p:        *mach.manifest.operation.Project;
     branches: Vector[Branch];
+    known:    Vector[Identity];
     selected: u64;
     rows:     Vector[Row];
     row:      usize;
@@ -121,6 +122,7 @@ the editor's whole state
 | `cx` | `*mach.cli.args.Call` | the call |
 | `p` | `*mach.manifest.operation.Project` | the project, holding every edit made since the last write |
 | `branches` | `Vector[Branch]` | the section tree |
+| `known` | `Vector[Identity]` | every branch the tree has held, each one's tree key its place here |
 | `selected` | `u64` | the selected branch's key |
 | `rows` | `Vector[Row]` | the keys of the selected scope |
 | `row` | `usize` | the selected row |

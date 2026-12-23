@@ -3,20 +3,21 @@
 # owns the long-lived state of one server process: the lifecycle status, the
 # allocator, the compiler `session.Session` (SourceMap + DiagList), the
 # `editor.EditorSession` (per-buffer analysis), and the document registry that
-# binds LSP URIs to editor buffers. `run` reads framed messages until exit;
-# `dispatch` routes each by method. it handles the lifecycle (initialize,
-# shutdown, exit), document synchronization (didOpen, didChange, didClose,
-# didSave), workspace configuration and watched-file notifications, and the
-# language-feature requests: hover, definition, typeDefinition, references,
-# rename, prepareRename, documentSymbol, completion, foldingRange, formatting,
-# selectionRange, documentHighlight, signatureHelp, inlayHint, semanticTokens
-# (full, range, full/delta), codeAction, call hierarchy (prepare, incoming,
-# outgoing) and workspace/symbol. any other request is answered with a
-# `method not found` error.
+# binds LSP URIs to editor buffers. `run` reads framed messages until exit.
+# `dispatch` routes each by the row of `METHODS` naming its method. it handles the
+# lifecycle (initialize, shutdown, exit), document synchronization (didOpen,
+# didChange, didClose, didSave), workspace configuration and watched-file
+# notifications, and the language-feature requests: hover, definition,
+# typeDefinition, references, rename, prepareRename, documentSymbol, completion,
+# foldingRange, formatting, selectionRange, documentHighlight, signatureHelp,
+# inlayHint, semanticTokens (full, range, full/delta), codeAction, call hierarchy
+# (prepare, incoming, outgoing) and workspace/symbol. any other request is
+# answered with a `method not found` error.
 
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
@@ -26,10 +27,6 @@ use std.types.string.str_equals;
 
 use std.allocator.Allocator;
 
-use mem:     std.memory;
-use strutil: std.text.string;
-
-use src:          mach.base.source;
 use base_version: mach.base.version;
 use mach.editor;
 use sess: mach.session;
@@ -45,53 +42,37 @@ use mach.lsp.hints;
 use mach.lsp.jobs;
 use mach.lsp.json;
 use mach.lsp.language;
+use retained: mach.lsp.memo;
 use mach.lsp.parked;
 use mach.lsp.positions;
 use mach.lsp.progress;
 use mach.lsp.project;
 use mach.lsp.render;
+use mach.lsp.request;
 use mach.lsp.selection;
 use mach.lsp.settings;
 use mach.lsp.sideband;
 use mach.lsp.signature;
+use mach.lsp.supervisor;
 use mach.lsp.textedit;
 use mach.lsp.tokens;
 use mach.lsp.trace;
 use mach.lsp.transport;
 use mach.lsp.uris;
+use mach.lsp.uses;
 use mach.lsp.workspace;
 use std.process.exec;
 use std.sync.atomic;
 
 use mach.base.fail;
-# lifecycle statuses
+# lifecycle statuses: `initialize` has not arrived
 pub val STATUS_UNINITIALIZED: u8 = 0;
-pub val STATUS_RUNNING:       u8 = 1;
+# requests are served
+pub val STATUS_RUNNING: u8 = 1;
+# `shutdown` was answered, and only `exit` is served
 pub val STATUS_SHUTTING_DOWN: u8 = 2;
-pub val STATUS_EXITED:        u8 = 3;
-# language features, as dispatch selectors
-val FEATURE_HOVER:              u8 = 0;
-val FEATURE_DEFINITION:         u8 = 1;
-val FEATURE_REFERENCES:         u8 = 2;
-val FEATURE_RENAME:             u8 = 3;
-val FEATURE_PREPARE_RENAME:     u8 = 4;
-val FEATURE_DOCUMENT_SYMBOL:    u8 = 5;
-val FEATURE_COMPLETION:         u8 = 6;
-val FEATURE_DOCUMENT_HIGHLIGHT: u8 = 7;
-val FEATURE_SIGNATURE_HELP:     u8 = 8;
-val FEATURE_INLAY_HINT:         u8 = 9;
-val FEATURE_SEMANTIC_TOKENS:    u8 = 10;
-val FEATURE_CODE_ACTION:        u8 = 11;
-val FEATURE_TYPE_DEFINITION:    u8 = 12;
-val FEATURE_CALL_PREPARE:       u8 = 13;
-val FEATURE_CALL_INCOMING:      u8 = 14;
-val FEATURE_CALL_OUTGOING:      u8 = 15;
-val FEATURE_FOLDING_RANGE:      u8 = 16;
-val FEATURE_SELECTION_RANGE:    u8 = 17;
-val FEATURE_SEMANTIC_RANGE:     u8 = 18;
-val FEATURE_SEMANTIC_DELTA:     u8 = 19;
-val FEATURE_FORMATTING:         u8 = 20;
-
+# `exit` arrived, and the loop ends
+pub val STATUS_EXITED: u8 = 3;
 # LSP RequestCancelled
 val REQUEST_CANCELLED: i64 = -32800;
 
@@ -110,17 +91,19 @@ val WATCH_ACTIVE:   u8 = 2;
 # s:              compiler session (SourceMap + DiagList)
 # es:             editor session over `s` (per-buffer analysis)
 # docs:           URI -> editor buffer registry
+# token_memo:     semantic token answers kept for delta requests
 # ws:             per-root project graphs backing cross-module analysis
 # rd:             per-message JSON parse arena, owned by the analysis thread
 # q:              message queue feeding the analysis thread
 # cancels:        ids the client has withdrawn, written by the reading thread
 # rd_client:      the READING thread's parse arena, private to it
-# stop:           set once the reading thread should stop; read atomically
+# stop:           set once the reading thread should stop. read atomically
 # deferred:       a document changed but its analysis was postponed behind newer
 #                 input, and must run once the queue drains
 # hover_markdown: whether the client renders markdown hover content
 # watch_dynamic:  whether the client supports dynamic file-watch registration
 #                 (`workspace/didChangeWatchedFiles`), advertised at initialize
+# watch_state:    whether that registration is pending, active or not used
 # held:           requests waiting for a snapshot that has caught up
 # holding:        the message being handled was held rather than answered
 # body:           the text of the message being handled, for holding it
@@ -137,7 +120,7 @@ pub rec Server {
     s:              sess.Session;
     es:             editor.EditorSession;
     docs:           documents.Store;
-    token_memo:     tokens.Memo;
+    token_memo:     retained.Memo;
     ws:             project.Workspace;
     rd:             json.Reader;
     q:              jobs.Queue;
@@ -158,10 +141,90 @@ pub rec Server {
     refresh_seq:    u64;
 }
 
+# a handler of the server's own state
+def ServerFn: fun(*Server, *request.Request);
+
+# a handler of a language feature, which reads the workspace and answers
+def FeatureFn: fun(*request.Request);
+
+# where a feature request names its document
+val SUBJECT_NONE: u8 = 0;
+val SUBJECT_TEXT: u8 = 1;
+val SUBJECT_ITEM: u8 = 2;
+
+# a language feature
+# ---
+# handle:  answers the request
+# current: the answer must come from a snapshot that has caught up with every buffer of its root: a reference list
+#          or a list of callers is wrong when incomplete, and a rename or a code action edits text the snapshot no
+#          longer describes
+# subject: where the request names its document
+rec Feature {
+    handle:  FeatureFn;
+    current: bool;
+    subject: u8;
+}
+
+# what a method is, which decides when the lifecycle admits it and how it is run
+# ---
+# lifecycle: admitted in any phase
+# session:   admitted while running, and changes the server's own state
+# feature:   admitted while running, and answers about the workspace
+tag Handler: u8 {
+    lifecycle: ServerFn;
+    session:   ServerFn;
+    feature:   Feature;
+}
+
+# one method the server answers
+rec Method {
+    name:   str;
+    handle: Handler;
+}
+
+val METHOD_COUNT: usize = 33;
+
+# every method the server answers, one row each
+val METHODS: [METHOD_COUNT]Method = [METHOD_COUNT]Method{
+    Method{name: "initialize", handle: Handler.lifecycle{handle_initialize}},
+    Method{name: "initialized", handle: Handler.lifecycle{handle_initialized}},
+    Method{name: "shutdown", handle: Handler.lifecycle{handle_shutdown}},
+    Method{name: "exit", handle: Handler.lifecycle{handle_exit}},
+    Method{name: "textDocument/didOpen", handle: Handler.session{handle_did_open}},
+    Method{name: "textDocument/didChange", handle: Handler.session{handle_did_change}},
+    Method{name: "textDocument/didClose", handle: Handler.session{handle_did_close}},
+    Method{name: "textDocument/didSave", handle: Handler.session{handle_did_save}},
+    Method{name: "$/setTrace", handle: Handler.session{handle_set_trace}},
+    Method{name: "workspace/didChangeConfiguration", handle: Handler.session{handle_did_change_configuration}},
+    Method{name: "workspace/didChangeWatchedFiles", handle: Handler.session{handle_did_change_watched_files}},
+    Method{name: "textDocument/hover", handle: Handler.feature{Feature{handle: language.hover, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/definition", handle: Handler.feature{Feature{handle: language.definition, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/typeDefinition", handle: Handler.feature{Feature{handle: language.type_definition, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/references", handle: Handler.feature{Feature{handle: uses.references, current: true, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/rename", handle: Handler.feature{Feature{handle: uses.rename, current: true, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/prepareRename", handle: Handler.feature{Feature{handle: uses.prepare_rename, current: true, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/documentSymbol", handle: Handler.feature{Feature{handle: language.document_symbol, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/completion", handle: Handler.feature{Feature{handle: language.completion, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/foldingRange", handle: Handler.feature{Feature{handle: folding.folding_range, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/formatting", handle: Handler.feature{Feature{handle: formatting.formatting, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/selectionRange", handle: Handler.feature{Feature{handle: selection.selection_range, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/documentHighlight", handle: Handler.feature{Feature{handle: language.document_highlight, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/signatureHelp", handle: Handler.feature{Feature{handle: signature.signature_help, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/inlayHint", handle: Handler.feature{Feature{handle: hints.inlay_hints, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/semanticTokens/full", handle: Handler.feature{Feature{handle: tokens.semantic_tokens, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/semanticTokens/range", handle: Handler.feature{Feature{handle: tokens.semantic_tokens_range, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/semanticTokens/full/delta", handle: Handler.feature{Feature{handle: tokens.semantic_tokens_delta, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/codeAction", handle: Handler.feature{Feature{handle: actions.code_actions, current: true, subject: SUBJECT_TEXT}}},
+    Method{name: "textDocument/prepareCallHierarchy", handle: Handler.feature{Feature{handle: callhierarchy.prepare, current: false, subject: SUBJECT_TEXT}}},
+    Method{name: "callHierarchy/incomingCalls", handle: Handler.feature{Feature{handle: callhierarchy.incoming, current: true, subject: SUBJECT_ITEM}}},
+    Method{name: "callHierarchy/outgoingCalls", handle: Handler.feature{Feature{handle: callhierarchy.outgoing, current: false, subject: SUBJECT_ITEM}}},
+    Method{name: "workspace/symbol", handle: Handler.feature{Feature{handle: workspace.symbols, current: false, subject: SUBJECT_NONE}}}
+};
+
 # build a server over the given allocator
 # ---
 # srv:   server to initialize
-# alloc: allocator backing all server-owned memory; must outlive the server
+# alloc: allocator backing all server-owned memory. must outlive the server
 # ret:   true on success, false when the compiler session fails to initialize
 pub fun init(srv: *Server, alloc: *Allocator) bool {
     srv.status         = STATUS_UNINITIALIZED;
@@ -184,15 +247,15 @@ pub fun init(srv: *Server, alloc: *Allocator) bool {
 
     srv.es         = editor.init(?srv.s);
     srv.docs       = documents.init(?srv.es, alloc);
-    srv.token_memo = tokens.memo_init(alloc);
+    srv.token_memo = retained.init(alloc);
     srv.ws         = project.init(?srv.s, alloc);
     project.attach_documents(?srv.ws, ?srv.docs);
     if (!json.reader_init(?srv.rd, alloc)) { ret false; }
     srv.stop           = 0;
     srv.deferred       = false;
     srv.hover_markdown = true;
-    if (!jobs.init(?srv.q, alloc))                { ret false; }
-    if (!jobs.cancels_init(?srv.cancels, alloc))  { ret false; }
+    if (!jobs.init(?srv.q, alloc)) { ret false; }
+    jobs.cancels_init(?srv.cancels, alloc);
     if (!json.reader_init(?srv.rd_client, alloc)) { ret false; }
     ret true;
 }
@@ -207,7 +270,7 @@ pub fun dnit(srv: *Server) {
     json.reader_dnit(?srv.rd_client);
     json.reader_dnit(?srv.rd);
     documents.dnit(?srv.docs);
-    tokens.memo_dnit(?srv.token_memo);
+    retained.dnit(?srv.token_memo);
     project.dnit(?srv.ws);
     editor.dnit(?srv.es);
     sess.dnit(?srv.s);
@@ -224,6 +287,9 @@ pub fun dnit(srv: *Server) {
 # The worker decides the exit code, so the read loop drains the queue before
 # reading it: an EOF arriving while `shutdown` is still queued must not be
 # mistaken for input closing before shutdown.
+#
+# A message that cannot be queued ends the loop, and the process exits with
+# `supervisor.EXIT_WORKER_STARVED`.
 # ---
 # srv: the server to drive
 # ret: the process exit code
@@ -243,6 +309,7 @@ pub fun run(srv: *Server) i64 {
     }
 
     var last_read: transport.ReadStatus = transport.READ_OK;
+    var lost:      bool                 = false;
     for (true) {
         var msg: transport.Message;
         last_read = transport.read_message(?msg, srv.alloc);
@@ -256,12 +323,17 @@ pub fun run(srv: *Server) i64 {
         # a cancellation is handled HERE rather than queued: queued, it would be
         # dequeued after the request it withdraws had already run
         if (!intercept_cancel(srv, msg.body, msg.body_len)) {
-            if (!jobs.push(?srv.q, msg.body, msg.body_len)) {
-                trace.logf("server: analysis queue full at {} messages, dropping input",
-                    jobs.depth(?srv.q)::i64);
-            }
+            lost = !jobs.push(?srv.q, msg.body, msg.body_len);
         }
-        transport.message_free(?msg, srv.alloc);
+        transport.message_free(srv.alloc, ?msg);
+
+        # a message that cannot be queued would leave the buffers behind the
+        # client's for good. the supervisor replaces and replays a worker that
+        # exits saying so
+        if (lost) {
+            trace.log("server: out of memory queueing a message\n");
+            brk;
+        }
         if (atomic.load(?srv.stop) != 0) { brk; }
     }
 
@@ -271,6 +343,7 @@ pub fun run(srv: *Server) i64 {
     trace.log("=== mach lsp exiting ===\n");
 
     if (transport.write_failed())                                              { ret 1; }
+    if (lost)                                                                  { ret supervisor.EXIT_WORKER_STARVED; }
     if (srv.status == STATUS_EXITED)                                           { ret srv.exit_code; }
     if (last_read == transport.READ_EOF && srv.status == STATUS_SHUTTING_DOWN) { ret 0; }
     ret 1;
@@ -293,11 +366,13 @@ fun intercept_cancel(srv: *Server, body: str, len: usize) bool {
             val id_token: str = json.id_text(
                 json.member(json.member(?parsed.root, "params"), "id"), srv.alloc);
             if (id_token != nil) {
-                jobs.cancel_add(?srv.cancels, id_token);
+                # this thread is the queue's only producer, so its newest job is the newest
+                # message the client sent before this one
+                jobs.cancel_add(?srv.cancels, id_token, jobs.accepted(?srv.q));
                 trace.logf("server: cancel requested for id {}", id_token);
-                json.free_str(id_token, srv.alloc);
+                json.free_str(srv.alloc, id_token);
                 # a held request is not in the queue, so nothing would look at the
-                # cancellation until the next message; wake the analysis thread
+                # cancellation until the next message. wake the analysis thread
                 jobs.signal(?srv.q);
             }
             handled = true;
@@ -319,8 +394,8 @@ fun trace_method(srv: *Server, root: *sj.Value) {
     if (m != nil && i != nil) { trace.logf("  method {} id {}", m, i); }
     or (m != nil)             { trace.logf("  method {}", m); }
     or (i != nil)             { trace.logf("  id {}", i); }
-    if (m != nil)             { json.free_str(m, srv.alloc); }
-    if (i != nil)             { json.free_str(i, srv.alloc); }
+    if (m != nil)             { json.free_str(srv.alloc, m); }
+    if (i != nil)             { json.free_str(srv.alloc, i); }
 }
 
 # handle one queued message on the analysis thread
@@ -335,6 +410,9 @@ fun handle_job(ctx: ptr, body: str, len: usize) {
     # session. doing it before dispatch also means this message is answered from
     # the freshest snapshot that has actually finished building.
     collect_rebuilds(srv);
+
+    # every job before this one is done
+    jobs.cancels_retire(?srv.cancels, jobs.taken(?srv.q) - 1, is_held, ctx);
 
     trace.frame("recv:", body, len);
 
@@ -351,7 +429,7 @@ fun handle_job(ctx: ptr, body: str, len: usize) {
     srv.body     = nil;
     srv.body_len = 0;
 
-    # a coalesced burst leaves the newest text unanalyzed; the moment the queue
+    # a coalesced burst leaves the newest text unanalyzed. the moment the queue
     # drains is when that debt comes due, whatever the last message happened to
     # be. deferring analysis must never mean skipping it.
     if (srv.deferred && jobs.depth(?srv.q) == 0 && srv.status == STATUS_RUNNING) {
@@ -408,11 +486,10 @@ fun release_held(srv: *Server) {
     parked.dnit(?batch);
 }
 
-# whether a held request's document still has a catching-up build on its way
+# whether the root of a held request's document still has a catching-up build on
+# its way
 fun still_waiting(srv: *Server, e: *parked.Entry) bool {
-    val d: *documents.Document = documents.find(?srv.docs, e.uri);
-    if (d == nil) { ret false; }
-    ret project.current_pending(?srv.ws, d);
+    ret project.current_pending(?srv.ws, e.uri);
 }
 
 # run a held request as if it had just arrived
@@ -463,7 +540,7 @@ fun send_refresh(srv: *Server, method: str) {
     json.buf_push_quoted(?b, method);
     json.buf_push_byte(?b, '}');
     val msg: str = json.buf_str(?b);
-    if (msg != nil) { transport.send_message(msg, srv.alloc); }
+    if (msg != nil) { transport.send_message(msg); }
     json.buf_dnit(?b);
 }
 
@@ -485,6 +562,13 @@ fun handle_signal(ctx: ptr) {
     val srv: *Server = ctx::*Server;
     sideband.next(srv.alloc);
     collect_rebuilds(srv);
+    jobs.cancels_retire(?srv.cancels, jobs.taken(?srv.q), is_held, ctx);
+}
+
+# whether the request with this id is held, so a cancellation may still reach it
+fun is_held(ctx: ptr, id_token: str) bool {
+    val srv: *Server = ctx::*Server;
+    ret parked.holds(?srv.held, id_token);
 }
 
 # a response has an id, no method, and exactly one of `result` or `error`.
@@ -531,6 +615,7 @@ fun dispatch(srv: *Server, root: *sj.Value) {
     }
 }
 
+# route one parsed message by its method, refusing what the lifecycle does not admit yet or any more
 fun dispatch_inner(srv: *Server, root: *sj.Value) {
     val a:        *Allocator = srv.alloc;
     val method_v: *sj.Value  = json.member(root, "method");
@@ -543,190 +628,67 @@ fun dispatch_inner(srv: *Server, root: *sj.Value) {
         reply_invalid_request(srv, root);
         ret;
     }
-    val params: *sj.Value = json.member(root, "params");
+    fin { json.free_str(a, method); }
 
-    if (str_equals(method, "initialize")) {
-        json.free_str(method, a);
-        handle_initialize(srv, root, params);
-        ret;
+    var r: request.Request = request_of(srv, root);
+    val m: *Method         = method_named(method);
+    if (m != nil) {
+        if (sel m.handle.lifecycle) {
+            m.handle.lifecycle(srv, ?r);
+            ret;
+        }
     }
-    if (str_equals(method, "initialized")) {
-        json.free_str(method, a);
-        handle_initialized(srv);
-        ret;
-    }
-    if (str_equals(method, "shutdown")) {
-        json.free_str(method, a);
-        handle_shutdown(srv, root);
-        ret;
-    }
-    if (str_equals(method, "exit")) {
-        json.free_str(method, a);
-        handle_exit(srv);
-        ret;
-    }
-
     if (srv.status != STATUS_RUNNING) {
-        json.free_str(method, a);
         reply_error(srv, root, -32002, "server not initialized");
         ret;
     }
 
-    if (str_equals(method, "textDocument/didOpen")) {
-        json.free_str(method, a);
-        handle_did_open(srv, params);
+    if (m == nil) {
+        trace.logf("server: unhandled method {}", method);
+        if (r.id != nil) { reply_error(srv, root, -32601, "method not found"); }
         ret;
     }
-    if (str_equals(method, "textDocument/didChange")) {
-        json.free_str(method, a);
-        handle_did_change(srv, params);
-        ret;
-    }
-    if (str_equals(method, "textDocument/didClose")) {
-        json.free_str(method, a);
-        handle_did_close(srv, params);
-        ret;
-    }
-    if (str_equals(method, "textDocument/didSave")) {
-        json.free_str(method, a);
-        handle_did_save(srv, params);
-        ret;
-    }
-    if (str_equals(method, "$/setTrace")) {
-        json.free_str(method, a);
-        val opt_lsp_level: opt[u8] = settings.lsp_level(json.member(params, "value"), a);
-        if (sel opt_lsp_level.some) { trace.set_level(opt_lsp_level.some); }
-        ret;
-    }
-    if (str_equals(method, "workspace/didChangeConfiguration")) {
-        json.free_str(method, a);
-        ret;
-    }
-    if (str_equals(method, "workspace/didChangeWatchedFiles")) {
-        json.free_str(method, a);
-        handle_did_change_watched_files(srv, params);
-        ret;
-    }
-
-    if (str_equals(method, "textDocument/hover")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_HOVER);
-        ret;
-    }
-    if (str_equals(method, "textDocument/definition")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_DEFINITION);
-        ret;
-    }
-    if (str_equals(method, "textDocument/typeDefinition")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_TYPE_DEFINITION);
-        ret;
-    }
-    if (str_equals(method, "textDocument/references")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_REFERENCES);
-        ret;
-    }
-    if (str_equals(method, "textDocument/rename")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_RENAME);
-        ret;
-    }
-    if (str_equals(method, "textDocument/prepareRename")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_PREPARE_RENAME);
-        ret;
-    }
-    if (str_equals(method, "textDocument/documentSymbol")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_DOCUMENT_SYMBOL);
-        ret;
-    }
-    if (str_equals(method, "textDocument/completion")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_COMPLETION);
-        ret;
-    }
-    if (str_equals(method, "textDocument/foldingRange")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_FOLDING_RANGE);
-        ret;
-    }
-    if (str_equals(method, "textDocument/formatting")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_FORMATTING);
-        ret;
-    }
-    if (str_equals(method, "textDocument/selectionRange")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_SELECTION_RANGE);
-        ret;
-    }
-    if (str_equals(method, "textDocument/documentHighlight")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_DOCUMENT_HIGHLIGHT);
-        ret;
-    }
-    if (str_equals(method, "textDocument/signatureHelp")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_SIGNATURE_HELP);
-        ret;
-    }
-    if (str_equals(method, "textDocument/inlayHint")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_INLAY_HINT);
-        ret;
-    }
-    if (str_equals(method, "textDocument/semanticTokens/full")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_SEMANTIC_TOKENS);
-        ret;
-    }
-    if (str_equals(method, "textDocument/semanticTokens/range")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_SEMANTIC_RANGE);
-        ret;
-    }
-    if (str_equals(method, "textDocument/semanticTokens/full/delta")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_SEMANTIC_DELTA);
-        ret;
-    }
-    if (str_equals(method, "textDocument/codeAction")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_CODE_ACTION);
-        ret;
-    }
-    if (str_equals(method, "textDocument/prepareCallHierarchy")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_CALL_PREPARE);
-        ret;
-    }
-    if (str_equals(method, "callHierarchy/incomingCalls")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_CALL_INCOMING);
-        ret;
-    }
-    if (str_equals(method, "callHierarchy/outgoingCalls")) {
-        json.free_str(method, a);
-        handle_feature(srv, root, params, FEATURE_CALL_OUTGOING);
-        ret;
-    }
-    if (str_equals(method, "workspace/symbol")) {
-        json.free_str(method, a);
-        handle_workspace_symbol(srv, root, params);
-        ret;
-    }
-
-    trace.logf("server: unhandled method {}", method);
-    json.free_str(method, a);
-    if (json.member(root, "id") != nil) { reply_error(srv, root, -32601, "method not found"); }
+    if (sel m.handle.session) { m.handle.session(srv, ?r); }
+    or (sel m.handle.feature) { run_feature(srv, ?r, m.handle.feature); }
 }
+
+# the row of the method `name`, or nil
+fun method_named(name: str) *Method {
+    var i: usize = 0;
+    for (i < METHOD_COUNT) {
+        if (str_equals(METHODS[i].name, name)) { ret ?METHODS[i]; }
+        i = i + 1;
+    }
+    ret nil;
+}
+
+# what the message `root` is handled with, its document not read yet
+fun request_of(srv: *Server, root: *sj.Value) request.Request {
+    ret request.Request{
+        ws:       ?srv.ws,
+        es:       ?srv.es,
+        alloc:    srv.alloc,
+        docs:     ?srv.docs,
+        memo:     ?srv.token_memo,
+        markdown: srv.hover_markdown,
+        id:       json.member(root, "id"),
+        params:   json.member(root, "params")
+    };
+}
+
+# the trace level the client asks for mid-session
+fun handle_set_trace(srv: *Server, r: *request.Request) {
+    val opt_lsp_level: opt[u8] = settings.lsp_level(json.member(r.params, "value"), r.alloc);
+    if (sel opt_lsp_level.some) { trace.set_level(opt_lsp_level.some); }
+}
+
+# accepted and not acted on: configuration is read at `initialize`
+fun handle_did_change_configuration(srv: *Server, r: *request.Request) {}
 
 # answer the initialize request with the server's capabilities (full-text
 # document sync) and mark the server running
-fun handle_initialize(srv: *Server, root: *sj.Value, params: *sj.Value) {
+fun handle_initialize(srv: *Server, r: *request.Request) {
+    val params: *sj.Value = r.params;
     # what the client configured decides where the trace goes and whether it
     # is on, so it is applied before anything is written. the
     # notes about it are written once there is somewhere to write them
@@ -734,12 +696,12 @@ fun handle_initialize(srv: *Server, root: *sj.Value, params: *sj.Value) {
     var eff: settings.Effective = settings.effective(?st, srv.alloc, false);
     trace.start(eff.level, eff.file);
     project.configure(?srv.ws, eff.target, eff.max_worlds);
-    settings.effective_dnit(?eff, srv.alloc);
-    settings.dnit(?st, srv.alloc);
+    settings.effective_dnit(srv.alloc, ?eff);
+    settings.dnit(srv.alloc, ?st);
     var noted:     settings.Settings  = settings.parse(params, srv.alloc, true);
     var noted_eff: settings.Effective = settings.effective(?noted, srv.alloc, true);
-    settings.effective_dnit(?noted_eff, srv.alloc);
-    settings.dnit(?noted, srv.alloc);
+    settings.effective_dnit(srv.alloc, ?noted_eff);
+    settings.dnit(srv.alloc, ?noted);
 
     # remember whether the client can accept a dynamic watch registration, so
     # `initialized` only sends one when it will be honoured.
@@ -762,19 +724,15 @@ fun handle_initialize(srv: *Server, root: *sj.Value, params: *sj.Value) {
     srv.refresh_tokens = json.boolean(json.member(json.member(ws_caps, "semanticTokens"), "refreshSupport"), false);
     srv.refresh_hints  = json.boolean(json.member(json.member(ws_caps, "inlayHint"), "refreshSupport"), false);
 
-    # negotiate the position encoding both sides will use. utf-16 is the base
-    # default and 1.0's promise; a client offering utf-8 (mach's own byte
-    # offsets) or utf-32 gets it instead. applied to `positions` and echoed
-    # back below so the client uses the same units.
-    val enc: positions.Encoding = negotiate_encoding(
-        json.member2(params, "capabilities", "general"), srv.alloc);
+    # adopt the units both sides count columns in, echoed back below
+    val enc: positions.Encoding = positions.negotiate(params, srv.alloc);
     positions.use_encoding(enc);
 
     var b: json.Buf = json.buf_init(srv.alloc);
     json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
-    json.buf_push_id(?b, json.member(root, "id"));
+    json.buf_push_id(?b, r.id);
     json.buf_push(?b, ",\"result\":{\"capabilities\":{\"positionEncoding\":");
-    json.buf_push_quoted(?b, encoding_name(enc));
+    json.buf_push_quoted(?b, positions.encoding_name(enc));
     json.buf_push(?b, ",\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[");
     json.buf_push(?b, tokens.TOKEN_TYPES);
     json.buf_push(?b, "],\"tokenModifiers\":[");
@@ -782,7 +740,7 @@ fun handle_initialize(srv: *Server, root: *sj.Value, params: *sj.Value) {
     json.buf_push(?b, "]},\"range\":true,\"full\":{\"delta\":true}},\"textDocumentSync\":2,\"hoverProvider\":true,\"definitionProvider\":true,\"typeDefinitionProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"documentSymbolProvider\":true,\"foldingRangeProvider\":true,\"documentFormattingProvider\":true,\"selectionRangeProvider\":true,\"documentHighlightProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"mach lsp\",\"version\":");
     json.buf_push_quoted(?b, base_version.MACH_VERSION);
     json.buf_push(?b, "}}}");
-    send_buf(srv, ?b);
+    send_buf(?b);
 
     srv.status = STATUS_RUNNING;
     trace.log("initialized\n");
@@ -791,16 +749,16 @@ fun handle_initialize(srv: *Server, root: *sj.Value, params: *sj.Value) {
 # once the client signals it is ready, register file watchers for the manifest,
 # lockfile, and source trees so a dep-graph change (pulling deps, editing a dep
 # source) triggers `workspace/didChangeWatchedFiles` and the affected project
-# root is rebuilt. only sent when the client advertised dynamic registration;
+# root is rebuilt. only sent when the client advertised dynamic registration.
 # clients without it fall back to the server's fingerprint check
-fun handle_initialized(srv: *Server) {
+fun handle_initialized(srv: *Server, r: *request.Request) {
     if (!srv.watch_dynamic) { ret; }
     val reg: str = "{\"jsonrpc\":\"2.0\",\"id\":\"mach/registerWatchers\",\"method\":\"client/registerCapability\",\"params\":{\"registrations\":[{\"id\":\"mach-watched-files\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[{\"globPattern\":\"**/mach.toml\"},{\"globPattern\":\"**/mach.lock\"},{\"globPattern\":\"**/*.mach\"}]}}]}}";
-    transport.send_message(reg, srv.alloc);
+    transport.send_message(reg);
     srv.watch_state = WATCH_PENDING;
 }
 
-# accept dynamic watching only after the client acknowledges registration;
+# accept dynamic watching only after the client acknowledges registration.
 # rejection keeps conservative fallback invalidation enabled
 fun handle_response(srv: *Server, root: *sj.Value) {
     if (srv.watch_state != WATCH_PENDING)                                               { ret; }
@@ -813,11 +771,12 @@ fun handle_response(srv: *Server, root: *sj.Value) {
 }
 
 # a save makes the buffer's disk state authoritative again for its root
-fun handle_did_save(srv: *Server, params: *sj.Value) {
-    val uri: str = json.text(json.member2(params, "textDocument", "uri"), srv.alloc);
+fun handle_did_save(srv: *Server, r: *request.Request) {
+    val params: *sj.Value = r.params;
+    val uri:    str       = json.text(json.member2(params, "textDocument", "uri"), srv.alloc);
     if (uri == nil) { ret; }
     project.invalidate_uri(?srv.ws, uri);
-    json.free_str(uri, srv.alloc);
+    json.free_str(srv.alloc, uri);
     after_disk_change(srv);
 }
 
@@ -825,7 +784,7 @@ fun handle_did_save(srv: *Server, params: *sj.Value) {
 #
 # The client may send nothing more for a while, and a fixed manifest must not
 # keep its complaint until it does. A root that never loaded is loaded here, and
-# a rebuild for one that did is started; its result arrives through the build
+# a rebuild for one that did is started. its result arrives through the build
 # worker's wake.
 fun after_disk_change(srv: *Server) {
     if (project.retry_failed(?srv.ws)) { republish_all(srv); }
@@ -835,7 +794,8 @@ fun after_disk_change(srv: *Server) {
 # invalidate every project root whose tree contains a changed file, so the next
 # request rebuilds it from disk. each entry of the notification's `changes`
 # array is invalidated in turn
-fun handle_did_change_watched_files(srv: *Server, params: *sj.Value) {
+fun handle_did_change_watched_files(srv: *Server, r: *request.Request) {
+    val params:  *sj.Value = r.params;
     val changes: *sj.Value = json.member(params, "changes");
     val n:       usize     = json.count(changes);
     var i:       usize     = 0;
@@ -843,7 +803,7 @@ fun handle_did_change_watched_files(srv: *Server, params: *sj.Value) {
         val uri: str = json.text(json.member(json.element(changes, i), "uri"), srv.alloc);
         if (uri != nil) {
             project.invalidate_uri(?srv.ws, uri);
-            json.free_str(uri, srv.alloc);
+            json.free_str(srv.alloc, uri);
         }
         i = i + 1;
     }
@@ -851,20 +811,20 @@ fun handle_did_change_watched_files(srv: *Server, params: *sj.Value) {
 }
 
 # acknowledge a shutdown request and enter the shutting-down phase
-fun handle_shutdown(srv: *Server, root: *sj.Value) {
+fun handle_shutdown(srv: *Server, r: *request.Request) {
     abandon_held(srv, nil, "the server is shutting down");
-    if (json.member(root, "id") != nil) {
+    if (r.id != nil) {
         var b: json.Buf = json.buf_init(srv.alloc);
         json.buf_push(?b, "{\"jsonrpc\":\"2.0\",\"id\":");
-        json.buf_push_id(?b, json.member(root, "id"));
+        json.buf_push_id(?b, r.id);
         json.buf_push(?b, ",\"result\":null}");
-        send_buf(srv, ?b);
+        send_buf(?b);
     }
     srv.status = STATUS_SHUTTING_DOWN;
 }
 
 # exit the process, with code 0 only after a clean shutdown
-fun handle_exit(srv: *Server) {
+fun handle_exit(srv: *Server, r: *request.Request) {
     if (srv.status == STATUS_SHUTTING_DOWN) { srv.exit_code = 0; }
     or                                      { srv.exit_code = 1; }
     srv.status = STATUS_EXITED;
@@ -875,7 +835,7 @@ fun handle_exit(srv: *Server) {
     # `read(2)` on stdin and nothing this thread can do reliably wakes it -
     # closing the descriptor under a blocked reader does not - so the orderly
     # return through `run` is not reachable here. Ending the process is what the
-    # notification asked for; responses are written unbuffered, so nothing that
+    # notification asked for. Responses are written unbuffered, so nothing that
     # was owed to the client is still pending.
     settings.settle_trace(srv.alloc);
     trace.log("=== mach lsp exiting ===\n");
@@ -884,58 +844,60 @@ fun handle_exit(srv: *Server) {
 
 # register the opened document and publish its diagnostics. a manifest is read
 # from disk by a load of its project, so its buffer is not the server's to hold
-fun handle_did_open(srv: *Server, params: *sj.Value) {
-    val doc: *sj.Value = json.member(params, "textDocument");
-    val uri: str       = json.text(json.member(doc, "uri"), srv.alloc);
+fun handle_did_open(srv: *Server, r: *request.Request) {
+    val params: *sj.Value = r.params;
+    val doc:    *sj.Value = json.member(params, "textDocument");
+    val uri:    str       = json.text(json.member(doc, "uri"), srv.alloc);
     if (uri == nil) { ret; }
     if (documents.kind_of(srv.alloc, uri) == documents.KIND_MANIFEST) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
     val text: str = json.text(json.member(doc, "text"), srv.alloc);
     if (text == nil) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
     val version_v: *sj.Value = json.member(doc, "version");
     if (version_v != nil) { publish_for(srv, uri, text, json.number(version_v, 0), true); }
-    json.free_str(text, srv.alloc);
-    json.free_str(uri, srv.alloc);
+    json.free_str(srv.alloc, text);
+    json.free_str(srv.alloc, uri);
 }
 
-# apply the document's new full text and republish diagnostics. only
-# full-document sync (textDocumentSync = 1) is advertised, so the last change
-# entry carries the entire new text
-fun handle_did_change(srv: *Server, params: *sj.Value) {
-    val doc: *sj.Value = json.member(params, "textDocument");
-    val uri: str       = json.text(json.member(doc, "uri"), srv.alloc);
+# apply a change list to the document's text and republish diagnostics. sync is
+# incremental (textDocumentSync = 2), so each entry is a range edit or a whole
+# new text, applied in order
+fun handle_did_change(srv: *Server, r: *request.Request) {
+    val params: *sj.Value = r.params;
+    val doc:    *sj.Value = json.member(params, "textDocument");
+    val uri:    str       = json.text(json.member(doc, "uri"), srv.alloc);
     if (uri == nil) { ret; }
     if (documents.kind_of(srv.alloc, uri) == documents.KIND_MANIFEST) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
     val changes:   *sj.Value = json.member(params, "contentChanges");
     val n:         usize     = json.count(changes);
     val version_v: *sj.Value = json.member(doc, "version");
     if (n == 0 || version_v == nil) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
 
     val text: str = apply_changes(srv, uri, changes, n);
     if (text == nil) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
     publish_for(srv, uri, text, json.number(version_v, 0), false);
-    json.free_str(text, srv.alloc);
-    json.free_str(uri, srv.alloc);
+    json.free_str(srv.alloc, text);
+    json.free_str(srv.alloc, uri);
 }
 
 # build the document's new text from a change list
 #
 # The splice itself lives in `textedit`, shared with the supervisor's replay
-# mirror; this resolves which document is being changed and hands over its
+# mirror. this resolves which document is being changed and hands over its
 # current text as the base.
 # ---
 # srv:     the server
@@ -946,51 +908,45 @@ fun handle_did_change(srv: *Server, params: *sj.Value) {
 fun apply_changes(srv: *Server, uri: str, changes: *sj.Value, n: usize) str {
     val d: *documents.Document = documents.find(?srv.docs, uri);
     if (d == nil) { ret nil; }
-    ret textedit.apply_changes(srv.alloc, d.text, changes, n);
+    ret textedit.apply_changes(srv.alloc, d.text, positions.encoding(), changes, n);
 }
 
 # retire the document, reclaim its cached analysis, and clear its diagnostics.
 # what a manifest shows is what a load published there, which a close leaves be
-fun handle_did_close(srv: *Server, params: *sj.Value) {
-    val uri: str = json.text(json.member2(params, "textDocument", "uri"), srv.alloc);
+fun handle_did_close(srv: *Server, r: *request.Request) {
+    val params: *sj.Value = r.params;
+    val uri:    str       = json.text(json.member2(params, "textDocument", "uri"), srv.alloc);
     if (uri == nil) { ret; }
     if (documents.kind_of(srv.alloc, uri) == documents.KIND_MANIFEST) {
-        json.free_str(uri, srv.alloc);
+        json.free_str(srv.alloc, uri);
         ret;
     }
     abandon_held(srv, uri, "the document was closed");
     val doc: *documents.Document = documents.closing(?srv.docs, uri);
     if (doc != nil) { project.document_closed(?srv.ws, doc); }
-    documents.close(?srv.docs, uri);
-    tokens.forget(?srv.token_memo, uri);
+    val err_closed: err[str] = documents.close(?srv.docs, uri);
+    if (sel err_closed.err) { trace.logf("server: the buffer of a closed document is kept: {}", err_closed.err); }
+    retained.forget(?srv.token_memo, uri);
     diagnostics.clear(srv.alloc, uri);
     republish_all(srv);
-    json.free_str(uri, srv.alloc);
-}
-
-# whether a feature must answer from a snapshot that has caught up with every
-# buffer of its root: a reference list is wrong when incomplete, and a rename or
-# a code action edits text the snapshot no longer describes
-fun needs_current(which: u8) bool {
-    ret which == FEATURE_REFERENCES || which == FEATURE_RENAME
-        || which == FEATURE_PREPARE_RENAME || which == FEATURE_CODE_ACTION;
+    json.free_str(srv.alloc, uri);
 }
 
 # keep the message being handled until its snapshot lands
 #
-# The build that will release it is started here if the slot is free; otherwise
+# The build that will release it is started here if the slot is free. Otherwise
 # the build worker's signal starts it when the running one finishes. Nothing
 # that could swap a snapshot runs here, because this message's tree is live.
-fun hold(srv: *Server, id: *sj.Value, uri: str, d: *documents.Document) bool {
+fun hold(srv: *Server, id: *sj.Value, uri: str) bool {
     if (srv.body == nil || id == nil) { ret false; }
     val token: str = json.id_text(id, srv.alloc);
     if (token == nil) { ret false; }
     val held: bool = parked.push(?srv.held, srv.body, srv.body_len, uri, token);
     # a held request is waiting for a build, which the deadline does not bound
     if (held) { sideband.held(srv.alloc, token, true); }
-    json.free_str(token, srv.alloc);
+    json.free_str(srv.alloc, token);
     if (!held) { ret false; }
-    project.catch_up(?srv.ws, d);
+    project.catch_up(?srv.ws, uri);
     srv.holding = true;
     trace.log("server: holding a request until its snapshot catches up\n");
     ret true;
@@ -1006,38 +962,48 @@ fun send_error_token(srv: *Server, id_token: str, code: i64, message: str) {
     json.buf_push(?b, ",\"message\":");
     json.buf_push_quoted(?b, message);
     json.buf_push(?b, "}}");
-    send_buf(srv, ?b);
+    send_buf(?b);
 }
 
-# route a language-feature request to its handler in `language`
+# the uri of the document a feature request is about, where its `subject` states it: a follow-up on a call hierarchy
+# item names no `textDocument`, only the item's own document
+fun document_of(params: *sj.Value, subject: u8) *sj.Value {
+    if (subject == SUBJECT_NONE) { ret nil; }
+    if (subject == SUBJECT_ITEM) { ret json.member2(params, "item", "uri"); }
+    ret json.member2(params, "textDocument", "uri");
+}
+
+# run a language-feature request
 #
-# the document uri is read once here and passed through; the feature code
+# the document uri is read once here and passed through. the handler
 # resolves the buffer, pivots the cursor, and replies. an unknown or unopened
 # uri still gets a null / empty reply, so the client is never left waiting
-fun handle_feature(srv: *Server, root: *sj.Value, params: *sj.Value, which: u8) {
-    val id: *sj.Value = json.member(root, "id");
-    if (withdrawn(srv, id)) { ret; }
-    val uri: str = json.text(json.member2(params, "textDocument", "uri"), srv.alloc);
+fun run_feature(srv: *Server, r: *request.Request, f: Feature) {
+    if (withdrawn(srv, r.id)) { ret; }
+    r.uri = json.text(document_of(r.params, f.subject), srv.alloc);
+    fin {
+        if (r.uri != nil) { json.free_str(srv.alloc, r.uri); }
+    }
 
     # every feature here answers about mach source. a manifest has none, and
     # null is the nothing every one of these requests may be answered with
-    if (documents.kind_of(srv.alloc, uri) == documents.KIND_MANIFEST) {
-        val id_raw: str = json.id_text(id, srv.alloc);
+    if (r.uri != nil && documents.kind_of(srv.alloc, r.uri) == documents.KIND_MANIFEST) {
+        val id_raw: str = json.id_text(r.id, srv.alloc);
         if (id_raw != nil) { render.reply_null(srv.alloc, id_raw); }
-        json.free_str(uri, srv.alloc);
         ret;
     }
 
     # a request whose answer must be complete or edits text waits for a current
-    # snapshot when one is on its way; every other feature answers now, from
+    # snapshot when one is on its way, and looks at disk first, since a client
+    # need not report a change there. every other feature answers now, from
     # whatever snapshot there is, through its mapping
-    val d: *documents.Document = documents.find(?srv.docs, uri);
-    if (d != nil && project.current_pending(?srv.ws, d)) {
-        if (needs_current(which) && hold(srv, id, uri, d)) {
-            json.free_str(uri, srv.alloc);
-            ret;
+    if (r.uri != nil) {
+        if (f.current) { project.reconcile(?srv.ws, r.uri); }
+        if (project.current_pending(?srv.ws, r.uri)) {
+            if (f.current && hold(srv, r.id, r.uri)) { ret; }
+            val d: *documents.Document = documents.find(?srv.docs, r.uri);
+            if (d != nil && !f.current && project.document_behind(?srv.ws, d)) { srv.served_stale = true; }
         }
-        if (!needs_current(which) && project.document_behind(?srv.ws, d)) { srv.served_stale = true; }
     }
 
     # snapshot compiler epochs so a feature-triggered rebuild republishes the
@@ -1045,73 +1011,15 @@ fun handle_feature(srv: *Server, root: *sj.Value, params: *sj.Value, which: u8) 
     val epoch_before: u32 = project.load_epoch(?srv.ws);
     val sema_before:  u32 = project.sema_epoch(?srv.ws);
 
-    if (which == FEATURE_HOVER)              { language.hover(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri, srv.hover_markdown); }
-    or (which == FEATURE_DEFINITION)         { language.definition(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_TYPE_DEFINITION)    { language.type_definition(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_REFERENCES)         { language.references(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_RENAME)             { language.rename(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_PREPARE_RENAME)     { language.prepare_rename(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_DOCUMENT_SYMBOL)    { language.document_symbol(?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_FOLDING_RANGE)      { folding.folding_range(?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_SELECTION_RANGE)    { selection.selection_range(?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_FORMATTING)         { formatting.formatting(srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_COMPLETION)         { language.completion(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_DOCUMENT_HIGHLIGHT) { language.document_highlight(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_SIGNATURE_HELP)     { signature.signature_help(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_INLAY_HINT)         { hints.inlay_hints(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_SEMANTIC_TOKENS)    { tokens.semantic_tokens(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, ?srv.token_memo, id, params, uri); }
-    or (which == FEATURE_SEMANTIC_RANGE)     { tokens.semantic_tokens_range(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_SEMANTIC_DELTA)     { tokens.semantic_tokens_delta(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, ?srv.token_memo, id, params, uri); }
-    or (which == FEATURE_CODE_ACTION)        { actions.code_actions(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_CALL_PREPARE)       { callhierarchy.prepare(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params, uri); }
-    or (which == FEATURE_CALL_INCOMING)      { callhierarchy.incoming(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params); }
-    or (which == FEATURE_CALL_OUTGOING)      { callhierarchy.outgoing(?srv.ws, ?srv.es, srv.alloc, ?srv.docs, id, params); }
-
-    if (uri != nil) { json.free_str(uri, srv.alloc); }
+    f.handle(r);
 
     if (project.load_epoch(?srv.ws) != epoch_before || project.sema_epoch(?srv.ws) != sema_before) { republish_all(srv); }
-}
-
-# a client lists the position encodings it accepts in `general.positionEncodings`.
-# utf-16 is the base protocol's guarantee and exactly what 1.0 promised, so it
-# stays the fallback when the client offers nothing or nothing better. of what
-# is offered, utf-8 is preferred because it matches mach's byte offsets and
-# needs no conversion at all, then utf-32; utf-16 is chosen only when it is the
-# only option. the choice is set once, here, and drives every conversion in
-# `positions`, the single conversion point.
-fun negotiate_encoding(general: *sj.Value, alloc: *Allocator) positions.Encoding {
-    val encs: *sj.Value = json.member(general, "positionEncodings");
-    if (encs == nil) { ret positions.ENC_UTF16; }
-    val n:         usize = json.count(encs);
-    var has_utf8:  bool  = false;
-    var has_utf32: bool  = false;
-    var i:         usize = 0;
-    for (i < n) {
-        val e: str = json.text(json.element(encs, i), alloc);
-        if (e != nil) {
-            if (str_equals(e, "utf-8"))  { has_utf8 = true; }
-            if (str_equals(e, "utf-32")) { has_utf32 = true; }
-            json.free_str(e, alloc);
-        }
-        i = i + 1;
-    }
-    if (has_utf8)  { ret positions.ENC_UTF8; }
-    if (has_utf32) { ret positions.ENC_UTF32; }
-    ret positions.ENC_UTF16;
-}
-
-# the LSP name for a negotiated encoding, echoed back in ServerCapabilities so
-# the client sends and reads positions in the same units.
-fun encoding_name(e: positions.Encoding) str {
-    if (e == positions.ENC_UTF8)  { ret "utf-8"; }
-    if (e == positions.ENC_UTF32) { ret "utf-32"; }
-    ret "utf-16";
 }
 
 # whether the client's hover capability lists markdown
 #
 # An absent capability means an old client, and the spec's default there is
-# plaintext; an empty list says the same. Markdown is only used when the client
+# plaintext. An empty list says the same. Markdown is only used when the client
 # actually names it.
 fun accepts_markdown(hover: *sj.Value, alloc: *Allocator) bool {
     if (hover == nil) { ret false; }
@@ -1123,7 +1031,7 @@ fun accepts_markdown(hover: *sj.Value, alloc: *Allocator) bool {
         val f: str = json.text(json.element(formats, i), alloc);
         if (f != nil) {
             val md: bool = str_equals(f, "markdown");
-            json.free_str(f, alloc);
+            json.free_str(alloc, f);
             if (md) { ret true; }
         }
         i = i + 1;
@@ -1141,19 +1049,8 @@ fun withdrawn(srv: *Server, id: *sj.Value) bool {
     if (id_token == nil) { ret false; }
     val cancelled: bool = jobs.cancel_take(?srv.cancels, id_token);
     if (cancelled) { send_error(srv, id, REQUEST_CANCELLED, "request cancelled"); }
-    json.free_str(id_token, srv.alloc);
+    json.free_str(srv.alloc, id_token);
     ret cancelled;
-}
-
-# answer workspace/symbol from every loaded root
-fun handle_workspace_symbol(srv: *Server, root: *sj.Value, params: *sj.Value) {
-    val id: *sj.Value = json.member(root, "id");
-    if (withdrawn(srv, id)) { ret; }
-    val id_raw: str = json.id_text(id, srv.alloc);
-    if (id_raw == nil) { ret; }
-    val query: str = json.text(json.member(params, "query"), srv.alloc);
-    workspace.symbols(?srv.ws, srv.alloc, id_raw, query);
-    if (query != nil) { json.free_str(query, srv.alloc); }
 }
 
 # re-publish diagnostics for every open document the given root governs
@@ -1198,14 +1095,14 @@ fun republish_all(srv: *Server) {
 }
 
 # register/update `uri`'s buffer and publish its diagnostics.
-# `is_open` selects open vs change registration; both end in a publish
+# `is_open` selects open vs change registration. both end in a publish
 fun publish_for(srv: *Server, uri: str, text: str, version: i64, is_open: bool) {
     val path: str = uris.path_of(srv.alloc, uri);
     if (path == nil) { ret; }
     var res_documents_opened: res[*documents.Document, str];
     if (is_open) { res_documents_opened = documents.open(?srv.docs, uri, path, text, version); }
     or           { res_documents_opened = documents.change(?srv.docs, uri, text, version); }
-    json.free_str(path, srv.alloc);
+    json.free_str(srv.alloc, path);
 
     if (sel res_documents_opened.err) {
         trace.log("documents: ");
@@ -1220,7 +1117,7 @@ fun publish_for(srv: *Server, uri: str, text: str, version: i64, is_open: bool) 
         ret;
     }
 
-    # The document's text and revision are recorded above; analyzing it is what
+    # The document's text and revision are recorded above. Analyzing it is what
     # costs. While more input is already queued, that analysis would be thrown
     # away by the very next message, so a burst of keystrokes coalesces into one
     # analysis of the newest text instead of one per revision. The message that
@@ -1271,15 +1168,24 @@ fun send_error(srv: *Server, id: *sj.Value, code: i64, message: str) {
     json.buf_push(?b, ",\"message\":");
     json.buf_push_quoted(?b, message);
     json.buf_push(?b, "}}");
-    send_buf(srv, ?b);
+    send_buf(?b);
 }
 
 # frame and send a buffer's contents, then release it
-fun send_buf(srv: *Server, b: *json.Buf) {
+fun send_buf(b: *json.Buf) {
     val msg: str = json.buf_str(b);
     if (msg != nil) {
-        transport.send_message(msg, srv.alloc);
+        transport.send_message(msg);
         render.note_response();
     }
     json.buf_dnit(b);
+}
+
+test method_named__finds_every_row_once {
+    var i: usize = 0;
+    for (i < METHOD_COUNT) {
+        if (method_named(METHODS[i].name) != ?METHODS[i]) { ret 1; }
+        i = i + 1;
+    }
+    if (method_named("textDocument/unknown") != nil) { ret 2; }
 }

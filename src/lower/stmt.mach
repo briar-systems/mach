@@ -14,8 +14,9 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
-use std.types.string.str_len;
+use std.types.string.str_view;
 use std.types.view.View;
+use std.types.view.view_eq;
 
 use A: std.allocator;
 
@@ -35,10 +36,17 @@ use mach.front.comptime.intrinsic;
 use comptime_scope: mach.front.comptime.scope;
 use comptime_value: mach.front.comptime.value;
 use mach.front.resolve;
+use sema_binding: mach.front.sema.binding;
+use lower_alias:  mach.lower.alias;
 use mach.lower.builder;
-use lower_context: mach.lower.context;
-use lower_expr:    mach.lower.expr;
+use lower_context:  mach.lower.context;
+use lower_debug:    mach.lower.debug;
+use lower_evaluate: mach.lower.evaluate;
+use lower_expr:     mach.lower.expr;
 use mach.lower.irt;
+use mach.lower.irtype;
+use mach.lower.secrecy;
+use lower_slot: mach.lower.slot;
 use mach.lower.storage;
 use mach.lower.value;
 use report_phase: mach.report.phase;
@@ -49,6 +57,7 @@ use masc_operand:  masc.core.operand;
 use mset:          masc.core.set;
 use masc_inline:   masc.inline;
 use mirl_assembly: mirl.ir.assembly;
+use mirl_debug:    mirl.ir.debug.record;
 use mirl_global:   mirl.ir.global;
 use mirl.ir.id;
 use mirl_types: mirl.ir.type.table;
@@ -83,6 +92,7 @@ pub fun lower_stmt(ctx: *lower_context.LowerContext, sid: ast_id.StmtId) err[fai
     ret err_lowered;
 }
 
+# lower a statement by its kind, at the location its caller set
 fun lower_stmt_kind(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt.Stmt) err[fail.Fail] {
     val k: ast_stmt.StmtKind = s.kind;
 
@@ -91,7 +101,7 @@ fun lower_stmt_kind(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *as
         if (sel opt_waiting.some) { ret lower_binding(ctx, opt_waiting.some.decl, opt_waiting.some.init); }
         ret lower_expr_stmt(ctx, s);
     }
-    if (k == ast_stmt.STMT_KIND_BLOCK)         { ret lower_block(ctx, s); }
+    if (k == ast_stmt.STMT_KIND_BLOCK)         { ret lower_block(ctx, sid, s); }
     if (k == ast_stmt.STMT_KIND_IF)            { ret lower_if(ctx, s); }
     if (k == ast_stmt.STMT_KIND_FOR)           { ret lower_for(ctx, s); }
     if (k == ast_stmt.STMT_KIND_RET)           { ret lower_ret(ctx, s); }
@@ -175,7 +185,7 @@ fun unmoved(ctx: *lower_context.LowerContext, sym: resolve.SymbolId) bool {
 # ---
 # sym:     the candidate
 # returns: the returns of it by name found so far
-# pairs:   whether later locals that may be the slot are judged against it; off while one is judged on its own
+# pairs:   whether later locals that may be the slot are judged against it. off while one is judged on its own
 # holds:   set once a statement walked holds a declaration of such a local
 rec Scan {
     sym:     resolve.SymbolId;
@@ -212,7 +222,7 @@ fun scan_stmt(ctx: *lower_context.LowerContext, scan: *Scan, sid: ast_id.StmtId,
     val k: ast_stmt.StmtKind = s.kind;
     if (k == ast_stmt.STMT_KIND_FIN) { ret false; }
     if (k == ast_stmt.STMT_KIND_RET) {
-        val res_expression: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, s.data.ret_.value);
+        val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, s.data.ret_.value);
         if (sel res_expression.err) { ret false; }
         if (res_expression.ok.kind == ast_expr.EXPR_KIND_IDENT && resolve.symbol_same(lower_context.expr_symbol_of(ctx, s.data.ret_.value), scan.sym)) {
             scan.returns = scan.returns + 1;
@@ -249,21 +259,10 @@ fun scan_stmt(ctx: *lower_context.LowerContext, scan: *Scan, sid: ast_id.StmtId,
         ret true;
     }
     if (k == ast_stmt.STMT_KIND_COMPTIME_IF) {
-        var b: u32 = 0;
-        for (b < s.data.comptime_if.branches_len) {
-            val branch_ix: u32 = s.data.comptime_if.branches_start + b;
-            if (branch_ix::usize >= ctx.scope.a.comptime_branches.len) { ret false; }
-            val branch: *ast_decl.ComptimeBranch = ?ctx.scope.a.comptime_branches.data[branch_ix];
-            var active: bool                     = true;
-            if (!ast_id.expr_is_nil(branch.cond)) {
-                val opt_verdict: opt[bool] = lower_context.gate_of(ctx, branch.cond);
-                if (sel opt_verdict.none) { ret false; }
-                active = opt_verdict.some;
-            }
-            if (active) { ret scan_list(ctx, scan, branch.body_start, branch.body_start + branch.body_len); }
-            b = b + 1;
-        }
-        ret true;
+        val res_arm: res[opt[*ast_decl.ComptimeBranch], fail.Fail] = taken_arm(ctx, s);
+        if (sel res_arm.err)     { ret false; }
+        if (sel res_arm.ok.none) { ret true; }
+        ret scan_list(ctx, scan, res_arm.ok.some.body_start, res_arm.ok.some.body_start + res_arm.ok.some.body_len);
     }
     if (k == ast_stmt.STMT_KIND_COMPTIME_EACH) { ret !list_exits(ctx, s.data.comptime_each.body_start, s.data.comptime_each.body_len, 0); }
     ret true;
@@ -272,7 +271,7 @@ fun scan_stmt(ctx: *lower_context.LowerContext, scan: *Scan, sid: ast_id.StmtId,
 # whether any of the `len` statements from `start` of the statement id table, or one nested in them, is a return, a
 # `fin` or a declaration, anything not read taken to be
 fun list_exits(ctx: *lower_context.LowerContext, start: u32, len: u32, depth: u32) bool {
-    if (depth > lower_expr.NAMES_DEPTH) { ret true; }
+    if (depth > lower_alias.NAMES_DEPTH) { ret true; }
     var i: u32 = 0;
     for (i < len) {
         val pool_ix: u32 = start + i;
@@ -285,6 +284,8 @@ fun list_exits(ctx: *lower_context.LowerContext, start: u32, len: u32, depth: u3
     ret false;
 }
 
+# whether the statement `s`, or one nested in it, is a return, a `fin` or a declaration, `depth` statements into the
+# reading
 fun stmt_exits(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt, depth: u32) bool {
     val k: ast_stmt.StmtKind = s.kind;
     if (k == ast_stmt.STMT_KIND_RET || k == ast_stmt.STMT_KIND_FIN || k == ast_stmt.STMT_KIND_DECL) { ret true; }
@@ -322,7 +323,7 @@ fun may_hold(ctx: *lower_context.LowerContext, did: ast_id.DeclId, start: u32, e
     val d: *ast_decl.Decl = opt_decl.some;
     if (d.kind != ast_decl.DECL_KIND_VAL && d.kind != ast_decl.DECL_KIND_VAR) { ret opt[resolve.SymbolId].none{}; }
     val tid:    type_kind.TypeId     = lower_context.decl_type_of(ctx, did);
-    val res_ir: res[Type, fail.Fail] = lower_context.lower_type(ctx, tid);
+    val res_ir: res[Type, fail.Fail] = irtype.lower_type(ctx, tid);
     if (sel res_ir.err)                              { ret opt[resolve.SymbolId].none{}; }
     if (!irt.same(res_ir.ok, ctx.current.ir_result)) { ret opt[resolve.SymbolId].none{}; }
     val sym: resolve.SymbolId = decl_symbol_of(ctx, did);
@@ -338,43 +339,43 @@ fun may_hold(ctx: *lower_context.LowerContext, did: ast_id.DeclId, start: u32, e
 # or a tag literal whose payload is such a call or a scalar, all evaluated before the payload's store, of a tag that is
 # not zeroed whole first (`lower_expr.case_literal`)
 fun slot_safe(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, sym: resolve.SymbolId) bool {
-    if (!lower_expr.expr_names(ctx, eid, sym, 0)) { ret true; }
-    val res_expression: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, eid);
+    if (!lower_alias.expr_names(ctx, eid, sym, 0)) { ret true; }
+    val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, eid);
     if (sel res_expression.err)                            { ret false; }
     if (res_expression.ok.kind == ast_expr.EXPR_KIND_CALL) { ret true; }
     val opt_payload: opt[ast_id.ExprId] = lower_expr.case_literal(ctx, eid);
     if (sel opt_payload.none) { ret false; }
     val payload:     ast_id.ExprId                 = opt_payload.some;
-    val res_payload: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, payload);
+    val res_payload: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, payload);
     if (sel res_payload.err)                            { ret false; }
     if (res_payload.ok.kind == ast_expr.EXPR_KIND_CALL) { ret true; }
-    val res_ir: res[Type, fail.Fail] = lower_context.lower_type(ctx, lower_context.expr_type_of(ctx, payload));
+    val res_ir: res[Type, fail.Fail] = irtype.lower_type(ctx, lower_context.expr_type_of(ctx, payload));
     if (sel res_ir.err) { ret false; }
     ret !irt.is_aggregate(?ctx.m.types, res_ir.ok) && !irt.is_vector(?ctx.m.types, res_ir.ok);
 }
 
 # whether the statement `sid` may name the local `sym`, anything not read taken to
 fun stmt_names(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, sym: resolve.SymbolId, depth: u32) bool {
-    if (ast_id.stmt_is_nil(sid))        { ret false; }
-    if (depth > lower_expr.NAMES_DEPTH) { ret true; }
+    if (ast_id.stmt_is_nil(sid))         { ret false; }
+    if (depth > lower_alias.NAMES_DEPTH) { ret true; }
     val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, sid);
     if (sel opt_stmt.none) { ret true; }
     val s: *ast_stmt.Stmt    = opt_stmt.some;
     val k: ast_stmt.StmtKind = s.kind;
     val d: u32               = depth + 1;
-    if (k == ast_stmt.STMT_KIND_EXPR)  { ret lower_expr.expr_names(ctx, s.data.expr.expr, sym, d); }
-    if (k == ast_stmt.STMT_KIND_RET)   { ret lower_expr.expr_names(ctx, s.data.ret_.value, sym, d); }
+    if (k == ast_stmt.STMT_KIND_EXPR)  { ret lower_alias.expr_names(ctx, s.data.expr.expr, sym, d); }
+    if (k == ast_stmt.STMT_KIND_RET)   { ret lower_alias.expr_names(ctx, s.data.ret_.value, sym, d); }
     if (k == ast_stmt.STMT_KIND_BLOCK) { ret list_names(ctx, s.data.block.stmts_start, s.data.block.stmts_len, sym, d); }
     if (k == ast_stmt.STMT_KIND_IF) {
-        ret lower_expr.expr_names(ctx, s.data.if_.cond, sym, d) || stmt_names(ctx, s.data.if_.then_block, sym, d) || stmt_names(ctx, s.data.if_.else_block, sym, d);
+        ret lower_alias.expr_names(ctx, s.data.if_.cond, sym, d) || stmt_names(ctx, s.data.if_.then_block, sym, d) || stmt_names(ctx, s.data.if_.else_block, sym, d);
     }
-    if (k == ast_stmt.STMT_KIND_FOR) { ret lower_expr.expr_names(ctx, s.data.for_.cond, sym, d) || stmt_names(ctx, s.data.for_.body, sym, d); }
+    if (k == ast_stmt.STMT_KIND_FOR) { ret lower_alias.expr_names(ctx, s.data.for_.cond, sym, d) || stmt_names(ctx, s.data.for_.body, sym, d); }
     if (k == ast_stmt.STMT_KIND_FIN) { ret stmt_names(ctx, s.data.fin_.body, sym, d); }
     if (k == ast_stmt.STMT_KIND_DECL) {
         val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(ctx.scope.a, s.data.decl.decl);
         if (sel opt_decl.none)                                                                            { ret true; }
         if (opt_decl.some.kind != ast_decl.DECL_KIND_VAL && opt_decl.some.kind != ast_decl.DECL_KIND_VAR) { ret false; }
-        ret lower_expr.expr_names(ctx, opt_decl.some.data.bind.init, sym, d);
+        ret lower_alias.expr_names(ctx, opt_decl.some.data.bind.init, sym, d);
     }
     if (k == ast_stmt.STMT_KIND_ASM)                                                                              { ret resolve.asm_names(ctx.scope.rr, sid, sym); }
     if (k == ast_stmt.STMT_KIND_BRK || k == ast_stmt.STMT_KIND_CNT || k == ast_stmt.STMT_KIND_COMPTIME_DIRECTIVE) { ret false; }
@@ -419,12 +420,117 @@ fun lower_expr_stmt(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fai
     ret err[fail.Fail].ok{};
 }
 
-fun lower_block(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
-    val mark:  u32 = lower_context.fin_count(ctx);
-    val scope: u32 = lower_context.scope_count(ctx);
+# which locals of a block are looked for
+# ---
+# any:    every one
+# hiding: those that take the name of a parameter
+tag Sought: u8 {
+    any;
+    hiding: Params;
+}
+
+# the parameters of the function being built
+# ---
+# start: the first in the pool of typed names
+# len:   how many it has
+rec Params {
+    start: u32;
+    len:   u32;
+}
+
+# whether the `len` statements of the pool from `start` declare a local that is sought in the block they stand in: one
+# of them does, or a statement of an arm a `$if` among them takes, and not one of a block of its own
+fun declares(ctx: *lower_context.LowerContext, start: u32, len: u32, sought: Sought) res[bool, fail.Fail] {
+    var i: u32 = 0;
+    for (i < len) {
+        val pool_ix: u32 = start + i;
+        if (pool_ix::usize >= ctx.scope.a.stmt_ids.len) { ret res[bool, fail.Fail].err{fail.message("lower: statement list index out of range")}; }
+        val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, ctx.scope.a.stmt_ids.data[pool_ix]);
+        i = i + 1;
+        if (sel opt_stmt.none) { cnt; }
+        val s: *ast_stmt.Stmt = opt_stmt.some;
+        if (s.kind == ast_stmt.STMT_KIND_DECL) {
+            if (binds_sought(ctx, s.data.decl.decl, sought)) { ret res[bool, fail.Fail].ok{true}; }
+        }
+        or (s.kind == ast_stmt.STMT_KIND_COMPTIME_IF) {
+            val res_arm: res[opt[*ast_decl.ComptimeBranch], fail.Fail] = taken_arm(ctx, s);
+            if (sel res_arm.err)     { ret res[bool, fail.Fail].err{res_arm.err}; }
+            if (sel res_arm.ok.none) { cnt; }
+            val arm:       *ast_decl.ComptimeBranch = res_arm.ok.some;
+            val res_inner: res[bool, fail.Fail]     = declares(ctx, arm.body_start, arm.body_len, sought);
+            if (sel res_inner.err) { ret res_inner; }
+            if (res_inner.ok)      { ret res_inner; }
+        }
+    }
+    ret res[bool, fail.Fail].ok{false};
+}
+
+# whether the declaration `did` is of a local that is sought
+fun binds_sought(ctx: *lower_context.LowerContext, did: ast_id.DeclId, sought: Sought) bool {
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(ctx.scope.a, did);
+    if (sel opt_decl.none) { ret false; }
+    val d: *ast_decl.Decl = opt_decl.some;
+    if (d.kind != ast_decl.DECL_KIND_VAL && d.kind != ast_decl.DECL_KIND_VAR) { ret false; }
+    if (sel sought.any)                                                       { ret true; }
+
+    val src:    str              = lower_context.module_source(ctx);
+    val name:   base_source.Span = d.data.bind.name;
+    val params: Params           = sought.hiding;
+    var i:      u32              = 0;
+    for (i < params.len) {
+        val other: base_source.Span = ctx.scope.a.typed_names.data[params.start + i].name;
+        if (view_eq(View{data: (?src[name.offset])::str, len: name.len}, View{data: (?src[other.offset])::str, len: other.len})) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# lower the body of the function being built, whose block a debugger reads the locals of beside the parameters unless
+# one takes the name of a parameter it then hides
+# ---
+# ctx:   the lowering context
+# body:  the body's statement
+# start: the first of the function's parameters in the pool of typed names
+# len:   how many it has
+# ret:   ok, or the failure located at the statement
+pub fun lower_body(ctx: *lower_context.LowerContext, body: ast_id.StmtId, start: u32, len: u32) err[fail.Fail] {
+    if (ctx.debug) {
+        val res_hides: res[bool, fail.Fail] = hides_param(ctx, body, Params{start: start, len: len});
+        if (sel res_hides.err) { ret err[fail.Fail].err{res_hides.err}; }
+        if (!res_hides.ok)     { ctx.current.beside = body; }
+    }
+    ret lower_stmt(ctx, body);
+}
+
+# whether a local of the block `body` itself takes the name of one of `params`
+fun hides_param(ctx: *lower_context.LowerContext, body: ast_id.StmtId, params: Params) res[bool, fail.Fail] {
+    val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, body);
+    if (sel opt_stmt.none)                              { ret res[bool, fail.Fail].ok{false}; }
+    if (opt_stmt.some.kind != ast_stmt.STMT_KIND_BLOCK) { ret res[bool, fail.Fail].ok{false}; }
+    ret declares(ctx, opt_stmt.some.data.block.stmts_start, opt_stmt.some.data.block.stmts_len, Sought.hiding{params});
+}
+
+# open a debug scope for the source block of the `len` statements of the pool from `start` where it declares a local
+fun open_block(ctx: *lower_context.LowerContext, start: u32, len: u32) err[fail.Fail] {
+    if (!ctx.debug) { ret err[fail.Fail].ok{}; }
+    val res_declares: res[bool, fail.Fail] = declares(ctx, start, len, Sought.any{});
+    if (sel res_declares.err) { ret err[fail.Fail].err{res_declares.err}; }
+    if (!res_declares.ok)     { ret err[fail.Fail].ok{}; }
+    ret lower_debug.open_scope(ctx);
+}
+
+fun lower_block(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt.Stmt) err[fail.Fail] {
+    val mark:  u32                   = lower_context.fin_count(ctx);
+    val scope: u32                   = lower_context.scope_count(ctx);
+    val outer: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
     fin {
         lower_context.pop_fins_to(ctx, mark);
         lower_context.pop_scopes_to(ctx, scope);
+        builder.set_scope(?ctx.builder, outer);
+    }
+    if (!ast_id.stmt_same(sid, ctx.current.beside)) {
+        val err_opened: err[fail.Fail] = open_block(ctx, s.data.block.stmts_start, s.data.block.stmts_len);
+        if (sel err_opened.err) { ret err_opened; }
     }
     val err_body: err[fail.Fail] = lower_stmt_list(ctx, s.data.block.stmts_start, s.data.block.stmts_len);
     if (sel err_body.err)                    { ret err_body; }
@@ -452,6 +558,8 @@ fun branch_scoped(ctx: *lower_context.LowerContext, cond: ast_id.ExprId, yes: id
     ret err_no;
 }
 
+# lower an `if` chain: a branch on the condition, the arms in blocks of their own, and one block after them where any
+# arm falls through
 fun lower_if(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
     val res_then: res[id.Block, fail.Fail] = builder.block_make(?ctx.builder);
     if (sel res_then.err) {
@@ -498,6 +606,8 @@ fun lower_if(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail]
     ret err[fail.Fail].ok{};
 }
 
+# lower a `for`: a header that tests the condition, the body, and the block a `brk` goes to. the `fin` blocks open where
+# the loop starts are not replayed by an exit that stays inside it
 fun lower_for(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
     val res_header: res[id.Block, fail.Fail] = builder.block_make(?ctx.builder);
     if (sel res_header.err) {
@@ -559,6 +669,7 @@ fun lower_for(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail
     ret err[fail.Fail].ok{};
 }
 
+# lower a `ret`: its value is computed first, then every open `fin` replays, then the function returns it
 fun lower_ret(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
     if (!ast_id.expr_is_nil(s.data.ret_.value) && lower_context.returns_whole(ctx)) {
         # an aggregate held whole travels to the one exit as its parameter, read whole at once,
@@ -635,12 +746,13 @@ fun lower_ret(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail
     if (sel err_fins.err)                    { ret err_fins; }
     if (lower_context.block_terminated(ctx)) { ret err[fail.Fail].ok{}; }
 
-    if (lower_context.is_void_ir(ctx, ctx.current.ir_result)) {
+    if (lower_context.is_void_ir(ctx.current.ir_result)) {
         ret lower_context.leave(ctx, value.none());
     }
-    ret lower_context.leave(ctx, zero_const(ctx, ctx.current.ir_result));
+    ret lower_context.leave(ctx, zero_const(ctx.current.ir_result));
 }
 
+# leave the innermost loop: the `fin` bodies and scopes opened inside it end, then its exit is branched to
 fun lower_brk(ctx: *lower_context.LowerContext) err[fail.Fail] {
     val lf: *lower_context.LoopFrame = lower_context.current_loop(ctx);
     if (lf == nil) { ret err[fail.Fail].err{fail.message("lower: brk outside a loop")}; }
@@ -658,6 +770,7 @@ fun lower_brk(ctx: *lower_context.LowerContext) err[fail.Fail] {
     ret builder.emit_br(?ctx.builder, exit);
 }
 
+# start the innermost loop over: the `fin` bodies and scopes opened inside it end, then its header is branched to
 fun lower_cnt(ctx: *lower_context.LowerContext) err[fail.Fail] {
     val lf: *lower_context.LoopFrame = lower_context.current_loop(ctx);
     if (lf == nil) { ret err[fail.Fail].err{fail.message("lower: cnt outside a loop")}; }
@@ -686,13 +799,50 @@ fun replay_fins_from(ctx: *lower_context.LowerContext, floor: u32) err[fail.Fail
     for (i > floor) {
         i = i - 1;
         if (lower_context.block_terminated(ctx)) { ret err[fail.Fail].ok{}; }
-        val body: ast_id.StmtId = lower_context.fin_at(ctx, i);
-        if (!ast_id.stmt_is_nil(body)) {
-            val err_body: err[fail.Fail] = lower_stmt(ctx, body);
-            if (sel err_body.err) { ret err_body; }
-        }
+        val opt_fin: opt[lower_context.Fin] = lower_context.fin_at(ctx, i);
+        if (sel opt_fin.none) { ret err[fail.Fail].err{fail.message("lower: a `fin` block closed before its replay")}; }
+        val err_body: err[fail.Fail] = lower_fin_body(ctx, opt_fin.some);
+        if (sel err_body.err) { ret err_body; }
     }
     ret err[fail.Fail].ok{};
+}
+
+# the body of the `fin` block `f`, in the debug scope of the block that opened it and read in the `$each` copy that did.
+# an exit from a copy inside that one sets aside what the inner copies bind
+fun lower_fin_body(ctx: *lower_context.LowerContext, f: lower_context.Fin) err[fail.Fail] {
+    val scope: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
+    fin { builder.set_scope(?ctx.builder, scope); }
+    builder.set_scope(?ctx.builder, f.scope);
+    if (f.frame == ctx.scope.frame) { ret lower_stmt(ctx, f.body); }
+
+    var elements: collections_vector.Vector[lower_context.EachElement] = collections_vector.init[lower_context.EachElement](ctx.s.alloc);
+    fin { collections_vector.dnit[lower_context.EachElement](?elements); }
+    var at: usize = f.elements;
+    for (at < ctx.elements.len) {
+        val res_kept: res[usize, A.Error] = collections_vector.push[lower_context.EachElement](?elements, ctx.elements.data[at]);
+        if (sel res_kept.err) { ret err[fail.Fail].err{fail.refused(res_kept.err)}; }
+        at = at + 1;
+    }
+    var bindings: collections_vector.Vector[comptime_scope.NamedConst] = collections_vector.init[comptime_scope.NamedConst](ctx.s.alloc);
+    fin { collections_vector.dnit[comptime_scope.NamedConst](?bindings); }
+    val err_lifted: err[fail.Fail] = comptime_scope.lift_bindings(ctx.scope.ctx, f.bindings, ?bindings);
+    if (sel err_lifted.err) { ret err_lifted; }
+    collections_vector.truncate[lower_context.EachElement](?ctx.elements, f.elements);
+
+    val frame: u32 = ctx.scope.frame;
+    ctx.scope.frame = f.frame;
+    val err_body: err[fail.Fail] = lower_stmt(ctx, f.body);
+    ctx.scope.frame = frame;
+
+    val err_returned: err[fail.Fail] = comptime_scope.return_bindings(ctx.scope.ctx, ?bindings);
+    if (sel err_returned.err) { ret err_returned; }
+    at = 0;
+    for (at < elements.len) {
+        val res_back: res[usize, A.Error] = collections_vector.push[lower_context.EachElement](?ctx.elements, elements.data[at]);
+        if (sel res_back.err) { ret err[fail.Fail].err{fail.refused(res_back.err)}; }
+        at = at + 1;
+    }
+    ret err_body;
 }
 
 # a `var` of pointer type declared with no initializer, on a target whose pointers are logical or physical by where
@@ -708,7 +858,7 @@ fun lower_decl_stmt(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fai
     }
     val d: *ast_decl.Decl = opt_decl.some;
     if (d.kind != ast_decl.DECL_KIND_VAR || !ast_id.expr_is_nil(d.data.bind.init) || !builder.classes(?ctx.builder)) { ret lower_binding(ctx, did, d.data.bind.init); }
-    val res_ty: res[Type, fail.Fail] = lower_context.lower_type(ctx, lower_context.decl_type_of(ctx, did));
+    val res_ty: res[Type, fail.Fail] = irtype.lower_type(ctx, lower_context.decl_type_of(ctx, did));
     if (sel res_ty.err)                       { ret err[fail.Fail].err{res_ty.err}; }
     if (!irt.is_ptr(?ctx.m.types, res_ty.ok)) { ret lower_binding(ctx, did, d.data.bind.init); }
     val opt_first: opt[lower_context.Waiting] = first_assignment(ctx, did, ctx.current.rest_start, ctx.current.rest_end);
@@ -730,16 +880,16 @@ fun first_assignment(ctx: *lower_context.LowerContext, did: ast_id.DeclId, start
             val opt_stmt: opt[*ast_stmt.Stmt] = ast.get_stmt(ctx.scope.a, sid);
             if (sel opt_stmt.none)                             { ret none; }
             if (opt_stmt.some.kind != ast_stmt.STMT_KIND_EXPR) { ret none; }
-            val res_expression: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, opt_stmt.some.data.expr.expr);
+            val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, opt_stmt.some.data.expr.expr);
             if (sel res_expression.err)                                                                                         { ret none; }
             if (res_expression.ok.kind != ast_expr.EXPR_KIND_BINARY || res_expression.ok.data.binary.op != ast_expr.BIN_ASSIGN) { ret none; }
             val lhs:     ast_id.ExprId                 = res_expression.ok.data.binary.lhs;
             val rhs:     ast_id.ExprId                 = res_expression.ok.data.binary.rhs;
-            val res_lhs: res[ast_expr.Expr, fail.Fail] = lower_context.expression(ctx, lhs);
+            val res_lhs: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, lhs);
             if (sel res_lhs.err)                                                   { ret none; }
             if (res_lhs.ok.kind != ast_expr.EXPR_KIND_IDENT)                       { ret none; }
             if (!resolve.symbol_same(lower_context.expr_symbol_of(ctx, lhs), sym)) { ret none; }
-            if (lower_expr.expr_names(ctx, rhs, sym, 0))                           { ret none; }
+            if (lower_alias.expr_names(ctx, rhs, sym, 0))                          { ret none; }
             ret opt[lower_context.Waiting].some{lower_context.Waiting{at: sid, decl: did, init: rhs}};
         }
         i = i + 1;
@@ -760,7 +910,7 @@ fun lower_binding(ctx: *lower_context.LowerContext, did: ast_id.DeclId, from: as
         ret err[fail.Fail].ok{};
     }
 
-    val res_slot_ty: res[Type, fail.Fail] = lower_context.lower_type(ctx, lower_context.decl_type_of(ctx, did));
+    val res_slot_ty: res[Type, fail.Fail] = irtype.lower_type(ctx, lower_context.decl_type_of(ctx, did));
     if (sel res_slot_ty.err) {
         ret err[fail.Fail].err{res_slot_ty.err};
     }
@@ -800,15 +950,15 @@ fun lower_binding(ctx: *lower_context.LowerContext, did: ast_id.DeclId, from: as
                 # a pointer with no representation in memory has no slot to describe it, so it is
                 # described by its value
                 if (builder.unheld(?ctx.builder, storage_ty)) {
-                    ret lower_context.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, opt_early.some, opt[value.Value].none{});
+                    ret lower_debug.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, opt_early.some, opt[value.Value].none{});
                 }
                 # a debugger reads the value for its whole scope, past the last use the code makes
                 # of it, so it is written once to a slot the variable is described by
-                val res_seen: res[value.Value, fail.Fail] = lower_context.local_for(ctx, lower_context.decl_type_of(ctx, did), slot_ty);
+                val res_seen: res[value.Value, fail.Fail] = lower_slot.local_for(ctx, lower_context.decl_type_of(ctx, did), slot_ty);
                 if (sel res_seen.err) { ret err[fail.Fail].err{res_seen.err}; }
                 val err_kept: err[fail.Fail] = builder.emit_store(?ctx.builder, opt_early.some, res_seen.ok);
                 if (sel err_kept.err) { ret err_kept; }
-                ret lower_context.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, opt_early.some, opt[value.Value].some{res_seen.ok});
+                ret lower_debug.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, opt_early.some, opt[value.Value].some{res_seen.ok});
             }
         }
     }
@@ -818,11 +968,11 @@ fun lower_binding(ctx: *lower_context.LowerContext, did: ast_id.DeclId, from: as
     if (names_result(ctx, sym, storage_ty, ctx.current.rest_start, ctx.current.rest_end)) {
         res_slot = lower_context.result_slot(ctx);
         if (sel res_slot.ok) {
-            val err_stated: err[fail.Fail] = lower_context.state_slot(ctx, res_slot.ok, lower_context.decl_type_of(ctx, did), storage_ty);
+            val err_stated: err[fail.Fail] = lower_slot.state_slot(ctx, res_slot.ok, lower_context.decl_type_of(ctx, did), storage_ty);
             if (sel err_stated.err) { ret err_stated; }
         }
     }
-    or { res_slot = lower_context.local_for(ctx, lower_context.decl_type_of(ctx, did), storage_ty); }
+    or { res_slot = lower_slot.local_for(ctx, lower_context.decl_type_of(ctx, did), storage_ty); }
     if (sel res_slot.err) {
         ret err[fail.Fail].err{res_slot.err};
     }
@@ -865,7 +1015,7 @@ fun lower_binding(ctx: *lower_context.LowerContext, did: ast_id.DeclId, from: as
         birth_val = slot;
     }
     or {
-        val zc:        value.Value    = zero_const(ctx, slot_ty);
+        val zc:        value.Value    = zero_const(slot_ty);
         val err_store: err[fail.Fail] = lower_expr.store_stated(ctx, zc, slot, lower_context.decl_type_of(ctx, did), builder.UNMARKED);
         if (sel err_store.err) { ret err_store; }
         birth_val = zc;
@@ -876,7 +1026,7 @@ fun lower_binding(ctx: *lower_context.LowerContext, did: ast_id.DeclId, from: as
     }
 
     if (ctx.debug) {
-        ret lower_context.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, birth_val, opt[value.Value].some{slot});
+        ret lower_debug.emit_dbg_birth(ctx, d.data.bind.name, lower_context.decl_type_of(ctx, did), opt[u32].none{}, birth_val, opt[value.Value].some{slot});
     }
     ret err[fail.Fail].ok{};
 }
@@ -912,11 +1062,11 @@ fun bound_points(ctx: *lower_context.LowerContext, sym: resolve.SymbolId) res[mi
     if (opt_types_entry.some.kind != type_kind.TYPE_POINTER) { ret res[mirl_assembly.Points, fail.Fail].ok{unstated}; }
     val base: type_kind.TypeId = opt_types_entry.some.data.pointer.base;
     if (!lower_context.type_contains_secret(ctx, base)) { ret res[mirl_assembly.Points, fail.Fail].ok{mirl_assembly.Points.public{}}; }
-    val res_lower_type: res[Type, fail.Fail] = lower_context.lower_type(ctx, base);
+    val res_lower_type: res[Type, fail.Fail] = irtype.lower_type(ctx, base);
     if (sel res_lower_type.err) { ret res[mirl_assembly.Points, fail.Fail].err{res_lower_type.err}; }
     var ranges: collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](ctx.s.alloc);
     fin { collections_vector.dnit[mirl_global.Range](?ranges); }
-    val res_held: res[mirl_global.Secrecy, fail.Fail] = lower_context.global_secrecy(ctx, base, res_lower_type.ok, ?ranges);
+    val res_held: res[mirl_global.Secrecy, fail.Fail] = secrecy.global_secrecy(ctx, base, res_lower_type.ok, ?ranges);
     if (sel res_held.err)      { ret res[mirl_assembly.Points, fail.Fail].err{res_held.err}; }
     if (sel res_held.ok.whole) { ret res[mirl_assembly.Points, fail.Fail].ok{mirl_assembly.Points.secret{}}; }
     ret res[mirl_assembly.Points, fail.Fail].ok{unstated};
@@ -969,7 +1119,8 @@ fun lower_asm(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt
 
     var binds: collections_vector.Vector[resolve.AsmBind] = collections_vector.init[resolve.AsmBind](ctx.s.alloc);
     fin { collections_vector.dnit[resolve.AsmBind](?binds); }
-    val err_asm_binds_at: err[fail.Fail] = resolve.asm_binds_at(ctx.scope.rr, sid, ?binds);
+    var in:               sema_binding.Reading = lower_context.reading(ctx);
+    val err_asm_binds_at: err[fail.Fail]       = sema_binding.asm_binds(?in, sid, ?binds);
     if (sel err_asm_binds_at.err) { ret err_asm_binds_at; }
     if (binds.len > mirl_assembly.MOST_OPERANDS::usize) {
         report_phase.reject(?ctx.status);
@@ -1000,7 +1151,7 @@ fun lower_asm(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt
             }
             held = res_constant.ok.some;
             # the block may write a constant's register, whose result nothing reads
-            op           = mirl_assembly.Operand{name: View{data: name::*u8, len: str_len(name)}, role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.value{}, ty: held.ty, points: mirl_assembly.Points.unstated{}};
+            op           = mirl_assembly.Operand{name: str_view(name), role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.value{}, ty: held.ty, points: mirl_assembly.Points.unstated{}};
             backs[given] = Readback{slot: value.none(), ity: held.ty, sem_ty: type_kind.TYPE_NIL};
             given        = given + 1;
         }
@@ -1011,7 +1162,7 @@ fun lower_asm(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt
             var ity:    Type             = builder.ptr_type(?ctx.builder);
             var scalar: bool             = false;
             if (!type_kind.is_nil(tid) && !type_kind.is_error(tid)) {
-                val res_ity: res[Type, fail.Fail] = lower_context.lower_type(ctx, tid);
+                val res_ity: res[Type, fail.Fail] = irtype.lower_type(ctx, tid);
                 if (sel res_ity.err) { ret err[fail.Fail].err{res_ity.err}; }
                 ity    = res_ity.ok;
                 scalar = by_value(ctx, tid, ity);
@@ -1020,13 +1171,13 @@ fun lower_asm(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt
                 val res_read: res[value.Value, fail.Fail] = lower_expr.asm_read(ctx, opt_slot.some, ity, tid);
                 if (sel res_read.err) { ret err[fail.Fail].err{res_read.err}; }
                 held         = res_read.ok;
-                op           = mirl_assembly.Operand{name: View{data: name::*u8, len: str_len(name)}, role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.value{}, ty: ity, points: res_points.ok};
+                op           = mirl_assembly.Operand{name: str_view(name), role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.value{}, ty: ity, points: res_points.ok};
                 backs[given] = Readback{slot: opt_slot.some, ity: ity, sem_ty: tid};
                 given        = given + 1;
             }
             or {
                 held = opt_slot.some;
-                op   = mirl_assembly.Operand{name: View{data: name::*u8, len: str_len(name)}, role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.stated{masc_inline.Constraint.memory{}}, ty: builder.ptr_type(?ctx.builder), points: res_points.ok};
+                op   = mirl_assembly.Operand{name: str_view(name), role: masc_operand.READ_WRITE, placement: mirl_assembly.Placement.stated{masc_inline.Constraint.memory{}}, ty: builder.ptr_type(?ctx.builder), points: res_points.ok};
             }
         }
         val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_assembly.Operand](?operands, op);
@@ -1059,44 +1210,56 @@ fun lower_asm(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt
     ret err[fail.Fail].ok{};
 }
 
-fun lower_comptime_if(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
+# the arm the `$if` statement `s` takes in this body, none where it takes none
+fun taken_arm(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) res[opt[*ast_decl.ComptimeBranch], fail.Fail] {
     var i: u32 = 0;
     for (i < s.data.comptime_if.branches_len) {
         val branch_ix: u32 = s.data.comptime_if.branches_start + i;
         if (branch_ix::usize >= ctx.scope.a.comptime_branches.len) {
-            ret err[fail.Fail].err{fail.message("lower: comptime branch index out of range")};
+            ret res[opt[*ast_decl.ComptimeBranch], fail.Fail].err{fail.message("lower: comptime branch index out of range")};
         }
         val branch: *ast_decl.ComptimeBranch = ?ctx.scope.a.comptime_branches.data[branch_ix];
 
-        var active: bool = false;
-        if (ast_id.expr_is_nil(branch.cond)) {
-            active = true;
-        }
-        or {
+        var active: bool = true;
+        if (!ast_id.expr_is_nil(branch.cond)) {
             val opt_verdict: opt[bool] = lower_context.gate_of(ctx, branch.cond);
-            if (sel opt_verdict.none) { ret err[fail.Fail].err{fail.message("lower: sema gave a statement gate no verdict in this frame")}; }
+            if (sel opt_verdict.none) { ret res[opt[*ast_decl.ComptimeBranch], fail.Fail].err{fail.message("lower: sema gave a statement gate no verdict in this frame")}; }
             active = opt_verdict.some;
         }
-
-        if (active) {
-            ret lower_stmt_list(ctx, branch.body_start, branch.body_len);
-        }
+        if (active) { ret res[opt[*ast_decl.ComptimeBranch], fail.Fail].ok{opt[*ast_decl.ComptimeBranch].some{branch}}; }
         i = i + 1;
     }
-    ret err[fail.Fail].ok{};
+    ret res[opt[*ast_decl.ComptimeBranch], fail.Fail].ok{opt[*ast_decl.ComptimeBranch].none{}};
+}
+
+# lower the statements of the arm a `$if` takes in this body, into the block around it, in whose debug scope its locals
+# stand
+fun lower_comptime_if(ctx: *lower_context.LowerContext, s: *ast_stmt.Stmt) err[fail.Fail] {
+    val res_arm: res[opt[*ast_decl.ComptimeBranch], fail.Fail] = taken_arm(ctx, s);
+    if (sel res_arm.err)     { ret err[fail.Fail].err{res_arm.err}; }
+    if (sel res_arm.ok.none) { ret err[fail.Fail].ok{}; }
+    ret lower_stmt_list(ctx, res_arm.ok.some.body_start, res_arm.ok.some.body_len);
 }
 
 # one iteration of the `$each` at `sid`, read through the frame sema typed it in
 fun lower_each_body(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, index: u32, ce: *ast_stmt.StmtComptimeEach) err[fail.Fail] {
     val res_frame: res[u32, fail.Fail] = lower_context.iteration_frame(ctx, sid, index);
     if (sel res_frame.err) { ret err[fail.Fail].err{res_frame.err}; }
-    val saved: u32 = ctx.scope.frame;
+    val saved: u32                   = ctx.scope.frame;
+    val outer: opt[mirl_debug.Scope] = builder.current_scope(?ctx.builder);
+    fin {
+        ctx.scope.frame = saved;
+        builder.set_scope(?ctx.builder, outer);
+    }
     ctx.scope.frame = res_frame.ok;
-    val err_lower_stmt_list: err[fail.Fail] = lower_stmt_list(ctx, ce.body_start, ce.body_len);
-    ctx.scope.frame = saved;
-    ret err_lower_stmt_list;
+
+    val err_opened: err[fail.Fail] = open_block(ctx, ce.body_start, ce.body_len);
+    if (sel err_opened.err) { ret err_opened; }
+    ret lower_stmt_list(ctx, ce.body_start, ce.body_len);
 }
 
+# lower one copy of a `$each` body for each descriptor of its sequence: a type's fields or cases, a pack's elements or a
+# constant array's
 fun lower_comptime_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s: *ast_stmt.Stmt) err[fail.Fail] {
     val ce:  *ast_stmt.StmtComptimeEach = ?s.data.comptime_each;
     val src: str                        = lower_context.module_source(ctx);
@@ -1127,7 +1290,7 @@ fun lower_comptime_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s:
     val fname: intern.StrId = res_name.ok;
 
     # an instance type's fields are derived on first need, and the walk may be the first
-    val err_ensured: err[fail.Fail] = subst.ensure_fields(ctx.s, owner);
+    val err_ensured: err[fail.Fail] = subst.ensure_fields(ctx.s.types, ctx.s.type_facts, owner);
     if (sel err_ensured.err) { ret err[fail.Fail].err{lower_context.refuse(ctx, err_ensured.err)}; }
     val n: u32 = type.field_count(ctx.s.types, owner);
     var i: u32 = 0;
@@ -1159,6 +1322,7 @@ fun lower_comptime_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, s:
     ret err[fail.Fail].ok{};
 }
 
+# lower one copy of a `$each` body for each element of the pack the function binds, the loop variable bound to it
 fun lower_pack_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, ce: *ast_stmt.StmtComptimeEach) err[fail.Fail] {
     val src:      str                        = lower_context.module_source(ctx);
     val res_name: res[intern.StrId, A.Error] = intern.range_add(ctx.s.interner, src, ce.var_name.offset, ce.var_name.len);
@@ -1196,7 +1360,7 @@ fun lower_pack_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, ce: *a
 }
 
 # an `$each` over a constant array, lowered once per element of the array's published value,
-# which sema recorded for the statement in the frame; the loop variable folds where the value
+# which sema recorded for the statement in the frame. the loop variable folds where the value
 # holds the element, and reads the array where it does not
 fun lower_const_array_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId, ce: *ast_stmt.StmtComptimeEach, elements: type.Elements) err[fail.Fail] {
     val elem_ty: type_kind.TypeId = elements.elem;
@@ -1205,7 +1369,7 @@ fun lower_const_array_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId,
     val res_recorded: res[comptime_value.CTValue, fail.Fail] = lower_context.each_array(ctx, sid);
     if (sel res_recorded.err) { ret err[fail.Fail].err{res_recorded.err}; }
     val array:     comptime_value.CTValue               = res_recorded.ok;
-    val res_store: res[*comptime_deep.Store, fail.Fail] = lower_context.constant_store(ctx, array.data.node.module);
+    val res_store: res[*comptime_deep.Store, fail.Fail] = lower_evaluate.constant_store(ctx, array.data.node.module);
     if (sel res_store.err) { ret err[fail.Fail].err{res_store.err}; }
     val store: *comptime_deep.Store = res_store.ok;
 
@@ -1240,11 +1404,16 @@ fun lower_const_array_each(ctx: *lower_context.LowerContext, sid: ast_id.StmtId,
     ret err[fail.Fail].ok{};
 }
 
-fun zero_const(ctx: *lower_context.LowerContext, tid: Type) value.Value {
+fun zero_const(tid: Type) value.Value {
     ret value.const_null(tid);
 }
 
-fun is_pack_type(ctx: *lower_context.LowerContext, t: type_kind.TypeId) bool {
+# whether `t` is the type of a pack parameter
+# ---
+# ctx: the lowering context
+# t:   the type
+# ret: true where it is
+pub fun is_pack_type(ctx: *lower_context.LowerContext, t: type_kind.TypeId) bool {
     val opt_ty: opt[*type.Type] = type.get(ctx.s.types, t);
     if (sel opt_ty.none) { ret false; }
     ret opt_ty.some.kind == type_kind.TYPE_PACK;

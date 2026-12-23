@@ -12,16 +12,16 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Removal`](#removal) | `rec` | a failed removal names its kind; code is the native code behind it, 0 when the removal refused on its own, and cleanup_code the first close that failed on the way out, 0 when none did |
+| [`Removal`](#removal) | `rec` | what a removal did |
 
 | Functions | |
 | :--- | :--- |
 | [`message`](#message) | the text that says why removal `r` failed |
 | [`with_cleanup`](#with_cleanup) | the failure `f` reported for removal `r` of `tree`, also naming the close that failed on the way out when there was one |
 | [`refusal`](#refusal) | the failure of removing `op`'s path, which `r` refused outside containment, also naming the close that failed on the way out |
-| [`open_dir`](#open_dir) | open a directory entry beneath `dir` without following a symlink, writing its handle to out |
 | [`open_path`](#open_path) | open the directory at `root`, read relative to the working directory, writing its handle to out |
-| [`relative`](#relative) | remove the tree at `rel` beneath `root_fd`, walking to the parent of the last component with a descriptor held at each step |
+| [`tree`](#tree) | remove the tree at `rel` beneath `root_fd`: a file, or a directory with everything in it |
+| [`file`](#file) | remove the one file at `rel` beneath `root_fd` |
 
 ---
 
@@ -40,9 +40,16 @@ pub rec Removal {
 }
 ```
 
-a failed removal names its kind; code is the native code behind it, 0 when
-the removal refused on its own, and cleanup_code the first close that failed
-on the way out, 0 when none did
+what a removal did
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `removed` | `usize` | how many entries went |
+| `failed` | `bool` | whether it stopped before the whole of the path was gone |
+| `kind` | `std.io.error.Kind` | the kind of the failure |
+| `code` | `i64` | the native code behind it, 0 when the removal refused on its own |
+| `containment` | `bool` | the path leaves the root or goes through a symlink, so it was refused |
+| `cleanup_code` | `i64` | the first close that failed on the way out, 0 when none did |
 
 ## Functions
 
@@ -77,14 +84,6 @@ pub fun refusal(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, 
 the failure of removing `op`'s path, which `r` refused outside containment, also
 naming the close that failed on the way out
 
-### open_dir
-
-```mach
-pub fun open_dir(dir: usize, name: str, out: *usize) i64
-```
-
-open a directory entry beneath `dir` without following a symlink, writing its handle to out
-
 ### open_path
 
 ```mach
@@ -99,12 +98,33 @@ open the directory at `root`, read relative to the working directory, writing it
 | `out` | receives the handle on success |
 | **returns** | 0 on success, otherwise the negative native error code |
 
-### relative
+### tree
 
 ```mach
-pub fun relative(root_fd: usize, rel: str) Removal
+pub fun tree(root_fd: usize, rel: str) Removal
 ```
 
-remove the tree at `rel` beneath `root_fd`, walking to the parent of the
-last component with a descriptor held at each step
+remove the tree at `rel` beneath `root_fd`: a file, or a directory with everything in it. it is
+for a tree the build made and owns
+
+| Parameter | |
+| :--- | :--- |
+| `root_fd` | the open project root |
+| `rel` | the path, `/`-separated and relative to the root |
+| **returns** | how many entries were removed, none when nothing is there, or the failure |
+
+### file
+
+```mach
+pub fun file(root_fd: usize, rel: str) Removal
+```
+
+remove the one file at `rel` beneath `root_fd`. a directory there is no file a build wrote, so
+it is refused and left as it is
+
+| Parameter | |
+| :--- | :--- |
+| `root_fd` | the open project root |
+| `rel` | the path, `/`-separated and relative to the root |
+| **returns** | whether a file was removed, none when nothing is there, or the failure, of kind IS_DIRECTORY for a directory |
 

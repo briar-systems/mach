@@ -1,0 +1,193 @@
+# the build facts each module's templates read, worked out over every loaded module before any is keyed
+#
+# an instance is a merged definition: the link keeps one copy of those its objects hold under one name. two builds
+# of one source can link into one image and still read a comptime path differently, as two static libraries read
+# `$bin.name`, so copies of an instance that reads such a path are different code. they are told apart by name: an
+# instance is named for the facts of the modules it reads (lower/mangle), so each library keeps its own copy.
+#
+# a module's facts are one digest over every path of its template source (compile/surface: its source without the bodies
+# of tests and of functions that are not templates) that front/comptime/path marks as varying, with the value it has in
+# this build, and over the facts of every module it imports, so it covers each folded constant, gate and
+# template an instance's code can hold. zero is a module that reads none, whose instances keep their plain names.
+#
+# what the names tell apart is instances alone. a definition that is no instance has one symbol an image, so an
+# instance that calls a plain function or loads a module-level binding reaches the one definition the link chose.
+#
+# the fact is an over-approximation: a module that reads a path in one template names every instance of its others for
+# it too, which costs a link of differing builds a copy and never merges two that differ.
+
+use A:                  std.allocator;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use mach.base.fail;
+use mach.base.intern;
+use base_source: mach.base.source;
+use mach.base.wide;
+use cache_key: mach.compile.cache.key;
+use mach.compile.frontend;
+use mach.compile.project;
+use mach.compile.surface;
+use mach.front.ast;
+use ast_expr:         mach.front.ast.expr;
+use ast_id:           mach.front.ast.id;
+use comptime_failure: mach.front.comptime.failure;
+use comptime_path:    mach.front.comptime.path;
+use comptime_value:   mach.front.comptime.value;
+use mach.session.module;
+use mach.session.query;
+
+# the query input of a module's facts, keyed by its stable index: their digest, which the names of
+# the instances its code reaches read
+pub val FACTS: query.Kind = query.Kind{name: "build facts", role: query.INPUT, owner: query.KEY_MODULE};
+
+# what one gathering of the facts holds
+# ---
+# spans:   the text of the module in hand its templates do not read
+# visited: the modules whose facts are gathered or being gathered, by module number
+rec Gathering {
+    p:       *project.Project;
+    spans:   Vector[base_source.Span];
+    visited: *bool;
+}
+
+# work out the facts of every loaded module into the session's module registry
+# ---
+# p:   the project, its load walk finished and its comptime scopes frozen
+# ret: ok, or the allocator's refusal
+pub fun gather(p: *project.Project) err[fail.Fail] {
+    val count:       usize               = project.module_count(p)::usize;
+    val res_visited: res[*bool, A.Error] = A.zallocate[bool](p.s.backing, count + 1);
+    if (sel res_visited.err) { ret err[fail.Fail].err{fail.refused(res_visited.err)}; }
+    fin { A.deallocate[bool](p.s.backing, res_visited.ok, count + 1); }
+    var g: Gathering = Gathering{p: p, spans: collections_vector.init[base_source.Span](p.s.backing), visited: res_visited.ok};
+    fin { collections_vector.dnit[base_source.Span](?g.spans); }
+    module.facts_clear(p.s.stores.modules);
+    var i: u32 = 0;
+    for (i < p.load.topo_len) {
+        val err_gathered: err[fail.Fail] = gather_after_imports(?g, p.load.topo[i]::u32);
+        if (sel err_gathered.err) { ret err_gathered; }
+        i = i + 1;
+    }
+    ret publish(p);
+}
+
+# set each module's FACTS input to its digest, so what named an instance by it recomputes when it changes
+fun publish(p: *project.Project) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < project.module_count(p)) {
+        val m:       *project.ModuleEntry = project.module_at(p, i);
+        var held:    u64                  = module.facts(p.s.stores.modules, module.id(i));
+        val err_set: err[fail.Fail]       = query.set_input(?p.s.queries, ?FACTS, module.stable_index(m.stable_id)::u64, (?held)::*u8, 8);
+        if (sel err_set.err) { ret err_set; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the facts of module `mid` after those of every module it imports, its `#[testing]` imports
+# included, which the topo leaves out of its order
+fun gather_after_imports(g: *Gathering, mid: u32) err[fail.Fail] {
+    if (mid >= project.module_count(g.p) || g.visited[mid]) { ret err[fail.Fail].ok{}; }
+    g.visited[mid] = true;
+    val m: *project.ModuleEntry = project.module_at(g.p, mid);
+    var d: u32                  = 0;
+    for (d < project.dep_count(m)) {
+        val err_gathered: err[fail.Fail] = gather_after_imports(g, project.dep_at(g.p, m, d)::u32);
+        if (sel err_gathered.err) { ret err_gathered; }
+        d = d + 1;
+    }
+    var b:        cache_key.Builder    = cache_key.begin("mach.module-facts");
+    var any:      bool                 = false;
+    val res_read: res[bool, fail.Fail] = own_facts(g, m, ?b);
+    if (sel res_read.err) { ret err[fail.Fail].err{res_read.err}; }
+    any = res_read.ok;
+    d   = 0;
+    for (d < project.dep_count(m)) {
+        val imported: u64 = module.facts(g.p.s.stores.modules, project.dep_at(g.p, m, d));
+        cache_key.number(?b, imported);
+        if (imported != 0) { any = true; }
+        d = d + 1;
+    }
+    if (!any) { ret err[fail.Fail].ok{}; }
+    var digest:   [32]u8;
+    val err_done: err[fail.Fail] = cache_key.finish(?b, ?digest);
+    if (sel err_done.err) { ret err_done; }
+    ret module.register_facts(g.p.s.stores.modules, module.id(mid), leading(?digest));
+}
+
+# the first 8 bytes of a digest, big endian, never zero, which says no facts
+fun leading(d: *[32]u8) u64 {
+    var v: u64   = 0;
+    var i: usize = 0;
+    for (i < 8) {
+        v = (v << 8) | d[0][i]::u64;
+        i = i + 1;
+    }
+    if (v == 0) { ret 1; }
+    ret v;
+}
+
+# the varying paths the templates of module `m` read and their values into `b`, and whether there is one
+fun own_facts(g: *Gathering, m: *project.ModuleEntry, b: *cache_key.Builder) res[bool, fail.Fail] {
+    val syn:      *ast.Ast                     = frontend.syntax(g.p, m);
+    val opt_file: opt[*base_source.SourceFile] = base_source.get(g.p.s.stores.sources, m.file_id);
+    if (sel opt_file.none) { ret res[bool, fail.Fail].ok{false}; }
+    if (syn == nil)        { ret res[bool, fail.Fail].ok{false}; }
+    val text: str = opt_file.some.text;
+    if (text == nil) { ret res[bool, fail.Fail].ok{false}; }
+    var any:    bool  = false;
+    var walked: bool  = false;
+    var i:      usize = 0;
+    for (i < syn.exprs.len) {
+        val e:  *ast_expr.Expr = ?syn.exprs.data[i];
+        val id: ast_id.ExprId  = i::u32::ast_id.ExprId;
+        i = i + 1;
+        if (e.kind != ast_expr.EXPR_KIND_MEMBER)  { cnt; }
+        if (!comptime_path.varies(syn, text, id)) { cnt; }
+        if (!walked) {
+            collections_vector.clear[base_source.Span](?g.spans);
+            val err_found: err[fail.Fail] = surface.plain_bodies(syn, text, ?g.spans);
+            if (sel err_found.err) { ret res[bool, fail.Fail].err{err_found.err}; }
+            walked = true;
+        }
+        if (within(?g.spans, e.span.offset)) { cnt; }
+        any = true;
+        put_value(b, g.p.s.stores.interner, comptime_path.eval_path(?m.load.ctx, syn, text, id, g.p.s.stores.interner));
+    }
+    ret res[bool, fail.Fail].ok{any};
+}
+
+fun within(spans: *Vector[base_source.Span], offset: usize) bool {
+    var i: usize = 0;
+    for (i < spans.len) {
+        val s: base_source.Span = spans.data[i];
+        if (offset >= s.offset && offset < s.offset + s.len) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# a path's value into `b`. one the build has no value for is refused where it is read, and reads as absent here
+fun put_value(b: *cache_key.Builder, itn: *intern.Interner, read: res[comptime_value.CTValue, comptime_failure.EvalFail]) {
+    if (sel read.err) {
+        cache_key.text(b, nil);
+        ret;
+    }
+    val v: comptime_value.CTValue = read.ok;
+    cache_key.number(b, v.kind::u64);
+    if (v.kind == comptime_value.CT_KIND_STR) {
+        cache_key.name(b, itn, v.data.s);
+        ret;
+    }
+    var digits: [wide.FORMAT_CAP]u8;
+    cache_key.text(b, wide.text_u(v.data.w, ?digits[0]));
+}

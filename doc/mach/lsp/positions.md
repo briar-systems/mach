@@ -4,7 +4,7 @@
 
 byte-offset \<-> LSP position conversions and span helpers
 
-the LSP addresses text by 0-based (line, character); the compiler addresses
+the LSP addresses text by 0-based (line, character). the compiler addresses
 it by byte offset (and reports 1-based line/col via `source.position`). the
 language features pivot on byte offset - `ast.offset_to_*` takes an offset
 and the resolve side tables index by node id - so every request first maps
@@ -15,14 +15,17 @@ the compiler core is byte-oriented (parser spans, `source.position`), so the
 byte representation stays internal and the conversion to and from the
 protocol's `character` column happens only here, at the boundary. lines are
 encoding-agnostic (newlines are single-byte), so only the column is converted:
-inbound, a column walks the line's UTF-8 to a byte offset; outbound, a byte
+inbound, a column walks the line's UTF-8 to a byte offset. outbound, a byte
 offset's line prefix is measured in the client's units.
 
-which units those are is negotiated at `initialize` and set through
-`use_encoding`. UTF-16 is the default and what 1.0 promised: a client that
+which units those are is negotiated at `initialize` from what the client
+offers (`negotiate`). conversions between a source file and a range read the
+encoding the process adopted with `use_encoding`. conversions over raw text
+take it as an argument, because the supervisor splices edits without ever
+adopting one. UTF-16 is the default and what 1.0 promised: a client that
 advertises no `positionEncoding` still gets it. A client that offers UTF-8
 gets UTF-8, where the column is the byte offset and no conversion is needed
-against the compiler's own offsets; UTF-32 counts codepoints. Every column
+against the compiler's own offsets. UTF-32 counts codepoints. Every column
 measurement runs through `col_units`, so the encoding lives in one place.
 
 Source: [`src/lsp/positions.mach`](../../../src/lsp/positions.mach)
@@ -37,8 +40,11 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.lsp.textdiff`](t
 
 | Functions | |
 | :--- | :--- |
-| [`use_encoding`](#use_encoding) | set the negotiated encoding |
-| [`text_of`](#text_of) | pair `file` with its text length, scanning once |
+| [`use_encoding`](#use_encoding) | adopt `e` as what a `character` column means to this process |
+| [`encoding`](#encoding-1) | the encoding this process adopted |
+| [`negotiate`](#negotiate) | the encoding an `initialize` request settles on |
+| [`encoding_name`](#encoding_name) | the protocol's name for an encoding |
+| [`text_of`](#text_of) | pair `file` with its text length, which its line index holds |
 | [`text_against`](#text_against) | `analyzed` read against the client's `live` buffer through `wins` |
 | [`live_span`](#live_span) | `span` carried into the client's buffer, or none when it cannot be |
 | [`maps`](#maps) | whether `span` can be reported to the client |
@@ -49,9 +55,8 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.lsp.textdiff`](t
 | [`offset_at`](#offset_at) | the analysis offset of a 0-based LSP (line, character), or none when the line is out of range or the position lies in a paired buffer's window |
 | [`bound_at`](#bound_at) | as `offset_at`, for one end of a range the client uses as a filter rather than a cursor: a bound inside a window widens to that window's edge instead of failing, so a visible range that spans an edit still covers what the analysis can say about either side of it |
 | [`span_range`](#span_range) | the client's LSP range for a span of the analyzed text, or none when the span cannot be carried into the client's buffer (see `maps`) |
-| [`span_range_around`](#span_range_around) | as `span_range`, carrying a range that surrounds the window; see `maps_around` |
+| [`span_range_around`](#span_range_around) | as `span_range`, carrying a range that surrounds the window |
 | [`range_of`](#range_of) | the LSP range covering a byte span in `file` |
-| [`span_equals`](#span_equals) | whether the bytes under `span` in `t` spell `name`, without copying |
 | [`span_text`](#span_text) | an owned copy of the source text a span covers, nil-terminated, or nil on an empty span / allocation failure |
 | [`units_between`](#units_between) | the LSP `character` units, in the negotiated encoding, of the bytes [from, to) of `text`, as the column of `to` on a line that starts at `from` |
 | [`offset_in_text`](#offset_in_text) | the byte offset of a 0-based LSP (line, character) within raw text |
@@ -75,8 +80,8 @@ pub def Encoding: u8
 ```
 
 the LSP position encoding in force: which code units the `character` column
-counts. UTF-16 is the protocol default and the 1.0 contract; UTF-8 counts
-bytes (so the column is the byte offset outright); UTF-32 counts codepoints.
+counts. UTF-16 is the protocol default and the 1.0 contract. UTF-8 counts
+bytes (so the column is the byte offset outright). UTF-32 counts codepoints.
 
 ### LspRange
 
@@ -141,7 +146,7 @@ feature answering from a stale snapshot needs no knowledge that it is doing so.
 | `len` | `usize` | byte length of `file.text`, excluding the terminator |
 | `live` | `*mach.base.source.SourceFile` | the client's buffer when it differs from `file`, else nil |
 | `live_len` | `usize` | byte length of `live.text` |
-| `wins` | `*mach.lsp.textdiff.Window` | where `file` and `live` differ, ordered, borrowed; meaningful only when `live` is set |
+| `wins` | `*mach.lsp.textdiff.Window` | where `file` and `live` differ, ordered, borrowed. meaningful only when `live` is set |
 | `win_count` | `usize` | how many windows `wins` holds |
 | `blind` | `bool` | the differences could not be computed, so nothing maps |
 
@@ -153,8 +158,55 @@ feature answering from a stale snapshot needs no knowledge that it is doing so.
 pub fun use_encoding(e: Encoding)
 ```
 
-set the negotiated encoding. the single point that changes what a `character`
-column means across every conversion below.
+adopt `e` as what a `character` column means to this process
+
+| Parameter | |
+| :--- | :--- |
+| `e` | the negotiated encoding |
+
+### encoding
+
+```mach
+pub fun encoding() Encoding
+```
+
+the encoding this process adopted
+
+| Parameter | |
+| :--- | :--- |
+| **returns** | the adopted encoding, UTF-16 before `initialize` |
+
+### negotiate
+
+```mach
+pub fun negotiate(params: *json.value.Value, alloc: *Allocator) Encoding
+```
+
+the encoding an `initialize` request settles on
+
+A client lists what it accepts in `capabilities.general.positionEncodings`.
+UTF-8 is preferred because it matches mach's byte offsets, then UTF-32. UTF-16
+is the protocol's guarantee, so it is what a client offering nothing gets. Both
+processes ask this of the same request, so they read every column alike.
+
+| Parameter | |
+| :--- | :--- |
+| `params` | the `initialize` params |
+| `alloc` | allocator for the decoded names, released before returning |
+| **returns** | the encoding to answer with |
+
+### encoding_name
+
+```mach
+pub fun encoding_name(e: Encoding) str
+```
+
+the protocol's name for an encoding
+
+| Parameter | |
+| :--- | :--- |
+| `e` | the encoding |
+| **returns** | the name `ServerCapabilities.positionEncoding` carries |
 
 ### text_of
 
@@ -162,7 +214,7 @@ column means across every conversion below.
 pub fun text_of(file: *mach.base.source.SourceFile) Text
 ```
 
-pair `file` with its text length, scanning once
+pair `file` with its text length, which its line index holds
 
 | Parameter | |
 | :--- | :--- |
@@ -178,7 +230,7 @@ pub fun text_against(analyzed: *mach.base.source.SourceFile, live: *mach.base.so
 `analyzed` read against the client's `live` buffer through `wins`
 
 Texts with no differences pair as `text_of` would. `wins` is borrowed and must
-outlive the pairing; nil means the differences are unknown, and the pairing
+outlive the pairing. nil means the differences are unknown, and the pairing
 then maps nothing rather than guessing.
 
 | Parameter | |
@@ -199,7 +251,7 @@ pub fun live_span(t: Text, span: mach.base.source.Span, enclosing: bool) opt[mac
 A span between two windows moves by what the windows before it changed. A span
 that ENCLOSES windows - a declaration around an edit - still has both ends
 between windows and keeps its meaning, so it is carried when `enclosing`
-allows; a caller whose span's content is the claim refuses it. A span with an
+allows. a caller whose span's content is the claim refuses it. A span with an
 end inside a window has no counterpart.
 
 | Parameter | |
@@ -219,7 +271,13 @@ whether `span` can be reported to the client
 
 A span that encloses the window is refused: a name, a reference, a highlight
 is a claim about exactly those bytes, and a change inside them changed what it
-names. A declaration's full range is not such a claim; see `maps_around`.
+names. A declaration's full range is not such a claim. see `maps_around`.
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the pairing the span indexes |
+| `span` | a span of `t.file` |
+| **returns** | true when the span can be carried into the client's buffer |
 
 ### maps_around
 
@@ -229,6 +287,12 @@ pub fun maps_around(t: Text, span: mach.base.source.Span) bool
 
 as `maps`, for a range that merely surrounds what it describes - a
 declaration around an edit to its body is still that declaration
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the pairing the span indexes |
+| `span` | a span of `t.file` |
+| **returns** | true when the span, or one surrounding the window, can be carried |
 
 ### analyzed_span
 
@@ -269,6 +333,11 @@ pub fun client_file(t: Text) *mach.base.source.SourceFile
 
 the file the client's positions index: its live buffer when one is paired
 
+| Parameter | |
+| :--- | :--- |
+| `t` | the pairing |
+| **returns** | the file the client's positions index |
+
 ### offset_at
 
 ```mach
@@ -277,7 +346,7 @@ pub fun offset_at(t: Text, line: usize, ch: usize) opt[usize]
 
 the analysis offset of a 0-based LSP (line, character), or none when the
 line is out of range or the position lies in a paired buffer's window. the
-position indexes the client's buffer; its column is resolved, in the negotiated encoding, by walking
+position indexes the client's buffer. its column is resolved, in the negotiated encoding, by walking
 that line's UTF-8, clamped to the line's end
 
 | Parameter | |
@@ -327,7 +396,13 @@ cannot be carried into the client's buffer (see `maps`)
 pub fun span_range_around(t: Text, span: mach.base.source.Span) opt[LspRange]
 ```
 
-as `span_range`, carrying a range that surrounds the window; see `maps_around`
+as `span_range`, carrying a range that surrounds the window. see `maps_around`
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the pairing the span indexes |
+| `span` | a span of `t.file` |
+| **returns** | the 0-based range in the client's buffer, or none |
 
 ### range_of
 
@@ -344,21 +419,6 @@ offsets within their line
 | `file` | the source file the span addresses |
 | `span` | the byte range to convert |
 | **returns** | the equivalent 0-based LSP range |
-
-### span_equals
-
-```mach
-pub fun span_equals(t: Text, span: mach.base.source.Span, name: str) bool
-```
-
-whether the bytes under `span` in `t` spell `name`, without copying
-
-| Parameter | |
-| :--- | :--- |
-| `t` | the source file paired with its length |
-| `span` | the byte range to compare |
-| `name` | the text to compare against |
-| **returns** | true when the span is in bounds and spells `name` exactly |
 
 ### span_text
 
@@ -386,10 +446,17 @@ pub fun units_between(text: str, from: usize, to: usize) usize
 the LSP `character` units, in the negotiated encoding, of the bytes [from, to) of `text`, as the column of `to` on
 a line that starts at `from`
 
+| Parameter | |
+| :--- | :--- |
+| `text` | the text holding both offsets |
+| `from` | byte offset the column is counted from |
+| `to` | byte offset whose column is measured |
+| **returns** | the column in the adopted encoding |
+
 ### offset_in_text
 
 ```mach
-pub fun offset_in_text(text: str, line: usize, ch: usize) opt[usize]
+pub fun offset_in_text(text: str, line: usize, ch: usize, enc: Encoding) opt[usize]
 ```
 
 the byte offset of a 0-based LSP (line, character) within raw text
@@ -397,14 +464,15 @@ the byte offset of a 0-based LSP (line, character) within raw text
 The file-based `offset_at` needs a `SourceFile` and its line index, which an
 open document does not carry: it owns text. Incremental sync applies edits to
 that text before any of it reaches the compiler, so the conversion has to work
-from the bytes alone. Same column rule, same clamping - a character
-past the end of its line lands at the line's end rather than failing, which is
-what a client sends when it means "end of line".
+from the bytes alone. Lines break as the compiler's line index breaks them,
+and a character past the end of its line lands at the line's end rather than
+failing, which is what a client sends when it means "end of line".
 
 | Parameter | |
 | :--- | :--- |
 | `text` | the buffer to index |
 | `line` | 0-based LSP line |
-| `ch` | 0-based LSP character, in the negotiated encoding |
+| `ch` | 0-based LSP character, in `enc` units |
+| `enc` | the units `ch` counts |
 | **returns** | some(offset), or none when the line is past the end of the text |
 

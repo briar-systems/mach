@@ -1,0 +1,324 @@
+# what evaluating an expression can name, write or read, and which places a write through a pointer could reach
+#
+# lowering asks these before it reads a place without copying it, or builds a value straight into its destination.
+# each answer errs toward the copy: an expression too deep to walk, or one not read, is taken to do anything.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+
+use mach.base.fail;
+use mach.front.ast;
+use ast_expr: mach.front.ast.expr;
+use ast_id:   mach.front.ast.id;
+use mach.front.resolve;
+use lower_context:  mach.lower.context;
+use lower_evaluate: mach.lower.evaluate;
+use mach.lower.value;
+use mach.type;
+
+# how deep a walk of the source for the names it holds, or the storage it reads, goes before it takes the rest to
+# be anything
+pub val NAMES_DEPTH: u32 = 64;
+
+# how deep a walk for writes, or down the chain of a place, goes before it gives up
+val WRITE_FREE_DEPTH: u32 = 32;
+
+# what a walk asks of every node of an expression
+# ---
+# unnamed:     the node does not name this local
+# write_free:  evaluating the node writes no memory: a call, an assignment or an address that escapes may. true
+#              asks only that it assigns nothing by name, which admits calls and addresses
+# reads_named: evaluating the node makes no call and reads no memory but storage it names, so no pointer it holds
+#              is followed. true asks that each name it reads is also `unaddressed`
+tag Question: u8 {
+    unnamed:     resolve.SymbolId;
+    write_free:  bool;
+    reads_named: bool;
+}
+
+# what one node answers for itself
+# ---
+# yes:   the question holds of it and everything under it
+# no:    the question does not hold
+# parts: it holds where it holds of every child
+# only:  it holds where it holds of this one child, the rest being read by nothing at run time
+tag Answer: u8 {
+    yes;
+    no;
+    parts;
+    only: ast_id.ExprId;
+}
+
+# whether `q` holds of the expression `eid` and everything under it, `depth` levels into a walk
+fun holds(ctx: *lower_context.LowerContext, q: Question, eid: ast_id.ExprId, depth: u32) bool {
+    if (ast_id.expr_is_nil(eid)) { ret true; }
+    var limit: u32 = NAMES_DEPTH;
+    if (sel q.write_free) { limit = WRITE_FREE_DEPTH; }
+    if (depth > limit)    { ret false; }
+
+    val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, eid);
+    if (sel res_expression.err) { ret false; }
+    var held:  ast_expr.Expr  = res_expression.ok;
+    val e:     *ast_expr.Expr = ?held;
+    val given: Answer         = answer(ctx, q, eid, e);
+    if (sel given.yes)  { ret true; }
+    if (sel given.no)   { ret false; }
+    if (sel given.only) { ret holds(ctx, q, given.only, depth + 1); }
+
+    val opt_count: opt[u32] = ast.expr_children(e);
+    if (sel opt_count.none) { ret false; }
+    var i: u32 = 0;
+    for (i < opt_count.some) {
+        val opt_child: opt[ast_id.ExprId] = ast.expr_child(ctx.scope.a, e, i);
+        if (sel opt_child.none)                        { ret false; }
+        if (!holds(ctx, q, opt_child.some, depth + 1)) { ret false; }
+        i = i + 1;
+    }
+    ret true;
+}
+
+# the answer the node `e` gives `q` for itself
+fun answer(ctx: *lower_context.LowerContext, q: Question, eid: ast_id.ExprId, e: *ast_expr.Expr) Answer {
+    if (sel q.unnamed)    { ret names_answer(ctx, q.unnamed, eid, e); }
+    or (sel q.write_free) { ret writes_answer(q.write_free, e); }
+    ret reads_answer(ctx, q.reads_named, eid, e);
+}
+
+# what `e` answers of not naming the local `sym`
+fun names_answer(ctx: *lower_context.LowerContext, sym: resolve.SymbolId, eid: ast_id.ExprId, e: *ast_expr.Expr) Answer {
+    if (e.kind != ast_expr.EXPR_KIND_IDENT) { ret Answer.parts{}; }
+    ret answered(!resolve.symbol_same(lower_context.expr_symbol_of(ctx, eid), sym));
+}
+
+# whether `e` is a kind neither question of effects reads the parts of
+fun opaque(e: *ast_expr.Expr) bool {
+    ret e.kind == ast_expr.EXPR_KIND_SPREAD || e.kind == ast_expr.EXPR_KIND_GENERIC_INSTANCE;
+}
+
+# what `e` answers of writing no memory, `calls` asking only that it assigns nothing by name
+fun writes_answer(calls: bool, e: *ast_expr.Expr) Answer {
+    val k: ast_expr.ExprKind = e.kind;
+    if (opaque(e))                                                                      { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_BINARY && e.data.binary.op == ast_expr.BIN_ASSIGN)      { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_UNARY && e.data.unary.op == ast_expr.UN_ADDR && !calls) { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_CALL && !calls)                                         { ret Answer.no{}; }
+    ret Answer.parts{};
+}
+
+# what `e` answers of making no call and following no pointer, `strict` asking each name it reads to be `unaddressed`
+fun reads_answer(ctx: *lower_context.LowerContext, strict: bool, eid: ast_id.ExprId, e: *ast_expr.Expr) Answer {
+    val k: ast_expr.ExprKind = e.kind;
+    if (opaque(e) || k == ast_expr.EXPR_KIND_CALL)                                 { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_IDENT)                                             { ret answered(!strict || unaddressed(ctx, lower_context.expr_symbol_of(ctx, eid))); }
+    if (k == ast_expr.EXPR_KIND_BINARY && e.data.binary.op == ast_expr.BIN_ASSIGN) { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_UNARY && e.data.unary.op == ast_expr.UN_DEREF)     { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_MEMBER) {
+        # a module-qualified name reads the binding it names, not its parts
+        val qualified: resolve.SymbolId = lower_context.expr_symbol_of(ctx, eid);
+        if (strict && !resolve.symbol_is_nil(qualified)) { ret answered(unaddressed(ctx, qualified)); }
+        if (follows_pointer(ctx, e.data.member.object))  { ret Answer.no{}; }
+    }
+    if (k == ast_expr.EXPR_KIND_INDEX && follows_pointer(ctx, e.data.index.object))     { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_PROJECT && follows_pointer(ctx, e.data.project.object)) { ret Answer.no{}; }
+    if (k == ast_expr.EXPR_KIND_SEL) {
+        # the case descriptor is settled at compile time
+        if (follows_pointer(ctx, e.data.sel.place)) { ret Answer.no{}; }
+        ret Answer.only{e.data.sel.place};
+    }
+    ret Answer.parts{};
+}
+
+# the answer of a node that settles the question itself
+fun answered(held: bool) Answer {
+    if (held) { ret Answer.yes{}; }
+    ret Answer.no{};
+}
+
+# whether the expression `eid` may name the local `sym`, anything not read taken to
+# ---
+# ctx:   the lowering context
+# eid:   the expression, which names nothing where it is EXPR_NIL
+# sym:   the local looked for
+# depth: how far into a walk the expression stands, 0 for one asked about on its own
+# ret:   false only where no node of it names `sym`
+pub fun expr_names(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, sym: resolve.SymbolId, depth: u32) bool {
+    ret !holds(ctx, Question.unnamed{sym}, eid, depth);
+}
+
+# whether evaluating `eid` can write no memory: a call, an assignment, or an address that escapes may, and anything
+# unrecognized is taken to
+# ---
+# ctx:   the lowering context
+# eid:   the expression
+# calls: ask only whether it assigns nothing by name, so a call and an address are admitted, their parts walked
+# ret:   true only where the walk read every node and found none that writes
+pub fun expr_write_free(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, calls: bool) bool {
+    ret holds(ctx, Question.write_free{calls}, eid, 0);
+}
+
+# whether evaluating `eid` makes no call and reads no memory but storage it names, so no pointer it holds is followed:
+# a dereference, or a member, index or projection of a pointer, follows one, and anything unrecognized is taken to.
+# with `strict` each name it reads is also `unaddressed`
+fun reads_only_named(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, strict: bool) bool {
+    ret holds(ctx, Question.reads_named{strict}, eid, 0);
+}
+
+# whether a part of the object `eid` is reached through the pointer it is
+fun follows_pointer(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) bool {
+    ret lower_context.is_pointer_type(ctx, type.strip_secret(ctx.s.types, lower_context.expr_type_of(ctx, eid)));
+}
+
+# whether nothing can change the place `eid` names between a guard on it and a read under
+# that guard: it is reached by value, through fields alone, from a local or parameter that
+# nothing takes the address of, in whole or in part, or names in an asm block. sema refuses a
+# write by name under the guard, so only a pointer could change it, and none exists
+# ---
+# ctx: the lowering context
+# eid: the place
+# ret: true where nothing can change it
+pub fun place_fixed(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) bool {
+    var cur: ast_id.ExprId = eid;
+    for (!ast_id.expr_is_nil(cur)) {
+        if (lower_context.is_pointer_type(ctx, type.strip_secret(ctx.s.types, lower_context.expr_type_of(ctx, cur)))) { ret false; }
+        val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, cur);
+        if (sel res_expression.err) { ret false; }
+        var held: ast_expr.Expr  = res_expression.ok;
+        val e:    *ast_expr.Expr = ?held;
+        if (e.kind == ast_expr.EXPR_KIND_MEMBER)  { cur = e.data.member.object; }
+        or (e.kind == ast_expr.EXPR_KIND_PROJECT) { cur = e.data.project.object; }
+        or {
+            if (e.kind != ast_expr.EXPR_KIND_IDENT) { ret false; }
+            val opt_named: opt[*resolve.Symbol] = lower_context.symbol_of(ctx, lower_context.expr_symbol_of(ctx, cur));
+            if (sel opt_named.none) { ret false; }
+            val sym:   *resolve.Symbol = opt_named.some;
+            val moved: u8              = resolve.SYM_FLAG_STORED | resolve.SYM_FLAG_REACHED | resolve.SYM_FLAG_MODULE | resolve.SYM_FLAG_COMPTIME;
+            ret (sym.kind == resolve.SYM_VAL || sym.kind == resolve.SYM_PARAM) && (sym.flags & moved) == 0;
+        }
+    }
+    ret false;
+}
+
+# the local whose storage holds the place `eid`, where finding the place reads no value and has no effect: a variable
+# local to the function, or a field of a record reached through fields alone from one. an index reads its index, a
+# member through a pointer reads the pointer, a tag's payload checks its case, a union member and a projection name a
+# part of storage some other way, and a global or a module-qualified name is storage a call may reach, so each is
+# none and keeps the order the language states, the right side before the place
+# ---
+# ctx: the lowering context
+# eid: the place
+# ret: the local
+pub fun quiet_root(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) opt[resolve.SymbolId] {
+    val none:  opt[resolve.SymbolId] = opt[resolve.SymbolId].none{};
+    var cur:   ast_id.ExprId         = eid;
+    var depth: u32                   = 0;
+    for (depth < WRITE_FREE_DEPTH) {
+        val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, cur);
+        if (sel res_expression.err) { ret none; }
+        var held: ast_expr.Expr  = res_expression.ok;
+        val e:    *ast_expr.Expr = ?held;
+        if (e.kind == ast_expr.EXPR_KIND_MEMBER) {
+            if (!resolve.symbol_is_nil(lower_context.expr_symbol_of(ctx, cur)))                                                      { ret none; }
+            if (!type.is_record(ctx.s.types, type.strip_secret(ctx.s.types, lower_context.expr_type_of(ctx, e.data.member.object)))) { ret none; }
+            cur = e.data.member.object;
+        }
+        or {
+            if (e.kind != ast_expr.EXPR_KIND_IDENT) { ret none; }
+            val sid:       resolve.SymbolId     = lower_context.expr_symbol_of(ctx, cur);
+            val opt_named: opt[*resolve.Symbol] = lower_context.symbol_of(ctx, sid);
+            if (sel opt_named.none) { ret none; }
+            val sym: *resolve.Symbol = opt_named.some;
+            if (sym.kind != resolve.SYM_VAR)                                              { ret none; }
+            if ((sym.flags & (resolve.SYM_FLAG_MODULE | resolve.SYM_FLAG_COMPTIME)) != 0) { ret none; }
+            val opt_ord: opt[u32] = lower_context.pack_elem_ordinal(ctx, sid);
+            if (sel opt_ord.some) { ret none; }
+            val opt_local: opt[value.Value] = lower_context.lookup_local(ctx, sid);
+            if (sel opt_local.none) { ret none; }
+            ret opt[resolve.SymbolId].some{sid};
+        }
+        depth = depth + 1;
+    }
+    ret none;
+}
+
+# whether evaluating the literal `eid` cannot see the local `root`, so the literal may be built in it: `eid` names
+# `root` nowhere, and either no address into `root` exists (`SYM_FLAG_REACHED`), so no call or pointer reaches it, or
+# `eid` makes no call and reads nothing through a pointer (`reads_only_named`). a literal zeroes the members it omits
+# before it evaluates any it names, so a read of `root` anywhere in it, even of a member it never writes, rules it out
+# ---
+# ctx:  the lowering context
+# eid:  the literal
+# root: the local
+# ret:  true where it may be built in the local
+pub fun literal_unseen(ctx: *lower_context.LowerContext, eid: ast_id.ExprId, root: resolve.SymbolId) bool {
+    if (expr_names(ctx, eid, root, 0)) { ret false; }
+    val opt_named: opt[*resolve.Symbol] = lower_context.symbol_of(ctx, root);
+    if (sel opt_named.none)                                     { ret false; }
+    if ((opt_named.some.flags & resolve.SYM_FLAG_REACHED) == 0) { ret true; }
+    ret reads_only_named(ctx, eid, false);
+}
+
+# whether the literal `rhs` may be built in the place `lhs` a pointer reaches (`pointer_place`): the pointee may be
+# any storage an address exists of, so the literal makes no call, follows no pointer and reads only storage no address
+# of exists (`reads_only_named` with `unaddressed`)
+# ---
+# ctx: the lowering context
+# lhs: the place written
+# rhs: the literal
+# ret: true where it may be built there
+pub fun pointee_unseen(ctx: *lower_context.LowerContext, lhs: ast_id.ExprId, rhs: ast_id.ExprId) bool {
+    ret pointer_place(ctx, lhs) && reads_only_named(ctx, rhs, true);
+}
+
+# whether finding the place `eid` reads nothing a literal could change and follows a pointer: fields of records and
+# dereferences, reached from a local or parameter, with at least one pointer followed. a tag's payload checks its
+# case, and an index, a union member and a projection are left to the order the language states, as `quiet_root` leaves
+# them
+fun pointer_place(ctx: *lower_context.LowerContext, eid: ast_id.ExprId) bool {
+    var cur:     ast_id.ExprId = eid;
+    var through: bool          = false;
+    var depth:   u32           = 0;
+    for (depth < WRITE_FREE_DEPTH) {
+        val res_expression: res[ast_expr.Expr, fail.Fail] = lower_evaluate.expression(ctx, cur);
+        if (sel res_expression.err) { ret false; }
+        var held: ast_expr.Expr  = res_expression.ok;
+        val e:    *ast_expr.Expr = ?held;
+        if (e.kind == ast_expr.EXPR_KIND_MEMBER) {
+            if (!resolve.symbol_is_nil(lower_context.expr_symbol_of(ctx, cur)))                                                            { ret false; }
+            if (lower_context.is_pointer_type(ctx, type.strip_secret(ctx.s.types, lower_context.expr_type_of(ctx, e.data.member.object)))) { through = true; }
+            if (!type.is_record(ctx.s.types, lower_context.member_base_type(ctx, e.data.member.object)))                                   { ret false; }
+            cur = e.data.member.object;
+        }
+        or (e.kind == ast_expr.EXPR_KIND_UNARY && e.data.unary.op == ast_expr.UN_DEREF) {
+            through = true;
+            cur     = e.data.unary.operand;
+        }
+        or {
+            if (e.kind != ast_expr.EXPR_KIND_IDENT) { ret false; }
+            val opt_named: opt[*resolve.Symbol] = lower_context.symbol_of(ctx, lower_context.expr_symbol_of(ctx, cur));
+            if (sel opt_named.none) { ret false; }
+            val sym: *resolve.Symbol = opt_named.some;
+            if (sym.kind != resolve.SYM_VAR && sym.kind != resolve.SYM_VAL && sym.kind != resolve.SYM_PARAM) { ret false; }
+            if ((sym.flags & (resolve.SYM_FLAG_MODULE | resolve.SYM_FLAG_COMPTIME)) != 0)                    { ret false; }
+            ret through;
+        }
+        depth = depth + 1;
+    }
+    ret false;
+}
+
+# whether reading the name `sid` reads no storage an address of exists: a local or parameter nothing takes an address
+# into, a module `val`, which nothing may write, or a function, its own or imported
+fun unaddressed(ctx: *lower_context.LowerContext, sid: resolve.SymbolId) bool {
+    val opt_named: opt[*resolve.Symbol] = lower_context.symbol_of(ctx, sid);
+    if (sel opt_named.none) { ret false; }
+    val sym: *resolve.Symbol = opt_named.some;
+    if (sym.kind == resolve.SYM_IMPORTED)                                                            { ret sym.definition_kind == resolve.SYM_FUN || sym.definition_kind == resolve.SYM_VAL; }
+    if (sym.kind == resolve.SYM_FUN)                                                                 { ret true; }
+    if (sym.kind != resolve.SYM_VAR && sym.kind != resolve.SYM_VAL && sym.kind != resolve.SYM_PARAM) { ret false; }
+    if ((sym.flags & resolve.SYM_FLAG_COMPTIME) != 0)                                                { ret true; }
+    if ((sym.flags & resolve.SYM_FLAG_MODULE) != 0)                                                  { ret sym.kind == resolve.SYM_VAL; }
+    ret (sym.flags & resolve.SYM_FLAG_REACHED) == 0;
+}

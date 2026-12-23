@@ -30,7 +30,7 @@ targets = ["*"]
 
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.2.0"
+version = "^11.0.0"
 ```
 
 `mach init` writes this shape with a second profile, `release`, and six targets, the hosts mach ships to: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`, `windows-x86_64` and `windows-aarch64`. An unknown table or key is an error, and a required key has no default:

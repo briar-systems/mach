@@ -4,15 +4,15 @@
 
 the digest memo: the surface digests of a source text, remembered under the
 sha-256 of that text, so a text the build has seen costs one hash and not
-the walks and three hashes its surfaces take. nothing about the file decides
+the lexing, walks and hashes its digests take. nothing about the file decides
 anything: the text load read is hashed every build and only its digest finds
-an entry. the memo lives at `<out>/.cache/digests` and belongs to one
-compiler identity, whose parser decides the surface digests; a memo written
-by another compiler, or one that is missing, truncated or damaged, reads as
+an entry. the memo lives at `<out>/.cache/digests`, a sealed file
+(compile/cache/sealed), and belongs to one compiler identity, whose parser
+decides the surface digests, so a memo written by another compiler reads as
 empty. a stored memo holds the texts the build that stored it keyed. the
-layout is `"MDM5"`, the 32-byte compiler digest, the entry count, the
-entries, then the sha-256 of everything before it. an entry is the text's
-digest then its three surface digests, every number little endian
+body is the 32-byte compiler digest, the entry count, then the entries. an
+entry is the text's digest then the others in the order Digests holds them, every number
+little endian
 
 Source: [`src/compile/cache/memo.mach`](../../../../src/compile/cache/memo.mach)
 
@@ -20,19 +20,17 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Digests`](#digests) | `rec` | what a source text digests to (compile/surface): its bytes, its text without any function or test body, and its template text without positions and with the positions of what it omits |
+| [`Digests`](#digests) | `rec` | what a source text digests to (compile/surface) |
 | [`Memo`](#memo) | `rec` | the digest memo of one compiler identity |
 
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty memo of a compiler |
 | [`dnit`](#dnit) | release a memo's entries and index |
-| [`lookup`](#lookup) | the surface digests remembered for the text whose digest `out.content` holds, written into `out`; false when the memo holds none |
+| [`lookup`](#lookup) | the surface digests remembered for a text |
 | [`record`](#record) | remember the digests of a text, under its digest |
-| [`decode`](#decode) | the memo `bytes` hold for `compiler`: every entry, or none at all when the bytes are not a complete memo of that compiler |
-| [`encode`](#encode) | the memo's used entries as bytes, allocated in a and owned by the caller |
-| [`load`](#load) | the memo stored at `file`, empty when there is none or it cannot be read; the file's bytes pass through `a` and are released before return |
-| [`store`](#store) | write the memo to `file` through a sibling temporary when it would change: an entry was added or one went unused |
+| [`load`](#load) | the memo stored at `file` |
+| [`store`](#store) | write the memo to `file` when it would change: an entry was added or one went unused |
 
 ---
 
@@ -46,11 +44,21 @@ pub rec Digests {
     surface:         [32]u8;
     template:        [32]u8;
     template_placed: [32]u8;
+    code:            [32]u8;
+    code_placed:     [32]u8;
 }
 ```
 
-what a source text digests to (compile/surface): its bytes, its text without any function or test
-body, and its template text without positions and with the positions of what it omits
+what a source text digests to (compile/surface)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `content` | `[32]u8` | its bytes, comments and layout among them |
+| `surface` | `[32]u8` | its source without any function or test body |
+| `template` | `[32]u8` | its template source |
+| `template_placed` | `[32]u8` | its template source and where each token of it is |
+| `code` | `[32]u8` | its source without its tests, and where each path that reads its own line is |
+| `code_placed` | `[32]u8` | its source without its tests and where each token of it is |
 
 ### Memo
 
@@ -108,50 +116,55 @@ release a memo's entries and index
 pub fun lookup(m: *Memo, out: *Digests) bool
 ```
 
-the surface digests remembered for the text whose digest `out.content` holds,
-written into `out`; false when the memo holds none
+the surface digests remembered for a text
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the memo |
+| `out` | holds the text's own digest in `content`, and the rest of its digests once found |
+| **returns** | false when the memo holds none |
 
 ### record
 
 ```mach
-pub fun record(m: *Memo, d: *Digests) err[std.allocator.Error]
+pub fun record(m: *Memo, d: *Digests) err[mach.base.fail.Fail]
 ```
 
 remember the digests of a text, under its digest
 
-### decode
-
-```mach
-pub fun decode(a: *std.allocator.Allocator, compiler: *[32]u8, bytes: *u8, len: usize) res[Memo, std.allocator.Error]
-```
-
-the memo `bytes` hold for `compiler`: every entry, or none at all when the
-bytes are not a complete memo of that compiler. err only when allocation fails
-
-### encode
-
-```mach
-pub fun encode(m: *Memo, a: *std.allocator.Allocator, out_len: *usize) res[*u8, std.allocator.Error]
-```
-
-the memo's used entries as bytes, allocated in a and owned by the caller
+| Parameter | |
+| :--- | :--- |
+| `m` | the memo |
+| `d` | the text's digests, copied. a text whose digest shares its head with another's is not remembered |
+| **returns** | ok, or the allocator's refusal |
 
 ### load
 
 ```mach
-pub fun load(a: *std.allocator.Allocator, compiler: *[32]u8, file: str) res[Memo, std.allocator.Error]
+pub fun load(a: *std.allocator.Allocator, compiler: *[32]u8, file: str) res[Memo, mach.base.fail.Fail]
 ```
 
-the memo stored at `file`, empty when there is none or it cannot be read;
-the file's bytes pass through `a` and are released before return
+the memo stored at `file`
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator the memo's entries are kept in, which holds the file's bytes for the read |
+| `compiler` | the compiler's 32-byte digest, copied |
+| `file` | the path of the memo's file |
+| **returns** | the memo, empty when there is none, it cannot be read or another compiler wrote it, or the allocator's refusal |
 
 ### store
 
 ```mach
-pub fun store(m: *Memo, out_dir: str, file: str) err[mach.base.fail.Fail]
+pub fun store(m: *Memo, root: str, file: str) err[mach.base.fail.Fail]
 ```
 
-write the memo to `file` through a sibling temporary when it would change: an
-entry was added or one went unused. the encoding passes through the memo's
-allocator
+write the memo to `file` when it would change: an entry was added or one went unused
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the memo, whose allocator the file's bytes pass through |
+| `root` | the output root the file lies beneath |
+| `file` | the path of the memo's file |
+| **returns** | ok once the file holds the memo, or why it could not be written |
 

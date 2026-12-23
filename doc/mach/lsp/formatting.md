@@ -12,7 +12,7 @@ left as it is with no edits, since its parse diagnostics already say why.
 
 Source: [`src/lsp/formatting.mach`](../../../src/lsp/formatting.mach)
 
-Uses types from [`mach.lsp.documents`](documents.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -25,16 +25,12 @@ Uses types from [`mach.lsp.documents`](documents.md).
 ### formatting
 
 ```mach
-pub fun formatting(alloc: *Allocator, docs: *mach.lsp.documents.Store, id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun formatting(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/formatting for an open document
 
 | Parameter | |
 | :--- | :--- |
-| `alloc` | request allocator |
-| `docs` | the open-document registry |
-| `id` | the request id |
-| `params` | the request params, holding `textDocument` and `options` |
-| `uri` | the requested document |
+| `r` | the request |
 

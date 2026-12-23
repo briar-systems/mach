@@ -5,7 +5,7 @@
 verify: `mach dep verify`, which checks a realized closure without changing it. the
 closure is located as a build locates it, and every dependency is held to plain files at
 the pin the root manifest holds, every edge to its selectors, to the identity and flat
-layout rules, and to the release rule; a root override of a requirer's selector is
+layout rules, and to the release rule. a root override of a requirer's selector is
 reported, not refused. it reads nothing from a source, so a `tag/` or `branch/` selector,
 which only the source can name, holds at any pin
 
@@ -39,7 +39,7 @@ pub rec RootOverride {
 ```
 
 a requirer's selector that the root's own declaration replaced. a root `ref` or `path`
-wins over every requirer with no check that the dependency supports it; a root
+wins over every requirer with no check that the dependency supports it. a root
 `version` intersects with the requirers' ranges instead, so it is never one
 
 | Field | Type | |
@@ -86,11 +86,11 @@ pub fun project_closure(s: *mach.session.Session, a: *std.allocator.Allocator, r
 `mach dep verify`: check that every dependency of a project is realized at its pin and
 consistent without changing anything, reading nothing from a source. a realized directory
 under dep/ outside the closure is refused,
-where pull notes and retains it; each root override of a requirer's selector is reported
+where pull notes and retains it. each root override of a requirer's selector is reported
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session; a failure may borrow from it, so the caller shows it before ending it |
+| `s` | the session. a failure may borrow from it, so the caller shows it before ending it |
 | `a` | the storage the operation works in |
 | `root` | the project root directory |
 | `release_rule` | also refuse a root dependency selected by a branch, a commit or a path |

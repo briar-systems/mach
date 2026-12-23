@@ -30,7 +30,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | Functions | |
 | :--- | :--- |
 | [`gather`](#gather) | work out every loaded module's fact into its `outside` and publish it as the module's OUTSIDE input |
-| [`outside`](#outside) | whether module m's declaration `decl`, a `pub` function, may be named by code outside m |
 
 ---
 
@@ -49,12 +48,4 @@ pub fun gather(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
 work out every loaded module's fact into its `outside` and publish it as the module's OUTSIDE input
-
-### outside
-
-```mach
-pub fun outside(m: *mach.compile.project.ModuleEntry, decl: u32) bool
-```
-
-whether module m's declaration `decl`, a `pub` function, may be named by code outside m
 

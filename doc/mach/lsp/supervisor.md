@@ -27,7 +27,8 @@ Three threads:
     into the mirror, and writes it to the current worker;
   - the main thread relays worker output, and on the worker's death reaps it,
     spawns a replacement, and arms a replay;
-  - the watchdog ends a worker that is stuck, or slow to exit (`watchdog`).
+  - the watchdog ends a worker that is stuck, slow to exit, or idle once the
+    client is gone (`watchdog`).
 
 The replay is performed by the client pump rather than by the thread that
 spawned the worker, and that is not an arbitrary split. Replaying a session
@@ -58,6 +59,7 @@ Source: [`src/lsp/supervisor.mach`](../../../src/lsp/supervisor.mach)
 | `WORKER_FLAG` | `str` | `"--worker"` | the argument that selects the worker role |
 | `COMMAND_WORD` | `str` | `"lsp"` | the command of `mach` that serves the protocol, which a worker is started under too |
 | `EXIT_WORKER_CRASHED` | `i64` | `3` | exit code when the worker died on a signal and could not be recovered, distinct from a clean protocol exit (0) and a transport failure (1) so a wrapper can tell them apart |
+| `EXIT_WORKER_STARVED` | `i64` | `4` | the code a worker exits with when it could not queue a client message |
 
 ## Functions
 

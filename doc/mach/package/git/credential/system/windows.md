@@ -12,7 +12,8 @@ Uses types from [`mach.base.fail`](../../../../base/fail.md).
 
 | Functions | |
 | :--- | :--- |
-| [`find`](#find), [`where`](#where) | |
+| [`find`](#find) | the generic credential for the host and port, `out` left empty when there is none |
+| [`where`](#where) | the generic credential, as a refusal names it |
 
 ---
 
@@ -24,9 +25,13 @@ Uses types from [`mach.base.fail`](../../../../base/fail.md).
 pub fun find(a: *std.allocator.Allocator, t: *Target, out: *Credential) err[mach.base.fail.Fail]
 ```
 
+the generic credential for the host and port, `out` left empty when there is none
+
 ### where
 
 ```mach
 pub fun where(a: *std.allocator.Allocator, t: *Target, w: *std.io.writer.Writer)
 ```
+
+the generic credential, as a refusal names it
 

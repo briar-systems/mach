@@ -10,7 +10,6 @@ Source: [`src/front/lexis.mach`](../../../src/front/lexis.mach)
 | :--- | :--- |
 | [`is_ident_start`](#is_ident_start) | whether a byte may begin an identifier |
 | [`is_ident_char`](#is_ident_char) | whether a byte may continue an identifier |
-| [`is_identifier`](#is_identifier) | `text[0..len]` lexes as exactly one identifier token; keywords lex as identifiers too |
 
 ---
 
@@ -71,12 +70,4 @@ whether a byte may continue an identifier
 | :--- | :--- |
 | `c` | byte to test |
 | **returns** | true for an ascii letter, digit or underscore |
-
-### is_identifier
-
-```mach
-pub fun is_identifier(text: str, len: usize) bool
-```
-
-`text[0..len]` lexes as exactly one identifier token; keywords lex as identifiers too
 

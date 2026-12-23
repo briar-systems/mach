@@ -19,7 +19,7 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`ReadStatus`](#readstatus) | `def` |  |
+| [`ReadStatus`](#readstatus) | `def` | whether an attribute read as a handle, is not one, or was refused |
 
 | Functions | |
 | :--- | :--- |
@@ -54,6 +54,8 @@ Uses types from [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](.
 ```mach
 pub def ReadStatus: u8
 ```
+
+whether an attribute read as a handle, is not one, or was refused
 
 ## Functions
 
@@ -113,7 +115,7 @@ reports every problem `read` finds in the `handle` attribute `attr` on `d`
 ### type_of
 
 ```mach
-pub fun type_of(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, d: *mach.front.ast.decl.Decl) mach.type.kind.TypeId
+pub fun type_of(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl) mach.type.kind.TypeId
 ```
 
 the handle type the declaration `d` mints, inert when its target is not the one selected
@@ -121,7 +123,6 @@ the handle type the declaration `d` mints, inert when its target is not the one 
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
-| `did` | the declaration's id |
 | `d` | the bodyless `def` carrying the attribute |
 | **returns** | the handle type, or the error type when `d` has no readable `handle` attribute or interning the type failed |
 

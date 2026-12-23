@@ -16,7 +16,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | :--- | :--- | :--- |
 | [`NameList`](#namelist) | `rec` | the names one of a profile's set keys lists, as written: the build checks each against the catalog it names into |
 | [`SimdMode`](#simdmode) | `def` | what happens when a vector operator has no packed instruction on the target, decoded from `[profile.<name>].simd` |
-| [`TargetDef`](#targetdef) | `rec` | one `[target.<name>]` table as parsed; the string fields hold interned copies of the manifest text, unvalidated against the target registry |
+| [`TargetDef`](#targetdef) | `rec` | one `[target.<name>]` table as parsed |
 | [`Origin`](#origin) | `rec` | where a value a refusal names was written: in a manifest table, or by `--set` for one invocation |
 | [`ArtifactDef`](#artifactdef) | `rec` | one `[artifact.<name>]` table as parsed |
 | [`RegionDef`](#regiondef) | `rec` | one `[artifact.X.region.<name>]` memory region as parsed, laid out as a linker script's MEMORY lays one |
@@ -33,7 +33,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 
 | Functions | |
 | :--- | :--- |
-| [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it; none for any other name |
+| [`simd_named`](#simd_named) | the mode `name` names, as a manifest and the command line write it |
 | [`simd_name`](#simd_name) | the name of the mode at `i`, for a walk over every mode |
 | [`target_def`](#target_def) | a target with every key a table may leave out at its default: no env, isa, object format, platform, code model, extension or runner, and a zero base and stack |
 | [`artifact_def`](#artifact_def) | an artifact with every key a table may leave out at its default: no list, linkage, icon, manifest, size or region, the console subsystem, neither default nor exported |
@@ -41,17 +41,17 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`link_def`](#link_def) | a link with every key a table may leave out at its default: no symbol or filter, not exported, always included, loaded at start, and a shared library |
 | [`init`](#init) | a manifest with every array nil and every count 0 |
 | [`dnit`](#dnit) | free every array a parsed manifest owns and zero the counts |
-| [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns; a family's member owns none |
+| [`artifacts_free`](#artifacts_free) | free `count` artifacts at `items` and every array each owns |
 | [`effective_target_count`](#effective_target_count) | how many targets a build of the manifest can produce: the declared ones, or the host target synthesized for a manifest that declares none |
 | [`effective_target`](#effective_target) | the target at `i` of the set `effective_target_count` counts |
-| [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at; the step itself is its owner's |
+| [`step_dnit`](#step_dnit) | free every array a step owns, its entries and the places they are written at |
 | [`names_free`](#names_free) | give back an array of names a target definition owns |
 | [`free_strarr`](#free_strarr) | release an array of `count` ids, nothing when it is nil or empty |
 | [`choices_dnit`](#choices_dnit) | give back the keys of a `passes` table |
 | [`choices_set`](#choices_set) | the choices `c` with the pass `name` turned `on` as `named` writes it at `at`: the earlier choice of the name replaced, or the name added after the rest |
 | [`names_dnit`](#names_dnit) | release a name list's names and sites and leave it empty |
 | [`site_of`](#site_of) | the place `i` of a model's per-entry places, the zero place when none were recorded |
-| [`id_of`](#id_of) | the id of `text`, interned in `itn`; a refused allocation is the failure |
+| [`id_of`](#id_of) | the id of `text`, interned in `itn` |
 | [`optional_id_of`](#optional_id_of) | `id_of` for an optional key's value: STR_NIL for the empty text an absent key reads as |
 
 ---
@@ -131,28 +131,28 @@ pub rec TargetDef {
 }
 ```
 
-one `[target.<name>]` table as parsed; the string fields hold interned copies of
+one `[target.<name>]` table as parsed. the string fields hold interned copies of
 the manifest text, unvalidated against the target registry
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `mach.base.intern.StrId` | the table key; a portable identifier, never `native` |
-| `env` | `mach.base.intern.StrId` | the `env` key, or STR_NIL when absent; parse checks only that it is a non-empty string, the architecture validates the value later |
+| `name` | `mach.base.intern.StrId` | the table key. a portable identifier, never `native` |
+| `env` | `mach.base.intern.StrId` | the `env` key, or STR_NIL when absent. parse checks only that it is a non-empty string, the architecture validates the value later |
 | `arch` | `mach.base.intern.StrId` | the required `arch` key |
 | `isa` | `mach.base.intern.StrId` | the `isa` key, the instruction set every machine of the target has, or STR_NIL for the architecture's default |
 | `sys` | `mach.base.intern.StrId` | the required `sys` key |
 | `abi` | `mach.base.intern.StrId` | the required `abi` key |
 | `of` | `mach.base.intern.StrId` | the `of` object-format override, or STR_NIL when absent |
 | `platform` | `mach.base.intern.StrId` | the `platform` tag, or STR_NIL when absent |
-| `code_model` | `mach.base.intern.StrId` | the `code_model` key, mirl's psABI name of the code model, or STR_NIL for mirl's default; mirl refuses a model the target does not offer |
+| `code_model` | `mach.base.intern.StrId` | the `code_model` key, mirl's psABI name of the code model, or STR_NIL for mirl's default. mirl refuses a model the target does not offer |
 | `base` | `u64` | the `base` load address, 0 when absent |
 | `stack_reserve` | `u64` | the `stack_reserve` byte count, 0 when absent |
 | `stack_commit` | `u64` | the `stack_commit` byte count, 0 when absent |
-| `ext` | `*str` | the `ext` names, interned, each an identifier and listed once; the architecture refuses a name its vocabulary does not hold when the target resolves. nil when absent, else exactly `ext_count`, freed by `dnit`, and borrowed by every target resolved from the definition |
+| `ext` | `*str` | the `ext` names, interned, each an identifier and listed once. the architecture refuses a name its vocabulary does not hold when the target resolves. nil when absent, else exactly `ext_count`, freed by `dnit`, and borrowed by every target resolved from the definition |
 | `ext_count` | `u32` | length of `ext` |
-| `facts` | `*str` | the `facts` names, interned, the optional facts of the host the target's consumer holds; mink refuses a name the host does not offer, or one named twice, when the target resolves. owned as `ext` is |
+| `facts` | `*str` | the `facts` names, interned, the optional facts of the host the target's consumer holds. mink refuses a name the host does not offer, or one named twice, when the target resolves. owned as `ext` is |
 | `fact_count` | `u32` | length of `facts` |
-| `runner` | `*mach.base.intern.StrId` | the `runner` argv templates the target's programs are launched through; nil when absent. freed by `dnit` |
+| `runner` | `*mach.base.intern.StrId` | the `runner` argv templates the target's programs are launched through. nil when absent. freed by `dnit` |
 | `runner_count` | `u32` | length of `runner` |
 | `runner_at` | `*mach.base.source.Location` | where each `runner` entry is written |
 | `parts_at` | `[TARGET_PART_KEYS]mach.base.source.Location` | where each key a resolution refuses by its part is written, in the order of target.PART_KEYS, the nil location for a key the table does not write |
@@ -195,7 +195,7 @@ pub rec ArtifactDef {
     linkage:      mach.base.intern.StrId;
     linkage_from: Origin;
     subsystem:    *mink.catalog.subsystem.Subsystem;
-    # the key was written; an omitted key is the console default, which a
+    # the key was written. an omitted key is the console default, which a
     # format without the field does not refuse
     subsystem_declared: bool;
     # where `subsystem` was written, by mach.toml or by `--set`
@@ -230,31 +230,31 @@ manifest and freed by `dnit`
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `mach.base.intern.StrId` | the table key; a portable identifier |
+| `name` | `mach.base.intern.StrId` | the table key. a portable identifier |
 | `kind` | `Spelled` | the required `kind` key, as mink's output kinds spell it |
 | `entry` | `mach.base.intern.StrId` | the required `entry` key, a project-relative path under `[project].src` |
-| `out` | `mach.base.intern.StrId` | the `out` key, an unexpanded path template relative to the project root; `{project.work}` places the output under the work directory. STR_NIL for an object artifact, whose objects stay under obj/ |
-| `targets` | `*mach.base.intern.StrId` | the required `targets` array of declared target names or "*"; nil when empty |
+| `out` | `mach.base.intern.StrId` | the `out` key, an unexpanded path template relative to the project root. `{project.work}` places the output under the work directory. STR_NIL for an object artifact, whose objects stay under obj/ |
+| `targets` | `*mach.base.intern.StrId` | the required `targets` array of declared target names or "*". nil when empty |
 | `target_count` | `u32` | length of `targets` |
-| `link` | `*mach.base.intern.StrId` | the `link` array of `[link.<name>]` names; nil when absent or empty |
+| `link` | `*mach.base.intern.StrId` | the `link` array of `[link.<name>]` names. nil when absent or empty |
 | `link_count` | `u32` | length of `link` |
-| `need` | `*mach.base.intern.StrId` | category-qualified step and artifact names or globs; nil when absent or empty |
+| `need` | `*mach.base.intern.StrId` | category-qualified step and artifact names or globs. nil when absent or empty |
 | `need_count` | `u32` | length of `need` |
-| `is_default` | `bool` | `default = true`: the artifact is in the default selection; false when the key is absent |
-| `is_export` | `bool` | `export = true`: the library whose requirements travel to consumers; at most one artifact sets it |
-| `linkage` | `mach.base.intern.StrId` | the `linkage` key, the name of mink's executable output kind, which mink resolves against the target's host; nil when absent, which takes the target's default; `bin` artifacts only |
+| `is_default` | `bool` | `default = true`: the artifact is in the default selection. false when the key is absent |
+| `is_export` | `bool` | `export = true`: the library whose requirements travel to consumers. at most one artifact sets it |
+| `linkage` | `mach.base.intern.StrId` | the `linkage` key, the name of mink's executable output kind, which mink resolves against the target's host. nil when absent, which takes the target's default. `bin` artifacts only |
 | `linkage_from` | `Origin` | where `linkage` was written |
 | `subsystem` | `*mink.catalog.subsystem.Subsystem` | the `subsystem` key as mink spells the PE subsystem, console when absent |
-| `icon` | `mach.base.intern.StrId` | the `icon` path, or STR_NIL when absent; `bin` artifacts only |
-| `app_manifest` | `mach.base.intern.StrId` | the `manifest` path, or STR_NIL when absent; `bin` artifacts only |
-| `sections` | `*mach.base.intern.StrId` | the `sections` key, the output sections the link places ahead of the rest, in order; nil when absent |
+| `icon` | `mach.base.intern.StrId` | the `icon` path, or STR_NIL when absent. `bin` artifacts only |
+| `app_manifest` | `mach.base.intern.StrId` | the `manifest` path, or STR_NIL when absent. `bin` artifacts only |
+| `sections` | `*mach.base.intern.StrId` | the `sections` key, the output sections the link places ahead of the rest, in order. nil when absent |
 | `section_count` | `u32` | length of `sections` |
 | `sections_at` | `*mach.base.source.Location` | where each `sections` entry is written, parallel to `sections` |
 | `size` | `opt[u64]` | the `size` key, the most bytes the image loads from its base, none when absent |
 | `size_at` | `mach.base.source.Location` | where its `size` value is written, the zero place when absent |
 | `pad` | `bool` | the `pad` key: a flat image is padded with the fill to exactly `size`, false when absent |
 | `pad_at` | `mach.base.source.Location` | where its `pad` value is written, the zero place when absent |
-| `regions` | `*RegionDef` | the `[artifact.X.region.<name>]` tables, the memory regions the link lays sections into; nil when none is written |
+| `regions` | `*RegionDef` | the `[artifact.X.region.<name>]` tables, the memory regions the link lays sections into. nil when none is written |
 | `region_count` | `u32` | length of `regions` |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 | `kind_at` | `mach.base.source.Location` | where its `kind` value is written |
@@ -266,7 +266,7 @@ manifest and freed by `dnit`
 | `link_at` | `*mach.base.source.Location` | where each `link` entry is written, parallel to `link` |
 | `need_at` | `*mach.base.source.Location` | where each `need` entry is written, parallel to `need` |
 | `family` | `mach.base.intern.StrId` | the `[family.<name>]` a member was realized from, nil for an `[artifact.<name>]`. a member borrows every array of its family's definition, which the family frees |
-| `member` | `mach.base.intern.StrId` | a member's path under its family's glob root, `.mach` dropped, which `{member}` names; nil for an `[artifact.<name>]` |
+| `member` | `mach.base.intern.StrId` | a member's path under its family's glob root, `.mach` dropped, which `{member}` names. nil for an `[artifact.<name>]` |
 
 ### RegionDef
 
@@ -289,13 +289,13 @@ MEMORY lays one
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `mach.base.intern.StrId` | the table key; a portable identifier |
+| `name` | `mach.base.intern.StrId` | the table key. a portable identifier |
 | `origin` | `u64` | the required `origin` key, the address it starts at |
 | `length` | `u64` | the required `length` key, the bytes it spans |
 | `access` | `u8` | the required `access` key, of mink's layout READABLE, WRITABLE and EXECUTABLE, written as the letters r, w and x |
-| `run` | `*mach.base.intern.StrId` | the `run` key, the output sections that run in it; nil when absent |
+| `run` | `*mach.base.intern.StrId` | the `run` key, the output sections that run in it. nil when absent |
 | `run_count` | `u32` | length of `run` |
-| `load` | `*mach.base.intern.StrId` | the `load` key, the output sections whose bytes load in it and run in another region; nil when absent |
+| `load` | `*mach.base.intern.StrId` | the `load` key, the output sections whose bytes load in it and run in another region. nil when absent |
 | `load_count` | `u32` | length of `load` |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 
@@ -362,8 +362,8 @@ least one
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `mach.base.intern.StrId` | the table key; a portable identifier |
-| `is_default` | `bool` | `default = true`; false when the key is absent. more than one default is a parse error |
+| `name` | `mach.base.intern.StrId` | the table key. a portable identifier |
+| `is_default` | `bool` | `default = true`. false when the key is absent. more than one default is a parse error |
 | `optimize` | `bool` | the required `optimize` key: whether the optimisation passes run |
 | `passes` | `PassChoices` | the optional `passes` table: the optimisation passes turned on or off one by one over `optimize`, empty when the table is absent |
 | `relax` | `NameList` | the optional `relax` key: the departures from exact semantics the build permits |
@@ -404,9 +404,9 @@ one `[dep.<name>]` table as parsed. exactly one of `git` and `path` is set
 | `name` | `mach.base.intern.StrId` | the table key, the project id the dependency declares |
 | `git` | `mach.base.intern.StrId` | the `git` clone URL, or STR_NIL for a path dependency |
 | `path` | `mach.base.intern.StrId` | the `path` directory, or STR_NIL for a git dependency |
-| `ref` | `mach.base.intern.StrId` | the `ref` key, required with `git` unless `version` is written, and rejected with `path`; one of `branch/<name>`, `tag/<name>`, `commit/<40 or 64 lowercase hex digits>`. STR_NIL for a path dependency a git dependency names exactly one of `ref` (an exact or branch selector) and `version` (a release range); STR_NIL marks the one it does not |
-| `range` | `opt[mach.manifest.version.Range]` | `version` parsed, which its pre-release identifiers borrow from; none with no `version` |
-| `pin` | `mach.base.intern.StrId` | the `pin` key, the identity the source realizes a git dependency at, opaque to all but the source; STR_NIL when the manifest holds none |
+| `ref` | `mach.base.intern.StrId` | the `ref` key, required with `git` unless `version` is written, and rejected with `path`. one of `branch/<name>`, `tag/<name>`, `commit/<40 or 64 lowercase hex digits>`. STR_NIL for a path dependency a git dependency names exactly one of `ref` (an exact or branch selector) and `version` (a release range). STR_NIL marks the one it does not |
+| `range` | `opt[mach.manifest.version.Range]` | `version` parsed, which its pre-release identifiers borrow from. none with no `version` |
+| `pin` | `mach.base.intern.StrId` | the `pin` key, the identity the source realizes a git dependency at, opaque to all but the source. STR_NIL when the manifest holds none |
 
 ### LinkSource
 
@@ -452,22 +452,22 @@ and freed by `dnit`
 | :--- | :--- | :--- |
 | `name` | `mach.base.intern.StrId` | the table key: the entry's identity, which a `#[library]` attribution names |
 | `source` | `LinkSource` | the required `source` key |
-| `lib_name` | `mach.base.intern.StrId` | the `name` key, required for system and framework sources and rejected for local; STR_NIL for local |
-| `path` | `mach.base.intern.StrId` | the `path` key, required for a local source and rejected otherwise; a project-relative path template, STR_NIL for non-local |
-| `dir` | `mach.base.intern.StrId` | the `dir` key, written only on a framework source: the directory its bundle lies in, a project-relative path template; STR_NIL when absent |
-| `symbols` | `*mach.base.intern.StrId` | the `symbols` array; every entry non-empty and unique; nil when absent |
+| `lib_name` | `mach.base.intern.StrId` | the `name` key, required for system and framework sources and rejected for local. STR_NIL for local |
+| `path` | `mach.base.intern.StrId` | the `path` key, required for a local source and rejected otherwise. a project-relative path template, STR_NIL for non-local |
+| `dir` | `mach.base.intern.StrId` | the `dir` key, written only on a framework source: the directory its bundle lies in, a project-relative path template. STR_NIL when absent |
+| `symbols` | `*mach.base.intern.StrId` | the `symbols` array. every entry non-empty and unique. nil when absent |
 | `symbol_count` | `u32` | length of `symbols` |
-| `sys` | `*mach.base.intern.StrId` | the required `sys` filter axis, each value canonical or "*"; nil for `[]`, which matches no target |
+| `sys` | `*mach.base.intern.StrId` | the required `sys` filter axis, each value canonical or "*". nil for `[]`, which matches no target |
 | `sys_count` | `u32` | length of `sys` |
 | `arch` | `*mach.base.intern.StrId` | the `arch` filter axis, as `sys` |
 | `arch_count` | `u32` | length of `arch` |
 | `abi` | `*mach.base.intern.StrId` | the `abi` filter axis, as `sys` |
 | `abi_count` | `u32` | length of `abi` |
-| `export` | `bool` | the `export` key; false when absent |
+| `export` | `bool` | the `export` key. false when absent |
 | `include_referenced` | `bool` | the `include` key: false for "always" (the default), true for "referenced" |
 | `delayed` | `bool` | the `load` key: false for "eager" (the default), true for "delayed", written only on a local source or a system source of the shared kind |
-| `kind` | `mach.target.input.Kind` | the `kind` key, written only on a system source that names a library by a bare name; SHARED when absent |
-| `versions` | `LinkVersions` | the `current_version` and `compatibility_version` keys, written only on a system source of the shared kind; unstated when absent |
+| `kind` | `mach.target.input.Kind` | the `kind` key, written only on a system source that names a library by a bare name. SHARED when absent |
+| `versions` | `LinkVersions` | the `current_version` and `compatibility_version` keys, written only on a system source of the shared kind. unstated when absent |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 | `path_at` | `mach.base.source.Location` | where the `path` value is written, the zero place when absent |
 | `dir_at` | `mach.base.source.Location` | where the `dir` value is written, the zero place when absent |
@@ -489,7 +489,7 @@ and the patch in 8 bits each
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `stated` | `bool` | the entry states them; when it does not, both are zero |
+| `stated` | `bool` | the entry states them. when it does not, both are zero |
 | `current` | `u32` | the version the image is linked against |
 | `compat` | `u32` | the oldest version the image may load instead |
 
@@ -523,25 +523,25 @@ pub rec StepDef {
 ```
 
 one `[step.<name>]` table as parsed. the seven arrays are owned by the manifest
-and freed by `dnit`. the removed keys `cmd` and `shell` are rejected by name
+and freed by `dnit`.
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `name` | `mach.base.intern.StrId` | the table key; an identifier |
-| `argv` | `*mach.base.intern.StrId` | the required, non-empty `argv` array; `argv[0]` is non-empty |
+| `name` | `mach.base.intern.StrId` | the table key. an identifier |
+| `argv` | `*mach.base.intern.StrId` | the required, non-empty `argv` array. `argv[0]` is non-empty |
 | `argv_count` | `u32` | length of `argv` |
-| `env_keys` | `*mach.base.intern.StrId` | keys of the `env` table, sorted case-insensitively then bytewise; every key non-empty, free of '=', and unique ignoring case. nil when absent |
+| `env_keys` | `*mach.base.intern.StrId` | keys of the `env` table, sorted case-insensitively then bytewise. every key non-empty, free of '=', and unique ignoring case. nil when absent |
 | `env_values` | `*mach.base.intern.StrId` | the string value of each key, parallel to `env_keys` |
 | `env_count` | `u32` | length of both `env` arrays |
 | `env_in` | `*mach.base.intern.StrId` | the `env_in` array: names of inherited variables the step reads, each non-empty, free of '=', and distinct by host name identity. nil when absent |
 | `env_in_count` | `u32` | length of `env_in` |
 | `in` | `*mach.base.intern.StrId` | the required `in` array of project-relative paths |
 | `in_count` | `u32` | length of `in` |
-| `out` | `*mach.base.intern.StrId` | the required `out` array of project-relative paths; a '*' is rejected |
+| `out` | `*mach.base.intern.StrId` | the required `out` array of project-relative paths. a '*' is rejected |
 | `out_count` | `u32` | length of `out` |
-| `need` | `*mach.base.intern.StrId` | the `need` array of step-qualified names or globs; nil when absent or empty |
+| `need` | `*mach.base.intern.StrId` | the `need` array of step-qualified names or globs. nil when absent or empty |
 | `need_count` | `u32` | length of `need` |
-| `timeout` | `std.chrono.duration.Duration` | the `timeout` key, a duration such as "30s"; 0 when absent |
+| `timeout` | `std.chrono.duration.Duration` | the `timeout` key, a duration such as "30s". 0 when absent |
 | `at` | `mach.base.source.Location` | where the table's key is written |
 | `argv_at` | `*mach.base.source.Location` | where each `argv` entry is written, parallel to `argv` |
 | `env_at` | `*mach.base.source.Location` | where each `env` value is written, parallel to `env_values` |
@@ -577,7 +577,7 @@ pub rec Manifest {
     mach:       mach.base.intern.StrId;
     mach_range: mach.manifest.version.Range;
     # where the `[project]` table and its `mach` value are written, each place's
-    # path the interner's; the zero place when not written
+    # path the interner's. the zero place when not written
     project_at:     mach.base.source.Location;
     mach_at:        mach.base.source.Location;
     src:            mach.base.intern.StrId;
@@ -612,7 +612,7 @@ pub rec Manifest {
 }
 ```
 
-a parsed `mach.toml`. every string is an interned id; every array is owned and
+a parsed `mach.toml`. every string is an interned id. every array is owned and
 freed by `dnit`, so the counts are the allocation extents. every place a
 definition records is resolved in the file the manifest was read from, its
 path the interner's, so a refusal made from the model points at the entry
@@ -638,7 +638,7 @@ that caused it
 | `link_count` | `u32` | length of `links` |
 | `steps` | `*StepDef` | the `[step.*]` tables, nil when none |
 | `step_count` | `u32` | length of `steps` |
-| `sources` | `*SourceRoot` | the source roots an entry build binds with `-s`, each a package with no manifest; nil for a manifest read from mach.toml, which states none |
+| `sources` | `*SourceRoot` | the source roots an entry build binds with `-s`, each a package with no manifest. nil for a manifest read from mach.toml, which states none |
 | `source_count` | `u32` | length of `sources` |
 
 ## Functions
@@ -649,7 +649,7 @@ that caused it
 pub fun simd_named(name: str) opt[SimdMode]
 ```
 
-the mode `name` names, as a manifest and the command line write it; none for
+the mode `name` names, as a manifest and the command line write it. none for
 any other name
 
 ### simd_name
@@ -722,7 +722,7 @@ unset, so only `dnit` is safe on the result
 ### dnit
 
 ```mach
-pub fun dnit(m: *Manifest, alloc: *std.allocator.Allocator)
+pub fun dnit(alloc: *std.allocator.Allocator, m: *Manifest)
 ```
 
 free every array a parsed manifest owns and zero the counts. safe on the
@@ -730,8 +730,8 @@ result of `init` and on a manifest already released
 
 | Parameter | |
 | :--- | :--- |
-| `m` | the manifest |
 | `alloc` | the allocator `parse` was given |
+| `m` | the manifest |
 
 ### artifacts_free
 
@@ -739,7 +739,7 @@ result of `init` and on a manifest already released
 pub fun artifacts_free(alloc: *std.allocator.Allocator, items: *ArtifactDef, count: u32)
 ```
 
-free `count` artifacts at `items` and every array each owns; a family's member owns none
+free `count` artifacts at `items` and every array each owns. a family's member owns none
 
 ### effective_target_count
 
@@ -770,7 +770,7 @@ the target at `i` of the set `effective_target_count` counts
 pub fun step_dnit(alloc: *std.allocator.Allocator, s: *StepDef)
 ```
 
-free every array a step owns, its entries and the places they are written at;
+free every array a step owns, its entries and the places they are written at.
 the step itself is its owner's
 
 ### names_free
@@ -828,7 +828,7 @@ the place `i` of a model's per-entry places, the zero place when none were recor
 pub fun id_of(itn: *mach.base.intern.Interner, text: str) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
-the id of `text`, interned in `itn`; a refused allocation is the failure
+the id of `text`, interned in `itn`. a refused allocation is the failure
 
 ### optional_id_of
 

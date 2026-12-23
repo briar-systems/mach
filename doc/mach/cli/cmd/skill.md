@@ -3,9 +3,11 @@
 # mach.cli.cmd.skill
 
 `mach skill`: the agent skills this compiler carries (`mach.skill`). with no topic, the core
-skill and the index of topics; with a topic, that topic; with `--export <dir>`, every skill
-written as an agent skill directory, `<dir>/<name>/SKILL.md` with `name` and `description`
-frontmatter, for an agent that reads skills from files
+skill, with a topic, that topic, and with `<topic>/<reference>`, that reference. a skill ends
+with the index of its references, and the core with the index of topics too. with
+`--export <dir>`, every skill is written as an agent skill directory for an agent that reads
+skills from files: `<dir>/<name>/SKILL.md`, with `name` and `description` frontmatter, and its
+references under `<dir>/<name>/references/`
 
 Source: [`src/cli/cmd/skill.mach`](../../../../src/cli/cmd/skill.mach)
 
@@ -13,7 +15,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Functions | |
 | :--- | :--- |
-| [`run`](#run) | `mach skill`: the core skill and the index, one topic, or with `--export` every skill written under a directory |
+| [`run`](#run) | `mach skill`: the core skill, one topic, one reference, or with `--export` every skill written under a directory |
 
 ---
 
@@ -32,11 +34,11 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 pub fun run(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
 ```
 
-`mach skill`: the core skill and the index, one topic, or with `--export` every skill written
+`mach skill`: the core skill, one topic, one reference, or with `--export` every skill written
 under a directory
 
 | Parameter | |
 | :--- | :--- |
 | `cx` | the call |
-| **returns** | exit.OK, or a user failure for an unknown topic or a topic beside `--export`, or the write that failed |
+| **returns** | exit.OK, or a user failure for an unknown topic or reference or a topic beside `--export`, or the write that failed |
 

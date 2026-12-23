@@ -162,7 +162,8 @@ pub fun add_via_asm(a: i64, b: i64) i64 {
 ### A body that binds `{name}` and moves the stack pointer
 
 A `{name}` placed in memory becomes a fixed displacement off a base register, measured once when the
-function's frame is laid out. A function that keeps no frame pointer addresses its
+function's frame is laid out. A displacement too large for an instruction that names it is
+added before the block, in a register the block leaves alone. A function that keeps no frame pointer addresses its
 locals off the **stack pointer**, so a statement that moved the stack pointer would move
 every `{name}` in the block out from under its own address. The compiler therefore
 reads each block for writes of the stack pointer first, and a function holding a block
@@ -253,6 +254,11 @@ on, and must leave inside the block. A `ret` is refused, since it would skip the
 epilogue that restores the caller's frame. A body that returns by hand is a
 [`#[naked]`](attributes.md#naked--no-prologue-no-epilogue-body-as-written)
 function's.
+
+A block of a `#[constant_time]` function may not jump out of it to a symbol. Nothing
+checks the code the jump goes to, and any register the caller left may hold a secret,
+so the jump is refused with `secret.unverifiable`. A jump to a label of the block's own
+is admitted.
 
 ## Operand sizes (x86-64)
 

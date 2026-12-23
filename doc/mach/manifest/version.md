@@ -19,6 +19,7 @@ Source: [`src/manifest/version.mach`](../../../src/manifest/version.mach)
 | Functions | |
 | :--- | :--- |
 | [`parse_version`](#parse_version) | a full version, as a tag or a manifest names one; build metadata is ignored |
+| [`caret`](#caret) | the range `^<v>`: the caret of the version without its build metadata, which no range states |
 | [`compare`](#compare) | the semver precedence of `a` against `b`: below zero, zero or above zero |
 | [`parse_range`](#parse_range) | clause is 1-based in an error; a missing component of a partial version is 0 |
 | [`satisfies`](#satisfies) | a pre-release satisfies a range only when a clause names a pre-release of that release |
@@ -89,6 +90,20 @@ pub fun parse_version(text: str) res[Version, str]
 ```
 
 a full version, as a tag or a manifest names one; build metadata is ignored
+
+### caret
+
+```mach
+pub fun caret(a: *std.allocator.Allocator, v: *Version) res[str, std.format.FormatError]
+```
+
+the range `^<v>`: the caret of the version without its build metadata, which no range states
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the text |
+| `v` | the version |
+| **returns** | the range, err when it cannot be made |
 
 ### compare
 

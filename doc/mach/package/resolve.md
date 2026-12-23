@@ -4,7 +4,7 @@
 
 resolve: version resolution over a project's closure. every identity the closure reaches
 through a version range resolves together against the releases its source publishes
-(resolver.mach); an identity the root or a fixed edge selects by ref or path is fixed, and a
+(resolver.mach). an identity the root or a fixed edge selects by ref or path is fixed, and a
 requirement on it is overridden
 
 Source: [`src/package/resolve.mach`](../../../src/package/resolve.mach)
@@ -150,7 +150,7 @@ release the locks `held_locks` read
 
 ```mach
 pub fun versions(op: *mach.package.closure.Operation, doc: *mach.manifest.load.Doc, lowest: bool, held: *Vector[mach.package.resolver.Lock],
-    floors: *Vector[mach.package.resolver.Lock], unlocked: str, root_notes: bool, walk: *mach.package.closure.Walk) res[Resolution, mach.base.fail.Fail]
+    floors: *Vector[mach.package.resolver.Lock], unlocked: str, added: str, root_notes: bool, walk: *mach.package.closure.Walk) res[Resolution, mach.base.fail.Fail]
 ```
 
 resolve every identity the closure reaches through a version range: the root's
@@ -158,7 +158,7 @@ own ranges and every range a dependency reached by a ref or a path declares,
 read from the same closure walk `pull` realizes. an identity the root or such a
 dependency selects by ref or path is fixed, and a requirement on it is
 overridden. `held`, read by `held_locks` before the command moved anything, keeps each
-pinned version-selected identity where it is, and nil locks nothing; an identity with no pin
+pinned version-selected identity where it is, and nil locks nothing. an identity with no pin
 yet is seeded by the pin of the dependency declaring it, when one exists and the range
 admits it, so a dependency pulls its own tested pin in
 
@@ -166,7 +166,10 @@ admits it, so a dependency pulls its own tested pin in
 and nil holds none: a floor is dropped under `lowest`, and for an identity a range the root
 or a dependency it reaches by ref or path states excludes its pinned release
 
-`root_notes` names the root's own overrides of a chosen release's requirements too; a
+`added` names an identity `doc` declares only to have it resolved, with no range of its own:
+the root needs any release of it, whatever range its table holds. nil for none
+
+`root_notes` names the root's own overrides of a chosen release's requirements too. a
 command that pulls the closure afterwards leaves them to the pull, which names every
 requirement the root overrides
 

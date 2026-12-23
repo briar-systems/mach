@@ -8,11 +8,11 @@ stream. `mach fmt` and `mach migrate` are two transforms over it
 
 Source: [`src/cli/rewrite.mach`](../../../src/cli/rewrite.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diff`](../base/diff.md), [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.diagnostic`](diagnostic.md), [`mach.manifest.load`](../manifest/load.md), [`mach.report.layout`](../report/layout.md), [`mach.report.readout`](../report/readout.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diff`](../base/diff.md), [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.report`](report.md), [`mach.manifest.load`](../manifest/load.md), [`mach.report.layout`](../report/layout.md), [`mach.report.readout`](../report/readout.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Transform`](#transform) | `def` | the text a command makes of one source's text, such as its canonical layout; a refusal `fail.is_reported` holds was reported into the store and marks the source malformed, and any other ends the command |
+| [`Transform`](#transform) | `def` | the text a command makes of one source's text, such as its canonical layout |
 | [`Report`](#report) | `rec` | one command's pass over its inputs |
 | [`Sink`](#sink) | `def` | where the transformed text of one input goes |
 | [`Project`](#project) | `rec` | what a rewrite reads of a manifest: only its `[project]` table, so it never needs a build profile |
@@ -22,15 +22,15 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dif
 | [`report`](#report-1) | a pass with nothing read yet, which begins now: the live line shows its stage from here |
 | [`close`](#close) | the pass is over: the live line goes, under -v its log lines say what the transform and the writes took, then each file it rewrote or found differing has its result |
 | [`result`](#result) | the pass's closing result on stdout, which a stream operand's text never shares |
+| [`read_file`](#read_file) | the text of the source at `path`, read whole |
 | [`read_text`](#read_text) | everything a descriptor reads, to its end, as one nul-terminated string |
-| [`text_of`](#text_of) | the text of the file at `path`, none when it cannot be read as one |
 | [`project_none`](#project_none) | a project not read yet, which project_dnit leaves alone |
-| [`project_dnit`](#project_dnit) | |
-| [`project_read`](#project_read) | the `[project]` table of the manifest at `manifest_path` |
+| [`project_dnit`](#project_dnit) | free the strings of a project and leave it as project_none |
+| [`project_read`](#project_read) | the `[project]` table of the manifest at a path |
 | [`project_of`](#project_of) | `project_read` of a manifest already read |
-| [`tree`](#tree) | rewrite or check one project's source directory `rel`, cleaned and relative to the root: the dependency tree is identified so it can never be selected, and the walk visits only the source tree's `.mach` files |
+| [`tree`](#tree) | rewrite or check one project's source directory: the dependency tree is identified so it can never be selected, and the walk visits only the source tree's `.mach` files |
 | [`file`](#file) | rewrite one file named directly, with no manifest read: the file's own directory is opened so the leaf is handled exactly as the project walk handles it |
-| [`stream`](#stream) | rewrite the source arriving on one descriptor onto another; nothing on disk is read or written, so no manifest is involved at any point |
+| [`stream`](#stream) | rewrite the source arriving on one descriptor onto another |
 
 ---
 
@@ -40,10 +40,10 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dif
 | :--- | :--- | :--- | :--- |
 | `CHECK` | `std.args.Flag` | `std_args.Flag{...}` | `--check`, which every command over this pass takes |
 | `STREAM_NAME` | `str` | `"<stdin>"` | how diagnostics and the check listing name the stream |
-| `SINK_FILE` | `Sink` | `0` |  |
-| `SINK_STREAM` | `Sink` | `1` |  |
-| `SINK_NAME` | `Sink` | `2` |  |
-| `SINK_DIFF` | `Sink` | `3` |  |
+| `SINK_FILE` | `Sink` | `0` | replace the input file |
+| `SINK_STREAM` | `Sink` | `1` | write the text to a stream |
+| `SINK_NAME` | `Sink` | `2` | name the input when it would change |
+| `SINK_DIFF` | `Sink` | `3` | print what would change |
 
 ## Types
 
@@ -53,11 +53,12 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dif
 pub def Transform: fun(*std.allocator.Allocator, str, *mach.base.diagnostic.DiagnosticStore, ptr) res[str, mach.base.fail.Fail]
 ```
 
-the text a command makes of one source's text, such as its canonical layout;
+the text a command makes of one source's text, such as its canonical layout.
 a refusal `fail.is_reported` holds was reported into the store and marks the
-source malformed, and any other ends the command. a text it makes beside
-diagnostics in the store marks the source flagged, for what the command left in
-it. the last argument is the pass's `context`
+source malformed. any other ends the command, and a span it leaves waiting for
+its file is one of the source. a text it makes beside diagnostics in the store
+marks the source flagged, for what the command left in it. the last argument is
+the pass's `context`
 
 ### Report
 
@@ -67,7 +68,7 @@ pub rec Report {
     differing:   usize;
     malformed:   usize;
     flagged:     usize;
-    diagnostics: *mach.cli.diagnostic.Report;
+    diagnostics: *mach.cli.report.Report;
     sources:     *mach.base.source.SourceMap;
     transform:   Transform;
     context:     ptr;
@@ -90,9 +91,9 @@ one command's pass over its inputs
 | :--- | :--- | :--- |
 | `visited` | `usize` | source files read |
 | `differing` | `usize` | files the transform changed (rewritten, or listed by --check) |
-| `malformed` | `usize` | files the transform refused as reported; each was left unchanged |
+| `malformed` | `usize` | files the transform refused as reported. each was left unchanged |
 | `flagged` | `usize` | files the transform made a text of and reported diagnostics for, each about what it left as written |
-| `diagnostics` | `*mach.cli.diagnostic.Report` | the command's report, which a malformed file's diagnostics go through |
+| `diagnostics` | `*mach.cli.report.Report` | the command's report, which a malformed file's diagnostics go through |
 | `sources` | `*mach.base.source.SourceMap` | the source map a refused file's text is loaded into, which its failure points into |
 | `transform` | `Transform` | the text each source becomes |
 | `context` | `ptr` | what the command hands its transform |
@@ -119,8 +120,8 @@ where the transformed text of one input goes
 | :--- | :--- | :--- |
 | `file` |  | replace the input file in place and name it on stdout |
 | `stream` |  | write the transformed text to stdout, whether or not it differs |
-| `name` |  | write no source; name the input on stdout when the transform changes it |
-| `diff` |  | write no source; print the changes as a unified diff with no context lines |
+| `name` |  | write no source. name the input on stdout when the transform changes it |
+| `diff` |  | write no source. print the changes as a unified diff with no context lines |
 
 ### Project
 
@@ -143,10 +144,19 @@ what a rewrite reads of a manifest: only its `[project]` table, so it never need
 ### report
 
 ```mach
-pub fun report(a: *std.allocator.Allocator, diagnostics: *mach.cli.diagnostic.Report, sources: *mach.base.source.SourceMap, transform: Transform, stage: str) Report
+pub fun report(a: *std.allocator.Allocator, diagnostics: *mach.cli.report.Report, sources: *mach.base.source.SourceMap, transform: Transform, stage: str) Report
 ```
 
 a pass with nothing read yet, which begins now: the live line shows its stage from here
+
+| Parameter | |
+| :--- | :--- |
+| `a` | backs what the pass holds |
+| `diagnostics` | the command's report |
+| `sources` | the map a malformed source's diagnostics are placed in |
+| `transform` | what rewrites each source |
+| `stage` | the stage the live line and the log name, which must outlive the pass |
+| **returns** | the pass, ended with `close` |
 
 ### close
 
@@ -156,6 +166,10 @@ pub fun close(report: *Report)
 
 the pass is over: the live line goes, under -v its log lines say what the transform and the
 writes took, then each file it rewrote or found differing has its result
+
+| Parameter | |
+| :--- | :--- |
+| `report` | the pass |
 
 ### result
 
@@ -176,6 +190,21 @@ files said so file by file and closes on nothing more
 | `faulted` | whether the command found a fault beside the pass's files |
 | `sink` | the sink the pass wrote through |
 
+### read_file
+
+```mach
+pub fun read_file(a: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, path: str) res[str, mach.base.fail.Fail]
+```
+
+the text of the source at `path`, read whole. a nul byte inside is refused, as `read_text` refuses it
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the text |
+| `sources` | receives the text up to a refused nul byte, which the refusal points at |
+| `path` | the file, as the command line names it |
+| **returns** | the text, or the refusal of a failed read or a nul byte |
+
 ### read_text
 
 ```mach
@@ -193,14 +222,6 @@ refused, since a transform, as the lexer, reads its input as a nul-terminated st
 | `name` | what the refusal calls the input |
 | **returns** | the text, or the refusal of a failed read or a nul byte |
 
-### text_of
-
-```mach
-pub fun text_of(a: *std.allocator.Allocator, path: str) opt[str]
-```
-
-the text of the file at `path`, none when it cannot be read as one
-
 ### project_none
 
 ```mach
@@ -209,11 +230,22 @@ pub fun project_none() Project
 
 a project not read yet, which project_dnit leaves alone
 
+| Parameter | |
+| :--- | :--- |
+| **returns** | the empty project |
+
 ### project_dnit
 
 ```mach
 pub fun project_dnit(a: *std.allocator.Allocator, p: *Project)
 ```
+
+free the strings of a project and leave it as project_none
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the allocator it was read with |
+| `p` | the project, read or not |
 
 ### project_read
 
@@ -221,7 +253,14 @@ pub fun project_dnit(a: *std.allocator.Allocator, p: *Project)
 pub fun project_read(a: *std.allocator.Allocator, sources: *mach.base.source.SourceMap, manifest_path: str) res[Project, mach.base.fail.Fail]
 ```
 
-the `[project]` table of the manifest at `manifest_path`
+the `[project]` table of the manifest at a path
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the project's strings |
+| `sources` | the map the manifest's text is added to |
+| `manifest_path` | the manifest |
+| **returns** | the project, released with `project_dnit` |
 
 ### project_of
 
@@ -231,16 +270,31 @@ pub fun project_of(a: *std.allocator.Allocator, doc: *mach.manifest.load.Doc) re
 
 `project_read` of a manifest already read
 
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the project's strings |
+| `doc` | the manifest |
+| **returns** | the project, released with `project_dnit` |
+
 ### tree
 
 ```mach
 pub fun tree(a: *std.allocator.Allocator, backing: *std.allocator.Allocator, project_root: str, rel: str, sink: Sink, report: *Report) err[mach.base.fail.Fail]
 ```
 
-rewrite or check one project's source directory `rel`, cleaned and relative to the root: the
-dependency tree is identified so it can never be selected, and the walk visits only the source
-tree's `.mach` files. each source is named from the root as given, as the manifest is, so a diff
-applies from where the command ran
+rewrite or check one project's source directory: the dependency tree is identified so it can never
+be selected, and the walk visits only the source tree's `.mach` files. each source is named from
+the root as given, as the manifest is, so a diff applies from where the command ran
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what names are built in |
+| `backing` | what each file's work is allocated over |
+| `project_root` | the project directory |
+| `rel` | the source directory, cleaned and relative to the root |
+| `sink` | where each transformed text goes |
+| `report` | the pass |
+| **returns** | the failure that stopped the walk |
 
 ### file
 
@@ -248,8 +302,17 @@ applies from where the command ran
 pub fun file(a: *std.allocator.Allocator, backing: *std.allocator.Allocator, operand: str, sink: Sink, report: *Report) err[mach.base.fail.Fail]
 ```
 
-rewrite one file named directly, with no manifest read: the file's own
-directory is opened so the leaf is handled exactly as the project walk handles it
+rewrite one file named directly, with no manifest read: the file's own directory is opened so the
+leaf is handled exactly as the project walk handles it
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what names are built in |
+| `backing` | what the file's work is allocated over |
+| `operand` | the file, as the command spells it |
+| `sink` | where the transformed text goes |
+| `report` | the pass |
+| **returns** | the failure that stopped it |
 
 ### stream
 
@@ -257,7 +320,16 @@ directory is opened so the leaf is handled exactly as the project walk handles i
 pub fun stream(a: *std.allocator.Allocator, in_fd: usize, out_fd: usize, sink: Sink, report: *Report) err[mach.base.fail.Fail]
 ```
 
-rewrite the source arriving on one descriptor onto another; nothing on disk
-is read or written, so no manifest is involved at any point. the descriptors
-are parameters rather than the process streams so the caller owns that binding
+rewrite the source arriving on one descriptor onto another. nothing on disk is read or written, so
+no manifest is involved at any point. the descriptors are parameters rather than the process
+streams so the caller owns that binding
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the source is read into |
+| `in_fd` | the descriptor the source arrives on |
+| `out_fd` | the descriptor the text is written to |
+| `sink` | where the transformed text goes |
+| `report` | the pass |
+| **returns** | the failure that stopped it |
 

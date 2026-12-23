@@ -28,9 +28,7 @@ A key is spelled as `mach build --set` spells it, with the section and the
 entry in front: `project.version`, `target.linux-x86_64.abi`,
 `profile.release.passes.licm`, `artifact.app.targets`. A section alone
 (`profile`) and an entry alone (`profile.release`) name the keys under them.
-A key no row of the schema names is refused with `manifest.unknown_key`, and a
-key a previous major removed with `manifest.removed_key`, naming what replaced
-it.
+A key no row of the schema names is refused with `manifest.unknown_key`.
 
 ## Showing
 
@@ -61,7 +59,7 @@ artifact  kind  entry          targets  out
 app       bin   bin/main.mach  *        out/linux-x86_64/debug/bin/app  default
 
 dependency  selector  pin           state     source
-std         ^10.3.0   2d888a65beda  realized  https://github.com/briar-systems/mach-std
+std         ^11.0.0   e0f0c11ebc45  realized  https://github.com/briar-systems/mach-std
 ```
 
 `-t` and `-p` select a target and a profile as [`mach build`](build.md)
@@ -137,9 +135,14 @@ pins.
 `remove` takes an entry out. An entry another key names, a target an artifact's
 `targets` lists or an artifact another's `need` lists, is refused with
 `manifest.referenced`, naming each key and the `set` that takes the name out of
-it.
+it. A template naming an artifact as `{artifact.<id>.out}`, in a step or a
+`[link.<name>]` table, counts too, and is named for an edit by hand. So does a
+`need` naming a family's members.
 
-`rename` renames an entry and rewrites every key that names it, saying which.
+`rename` renames an entry and rewrites every key that names it, saying which,
+the `{artifact.<id>.out}` templates of the manifest among them. A family is
+renamed with the member names a `need` or a template spells. An `#[embed]` path
+in a source is not part of the manifest and is not rewritten.
 A dependency is not renamed, since its name is the project id its own manifest
 states.
 

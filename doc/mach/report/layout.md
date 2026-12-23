@@ -12,7 +12,7 @@ follows it. a block of lines shares one set of columns, measured from what it sh
 the tables it draws its labels from, so a new line cannot drift out of them.
 
 a number is rounded to the nearest of its last digit, and shows a tenth while it is under ten
-of its unit: a size is exact bytes below a KiB, then KiB, MiB or GiB (`1.5 KiB`, `51 KiB`); a
+of its unit: a size is exact bytes below a KiB, then KiB, MiB or GiB (`1.5 KiB`, `51 KiB`). a
 measured duration is microseconds below a millisecond, milliseconds below a second (`1.5ms`,
 `468ms`), seconds to a tenth below a minute (`18.5s`), then minutes and whole seconds. a count
 of one takes the singular noun, and a count shown among others groups its digits by three
@@ -21,6 +21,9 @@ of one takes the singular noun, and a count shown among others groups its digits
 a result is a verb from one closed table and what it acted on, on one line, then its fields
 beneath it, one a line, indented INDENT, each key padded to the block's widest and GAP before
 its value. a bar is `#` up to BAR long, scaled to the largest of its table.
+
+this is the toolchain's reference for the written forms and the result block: masc, mirl and
+mink keep copies that agree with it line for line, each with its own verb table.
 
 Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 
@@ -38,7 +41,6 @@ Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 | [`fit`](#fit) | widen a column to hold `s` |
 | [`cells`](#cells) | write a row's cells in their columns and no line end, so an aside can follow on the line |
 | [`row`](#row) | write a row's cells in their columns and end the line |
-| [`aside`](#aside) | write a remark after a row's cells, parted from them by GAP |
 | [`spaces`](#spaces) | write n spaces |
 | [`text_writer`](#text_writer) | a writer into t, from its start: what does not fit is dropped, and text_end closes it |
 | [`text_end`](#text_end) | what a text writer wrote into t |
@@ -49,9 +51,9 @@ Source: [`src/report/layout.mach`](../../../src/report/layout.mach)
 | [`nonzero`](#nonzero) | a count as a field's value: nil for none, which leaves the field out |
 | [`duration`](#duration) | a measured duration, rounded to the nearest of its last digit: a tenth below ten of microseconds or milliseconds and whole above, seconds to a tenth below a minute, then minutes and whole seconds |
 | [`size`](#size) | a size in bytes: exact below a KiB, then the largest binary unit it holds one of, rounded to the nearest tenth below ten of the unit and to the nearest whole above |
-| [`pin`](#pin) | a pin as it is shown: its first PIN_SHORT characters |
 | [`noun`](#noun) | the noun a count takes |
 | [`grouped`](#grouped) | a count with a comma between each group of three digits |
+| [`pin`](#pin) | a pin as it is shown: its first PIN_SHORT characters |
 | [`verb_word`](#verb_word) | the word a verb says, as `formatted` |
 | [`result`](#result) | a result: its verb and what it acted on on one line, then each field that has a value on a line of its own, indented INDENT, its key padded to the widest key shown and GAP before its value |
 | [`bar_length`](#bar_length) | the length of the bar of `part` against the largest `most`, rounded to nearest, one for any part above zero and zero for none |
@@ -112,9 +114,9 @@ one column of a block
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `width` | `usize` | the cells' room; a longer cell takes more and pushes the rest of its row |
+| `width` | `usize` | the cells' room. a longer cell takes more and pushes the rest of its row |
 | `align` | `Align` | LEFT or RIGHT |
-| `gap` | `usize` | the spaces before the column; the first column's gap indents the row |
+| `gap` | `usize` | the spaces before the column. the first column's gap indents the row |
 
 ### Text
 
@@ -196,14 +198,6 @@ pub fun row(w: *std.io.writer.Writer, cols: *Column, texts: *str, n: usize)
 ```
 
 write a row's cells in their columns and end the line
-
-### aside
-
-```mach
-pub fun aside(w: *std.io.writer.Writer, text: str)
-```
-
-write a remark after a row's cells, parted from them by GAP
 
 ### spaces
 
@@ -288,14 +282,6 @@ pub fun size(t: *Text, bytes: u64) str
 a size in bytes: exact below a KiB, then the largest binary unit it holds one of, rounded to
 the nearest tenth below ten of the unit and to the nearest whole above
 
-### pin
-
-```mach
-pub fun pin(t: *Text, full: str) str
-```
-
-a pin as it is shown: its first PIN_SHORT characters
-
 ### noun
 
 ```mach
@@ -311,6 +297,14 @@ pub fun grouped(t: *Text, n: u64) str
 ```
 
 a count with a comma between each group of three digits
+
+### pin
+
+```mach
+pub fun pin(t: *Text, full: str) str
+```
+
+a pin as it is shown: its first PIN_SHORT characters
 
 ### verb_word
 

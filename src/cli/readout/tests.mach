@@ -1,0 +1,469 @@
+# a test run shown: its results as text, and its tests as records
+
+use A:                  std.allocator;
+use chrono_duration:    std.chrono.duration;
+use collections_vector: std.collections.vector;
+use fs:                 std.filesystem;
+use std_format:         std.format;
+use io_writer:          std.io.writer;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use types_path: std.types.path;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
+
+use mach.base.diagnostic;
+use mach.base.diagnostic.annotation;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.duration;
+use mach.base.fail;
+use base_source:    mach.base.source;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.readout.state;
+use cli_report: mach.cli.report;
+use mach.cli.report.column;
+use report_path: mach.cli.report.path;
+use mach.report.layout;
+use mach.report.readout;
+use mach.report.record;
+use mach.report.testrun;
+
+# the stage a test run is shown as
+val RUN_LABEL: str = "run";
+
+# how many fields a module's result has
+val TEST_FIELDS: usize = 5;
+# how many fields a run's result has: a module's after its target
+val RUN_FIELDS: usize = 6;
+
+# a test run starts, and the live line shows it
+# ---
+# rd: the renderer
+# ev: the run, whose results stay in place until its run_end
+pub fun run_begin(rd: *state.Readout, ev: *readout.RunStart) {
+    rd.run      = ev.tests;
+    rd.count    = ev.count;
+    rd.finished = 0;
+    readout.live_stage(rd.sink.live, RUN_LABEL, readout.sample());
+    readout.live_reach(rd.sink.live, 0, ev.count, nil);
+}
+
+# a finished test, in the order the tests finish: under -vv its own line, a failure as its
+# diagnostic at once, and its module's line once every test of the module has finished, so a
+# slow test holds back only its own module
+# ---
+# rd: the renderer
+# at: the test's index in the run
+pub fun test_shown(rd: *state.Readout, at: u32) {
+    val t: *readout.TestResult = ?rd.run[at];
+    rd.finished = rd.finished + 1;
+    live_test(rd, t);
+    if (rd.sink.level >= readout.LEVEL_ITEMS) {
+        var dt: layout.Text;
+        state.log_head(rd, true, RUN_LABEL, layout.duration(?dt, t.elapsed));
+        std_format.format(?rd.r.w, "  {}", t.art.name);
+        if (failure(?t.result))                   { std_format.write_str(?rd.r.w, "  failed"); }
+        or (t.result.kind == testrun.RESULT_SKIP) { std_format.write_str(?rd.r.w, "  skipped"); }
+        std_format.write_newline(?rd.r.w);
+        if (!failure(?t.result)) { captured_w(?rd.r.w, t); }
+    }
+    if (failure(?t.result)) { test_failed_w(rd, t); }
+
+    # the module's line waits for its last test
+    var first: u32 = at;
+    for (first > 0 && str_equals(rd.run[first - 1].art.module, t.art.module)) { first = first - 1; }
+    val last: u32 = module_last(rd, first);
+    var j:    u32 = first;
+    for (j <= last) {
+        if (!rd.run[j].done) { ret; }
+        j = j + 1;
+    }
+    module_line_w(rd, first, last);
+}
+
+# a test as the live line names it, `module#test`
+fun live_test(rd: *state.Readout, t: *readout.TestResult) {
+    readout.live_reach(rd.sink.live, rd.finished, rd.count, t.art.name::str);
+}
+
+# the last test of the module whose tests start at `first`, its tests running together
+fun module_last(rd: *state.Readout, first: u32) u32 {
+    var last: u32 = first;
+    for (last + 1 < rd.count && str_equals(rd.run[last + 1].art.module, rd.run[first].art.module)) { last = last + 1; }
+    ret last;
+}
+
+# a module's result: passed, failed when any of its tests failed, or skipped when every test was. it
+# carries its count, how many failed, timed out and were skipped, and its slowest test's time, the
+# tests having run side by side
+fun module_line_w(rd: *state.Readout, first: u32, last: u32) {
+    if (rd.quiet) { ret; }
+
+    # count the module's outcomes
+    val tests:     *readout.TestResult      = rd.run;
+    var failed:    u32                      = 0;
+    var skipped:   u32                      = 0;
+    var timed_out: u32                      = 0;
+    var slowest:   chrono_duration.Duration = 0;
+    var j:         u32                      = first;
+    for (j <= last) {
+        if (failure(?tests[j].result))                   { failed = failed + 1; }
+        or (tests[j].result.kind == testrun.RESULT_SKIP) { skipped = skipped + 1; }
+        if (timed_out_result(?tests[j].result))          { timed_out = timed_out + 1; }
+        if (tests[j].elapsed > slowest)                  { slowest = tests[j].elapsed; }
+        j = j + 1;
+    }
+
+    val n:    u32         = last - first + 1;
+    var verb: layout.Verb = layout.PASSED;
+    if (failed > 0)   { verb = layout.FAILED; }
+    or (skipped == n) { verb = layout.SKIPPED; }
+
+    var texts:  [TEST_FIELDS]layout.Text;
+    var fields: [TEST_FIELDS]layout.Field;
+    test_fields(?fields[0], ?texts[0], n, failed, timed_out, skipped, slowest);
+    layout.result(cli_report.out(rd.r), verb, tests[first].art.module, ?fields[0], TEST_FIELDS);
+}
+
+# the run's close: the live line goes, under -v its log line, then its result: passed or failed
+# with its target, the count, how many failed, timed out and were skipped, and the time since
+# the command began
+# ---
+# rd: the renderer
+# ev: the run's close
+pub fun run_close(rd: *state.Readout, ev: *readout.RunEnd) {
+    readout.live_close(rd.sink.live);
+    if (rd.sink.level >= readout.LEVEL_PHASES) {
+        var dt: layout.Text;
+        state.log_head(rd, false, RUN_LABEL, layout.duration(?dt, ev.wall));
+        std_format.format(?rd.r.w, "  {} {}", ev.count::u64, layout.noun(ev.count::u64, "test", "tests"));
+        tests_counted_w(?rd.r.w, ev.failed, ev.timed_out, ev.skipped);
+        std_format.write_newline(?rd.r.w);
+    }
+
+    rd.run   = nil;
+    rd.count = 0;
+
+    if (rd.quiet) { ret; }
+    var verb: layout.Verb = layout.PASSED;
+    if (ev.failed > 0) { verb = layout.FAILED; }
+    var tv:     layout.Value;
+    var texts:  [TEST_FIELDS]layout.Text;
+    var fields: [RUN_FIELDS]layout.Field;
+    fields[0] = layout.Field{key: "target", value: layout.target(?tv, rd.unit.target, rd.unit.profile)};
+    test_fields(?fields[1], ?texts[0], ev.count, ev.failed, ev.timed_out, ev.skipped, readout.elapsed(rd.r.origin));
+    layout.result(cli_report.out(rd.r), verb, rd.unit.artifact, ?fields[0], RUN_FIELDS);
+}
+
+# a test result's fields: its count, how many failed, timed out and were skipped, each only when
+# nonzero, and its time, written into `fields` from their values' storage `texts`, TEST_FIELDS of each
+fun test_fields(fields: *layout.Field, texts: *layout.Text, count: u32, failed: u32, timed_out: u32, skipped: u32, took: chrono_duration.Duration) {
+    fields[0] = layout.Field{key: "tests", value: layout.count(?texts[0], count::u64)};
+    fields[1] = layout.Field{key: "failed", value: layout.nonzero(?texts[1], failed::u64)};
+    fields[2] = layout.Field{key: "timed out", value: layout.nonzero(?texts[2], timed_out::u64)};
+    fields[3] = layout.Field{key: "skipped", value: layout.nonzero(?texts[3], skipped::u64)};
+    fields[4] = layout.Field{key: "time", value: layout.duration(?texts[4], took)};
+}
+
+# `  N failed  N timed out  N skipped`, each only when nonzero
+fun tests_counted_w(w: *io_writer.Writer, failed: u32, timed_out: u32, skipped: u32) {
+    if (failed > 0)    { std_format.format(w, "  {} failed", failed::u64); }
+    if (timed_out > 0) { std_format.format(w, "  {} timed out", timed_out::u64); }
+    if (skipped > 0)   { std_format.format(w, "  {} skipped", skipped::u64); }
+}
+
+# a failed test as the diagnostic it is: what it did, at its declaration, its captured output and
+# how to rerun it alone, a blank line owed after it
+fun test_failed_w(rd: *state.Readout, t: *readout.TestResult) {
+    val a: *A.Allocator = state.held_alloc(rd);
+    if (a == nil) { ret; }
+
+    # the headline says what the test did
+    var reason:      layout.Text;
+    var res_message: res[str, std_format.FormatError];
+    # what refused a launch is as long as its source made it, so it is written past the reason
+    if (launch_refused(?t.result) && t.result.detail_identity != nil) {
+        res_message = std_format.sprint(a, "test {} {} ({})", own_name(t.art), reason_text(?reason, t), t.result.detail_identity);
+    }
+    or {
+        res_message = std_format.sprint(a, "test {} {}", own_name(t.art), reason_text(?reason, t));
+    }
+    if (sel res_message.err) {
+        cli_report.refused(rd.r, fail.format_refused(res_message.err));
+        ret;
+    }
+
+    # a map of the test file alone, to show where the test is declared
+    var map: base_source.SourceMap = base_source.init(a);
+    fin { base_source.dnit(?map); }
+    var d: diagnostic.Diagnostic;
+    d.kind     = diagnostic_kind.TEST_FAILED;
+    d.origin   = diagnostic.ORIGIN_TEST;
+    d.loc      = declared_at(a, ?map, t.art);
+    d.message  = res_message.ok;
+    d.children = collections_vector.init[annotation.Child](a);
+    d.related  = collections_vector.init[annotation.Related](nil);
+    d.fixes    = collections_vector.init[annotation.Fix](nil);
+
+    # its notes: the captured output, where the whole of it is, and how to rerun it
+    val output: str = output_text(a, t);
+    if (output != nil) { note_child(rd, ?d, output); }
+    if (t.truncated && t.log != nil) {
+        val res_whole: res[str, std_format.FormatError] = std_format.sprint(a, "the whole output is in {}", t.log);
+        if (sel res_whole.ok) { note_child(rd, ?d, res_whole.ok); }
+    }
+    var exe: str = t.art.exe::str;
+    if (t.launch != nil) { exe = t.launch; }
+    val res_rerun: res[str, std_format.FormatError] = std_format.sprint(a, "rerun it alone with {} {}", exe, t.art.idx::u64);
+    if (sel res_rerun.ok) { note_child(rd, ?d, res_rerun.ok); }
+
+    cli_diagnostic.render(?rd.r.w, ?map, ?d);
+    cli_report.owe_blank(rd.r);
+}
+
+# a test's own name, its qualified name past the module and `#`
+fun own_name(art: *testrun.TestArtifact) str {
+    val name: str   = art.name::str;
+    val n:    usize = str_len(name);
+    var i:    usize = n;
+    for (i > 0 && name[i - 1] != '#') { i = i - 1; }
+    ret (?name[i])::str;
+}
+
+# add a note to a diagnostic, a refusal kept by the report
+fun note_child(rd: *state.Readout, d: *diagnostic.Diagnostic, text: str) {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[annotation.Child](?d.children, annotation.Child{kind: annotation.CHILD_NOTE, text: text});
+    if (sel res_pushed.err) { cli_report.refused(rd.r, fail.refused(res_pushed.err)); }
+}
+
+# what a failed test did, as its diagnostic says it
+fun reason_text(t: *layout.Text, r: *readout.TestResult) str {
+    var w:  io_writer.Writer    = layout.text_writer(t);
+    val gr: *testrun.GateResult = ?r.result;
+    if (timed_out_result(gr)) {
+        val d: duration.Text = duration.text(r.bound);
+        std_format.format(?w, "timed out after {}{}", d.n, d.unit);
+    }
+    or (gr.kind == testrun.RESULT_SEMANTIC_MISMATCH && gr.cause == testrun.CAUSE_ORACLE_EXIT)           { std_format.format(?w, "exited with {}", r.code::i64); }
+    or (gr.kind == testrun.RESULT_SEMANTIC_MISMATCH && gr.cause == testrun.CAUSE_ORACLE_SIGNAL)         { std_format.format(?w, "was stopped by signal {}", r.code::i64); }
+    or (launch_refused(gr))                                                                             { std_format.write_str(?w, "could not be launched"); }
+    or (gr.kind == testrun.RESULT_INFRASTRUCTURE_FAILURE && gr.cause == testrun.CAUSE_ORACLE_CAPTURE)   { std_format.write_str(?w, "ran, and its output could not be captured"); }
+    or (gr.kind == testrun.RESULT_INFRASTRUCTURE_FAILURE && gr.cause == testrun.CAUSE_INVALID_TERMINAL) { std_format.write_str(?w, "could not be judged, its runner failed"); }
+    or                                                                                                  { std_format.write_str(?w, "failed"); }
+    ret layout.text_end(t);
+}
+
+# where a test is declared: its `test` and name on its line, read from its file. nil where the
+# file cannot be read or holds no such line, and the diagnostic then names no place
+fun declared_at(a: *A.Allocator, map: *base_source.SourceMap, art: *testrun.TestArtifact) base_source.Location {
+    val none: base_source.Location = base_source.location_nil();
+    if (art.file == nil || art.line == 0) { ret none; }
+    val res_text: res[str, fs.FsError] = fs.read_string(a, art.file::types_path.Path);
+    if (sel res_text.err) { ret none; }
+    val res_added: res[base_source.FileId, base_source.Error] = base_source.add(map, art.file::str, res_text.ok);
+    if (sel res_added.err) { ret none; }
+    val opt_file: opt[*base_source.SourceFile] = base_source.get(map, res_added.ok);
+    if (sel opt_file.none) { ret none; }
+    val sf:        *base_source.SourceFile = opt_file.some;
+    val opt_start: opt[usize]              = base_source.line_start(sf, art.line::usize);
+    if (sel opt_start.none) { ret none; }
+
+    # the span runs over `test` and the name after it
+    val text: str   = sf.text;
+    val len:  usize = str_len(text);
+    var from: usize = opt_start.some;
+    for (from < len && (text[from] == ' ' || text[from] == '\t')) { from = from + 1; }
+    var end: usize = from;
+    for (end < len && text[end] != ' ' && text[end] != '\t' && text[end] != '\n') { end = end + 1; }
+    for (end < len && (text[end] == ' ' || text[end] == '\t')) { end = end + 1; }
+    for (end < len && name_byte(text[end])) { end = end + 1; }
+    if (end == from) { ret none; }
+    ret base_source.location(res_added.ok, base_source.span_between(from, end));
+}
+
+fun name_byte(c: u8) bool {
+    ret (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+# a failed test's captured output as its note says it, `output:` and each line beneath, or nil
+# when it printed nothing
+fun output_text(a: *A.Allocator, t: *readout.TestResult) str {
+    if (t.out.len == 0) { ret nil; }
+    var n: usize = t.out.len;
+    for (n > 0 && (t.out.data[n - 1] == '\n' || t.out.data[n - 1] == '\r')) { n = n - 1; }
+    if (n == 0) { ret nil; }
+
+    val lead:     str               = "output:\n";
+    val res_text: res[*u8, A.Error] = A.allocate[u8](a, str_len(lead) + n + 1);
+    if (sel res_text.err) { ret nil; }
+    val buf: *u8   = res_text.ok;
+    var at:  usize = 0;
+    var i:   usize = 0;
+    for (lead[i] != 0) {
+        buf[at] = lead[i];
+        at      = at + 1;
+        i       = i + 1;
+    }
+    i = 0;
+    for (i < n) {
+        buf[at] = t.out.data[i];
+        at      = at + 1;
+        i       = i + 1;
+    }
+    buf[at] = 0;
+    ret buf::str;
+}
+
+# a passing test's captured output under -vv, each line indented
+fun captured_w(w: *io_writer.Writer, t: *readout.TestResult) {
+    if (t.out.len == 0) { ret; }
+    var i:   usize = 0;
+    var seg: usize = 0;
+    for (i < t.out.len) {
+        if (t.out.data[i] == '\n') {
+            layout.spaces(w, column.FACT_LEAD);
+            std_format.write_bytes(w, (t.out.data::usize + seg)::*u8, i - seg + 1);
+            seg = i + 1;
+        }
+        i = i + 1;
+    }
+    if (seg < t.out.len) {
+        layout.spaces(w, column.FACT_LEAD);
+        std_format.write_bytes(w, (t.out.data::usize + seg)::*u8, t.out.len - seg);
+        std_format.write_newline(w);
+    }
+}
+
+# whether a result is a failure: anything but a pass or a skip
+fun failure(r: *testrun.GateResult) bool {
+    ret r.kind != testrun.RESULT_PASS && r.kind != testrun.RESULT_SKIP;
+}
+
+fun timed_out_result(r: *testrun.GateResult) bool {
+    ret r.kind == testrun.RESULT_RESOURCE_EXHAUSTION && r.cause == testrun.CAUSE_ORACLE_TIMEOUT;
+}
+
+# whether a result is a test that never started
+fun launch_refused(r: *testrun.GateResult) bool {
+    ret r.kind == testrun.RESULT_INFRASTRUCTURE_FAILURE && r.cause == testrun.CAUSE_ORACLE_SPAWN_FAILURE;
+}
+
+# the outcome a test record names: `pass`, `skip`, `exit`, `signal`, `spawn`,
+# `timeout`, or `other`
+fun result_name(r: *testrun.GateResult) *u8 {
+    if (r.kind == testrun.RESULT_PASS)                                                           { ret "pass"; }
+    if (r.kind == testrun.RESULT_SKIP)                                                           { ret "skip"; }
+    if (r.kind == testrun.RESULT_SEMANTIC_MISMATCH && r.cause == testrun.CAUSE_ORACLE_EXIT)      { ret "exit"; }
+    if (r.kind == testrun.RESULT_SEMANTIC_MISMATCH && r.cause == testrun.CAUSE_ORACLE_SIGNAL)    { ret "signal"; }
+    if (launch_refused(r))                                                                       { ret "spawn"; }
+    if (r.kind == testrun.RESULT_RESOURCE_EXHAUSTION && r.cause == testrun.CAUSE_ORACLE_TIMEOUT) { ret "timeout"; }
+    ret "other";
+}
+
+# whether a result kept output worth pointing at
+fun has_capture(r: *testrun.GateResult) bool {
+    if (r.kind == testrun.RESULT_SEMANTIC_MISMATCH)   { ret true; }
+    if (r.kind == testrun.RESULT_RESOURCE_EXHAUSTION) { ret true; }
+    ret r.kind == testrun.RESULT_INFRASTRUCTURE_FAILURE && r.cause != testrun.CAUSE_ORACLE_SPAWN_FAILURE;
+}
+
+# a run's opening record, with how many tests it has
+# ---
+# r:  the command's report
+# ev: the run
+pub fun run_start_record(r: *cli_report.Report, ev: *readout.RunStart) {
+    var o: record.Record;
+    record.begin(?r.w, cli_report.enc(r), ?o, "run_start");
+    record.int(?o, "tests", ev.count::i64);
+    record.end(?o);
+}
+
+# a run's closing record: its counts by outcome and by the kind of failure, and its time
+# ---
+# r:  the command's report
+# ev: the run's close
+pub fun run_end_record(r: *cli_report.Report, ev: *readout.RunEnd) {
+    var o: record.Record;
+    record.begin(?r.w, cli_report.enc(r), ?o, "run_end");
+    record.int(?o, "passed", ev.passed::i64);
+    record.int(?o, "failed", ev.failed::i64);
+    record.int(?o, "skipped", ev.skipped::i64);
+    record.int(?o, "total", ev.count::i64);
+    record.int(?o, "duration_ns", chrono_duration.duration_nsec(ev.wall));
+    record.int(?o, "mismatch", ev.tally.semantic_mismatch::i64);
+    record.int(?o, "infrastructure_failure", ev.tally.infrastructure_failure::i64);
+    record.int(?o, "resource_exhaustion", ev.tally.resource_exhaustion::i64);
+    record.int(?o, "timed_out", ev.timed_out::i64);
+    val opt_origin: opt[str] = diagnostic.origin_name(diagnostic.ORIGIN_TEST);
+    if (sel opt_origin.some) { record.text(?o, "origin", opt_origin.some); }
+    record.end(?o);
+}
+
+# one finished test's record, nothing in human text, where the readout shows it
+# ---
+# r: the command's report
+# t: the finished test
+pub fun report_test(r: *cli_report.Report, t: *readout.TestResult) {
+    if (r.format == cli_report.FORMAT_HUMAN) { ret; }
+    val art: *testrun.TestArtifact = t.art;
+    var o:   record.Record;
+    record.begin(?r.w, cli_report.enc(r), ?o, "test");
+    test_identity(r, ?o, art);
+    record.text(?o, "outcome", result_name(?t.result));
+    record.text_or_null(?o, "cause", t.result.detail_identity);
+    record.int(?o, "code", t.code::i64);
+    record.int(?o, "timeout_ns", chrono_duration.duration_nsec(t.bound));
+    record.int(?o, "duration_ns", chrono_duration.duration_nsec(t.elapsed));
+    record.text(?o, "exe", art.exe);
+    if (has_capture(?t.result)) { record.text_or_null(?o, "output", t.log); }
+    or                          { record.null(?o, "output"); }
+    val opt_origin: opt[str] = diagnostic.origin_name(diagnostic.ORIGIN_TEST);
+    if (sel opt_origin.some) { record.text(?o, "origin", opt_origin.some); }
+    record.end(?o);
+}
+
+# one collected test's record, as `mach test --list` lists it, nothing in human text
+# ---
+# r:   the command's report
+# art: the test
+pub fun report_case(r: *cli_report.Report, art: *testrun.TestArtifact) {
+    if (r.format == cli_report.FORMAT_HUMAN) { ret; }
+    var o: record.Record;
+    record.begin(?r.w, cli_report.enc(r), ?o, "case");
+    test_identity(r, ?o, art);
+    record.text(?o, "object", art.object);
+    record.end(?o);
+}
+
+# the record of a target and profile whose tests were built and not run, nothing in human text
+# ---
+# r:       the command's report
+# target:  the declared target name
+# profile: the profile name
+# reason:  why its tests did not run
+pub fun report_skip(r: *cli_report.Report, target: str, profile: str, reason: str) {
+    if (r.format == cli_report.FORMAT_HUMAN) { ret; }
+    var o: record.Record;
+    record.begin(?r.w, cli_report.enc(r), ?o, "skip");
+    record.text(?o, "target", target);
+    record.text(?o, "profile", profile);
+    record.text(?o, "reason", reason);
+    record.end(?o);
+}
+
+# the members that name a test in its test and case records, its file relative to the project
+fun test_identity(r: *cli_report.Report, o: *record.Record, art: *testrun.TestArtifact) {
+    val file: str = report_path.record_path(cli_report.report_paths(r), art.file);
+    record.text(o, "name", art.name);
+    record.text(o, "module", art.module);
+    record.text(o, "file", file);
+    record.int(o, "line", art.line::i64);
+    record.int(o, "index", art.idx::i64);
+    record.text_or_null(o, "target", art.target);
+    record.text_or_null(o, "profile", art.profile);
+}

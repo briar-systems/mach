@@ -1,8 +1,8 @@
 # Documentation
 
 Mach source-level documentation uses `#` comments immediately above
-declarations, or for a `val`, `var`, `def` or `fwd` on one line, the comment
-trailing that line. Each docstring is one summary followed by an optional
+declarations, or for a `val`, `var`, `def` or `fwd`, the comment
+trailing it. Each docstring is one summary followed by an optional
 component block. `mach doc` renders them, and the compiler's docstring lint
 checks the component block of every `pub fun` (an `ext fun` included), `pub rec`,
 `pub uni`, and `pub tag` against the declaration it documents.
@@ -34,12 +34,11 @@ changes generated code.
   head has zero or one space between `#` and the name, and a line with two or
   more spaces after `#` is a continuation of the previous description, which
   is how a long description wraps.
-- **Trailing form.** A `val`, `var`, `def` or `fwd` written on one line, with
-  no comment directly above it, takes the comment after it on that line as
-  its docstring: `pub val LIMIT: u32 = 64;  # the most a batch holds`. A comment
+- **Trailing form.** A `val`, `var`, `def` or `fwd` with no comment directly
+  above it takes the comment after it, on the line it ends on, as its
+  docstring: `pub val LIMIT: u32 = 64;  # the most a batch holds`. A comment
   above wins over a trailing one, and a comment on its own line never documents
-  the declaration before it. Only these summary-only forms take one, since the
-  formatter may spread any other declaration over several lines.
+  the declaration before it. Only these summary-only forms take one.
 - Prose is lowercase except for proper nouns and type names.
 
 ## Component identifiers
@@ -261,7 +260,8 @@ into `doc/<project id>/` (`<dir>/<project id>/` with `-o <dir>`, where `<dir>` i
 a relative path inside the project root with no `.` or `..` component), a directory
 it owns: a page it did not write in the run, such as one whose file is gone,
 is removed, and so is a directory left empty. Nothing outside that directory
-is written.
+is written, and a directory that lies in the source root or holds it is refused
+with `output.path_invalid` before any file is read or written.
 
 - **The project page**, `doc/<id>/README.md`: the project's id and version,
   its artifacts with their kinds and entry modules, its top-level directories
@@ -287,7 +287,9 @@ reads `*std.allocator.Allocator`), and a name the source writes bare stays
 bare. The source's line breaks and alignment are kept. An alias is what the
 file's `use` lines bind, a `use` inside a `$if` arm binding under that arm's
 condition. Every `$if` arm is read: a name several arms declare is one entry
-with a code block per arm. Then comes its whole docstring.
+with a code block per arm. An arm that forwards the name instead of declaring it
+shows its `fwd` and links what it forwards, under its condition like the others.
+Then comes the entry's whole docstring.
 
 A `$if` chain is tried in order and the first arm whose condition holds is
 taken, and the pages say so once rather than repeat it per arm. Arms that
@@ -307,7 +309,7 @@ written, but an aggregate literal (an array, record, tag or vector) shows only
 its type and `{...}`, as `Op{...}`: its body is source the page points at
 rather than repeats.
 
-A `fwd` is a row of the Forwards table under the name it exports: the kind of
+A name that only `fwd` lines export is a row of the Forwards table: the kind of
 what it forwards, the declaration or module it comes from, linked, and its
 summary. Its alias and name are read the same way, and the declaration it
 forwards is found by name in that module's own file when the module is in the

@@ -7,7 +7,7 @@ type and bound constant, and the field recipes of the types they reach
 
 Source: [`src/front/sema/surface.mach`](../../../../src/front/sema/surface.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.fields`](fields.md), [`mach.front.sema.product`](product.md), [`mach.session`](../../session.md), [`mach.session.module`](../../session/module.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.fields`](fields.md), [`mach.front.sema.product`](product.md), [`mach.session.module`](../../session/module.md), [`mach.session.stores`](../../session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -53,7 +53,7 @@ published surface, owned by the caller
 ### exports
 
 ```mach
-pub fun exports(s: *mach.session.Session, owner: *Owner, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult,
+pub fun exports(s: *mach.session.stores.Stores, owner: *Owner, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult,
     origins: *Origins, a: *std.allocator.Allocator) res[mach.front.sema.product.ModuleSema, mach.base.fail.Fail]
 ```
 
@@ -63,7 +63,7 @@ from the surface its origin published
 ### graph
 
 ```mach
-pub fun graph(s: *mach.session.Session, surface: *mach.front.sema.product.ModuleSema) res[mach.front.sema.fields.Graph, mach.base.fail.Fail]
+pub fun graph(s: *mach.session.stores.Stores, surface: *mach.front.sema.product.ModuleSema) res[mach.front.sema.fields.Graph, mach.base.fail.Fail]
 ```
 
 the field recipes of every type the exports of `surface` reach, and of the type each

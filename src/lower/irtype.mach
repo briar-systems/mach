@@ -1,0 +1,266 @@
+# the mirl type a value of a source type is held in, lowered once per type, and where a tag places the
+# payload of each case
+
+use std.collections.map;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.string.str;
+
+use A: std.allocator;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use mach.base.intern;
+use mach.base.stack;
+use mach.front.sema.typename;
+use mach.lower.builder;
+use lower_context: mach.lower.context;
+use lower_handle:  mach.lower.handle;
+use mach.lower.irt;
+use report_phase: mach.report.phase;
+use mach.type;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use type_query: mach.type.query;
+use mach.type.query.extent;
+use mach.type.query.subst;
+use mach.type.shape;
+use core_state: masc.core.state;
+use mirl.ir.type.table.Type;
+use mirl_basis:    mirl.target.basis;
+use spirv_holding: mirl.target.spirv.holding;
+
+# the mirl type a value of the source type `tid` is held in
+# ---
+# lc:  the lowering context
+# tid: the source type
+# ret: the mirl type, irt.NONE for no type, or the refusal
+pub fun lower_type(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[Type, fail.Fail] {
+    if (type_kind.is_nil(tid)) { ret res[Type, fail.Fail].ok{irt.NONE}; }
+    if (stack.exhausted())     { ret res[Type, fail.Fail].err{lower_context.refuse_type_nesting(lc)}; }
+
+    val opt_known: opt[*Type] = map.get[type_kind.TypeId, Type](?lc.lowered, ?tid);
+    if (sel opt_known.some) { ret res[Type, fail.Fail].ok{@opt_known.some}; }
+
+    val err_fields: err[fail.Fail] = subst.ensure_fields(lc.s.types, lc.s.type_facts, tid);
+    if (sel err_fields.err)          { ret res[Type, fail.Fail].err{lower_context.refuse(lc, err_fields.err)}; }
+    if (sel lc.status.kind.internal) { ret res[Type, fail.Fail].err{report_phase.phase_failure(lc.status)}; }
+
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_types_entry.none) { ret res[Type, fail.Fail].ok{irt.NONE}; }
+    val t: *type.Type         = opt_types_entry.some;
+    val k: type_kind.TypeKind = t.kind;
+
+    if (k == type_kind.TYPE_SECRET) { ret lower_type(lc, t.data.secret.base); }
+
+    val err_payloads: err[fail.Fail] = payloads_held(lc, tid);
+    if (sel err_payloads.err) { ret res[Type, fail.Fail].err{lower_context.refuse(lc, err_payloads.err)}; }
+
+    var step:     Step                      = Step{lc: lc, failed: opt[fail.Fail].none{}};
+    var r:        shape.Reach[Step]         = shape.Reach[Step]{ctx: ?step, member: step_member, handle: step_handle, place: step_place, pointer: held_pointer(lc)};
+    val res_made: res[Type, shape.Unshaped] = shape.of[Step](?lc.m.types, lc.s.types, tid, ?r);
+    if (sel res_made.ok) { ret keep_lowered(lc, tid, res[Type, fail.Fail].ok{res_made.ok}); }
+    val why: shape.Unshaped = res_made.err;
+    if (sel why.unknown) {
+        ret res[Type, fail.Fail].err{fail.formatted(lc.s.alloc, "lower: a type of kind {} has no mirl shape: a type parameter, a pack or a nominal with no fields reached the lowering", k::u32)};
+    }
+    if (sel why.member || sel why.placement) {
+        if (sel step.failed.some) { ret res[Type, fail.Fail].err{step.failed.some}; }
+        ret res[Type, fail.Fail].err{fail.message("lower: a member type was refused with no reason")};
+    }
+    if (sel why.empty_tag)     { ret res[Type, fail.Fail].err{fail.message("lower: a tag has no cases")}; }
+    if (sel why.discriminator) { ret res[Type, fail.Fail].err{fail.message("lower: a tag has no declared discriminator type")}; }
+    if (sel why.alloc)         { ret res[Type, fail.Fail].err{fail.refused(why.alloc)}; }
+    ret res[Type, fail.Fail].err{fail.message("lower: mirl's type table refused a type lowering built")};
+}
+
+# a type a shader holds no value of
+# ---
+# type: the source type
+# why:  what the target's module lacks for it
+rec Lacking {
+    type: type_kind.TypeId;
+    why:  spirv_holding.Unheld;
+}
+
+# that a shader holds every payload of the tag `tid`, whose cases lie apart in its own memory each as a value of its
+# type. any other type, and a target whose memory is addressed, passes
+fun payloads_held(lc: *lower_context.LowerContext, tid: type_kind.TypeId) err[fail.Fail] {
+    if (!type.is_tag(lc.s.types, tid) || !(sel lc.machine.target.caps.addressing.logical)) { ret err[fail.Fail].ok{}; }
+    if (sel lc.machine.ctx.none)                                                           { ret err[fail.Fail].ok{}; }
+    val n: u32 = type.field_count(lc.s.types, tid);
+    var i: u32 = 0;
+    for (i < n) {
+        val opt_case: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, i);
+        i = i + 1;
+        if (sel opt_case.none)                  { cnt; }
+        if (type_kind.is_nil(opt_case.some.ty)) { cnt; }
+        val res_lacking: res[opt[Lacking], fail.Fail] = lacking(lc, lc.machine.ctx.some, opt_case.some.ty);
+        if (sel res_lacking.err)     { ret err[fail.Fail].err{res_lacking.err}; }
+        if (sel res_lacking.ok.some) { ret err[fail.Fail].err{payload_refused(lc, tid, opt_case.some.name, res_lacking.ok.some)}; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the first type a value of the source type `tid` is made of that a shader holds no value of, none where it holds each
+fun lacking(lc: *lower_context.LowerContext, ctx: *core_state.Context, tid: type_kind.TypeId) res[opt[Lacking], fail.Fail] {
+    if (stack.exhausted()) { ret res[opt[Lacking], fail.Fail].err{lower_context.refuse_type_nesting(lc)}; }
+    val opt_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_entry.none) { ret res[opt[Lacking], fail.Fail].ok{opt[Lacking].none{}}; }
+    val t: *type.Type         = opt_entry.some;
+    val k: type_kind.TypeKind = t.kind;
+    if (k == type_kind.TYPE_SECRET) { ret lacking(lc, ctx, t.data.secret.base); }
+    # a function has no address in a module
+    if (k == type_kind.TYPE_FUN)                              { ret res[opt[Lacking], fail.Fail].ok{opt[Lacking].some{Lacking{type: tid, why: spirv_holding.Unheld.form{}}}}; }
+    if (k == type_kind.TYPE_ARRAY && t.data.array.count != 0) { ret lacking(lc, ctx, t.data.array.base); }
+    val err_fields: err[fail.Fail] = subst.ensure_fields(lc.s.types, lc.s.type_facts, tid);
+    if (sel err_fields.err) { ret res[opt[Lacking], fail.Fail].err{err_fields.err}; }
+    if (type.is_tag(lc.s.types, tid) || type.is_union(lc.s.types, tid) || type.is_record(lc.s.types, tid)) {
+        val n: u32 = type.field_count(lc.s.types, tid);
+        var i: u32 = 0;
+        for (i < n) {
+            val opt_part: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, i);
+            i = i + 1;
+            if (sel opt_part.none)                  { cnt; }
+            if (type_kind.is_nil(opt_part.some.ty)) { cnt; }
+            val res_part: res[opt[Lacking], fail.Fail] = lacking(lc, ctx, opt_part.some.ty);
+            if (sel res_part.err)     { ret res_part; }
+            if (sel res_part.ok.some) { ret res_part; }
+        }
+        ret res[opt[Lacking], fail.Fail].ok{opt[Lacking].none{}};
+    }
+    val res_ty: res[Type, fail.Fail] = lower_type(lc, tid);
+    if (sel res_ty.err) { ret res[opt[Lacking], fail.Fail].err{res_ty.err}; }
+    val opt_why: opt[spirv_holding.Unheld] = spirv_holding.unheld(?lc.m.types, ctx, res_ty.ok);
+    if (sel opt_why.none) { ret res[opt[Lacking], fail.Fail].ok{opt[Lacking].none{}}; }
+    ret res[opt[Lacking], fail.Fail].ok{opt[Lacking].some{Lacking{type: tid, why: opt_why.some}}};
+}
+
+# the refusal of the case `name` of the tag `tid`, naming the type of its payload no shader holds
+fun payload_refused(lc: *lower_context.LowerContext, tid: type_kind.TypeId, name: intern.StrId, l: Lacking) fail.Fail {
+    val res_tag: res[str, fail.Fail] = typename.type_to_str(lc.s, tid);
+    if (sel res_tag.err) { ret res_tag.err; }
+    fin { typename.type_str_free(lc.s, res_tag.ok); }
+    val res_type: res[str, fail.Fail] = typename.type_to_str(lc.s, l.type);
+    if (sel res_type.err) { ret res_type.err; }
+    fin { typename.type_str_free(lc.s, res_type.ok); }
+    val held: str = intern.text(lc.s.interner, name);
+    if (sel l.why.atom) {
+        val res_atom: res[str, mirl_basis.Error] = mirl_basis.extension_name(lc.machine.target, l.why.atom);
+        if (sel res_atom.err) { ret fail.message("lower: mirl names no capability it asks of a type"); }
+        ret fail.formatted_user(lc.s.alloc, diagnostic_kind.SPIRV_CAPABILITY,
+            "case `{}` of `{}` carries `{}`, which a shader holds only with {}, and the target's selection does not hold it", held, res_tag.ok, res_type.ok, res_atom.ok);
+    }
+    ret fail.formatted_user(lc.s.alloc, diagnostic_kind.SPIRV_UNSUPPORTED,
+        "case `{}` of `{}` carries `{}`, which no shader holds a value of", held, res_tag.ok, res_type.ok);
+}
+
+# the type a source pointer is held in. where the target's pointers name a storage class each,
+# the storage a pointer names is its value's alone (`?place` and an access through one), and the
+# type, which a pointer has in memory, as a result, for `nil` and for an integer cast, is the
+# target's physical one (types.md, "pointers on spir-v")
+fun held_pointer(lc: *lower_context.LowerContext) Type {
+    ret builder.ptr_in(?lc.builder, shape.pointer_space(lc.builder.target));
+}
+
+# one level of lowering a type: the lowering, and why a member it reached was refused
+rec Step {
+    lc:     *lower_context.LowerContext;
+    failed: opt[fail.Fail];
+}
+
+# the mirl type of a member, keeping why it was refused
+fun step_member(s: *Step, tid: type_kind.TypeId) opt[Type] {
+    val res_made: res[Type, fail.Fail] = lower_type(s.lc, tid);
+    if (sel res_made.err) {
+        s.failed = opt[fail.Fail].some{res_made.err};
+        ret opt[Type].none{};
+    }
+    ret opt[Type].some{res_made.ok};
+}
+
+# where a tag places its cases, keeping why it was refused
+fun step_place(s: *Step, tid: type_kind.TypeId) opt[shape.Placement] {
+    val res_placed: res[shape.Placement, fail.Fail] = tag_placement(s.lc, tid);
+    if (sel res_placed.err) {
+        s.failed = opt[fail.Fail].some{res_placed.err};
+        ret opt[shape.Placement].none{};
+    }
+    ret opt[shape.Placement].some{res_placed.ok};
+}
+
+# the mirl handle of a handle type, keeping why it was refused
+fun step_handle(s: *Step, t: *type.Type) opt[Type] {
+    val res_made: res[Type, fail.Fail] = lower_handle.lower_handle_type(s.lc, t, lower_type);
+    if (sel res_made.err) {
+        s.failed = opt[fail.Fail].some{res_made.err};
+        ret opt[Type].none{};
+    }
+    ret opt[Type].some{res_made.ok};
+}
+
+# the lowering of the source type `rtid` kept for every later ask. a refusal
+# is not kept
+fun keep_lowered(lc: *lower_context.LowerContext, rtid: type_kind.TypeId, made: res[Type, fail.Fail]) res[Type, fail.Fail] {
+    if (sel made.err) { ret made; }
+    val res_kept: res[bool, A.Error] = map.insert[type_kind.TypeId, Type](?lc.lowered, rtid, made.ok);
+    if (sel res_kept.err) { ret res[Type, fail.Fail].err{fail.refused(res_kept.err)}; }
+    ret made;
+}
+
+# whether case `i` of the tag `tid` holds a payload
+# ---
+# lc:  the lowering context
+# tid: the tag
+# i:   the case
+# ret: true where it does
+pub fun tag_case_has_payload(lc: *lower_context.LowerContext, tid: type_kind.TypeId, i: u32) bool {
+    val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, type.strip_secret(lc.s.types, tid), i);
+    if (sel opt_field_at.none) { ret false; }
+    ret !type_kind.is_nil(opt_field_at.some.ty);
+}
+
+# where the tag `tid` holds the payload of case `i`, which has one: the area of the tag's
+# structure and the member of that area's union, as its placement gives it
+# ---
+# lc:  the lowering context
+# tid: the tag
+# i:   the case
+# ret: the area and member, or the failure of a case with none
+pub fun tag_carried(lc: *lower_context.LowerContext, tid: type_kind.TypeId, i: u32) res[shape.Carried, fail.Fail] {
+    val res_placed: res[shape.Placement, fail.Fail] = tag_placement(lc, tid);
+    if (sel res_placed.err) { ret res[shape.Carried, fail.Fail].err{res_placed.err}; }
+    val opt_held: opt[shape.Carried] = shape.carried(res_placed.ok, i);
+    if (sel opt_held.none) { ret res[shape.Carried, fail.Fail].err{fail.message("lower: a payload of a tag case that holds none")}; }
+    ret res[shape.Carried, fail.Fail].ok{opt_held.some};
+}
+
+# how the tag `tid` places its cases, from the laying the build lays its types out by, which
+# sema's sizes come from too. the cases it gives are good until the next tag is placed
+# ---
+# lc:  the lowering context
+# tid: the tag
+# ret: the placement, or the failure to lay the tag out
+pub fun tag_placement(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[shape.Placement, fail.Fail] {
+    var status:     report_phase.PhaseStatus        = report_phase.accepted();
+    var q:          type_query.Query                = type_query.Query{types: lc.s.types, facts: lc.s.type_facts, status: ?status};
+    var mz:         extent.Measure                  = extent.Measure{q: ?q, laying: lc.laying};
+    val res_placed: res[shape.Placement, fail.Fail] = extent.placement(?mz, tid);
+    if (sel res_placed.err) { ret res_placed; }
+    ret type_query.answer[shape.Placement](?q, res_placed.ok);
+}
+
+# the area and member that hold case `i` of the tag `tid`, none for a case that holds nothing
+# ---
+# lc:  the lowering context
+# tid: the tag
+# i:   the case
+# ret: the area and member, or the failure to lay the tag out
+pub fun tag_payload(lc: *lower_context.LowerContext, tid: type_kind.TypeId, i: u32) res[opt[shape.Carried], fail.Fail] {
+    val res_placed: res[shape.Placement, fail.Fail] = tag_placement(lc, tid);
+    if (sel res_placed.err) { ret res[opt[shape.Carried], fail.Fail].err{res_placed.err}; }
+    ret res[opt[shape.Carried], fail.Fail].ok{shape.carried(res_placed.ok, i)};
+}

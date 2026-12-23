@@ -33,7 +33,10 @@ Uses types from [`mach.base.intern`](../../base/intern.md), [`mach.base.source`]
 
 | Functions | |
 | :--- | :--- |
+| [`bin_text`](#bin_text) | a binary operator as a program writes it, an empty string for none of the catalog |
+| [`un_text`](#un_text) | a unary operator as a program writes it, an empty string for none of the catalog |
 | [`is_range`](#is_range) | whether an index expression is a range `x[i, n]` |
+| [`is_value_preserving_binop`](#is_value_preserving_binop) | the operators whose result coerces with their operands, false for every other operator |
 
 ---
 
@@ -379,7 +382,9 @@ a `sel place.case` test of whether a tag place holds the named case
 pub rec Expr {
     span: mach.base.source.Span;
     kind: ExprKind;
-    data: uni {
+    # built only from unsuffixed integer literals under value preserving operators, set by ast.add_expr
+    untyped_int: bool;
+    data:        uni {
         ident: ExprIdent;
         comptime_ident: ExprIdent;
         lit_int: ExprLitInt;
@@ -411,6 +416,22 @@ through `span`
 
 ## Functions
 
+### bin_text
+
+```mach
+pub fun bin_text(op: BinOp) str
+```
+
+a binary operator as a program writes it, an empty string for none of the catalog
+
+### un_text
+
+```mach
+pub fun un_text(op: UnOp) str
+```
+
+a unary operator as a program writes it, an empty string for none of the catalog
+
 ### is_range
 
 ```mach
@@ -423,4 +444,12 @@ whether an index expression is a range `x[i, n]`
 | :--- | :--- |
 | `ix` | the index expression |
 | **returns** | true when it carries a count |
+
+### is_value_preserving_binop
+
+```mach
+pub fun is_value_preserving_binop(op: BinOp) bool
+```
+
+the operators whose result coerces with their operands, false for every other operator
 

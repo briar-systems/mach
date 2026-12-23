@@ -184,9 +184,9 @@ instantiates its own generics in its own tests.
 
 An instance asks for the instances its body calls, and those ask for theirs. A
 call whose arguments derive from its caller's parameters without being them
-(`f[*T]` from `T`, `f(n + 1)` from `n`, `f(?a)` from an element `a` that `$each`
-binds over a pack) grows them, and a cycle of calls through such an argument
-asks for a new instance at every step. A spread cannot grow a pack, since `va...`
+(`f[*T]` or `f[[$size_of(T) + 1]u8]` from `T`, `f(n + 1)` from `n`, `f(?a)` from an
+element `a` that `$each` binds over a pack) grows them, and a cycle of calls
+through such an argument asks for a new instance at every step. A spread cannot grow a pack, since `va...`
 must be the sole trailing argument and forwards the whole pack. A call that puts
 another argument into the callee's pack beside it, as `h(x, va...)` inside
 `fun h(va: ...)`, is refused as `call.spread`.
@@ -202,6 +202,9 @@ another argument into the callee's pack beside it, as `h(x, va...)` inside
   templates on it and its instance count so far.
 - **Everything else is finite**: an instantiation outside a growing cycle can
   only reach the finitely many instances its arguments name.
+- **A measure passed as a comptime value is not followed.** A cycle through
+  `f($size_of(T))` may settle, since the size of `[n]u8` is `n`, so it is not
+  refused. One that never settles runs until memory is refused.
 
 ```
 error[generic.growing_cycle] `g` instantiates `f` here at an argument that grows, on a cycle of instances no comptime gate can stop (f, g), so its instances never end
@@ -223,12 +226,16 @@ its tests reach. No object is made for instances alone.
   **identity** in two parts. Its source is a digest of what it was made from:
   its mangled name and the source of every module its typing reads (its
   declarations and the bodies of its generic, comptime-value and pack
-  functions, the files it embeds and the same of every module it imports). Its settings are the profile's float relaxations (`relax`)
-  and the target's instruction set and extensions (`ext`), the two settings
-  that change what the code computes or where it can run. The compiler, the
-  optimization setting, debug information and paths are left out. So two static
+  functions, the files it embeds and the same of every module it imports),
+  without comments and layout. Its
+  settings are the profile's float relaxations (`relax`) and the target's
+  instruction set and extensions (`ext`), the two settings that change what the
+  code computes or where it can run. The compiler, the optimization setting, the
+  run-time checks (`checks`), debug information and paths are left out. So two static
   libraries built from the same source and settings link together whatever
-  profile or compiler build made each. Two built from different source, such as
+  profile or compiler build made each, unless a compiler release between the two
+  changed what the digest is made of, which its notes say. Such a pair is refused
+  as built from different sources until both are rebuilt. Two built from different source, such as
   two versions of a dependency, are refused at link as built from different
   sources, with both inputs named, and the remedy is one version. Two built
   from the same source with a different `relax` or `ext` are refused as built
@@ -244,6 +251,19 @@ its tests reach. No object is made for instances alone.
   generic's module, is reached from another module's object as a hidden symbol
   of the same image. On a target whose objects hold no merged definitions
   (SPIR-V), an instance is a weak definition instead.
+- **Build facts.** Two builds of one source can read a comptime path
+  differently and still link together, as two static libraries do `$bin.name`.
+  When the templates or module-level declarations of a module an instance reads,
+  or of one it imports, name such a path, the instance's symbol ends in `$0x` and
+  a digest of the values, so each library keeps its own copy and builds that
+  agree still share one. The paths are `$bin.name`, `$bin.kind`,
+  `$project.id`, the `$project` and `$mach` versions, the compiler's name and
+  version, `$mach.build.mode`, `$mach.build.simd`, `$mach.build.pie`,
+  `$mach.build.platform` and `$mach.source.line`. Only instances are told apart:
+  a plain function such an instance calls and a `val` it loads, as it does a
+  string, are one definition in the image, the one the link takes. So a generic
+  returning `$bin.name` answers for its own library, and one returning
+  `val NAME: str = $bin.name` answers for the first library linked.
 - **What the identity does not catch.** It is no authentication. An object made
   by hand with another toolchain that copies a real identity onto other code
   merges silently with the copies it imitates when it comes first in link order.
@@ -300,13 +320,21 @@ pub fun pick_op($mode: Mode, a: i64, b: i64) i64 {
 }
 ```
 
-The argument is held to the parameter's type the way a runtime argument is. A
-value the type cannot represent is refused as `comptime.overflow` at the
+The argument is held to the parameter's type the way a runtime argument is, and a
+literal takes that type: `0xFFFFFFFFFFFFFFFF` and `~0` are a `$v: u64`'s greatest
+value. A value the type cannot represent is refused as `comptime.overflow` at the
 argument, never truncated: `narrow(300)` against `fun narrow($n: u8)` reports
 `comptime argument 300 is out of range for u8 (0..255)`. An argument that names
 an enclosing comptime parameter, as `narrow(m + 200)` inside `fun wide($m: u8)`,
 is held to the type at each instance of the enclosing function, where `m` has a
-value.
+value. A value of another class, as a string for a `u8`, is refused as
+`type.mismatch`.
+
+A comptime parameter holds an integer, a float, a string or a function. A call
+whose parameter is a record, a union, a tag, an array or a vector is refused with
+`comptime.parameter_type`, whether the argument is a literal or names a constant.
+Pass each part the function reads as a parameter of its own, or the whole at run
+time.
 
 ### A function as a comptime argument
 

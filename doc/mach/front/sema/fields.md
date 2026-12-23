@@ -12,7 +12,7 @@ was read with.
 
 Source: [`src/front/sema/fields.mach`](../../../../src/front/sema/fields.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../session.md), [`mach.type`](../../type.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session.stores`](../../session/stores.md), [`mach.type`](../../type.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -45,7 +45,7 @@ pub rec Node {
     ty:         mach.type.kind.TypeId;
     entries:    std.collections.vector.Vector[mach.type.field.Entry];
     decoration: mach.type.field.Decoration;
-    # the declared discriminator of a tag nominal; TYPE_NIL on every other node
+    # the declared discriminator of a tag nominal. TYPE_NIL on every other node
     disc: mach.type.kind.TypeId;
 }
 ```
@@ -125,7 +125,7 @@ releases every node of `graph` and the graph's own storage
 ### capture
 
 ```mach
-pub fun capture[T](s: *mach.session.Session, a: *std.allocator.Allocator, roots: *Roots, count: usize, mode: CaptureMode, ctx: *T,
+pub fun capture[T](s: *mach.session.stores.Stores, a: *std.allocator.Allocator, roots: *Roots, count: usize, mode: CaptureMode, ctx: *T,
     prepare: fun(*T, mach.type.kind.TypeId) err[mach.base.fail.Fail]) res[Graph, mach.base.fail.Fail]
 ```
 
@@ -135,7 +135,7 @@ instance that has a field table is captured as well
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session whose type table is read |
+| `s` | the stores whose type table is read |
 | `a` | the allocator the graph is held in |
 | `roots` | the root groups |
 | `count` | how many groups `roots` holds |
@@ -147,7 +147,7 @@ instance that has a field table is captured as well
 ### install
 
 ```mach
-pub fun install(s: *mach.session.Session, graph: *Graph) err[mach.base.fail.Fail]
+pub fun install(s: *mach.session.stores.Stores, graph: *Graph) err[mach.base.fail.Fail]
 ```
 
 publishes each node of `graph` that the type table has no field table for, and holds every
@@ -156,7 +156,7 @@ under the current projection is not checked again
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session whose type table receives the tables |
+| `s` | the stores whose type table receives the tables |
 | `graph` | the graph to install |
 | **returns** | ok, or a failure when a table disagrees with the graph or one cannot be published |
 

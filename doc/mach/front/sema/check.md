@@ -11,7 +11,7 @@ here too, beside the size of a type as sema measures it and the reports the othe
 
 Source: [`src/front/sema/check.mach`](../../../../src/front/sema/check.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.coerce`](coerce.md), [`mach.front.sema.context`](context.md), [`mach.front.transition`](../transition.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.query.secrecy`](../../type/query/secrecy.md).
+Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.coerce`](coerce.md), [`mach.front.sema.context`](context.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.query.secrecy`](../../type/query/secrecy.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -47,9 +47,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`check_reinterpret`](#check_reinterpret) | check a `:~` reinterpret from `from` to `to`, which needs two types of equal size and refuses what a `::` cast refuses of secrecy, tags and ABI types |
 | [`check_return`](#check_return) | check a `ret` against the function's result type |
 | [`check_condition`](#check_condition) | check a branch or loop condition, which must be a public `u1` |
-| [`refuse_form`](#refuse_form) | form `form` of a previous major written at `span`, refused naming what this major spells |
-| [`refuse_form_note`](#refuse_form_note) | form `form` refused as `refuse_form` refuses it, with `note` saying how the program came to write it |
-| [`byte_size`](#byte_size) | the size of a value of `t`, 0 when it has none or does not fit 32 bits; an array is its element's size times every count above it, read in a loop, so an array nested through flat defs deeper than the stack still has its size |
+| [`byte_size`](#byte_size) | the size of a value of `t`, 0 when it has none or does not fit 32 bits |
 | [`type_to_str`](#type_to_str) | the spelling of type `t`, owned by the caller and released with type_str_free, or the failure |
 | [`type_str_free`](#type_str_free) | release a spelling type_to_str returned |
 | [`report_no_field`](#report_no_field) | report that type `record` has no field `name` |
@@ -307,7 +305,7 @@ forwards a pack nothing has bound yet, so it names none
 ### imported_module_const_sym
 
 ```mach
-pub fun imported_module_const_sym(sc: *mach.front.sema.context.SemaContext, sym: *mach.front.resolve.Symbol) bool
+pub fun imported_module_const_sym(sym: *mach.front.resolve.Symbol) bool
 ```
 
 whether `sym` is an import of another module's `val`
@@ -484,29 +482,13 @@ and any other type are refused at `span`
 | `span` | where a refusal is reported |
 | **returns** | true when the condition holds, or its type is an error or awaits an instance |
 
-### refuse_form
-
-```mach
-pub fun refuse_form(sc: *mach.front.sema.context.SemaContext, form: mach.front.transition.Form, span: mach.base.source.Span)
-```
-
-form `form` of a previous major written at `span`, refused naming what this major spells
-
-### refuse_form_note
-
-```mach
-pub fun refuse_form_note(sc: *mach.front.sema.context.SemaContext, form: mach.front.transition.Form, span: mach.base.source.Span, note: str)
-```
-
-form `form` refused as `refuse_form` refuses it, with `note` saying how the program came to write it
-
 ### byte_size
 
 ```mach
 pub fun byte_size(sc: *mach.front.sema.context.SemaContext, t: mach.type.kind.TypeId, span: mach.base.source.Span) u32
 ```
 
-the size of a value of `t`, 0 when it has none or does not fit 32 bits; an array is its
+the size of a value of `t`, 0 when it has none or does not fit 32 bits. an array is its
 element's size times every count above it, read in a loop, so an array nested through flat
 defs deeper than the stack still has its size. a measurement asked at `span` that refuses
 the input is reported there

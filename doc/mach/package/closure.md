@@ -4,7 +4,7 @@
 
 closure: the walk every dependency command shares. it reads the root's declarations,
 then the declarations of each realized dependency, whether it was reached by a version
-range, a git ref or a path; the root's dep/ holds every identity once, and every identity
+range, a git ref or a path. the root's dep/ holds every identity once, and every identity
 a source realizes is pinned in the root manifest:
 
 - the pin of an identity is the `pin` of the root's `[dep.<id>]` table: the root's own
@@ -34,13 +34,13 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | open an operation on the project at `root`, which need not exist yet, released with `dnit` |
-| [`dnit`](#dnit) | release the operation; err names the releases table's scratch it could not remove, once the rest is released |
+| [`dnit`](#dnit) | release the operation |
 | [`ended`](#ended) | `outcome` of the work an operation held, then the operation released: a failure to release it is the outcome when the work succeeded, and is reported beside it otherwise |
 | [`releases`](#releases) | the releases table of the operation, opened by its first resolution as `walk` reads: offline or not, and announcing each url it reads from the network unless quiet |
 | [`selects_release`](#selects_release) | a release-selected git dependency: its requirements are the chosen release's |
-| [`realize`](#realize) | walk and realize the closure into `reqs`, the root's manifest read from `candidate` when it is not nil and otherwise from the project; every dependency a source realizes is brought to the pin that manifest holds |
+| [`realize`](#realize) | walk and realize the closure into `reqs`, the root's manifest read from `candidate` when it is not nil and otherwise from the project |
 | [`ranges_held`](#ranges_held) | hold the closure `doc` declares, as dep/ now holds it, to every version range it states, as a build locates and holds it, so a command that realizes a closure never leaves one a build refuses |
-| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet; pull's refusal and init's note on a dependency it could not realize both name it |
+| [`pin_command`](#pin_command) | the command that pins and realizes a version-selected dependency with no checkout yet |
 | [`unpinned_refusal`](#unpinned_refusal) | the refusal text for a dependency a source realizes, which the root manifest does not pin |
 | [`place`](#place) | bring dep/\<id> to the files of `identity` unless it holds them already, recording on `r` what it held and the release found at `identity`: the source writes them into a staging directory beside dep/\<id>, which replaces dep/\<id> whole once they are in place, so a failure leaves dep/\<id> as it was |
 | [`said`](#said) | say what a command did to each dependency of the closure `reqs`, in closure order: a path dependency's copy as its sync left it, and a git dependency's pin as moved from the pin `before` held for it, the manifest as the command found it (nil for a command that moves no pin), and otherwise from what dep/\<id> held |
@@ -48,10 +48,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`selector_of`](#selector_of) | what a git dependency selects its pin by, as a result's field names it: its ref, or its version range under `range` |
 | [`index`](#index) | the position of an identity among the requests |
 | [`requests_dnit`](#requests_dnit) | free every request and then the vector itself |
-| [`declared`](#declared) | the root's own declarations in its manifest `doc`, appended to `reqs` |
 | [`root_pin`](#root_pin) | the pin the root manifest `root` holds for identity `id`, "" when it holds none |
 | [`pin_record`](#pin_record) | whether the root manifest's `[dep.<key>]` table holds a pin alone, pinning an identity the root reaches but does not declare |
-| [`conflict_text`](#conflict_text) | the example table is valid TOML as printed: values are escaped as the manifest writer would write them |
+| [`conflict_text`](#conflict_text) | the refusal of one identity selected two ways, with a table the root can declare to decide it |
 | [`preflight`](#preflight) | walk the closure the manifest `doc` declares into `reqs`, reading each dependency's manifest from what dep/\<id> holds and a path dependency's from its source |
 | [`effects`](#effects) | a note for each change made before a failure, which the caller shows after it |
 | [`root_id_of`](#root_id_of) | the id a root manifest that passed its schema check declares, which the schema requires, so every chain a dependency command names starts with it |
@@ -65,7 +64,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `COPY_NONE` | `u8` | `0` |  |
+| `COPY_NONE` | `u8` | `0` | realizing the dependency did nothing to a copy |
 
 ## Types
 
@@ -87,7 +86,7 @@ pub rec Operation {
 one operation on a project's dependencies: the session and storage it works in, the
 project root, the checkouts table of the source member, and where it reports. `releases`
 is the one table every resolution of the operation reads a url's releases from, so a url is
-listed and its manifests fetched once however many times the operation resolves; it is
+listed and its manifests fetched once however many times the operation resolves. it is
 opened by the first resolution, and `releases_open` says whether it has been. `synced` is
 the id of the path dependency whose copy the operation has already synced, nil before one
 
@@ -117,6 +116,8 @@ pub rec Request {
     id:           str;
     url:          str;
     src_path:     str;
+    home:         str;
+    place:        opt[std.filesystem.Identity];
     ref:          str;
     version:      str;
     chain:        str;
@@ -140,17 +141,20 @@ pub rec Request {
 
 one declared dependency of the closure. `via_release` marks a declaration read from a
 manifest reached through a release-selected edge, whose requirements the resolver reads
-itself from the chosen release; every other declaration is the closure's own. `pin` is the
+itself from the chosen release. every other declaration is the closure's own. `pin` is the
 identity the root manifest pins it at, "" when it pins none, and a realizing walk sets it to
 the identity it chose for a fixed selection. `seed` is the declaring dependency's own pin
 for a range it declares, nil when it has none. `release` is the release a realizing walk
 found at the pin of a range, as the manifest there states it, nil before one is found.
 `held` is the identity dep/\<id> held when the walk replaced it, "" for none, and nil while
-the walk has not changed dep/\<id>; `held_release` is the release those files stated, nil
+the walk has not changed dep/\<id>. `held_release` is the release those files stated, nil
 where they stated none or select no release. `decl` is the request's selector as its
-manifest line spells it; `overrode` holds, on a root declaration by `ref` or `path`, every
-differing requirement of the same identity it replaced; `copied` is what realizing a path dependency did to its copy, COPY_NONE or one of
-package_path's copy outcomes
+manifest line spells it. `overrode` holds, on a root declaration by `ref` or `path`, every
+differing requirement of the same identity it replaced. `copied` is what realizing a path
+dependency did to its copy, COPY_NONE or one of package_path's copy outcomes. `home` is the directory, spelled relative to the root, that the
+relative paths of the dependency's own manifest are written against: dep/\<id> for a git
+dependency and the source for a path one. `place` is the directory `src_path` names as the
+filesystem identifies it, none for a git dependency and for a source that cannot be observed
 
 ### Overridden
 
@@ -197,7 +201,7 @@ open an operation on the project at `root`, which need not exist yet, released w
 pub fun dnit(op: *Operation) err[mach.base.fail.Fail]
 ```
 
-release the operation; err names the releases table's scratch it could not remove, once the
+release the operation. err names the releases table's scratch it could not remove, once the
 rest is released
 
 ### ended
@@ -235,7 +239,7 @@ pub fun realize(op: *Operation, reqs: *Vector[Request], quiet: bool, offline: bo
 ```
 
 walk and realize the closure into `reqs`, the root's manifest read from `candidate` when
-it is not nil and otherwise from the project; every dependency a source realizes is brought
+it is not nil and otherwise from the project. every dependency a source realizes is brought
 to the pin that manifest holds. `verify_only` realizes nothing and refuses a directory under
 dep/ outside the closure, where a realizing walk notes and retains it
 
@@ -243,7 +247,7 @@ dep/ outside the closure, where a realizing walk notes and retains it
 | :--- | :--- |
 | `op` | the operation |
 | `reqs` | receives the closure, which the caller frees |
-| `quiet` | report no results; what the walk did to each dependency is recorded on its request, which `said` reports |
+| `quiet` | report no results. what the walk did to each dependency is recorded on its request, which `said` reports |
 | `offline` | fetch nothing |
 | `verify_only` | change nothing |
 | `candidate` | the root manifest, or nil to read it from the project |
@@ -271,7 +275,7 @@ build refuses
 pub fun pin_command(a: *std.allocator.Allocator, root: str, id: str) res[str, mach.base.fail.Fail]
 ```
 
-the command that pins and realizes a version-selected dependency with no checkout yet;
+the command that pins and realizes a version-selected dependency with no checkout yet.
 pull's refusal and init's note on a dependency it could not realize both name it
 
 ### unpinned_refusal
@@ -337,7 +341,7 @@ the release published at its pin, as resolution reads a release's version from i
 | `op` | the operation |
 | `a` | allocates the version text, which the caller owns |
 | `dir` | the realized tree |
-| **returns** | the version text, "" when the manifest states none; err when it cannot be read |
+| **returns** | the version text, "" when the manifest states none. err when it cannot be read |
 
 ### selector_of
 
@@ -375,14 +379,6 @@ free every request and then the vector itself
 | `a` | the allocator that owns the requests' strings |
 | `requests` | the vector to release |
 
-### declared
-
-```mach
-pub fun declared(s: *mach.session.Session, a: *std.allocator.Allocator, reqs: *Vector[Request], root: str, doc: *mach.manifest.load.Doc) err[mach.base.fail.Fail]
-```
-
-the root's own declarations in its manifest `doc`, appended to `reqs`
-
 ### root_pin
 
 ```mach
@@ -406,8 +402,8 @@ root reaches but does not declare
 pub fun conflict_text(a: *std.allocator.Allocator, subject: *Request, x: *Request, y: *Request) res[str, mach.base.fail.Fail]
 ```
 
-the example table is valid TOML as printed: values are escaped as the
-manifest writer would write them
+the refusal of one identity selected two ways, with a table the root can declare to decide it.
+the table is valid TOML as printed: values are escaped as the manifest writer would write them
 
 ### preflight
 
@@ -467,7 +463,7 @@ refusal
 | Parameter | |
 | :--- | :--- |
 | `op` | the operation, on the project root |
-| **returns** | the document, which the caller frees with doc_dnit; err when it cannot be read or is refused |
+| **returns** | the document, which the caller frees with doc_dnit. err when it cannot be read or is refused |
 
 ### parse_file
 

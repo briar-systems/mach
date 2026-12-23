@@ -7,16 +7,23 @@ casts between scalars
 
 Source: [`src/front/comptime/value.mach`](../../../../src/front/comptime/value.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.float`](../../base/float.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.wide`](../../base/wide.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](failure.md), [`mach.target.facts`](../../target/facts.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.float`](../../base/float.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](failure.md), [`mach.target.facts`](../../target/facts.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`CTKind`](#ctkind) | `def` |  |
-| [`FunRef`](#funref) | `rec` |  |
-| [`CTValue`](#ctvalue) | `rec` | an integer value is 128 bits in data.w; data.i is its low limb, and a signed value sign-fills the high limb so every reader of a value that fits 64 bits sees the same i64 it always did |
+| [`CTKind`](#ctkind) | `def` | what a comptime value is, which says what of its data is read |
+| [`FunRef`](#funref) | `rec` | what a function value names |
+| [`IntHold`](#inthold) | `def` | how firmly an integer value holds its type, from what gives way last to what gives way first |
+| [`CTValue`](#ctvalue) | `rec` | an integer value is 128 bits in data.w |
+| [`IntShape`](#intshape) | `rec` | an integer type as the evaluator reads one |
+| [`Expected`](#expected) | `tag` | the scalar type the place an expression stands in reads it at, which the unsuffixed literals in it take |
 
 | Functions | |
 | :--- | :--- |
+| [`expected_prim`](#expected_prim) | the type a primitive reads an expression at |
+| [`expected_type`](#expected_type) | the type a checked type reads an expression at, its secrecy stripped |
+| [`expected_spelled`](#expected_spelled) | the type a declared type's syntax reads an expression at: a primitive's name, read through `^` |
+| [`format_at`](#format_at) | the float format an expression is read at |
 | [`internal_failure`](#internal_failure) | an internal failure of the evaluator as an evaluation result |
 | [`reject`](#reject) | a refusal of the input as an evaluation result |
 | [`reject_formatted`](#reject_formatted) | the refusal `diag` with a message formatted on the allocator of `itn`, interned so it outlives the evaluation while the formatted copy is freed |
@@ -25,10 +32,14 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`nan_unspecified`](#nan_unspecified) | the refusal of a float operation whose result is a NaN in `fmt` on the instruction set `arch_id`, whose rule `nans` gives no defined NaN for it: no constant has that value |
 | [`cast_scalar`](#cast_scalar) | a numeric conversion folds through mirl's conversion rows |
 | [`is_descriptor`](#is_descriptor) | whether a value is a field or case descriptor |
-| [`apply_declared_int_type`](#apply_declared_int_type) | an integer value typed by the integer type its declaration spells a named primitive integer types it at that width and sign, and any other name leaves it untyped |
+| [`declared_at`](#declared_at) | a value as the constant that declares it holds it |
+| [`untyped`](#untyped) | an integer value whose type its reader is not told, as one declared through a name the phase cannot follow |
+| [`type_unread`](#type_unread) | whether a bound integer constant waits for the type its declaration gives it |
+| [`read_at`](#read_at) | an integer value that holds no type of its own as the integer type it is read at gives it |
+| [`beside`](#beside) | what an integer is read at beside another operand of its operation: the type of the one that holds its own more firmly |
 | [`cast_to_int`](#cast_to_int) | an integer cast as a scalar cast computes it: a typed operand is read at its own width and sign, an untyped one as it stands, then the result is cut or extended to the destination |
 | [`width_held`](#width_held) | the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit carrier, and untyped past it, exact to 128 bits with every overflow refused |
-| [`typed_int`](#typed_int) | a value with its integer sign and width replaced |
+| [`held`](#held) | a value whose integer type gives way as `hold` does |
 | [`float_format_unread`](#float_format_unread) | whether a float value's format is not read yet |
 | [`ct_is_negative`](#ct_is_negative) | whether a value is a negative integer |
 | [`ct_int_u64`](#ct_int_u64) | an integer value that is neither negative nor above u64, read as a u64 |
@@ -39,10 +50,11 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`non_integer`](#non_integer) | an integer constant whose declared type is no integer, which fails when read |
 | [`readable`](#readable) | a named constant's value as a reader sees it: a non-integer constant fails with its refusal |
 | [`int_wide_make`](#int_wide_make) | an untyped integer value of 128 bits |
-| [`int_value`](#int_value) | an untyped signed integer value |
-| [`ct_negate`](#ct_negate) | -x over the untyped 128-bit range: the signed minimum negates to its own magnitude, which only reads as unsigned; an unsigned magnitude past it has no negation |
+| [`int_value`](#int_value) | a build fact's integer, which holds no type of its own as an unsuffixed literal holds none |
+| [`negate_int`](#negate_int) | the negation of an integer: at its type, wrapping as at run time, or exact where it holds none |
+| [`ct_negate`](#ct_negate) | -x over the untyped 128-bit range: the signed minimum negates to its own magnitude, which only reads as unsigned |
 | [`float_negated`](#float_negated) | the negation of a float in `fmt`, folded |
-| [`complement`](#complement) | the bitwise complement of an integer, folded at comptime's width |
+| [`complement_int`](#complement_int) | the bitwise complement of an integer, at the width it is written in or comptime's own |
 | [`float_value`](#float_value) | a float value as an evaluation result, rounded to its format |
 | [`ct_float`](#ct_float) | a float value rounded to its format |
 | [`u1_value`](#u1_value) | a u1 truth value as an evaluation result |
@@ -70,17 +82,20 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `CT_KIND_INT` | `CTKind` | `0` |  |
+| `CT_KIND_INT` | `CTKind` | `0` | an integer, a float and an interned string |
 | `CT_KIND_FLOAT` | `CTKind` | `1` |  |
 | `CT_KIND_STR` | `CTKind` | `2` |  |
-| `CT_KIND_TYPE` | `CTKind` | `3` |  |
-| `CT_KIND_FIELD` | `CTKind` | `4` |  |
-| `CT_KIND_PACK_ELEM` | `CTKind` | `5` |  |
-| `CT_KIND_CONST_ELEM` | `CTKind` | `6` |  |
+| `CT_KIND_TYPE` | `CTKind` | `3` | a type, by its id |
+| `CT_KIND_FIELD` | `CTKind` | `4` | a field descriptor from `$fields(T)`: field `index` of the type `owner` |
+| `CT_KIND_PACK_ELEM` | `CTKind` | `5` | an element of a variadic pack, its position there and its type |
+| `CT_KIND_CONST_ELEM` | `CTKind` | `6` | an element of a constant sequence, the expression `elem` read at type `ty` |
 | `CT_KIND_CASE` | `CTKind` | `7` | a tag case descriptor from `$cases(T)`: the same owner/index shape as a field descriptor |
-| `CT_KIND_NON_INTEGER` | `CTKind` | `8` | an integer constant whose declared type is a def chain ending outside the integers; data.s is the interned refusal naming the chain, and reading it fails with that refusal |
-| `CT_KIND_NODE` | `CTKind` | `9` | a node of a module's published constant values (see comptime.deep), read at type `ty`; `module` is the stable id of the module whose store holds it |
+| `CT_KIND_NON_INTEGER` | `CTKind` | `8` | an integer constant whose declared type is a def chain ending outside the integers |
+| `CT_KIND_NODE` | `CTKind` | `9` | a node of a module's published constant values (see comptime.deep), read at type `ty` |
 | `CT_KIND_FUN` | `CTKind` | `10` | a function named where a `$` parameter of function type takes it: the declaration `decl` of the module with stable id `module`, which defines it as `canon` |
+| `INT_FIXED` | `IntHold` | `0` | the type its declaration, its suffix, its cast or the operands it came from gave it |
+| `INT_DEFAULT` | `IntHold` | `1` | a type of its own, as a character's `u8` and `$size_of`'s `u64`, that gives way to the type it is read at and to a fixed one beside it |
+| `INT_EXACT` | `IntHold` | `2` | no type: an unsuffixed literal, a build fact or an operation over such alone |
 
 ## Types
 
@@ -89,6 +104,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 ```mach
 pub def CTKind: u8
 ```
+
+what a comptime value is, which says what of its data is read
 
 ### FunRef
 
@@ -101,6 +118,23 @@ pub rec FunRef {
 }
 ```
 
+what a function value names
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `module` | `u32` | the stable id of the module that declares it |
+| `decl` | `u32` | its declaration there |
+| `canon` | `mach.base.intern.StrId` | the name that module defines it under |
+| `instance` | `mach.type.kind.TypeId` | TYPE_NIL for a plain function, the type instance naming a generic one's arguments |
+
+### IntHold
+
+```mach
+pub def IntHold: u8
+```
+
+how firmly an integer value holds its type, from what gives way last to what gives way first
+
 ### CTValue
 
 ```mach
@@ -108,12 +142,13 @@ pub rec CTValue {
     kind:         CTKind;
     int_unsigned: bool;
     int_width:    u8;
+    int_hold:     IntHold;
     float_format: mach.base.float.Format;
     # the constant's declared type holds a secret: it has no compile-time value but under `:>`
     secret: bool;
     data:   uni {
         i: i64;
-        w: mach.base.wide.Wide;
+        w: u128;
         f: f64;
         s: mach.base.intern.StrId;
         t: u32;
@@ -126,11 +161,102 @@ pub rec CTValue {
 }
 ```
 
-an integer value is 128 bits in data.w; data.i is its low limb, and a signed
-value sign-fills the high limb so every reader of a value that fits 64 bits
-sees the same i64 it always did
+an integer value is 128 bits in data.w. data.i is its low 64 bits, and a signed
+value sign-fills the high 64 so every reader of a value that fits 64 bits
+sees the same i64 it always did. one with a type, whose int_width is not 0, holds no bits
+outside that type
+
+### IntShape
+
+```mach
+pub rec IntShape {
+    width:  u32;
+    signed: bool;
+}
+```
+
+an integer type as the evaluator reads one
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `width` | `u32` | its width in bits |
+| `signed` | `bool` | whether it is signed |
+
+### Expected
+
+```mach
+pub tag Expected: u8 {
+    none;
+    integer: IntShape;
+    float:   mach.base.float.Format;
+}
+```
+
+the scalar type the place an expression stands in reads it at, which the unsuffixed literals
+in it take
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `none` |  | no scalar type, or one the phase cannot read |
+| `integer` | `IntShape` | an integer type |
+| `float` | `mach.base.float.Format` | a float format |
 
 ## Functions
+
+### expected_prim
+
+```mach
+pub fun expected_prim(kind: mach.type.kind.TypeKind) Expected
+```
+
+the type a primitive reads an expression at
+
+| Parameter | |
+| :--- | :--- |
+| `kind` | the primitive |
+| **returns** | its shape or format, none for a kind that is neither an integer nor a float |
+
+### expected_type
+
+```mach
+pub fun expected_type(types: *mach.type.TypeInterner, tid: mach.type.kind.TypeId) Expected
+```
+
+the type a checked type reads an expression at, its secrecy stripped
+
+| Parameter | |
+| :--- | :--- |
+| `types` | the type store |
+| `tid` | the type |
+| **returns** | its shape or format, none for a type that is neither an integer nor a float |
+
+### expected_spelled
+
+```mach
+pub fun expected_spelled(a: *mach.front.ast.Ast, source: str, t: mach.front.ast.id.TypeId) Expected
+```
+
+the type a declared type's syntax reads an expression at: a primitive's name, read through `^`
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `source` | the tree's source text |
+| `t` | the declared type syntax |
+| **returns** | its shape or format, none for a nil type, a generic name, a type that is no name or a name that is no primitive number |
+
+### format_at
+
+```mach
+pub fun format_at(at: Expected) mach.base.float.Format
+```
+
+the float format an expression is read at
+
+| Parameter | |
+| :--- | :--- |
+| `at` | what it is read at |
+| **returns** | the format, FORMAT_NONE where that is no float |
 
 ### internal_failure
 
@@ -186,7 +312,7 @@ an evaluation failure of any kind as an evaluation result
 ### cast_int
 
 ```mach
-pub fun cast_int(bits: mach.base.wide.Wide, width: u32, signed: bool) res[CTValue, mach.front.comptime.failure.EvalFail]
+pub fun cast_int(bits: u128, width: u32, signed: bool) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
 an integer value of a given type: the bits cut to `width` and extended back by its sign
@@ -235,24 +361,76 @@ whether a value is a field or case descriptor
 | `v` | the value |
 | **returns** | true for CT_KIND_FIELD and CT_KIND_CASE |
 
-### apply_declared_int_type
+### declared_at
 
 ```mach
-pub fun apply_declared_int_type(a: *mach.front.ast.Ast, source: str, t: mach.front.ast.id.TypeId, value: CTValue) CTValue
+pub fun declared_at(value: CTValue, at: Expected) CTValue
 ```
 
-an integer value typed by the integer type its declaration spells
-a named primitive integer types it at that width and sign, and any other name leaves it untyped.
-a secret type is read through, and a non-integer value, a nil type, a generic name or a type that
-is no name keep the value as it is
+a value as the constant that declares it holds it
 
 | Parameter | |
 | :--- | :--- |
-| `a` | the tree |
-| `source` | the tree's source text |
-| `t` | the declared type syntax |
+| `value` | the value of the constant's initializer |
+| `at` | what the constant's declared type reads it at |
+| **returns** | an integer cut to the declared integer type, and any other value as it is. where `at` is no integer, an integer that held no fixed type is left untyped |
+
+### untyped
+
+```mach
+pub fun untyped(value: CTValue) CTValue
+```
+
+an integer value whose type its reader is not told, as one declared through a name the phase
+cannot follow
+
+| Parameter | |
+| :--- | :--- |
 | `value` | the value |
-| **returns** | the value with its integer type applied |
+| **returns** | the value with no type |
+
+### type_unread
+
+```mach
+pub fun type_unread(value: CTValue, at: Expected) bool
+```
+
+whether a bound integer constant waits for the type its declaration gives it
+
+| Parameter | |
+| :--- | :--- |
+| `value` | the constant's value |
+| `at` | what its declared type reads it at |
+| **returns** | true for an untyped integer whose declared type comptime can hold it at |
+
+### read_at
+
+```mach
+pub fun read_at(value: CTValue, at: Expected) CTValue
+```
+
+an integer value that holds no type of its own as the integer type it is read at gives it
+
+| Parameter | |
+| :--- | :--- |
+| `value` | the value |
+| `at` | what it is read at |
+| **returns** | the value at that type, or as it is when its own type is fixed, it is no integer, or `at` is no integer a comptime value is held at |
+
+### beside
+
+```mach
+pub fun beside(from: CTValue, to: CTValue) Expected
+```
+
+what an integer is read at beside another operand of its operation: the type of the one that
+holds its own more firmly
+
+| Parameter | |
+| :--- | :--- |
+| `from` | the operand beside it |
+| `to` | the operand asked about |
+| **returns** | the type of `from`, or none where `to` keeps its own type or `from` holds none |
 
 ### cast_to_int
 
@@ -263,6 +441,13 @@ pub fun cast_to_int(value: CTValue, width: u32, signed: bool) res[CTValue, mach.
 an integer cast as a scalar cast computes it: a typed operand is read at its own width and sign,
 an untyped one as it stands, then the result is cut or extended to the destination
 
+| Parameter | |
+| :--- | :--- |
+| `value` | the integer cast |
+| `width` | the destination's width in bits |
+| `signed` | whether the destination is signed |
+| **returns** | the value, or the refusal of one that is no integer or that no wider constant holds |
+
 ### width_held
 
 ```mach
@@ -272,20 +457,19 @@ pub fun width_held(bits: u32) u8
 the width a comptime integer of a `bits`-bit type is held at: its own up to the 128-bit
 carrier, and untyped past it, exact to 128 bits with every overflow refused
 
-### typed_int
+### held
 
 ```mach
-pub fun typed_int(value: CTValue, unsigned: bool, width: u8) CTValue
+pub fun held(value: CTValue, hold: IntHold) CTValue
 ```
 
-a value with its integer sign and width replaced
+a value whose integer type gives way as `hold` does
 
 | Parameter | |
 | :--- | :--- |
 | `value` | the value |
-| `unsigned` | whether it reads as unsigned |
-| `width` | its width in bits, 0 for untyped |
-| **returns** | the retyped value, its bits untouched |
+| `hold` | how firmly its type is held |
+| **returns** | the value, unchanged but for that |
 
 ### float_format_unread
 
@@ -392,7 +576,7 @@ a named constant's value as a reader sees it: a non-integer constant fails with 
 ### int_wide_make
 
 ```mach
-pub fun int_wide_make(bits: mach.base.wide.Wide, unsigned: bool) res[CTValue, mach.front.comptime.failure.EvalFail]
+pub fun int_wide_make(bits: u128, unsigned: bool) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
 an untyped integer value of 128 bits
@@ -409,12 +593,25 @@ an untyped integer value of 128 bits
 pub fun int_value(i: i64) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
-an untyped signed integer value
+a build fact's integer, which holds no type of its own as an unsuffixed literal holds none
 
 | Parameter | |
 | :--- | :--- |
 | `i` | the value |
 | **returns** | the value, never a failure |
+
+### negate_int
+
+```mach
+pub fun negate_int(v: CTValue) res[CTValue, mach.front.comptime.failure.EvalFail]
+```
+
+the negation of an integer: at its type, wrapping as at run time, or exact where it holds none
+
+| Parameter | |
+| :--- | :--- |
+| `v` | the integer |
+| **returns** | its negation, as firmly held, or a refusal of an exact one out of range |
 
 ### ct_negate
 
@@ -423,7 +620,7 @@ pub fun ct_negate(v: CTValue) res[CTValue, mach.front.comptime.failure.EvalFail]
 ```
 
 -x over the untyped 128-bit range: the signed minimum negates to its own
-magnitude, which only reads as unsigned; an unsigned magnitude past it has no
+magnitude, which only reads as unsigned. an unsigned magnitude past it has no
 negation
 
 ### float_negated
@@ -434,13 +631,18 @@ pub fun float_negated(x: f64, fmt: mach.base.float.Format) f64
 
 the negation of a float in `fmt`, folded
 
-### complement
+### complement_int
 
 ```mach
-pub fun complement(x: mach.base.wide.Wide) mach.base.wide.Wide
+pub fun complement_int(v: CTValue) CTValue
 ```
 
-the bitwise complement of an integer, folded at comptime's width
+the bitwise complement of an integer, at the width it is written in or comptime's own
+
+| Parameter | |
+| :--- | :--- |
+| `v` | the integer |
+| **returns** | its complement, as firmly held |
 
 ### float_value
 

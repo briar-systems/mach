@@ -1,8 +1,8 @@
 # run the editor diagnostics slice and publish LSP diagnostics
 #
-# the diagnostics vertical slice end-to-end: feed a document's buffer to the
-# editor surface (`editor.analyze`), translate every reported
-# `diagnostic.Diagnostic` into an LSP `Diagnostic` - mapping its byte `span`
+# the diagnostics vertical slice end-to-end: read a document's analysis from its
+# project's snapshot, or from `editor.analyze` for the buffer alone, translate every
+# reported `diagnostic.Diagnostic` into an LSP `Diagnostic` - mapping its byte `span`
 # through `positions.range_of` to a 0-based UTF-16 range and its severity
 # to the LSP scale - and emit a `textDocument/publishDiagnostics` notification.
 # clearing is the same notification with an empty array.
@@ -44,7 +44,7 @@ use mach.lsp.uris;
 val MAX_DIAGNOSTICS: usize = 200;
 
 # publish compiler-owned diagnostics for a document's exact snapshot, falling
-# back to isolated editor diagnostics outside a project; a document under a
+# back to the editor's analysis of the file alone outside a project; a document under a
 # manifest that failed to load shows the refusal and its own parse, never a
 # fallback analysis that knows nothing of the project
 #
@@ -75,15 +75,14 @@ val MAX_DIAGNOSTICS: usize = 200;
 # alloc: message allocator
 # d:     live document and version
 pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator, d: *documents.Document) {
-    # the worlds that check this document as another artifact load before any
-    # Root is held, since loading one moves them
+    # the worlds that check this document as another artifact load first, so
+    # what they say is there to publish
     project.load_splits(w, d);
     var list:   *diag.DiagnosticStore = nil;
     var result: editor.AnalysisResult = editor.AnalysisResult{};
     result.alloc = nil;
-    var refused: editor.AnalysisResult = editor.AnalysisResult{};
-    refused.alloc = nil;
-    var at:                Locator                        = Locator{w: w, root: nil, sources: nil};
+    var refused:           *editor.Envelope               = nil;
+    var at:                Locator                        = Locator{w: w, root: nil, refusal: nil, sources: nil};
     var own:               src.FileId                     = d.file_id;
     var current:           bool                           = false;
     val res_document_view: res[project.DocumentView, str] = project.document_view(w, d);
@@ -91,13 +90,13 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
         val v: project.DocumentView = res_document_view.ok;
         if (v.stale) {
             if (!standalone(es, d, compile.FRONTEND_PARSE, alloc, ?result)) { ret; }
-            list       = result.diagnostics;
-            at.sources = es.s.sources;
+            list       = result.envelope.diagnostics;
+            at.sources = es.s.stores.sources;
             if (count_for(list, own) == 0) {
                 list = nil;
                 if (v.parse_ok) {
                     list       = project.diagnostics_of(v.root);
-                    at.sources = v.root.s.sources;
+                    at.sources = v.root.s.stores.sources;
                     at.root    = v.root;
                     own        = v.file_id;
                 }
@@ -105,7 +104,7 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
         }
         or {
             list       = project.diagnostics_of(v.root);
-            at.sources = v.root.s.sources;
+            at.sources = v.root.s.stores.sources;
             at.root    = v.root;
             own        = v.file_id;
             current    = true;
@@ -127,16 +126,9 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
         var phase:    compile.FrontendPhase = compile.FRONTEND_SEMA;
         if (governed)                                  { phase = compile.FRONTEND_PARSE; }
         if (!standalone(es, d, phase, alloc, ?result)) { ret; }
-        list       = result.diagnostics;
-        at.sources = es.s.sources;
-        # a parse never consults the project, so the refusal comes from a resolve,
-        # the first phase that does; what it says about the buffer goes unread
-        if (governed && project.root_for_loaded(w, d.uri) == nil) {
-            if (!standalone(es, d, compile.FRONTEND_RESOLVE, alloc, ?refused)) {
-                editor.analysis_dnit(?result);
-                ret;
-            }
-        }
+        list       = result.envelope.diagnostics;
+        at.sources = es.s.stores.sources;
+        if (governed) { refused = project.load_refusal(w, d.uri); }
     }
 
     var b: json.Buf = json.buf_init(alloc);
@@ -160,15 +152,15 @@ pub fun publish(w: *project.Workspace, es: *editor.EditorSession, alloc: *Alloca
         written = lsp_remarks.push(?w.remarks, ?b, es.s, at.root.path, at.root.man_mtime, d.path, d.text, written);
     }
     if (at.root == nil) {
-        if (refused.alloc != nil) { push_refusal(?b, ?at, ?refused, own, alloc, written); }
-        or                        { push_refusal(?b, ?at, ?result, own, alloc, written); }
+        # a refused project knows the document by its own ids
+        if (refused != nil) { push_refusal(?b, w, refused, editor.envelope_file(refused, d.path), alloc, written); }
+        or                  { push_refusal(?b, w, ?result.envelope, own, alloc, written); }
     }
     json.buf_push(?b, "]}}");
 
     val msg: str = json.buf_str(?b);
-    if (msg != nil) { transport.send_message(msg, alloc); }
+    if (msg != nil) { transport.send_message(msg); }
     json.buf_dnit(?b);
-    editor.analysis_dnit(?refused);
     editor.analysis_dnit(?result);
 }
 
@@ -194,7 +186,7 @@ fun push_splits(b: *json.Buf, at: *Locator, mine: *diag.DiagnosticStore, own: sr
         val world: *project.Root         = worlds[k];
         val fid:   src.FileId            = project.document_file(world, d);
         val list:  *diag.DiagnosticStore = project.diagnostics_of(world);
-        var there: Locator               = Locator{w: at.w, root: world, sources: world.s.sources};
+        var there: Locator               = Locator{w: at.w, root: world, refusal: nil, sources: world.s.stores.sources};
         var i:     usize                 = 0;
         for (list != nil && !src.file_is_nil(fid) && i < list.items.len && n < MAX_DIAGNOSTICS) {
             val item: *diag.Diagnostic = ?list.items.data[i];
@@ -225,24 +217,24 @@ fun said(mine: *diag.DiagnosticStore, own: src.FileId, item: *diag.Diagnostic) b
 
 # the reason the buffer's project could not be loaded, shown on the buffer
 #
-# A buffer under a manifest that `mach check` refuses is resolved standalone, and
-# the refusal rides the envelope's failure rather than the buffer's own
-# diagnostics: a reported one through diagnostics on other files, such as the
+# A buffer under a manifest that `mach check` refuses, or in a file it refuses to check,
+# has its own parse alone, and the refusal is the failure in what its load said rather than the buffer's
+# own diagnostics: a reported one through diagnostics on other files, such as the
 # manifest, any other through its text. Each is put at the start of the buffer,
 # with the place it points at as related information, so a refused project never
 # reads as a clean file.
 # ---
 # b:       the diagnostics array being written
-# at:      where the result's file ids resolve
-# result:  the standalone envelope that consulted the project, zero when none ran
-# own:     the buffer's file id, whose diagnostics are already written
+# w:       the workspace
+# refusal: what the load of the buffer's project said, zero when it said nothing
+# own:     the buffer's file id there, whose diagnostics are already written, FILE_NIL when it names none
 # alloc:   message allocator
 # written: entries already in the array
-fun push_refusal(b: *json.Buf, at: *Locator, result: *editor.AnalysisResult, own: src.FileId, alloc: *Allocator, written: usize) {
-    if (result.alloc == nil)     { ret; }
-    if (sel result.failure.none) { ret; }
-    val f: ferr.Fail = result.failure.some;
-    var n: usize     = written;
+fun push_refusal(b: *json.Buf, w: *project.Workspace, refusal: *editor.Envelope, own: src.FileId, alloc: *Allocator, written: usize) {
+    if (sel refusal.failure.none) { ret; }
+    val f:  ferr.Fail = refusal.failure.some;
+    var at: Locator   = Locator{w: w, root: nil, refusal: refusal, sources: nil};
+    var n:  usize     = written;
     if (!ferr.is_reported(f)) {
         if (n >= MAX_DIAGNOSTICS) { ret; }
         if (n > 0)                { json.buf_push_byte(b, ','); }
@@ -253,25 +245,25 @@ fun push_refusal(b: *json.Buf, at: *Locator, result: *editor.AnalysisResult, own
         notes.push_kind(b, ferr.kind_of(f));
         json.buf_push(b, ",\"source\":\"mach\",\"message\":");
         var m: json.Buf = json.buf_init(alloc);
-        json.buf_push(?m, result.message);
+        json.buf_push(?m, refusal.message);
         notes.push_children(?m, ferr.notes_of(f));
         val said: str = json.buf_str(?m);
         if (said != nil) { json.buf_push_quoted(b, said); }
-        or               { json.buf_push_quoted(b, result.message); }
+        or               { json.buf_push_quoted(b, refusal.message); }
         json.buf_dnit(?m);
         val opt_place_of: opt[src.Location] = ferr.place_of(f);
         if (sel opt_place_of.some) {
-            if (push_related_entry(b, at, opt_place_of.some, result.message, alloc, 0) > 0) { json.buf_push_byte(b, ']'); }
+            if (push_related_entry(b, ?at, opt_place_of.some, refusal.message, alloc, 0) > 0) { json.buf_push_byte(b, ']'); }
         }
         json.buf_push_byte(b, '}');
         ret;
     }
-    val list: *diag.DiagnosticStore = result.diagnostics;
+    val list: *diag.DiagnosticStore = refusal.diagnostics;
     if (list == nil) { ret; }
     var i: usize = 0;
     for (i < list.items.len && n < MAX_DIAGNOSTICS) {
         val d: *diag.Diagnostic = ?list.items.data[i];
-        if (!src.file_same(d.loc.file, own)) {
+        if (src.file_is_nil(own) || !src.file_same(d.loc.file, own)) {
             if (n > 0) { json.buf_push_byte(b, ','); }
             json.buf_push(b, "{\"range\":");
             render.range(b, notes.file_start());
@@ -279,8 +271,8 @@ fun push_refusal(b: *json.Buf, at: *Locator, result: *editor.AnalysisResult, own
             json.buf_push_i64(b, notes.lsp_severity(d));
             notes.push_kind(b, d.kind);
             json.buf_push(b, ",\"source\":\"mach\",\"message\":");
-            push_message(b, at, d);
-            push_related(b, at, d, alloc, true);
+            push_message(b, ?at, d);
+            push_related(b, ?at, d, alloc, true);
             json.buf_push_byte(b, '}');
             n = n + 1;
         }
@@ -292,18 +284,22 @@ fun push_refusal(b: *json.Buf, at: *Locator, result: *editor.AnalysisResult, own
 # ---
 # w:       the workspace
 # root:    the root whose session the ids belong to, or nil for the editor's
-# sources: the source map the ids index
+# refusal: with no root, the refused load whose source versions the ids name, or nil
+# sources: with neither, the source map the ids index
 rec Locator {
     w:       *project.Workspace;
     root:    *project.Root;
+    refusal: *editor.Envelope;
     sources: *src.SourceMap;
 }
 
 # the text a file id's spans are reported through
 fun text_for(at: *Locator, fid: src.FileId) positions.Text {
     if (at.root != nil) { ret project.file_text(at.w, at.root, fid); }
-    val opt_sources_entry: opt[*src.SourceFile] = src.get(at.sources, fid);
-    if (sel opt_sources_entry.some) { ret positions.text_of(opt_sources_entry.some); }
+    var opt_file: opt[*src.SourceFile];
+    if (at.refusal != nil) { opt_file = editor.envelope_source(at.refusal, fid); }
+    or                     { opt_file = src.get(at.sources, fid); }
+    if (sel opt_file.some) { ret positions.text_of(opt_file.some); }
     ret positions.text_of(nil);
 }
 
@@ -311,8 +307,7 @@ fun text_for(at: *Locator, fid: src.FileId) positions.Text {
 # cleared and false returned
 fun standalone(es: *editor.EditorSession, d: *documents.Document, phase: compile.FrontendPhase,
     alloc: *Allocator, out: *editor.AnalysisResult) bool {
-    var req:         editor.AnalysisRequest                = editor.analysis_request(d.file_id, phase);
-    val res_analyze: res[editor.AnalysisResult, ferr.Fail] = editor.analyze(es, ?req);
+    val res_analyze: res[editor.AnalysisResult, ferr.Fail] = editor.analyze(es, d.file_id, phase);
     if (sel res_analyze.err) {
         var f: ferr.Fail = res_analyze.err;
         trace.log("diagnostics: standalone analysis failed: ");
@@ -350,7 +345,7 @@ pub fun clear(alloc: *Allocator, uri: str) {
     json.buf_push(?b, ",\"diagnostics\":[]}}");
 
     val msg: str = json.buf_str(?b);
-    if (msg != nil) { transport.send_message(msg, alloc); }
+    if (msg != nil) { transport.send_message(msg); }
     json.buf_dnit(?b);
 }
 
@@ -488,7 +483,7 @@ fun push_related_entry(b: *json.Buf, at: *Locator, loc: src.Location, label: str
     json.buf_push(b, "},\"message\":");
     json.buf_push_quoted(b, label);
     json.buf_push_byte(b, '}');
-    json.free_str(u, alloc);
+    json.free_str(alloc, u);
     ret written + 1;
 }
 
@@ -538,7 +533,7 @@ test a_secondary_location_renders_as_a_located_relatedinformation_entry {
     d.related = stub_related(?rels[0], 1);
 
     var b:  json.Buf = json.buf_init(?pa);
-    var at: Locator  = Locator{w: nil, root: nil, sources: ?m};
+    var at: Locator  = Locator{w: nil, root: nil, refusal: nil, sources: ?m};
     push_related(?b, ?at, ?d, ?pa, false);
 
     var fail: bool = false;
@@ -573,7 +568,7 @@ test a_secondary_location_with_an_unresolvable_file_is_skipped {
     d.related = stub_related(?rels[0], 1);
 
     var b:  json.Buf = json.buf_init(?pa);
-    var at: Locator  = Locator{w: nil, root: nil, sources: ?m};
+    var at: Locator  = Locator{w: nil, root: nil, refusal: nil, sources: ?m};
     push_related(?b, ?at, ?d, ?pa, false);
 
     var fail: bool = false;

@@ -19,8 +19,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | Functions | |
 | :--- | :--- |
 | [`artifact_product_name`](#artifact_product_name) | the name the artifact's product goes by, its `bin_name`, empty when that is not interned |
-| [`dnit_image_options`](#dnit_image_options) | release loaded image options; nil options own nothing |
-| [`load_image_options`](#load_image_options) | the resources an executable declares, read where the target's images state a subsystem, as mink's host of it names; an image of another host carries none |
+| [`dnit_image_options`](#dnit_image_options) | release loaded image options |
+| [`load_image_options`](#load_image_options) | the resources an executable declares, read where the target's images state a subsystem, as mink's host of it names |
 | [`emit_static_archive`](#emit_static_archive) | the archive of the build's objects, each unit's, read back from `inputs` in their order, as mink's archive writer lays one out in the variant its registry states for the target's format, its index naming each member's exported symbols |
 | [`link_image`](#link_image) | the image of `kind` mink links in memory from the `count` objects at `inputs`, in link order, then the `link_count` inputs at `links`, written to `destination` with the resources `image` declares, laid out as the artifact and its placed globals state, what the link tells of itself reported to `diags`, answering what the link read |
 | [`framework_dirs`](#framework_dirs) | the directories a framework is searched in into `out`, in order and each once: each `-F` directory, then the `dir` of each framework entry of the link that states one |
@@ -32,7 +32,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`test_input_name`](#test_input_name) | the name module m's test object goes to the link under, set apart from its object's |
 | [`external_inputs`](#external_inputs) | the inputs the unit links beyond its objects, in link order: the manifest's link entries, those its dependencies cascade, then the command line's |
 | [`object_inputs`](#object_inputs) | every unit's object as a file input: each reached `obj/` when its unit completed (cache.object_written), and a module the cache restored was there already |
-| [`inputs_dnit`](#inputs_dnit) | release `n` object inputs and their array of `cap`; a nil array owns nothing |
+| [`inputs_dnit`](#inputs_dnit) | release `n` object inputs and their array of `cap` |
 
 ---
 
@@ -90,7 +90,7 @@ the name the artifact's product goes by, its `bin_name`, empty when that is not 
 pub fun dnit_image_options(a: *std.allocator.Allocator, loaded: *LoadedImageOptions)
 ```
 
-release loaded image options; nil options own nothing
+release loaded image options. nil options own nothing
 
 ### load_image_options
 
@@ -100,7 +100,7 @@ pub fun load_image_options(p: *mach.compile.project.Project, out_kind: Spelled,
 ```
 
 the resources an executable declares, read where the target's images state a
-subsystem, as mink's host of it names; an image of another host carries none
+subsystem, as mink's host of it names. an image of another host carries none
 
 ### emit_static_archive
 
@@ -171,6 +171,12 @@ pub fun objects_into(p: *mach.compile.project.Project, into: *Given) err[mach.ba
 
 the build's objects in the link's order into `into`, which holds object_count of them
 
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `into` | room for object_count objects |
+| **returns** | ok, or the failure |
+
 ### input_name
 
 ```mach
@@ -206,11 +212,18 @@ pub fun object_inputs(p: *mach.compile.project.Project, destinations: *str, inpu
 every unit's object as a file input: each reached `obj/` when its unit completed
 (cache.object_written), and a module the cache restored was there already
 
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `destinations` | the file each unit's object is written to, in the link's order |
+| `inputs_out` | set to the inputs, which inputs_dnit gives back, nil for no object |
+| **returns** | ok, or the failure |
+
 ### inputs_dnit
 
 ```mach
 pub fun inputs_dnit(a: *std.allocator.Allocator, inputs: *mink.format.contract.Input, n: u32, cap: u32)
 ```
 
-release `n` object inputs and their array of `cap`; a nil array owns nothing
+release `n` object inputs and their array of `cap`. a nil array owns nothing
 

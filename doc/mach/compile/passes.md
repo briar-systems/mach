@@ -14,26 +14,25 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 | Functions | |
 | :--- | :--- |
-| [`run_resolve_pass`](#run_resolve_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest; an internal failure ends the pass where it met it |
-| [`run_sema_pass`](#run_sema_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest; an internal failure ends the pass where it met it |
+| [`run_resolve_pass`](#run_resolve_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
+| [`run_sema_pass`](#run_sema_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
 | [`types_instances`](#types_instances) | the build types the instances module `m` asks for: its front end runs, and it lowers one of the module's units, its normal object or its test object, which reads them where no restored object holds them |
 | [`retain_modules`](#retain_modules) | every module the load reached, gated out or not, is held under the session's active retainer: the project borrows each one's parse |
-| [`back_half_key`](#back_half_key) | a module's lowering and codegen products are keyed by its stable id, and by the test bit for its test object |
+| [`back_half_key`](#back_half_key) | the key of a module's own lowering and codegen products, its stable id |
 | [`back_half_key_is_test`](#back_half_key_is_test) | whether a back-half key names a module's test object |
 | [`unit_key`](#unit_key) | the key of unit `u`'s lowering and codegen: its module's normal key, or for an artifact taken whole that module's key with the whole bit |
 | [`back_half_key_for`](#back_half_key_for) | the normal object's key, the same in every build that compiles the module |
 | [`test_key_for`](#test_key_for) | the back-half key of a module's test object: its stable id with the test bit |
 | [`has_test_object`](#has_test_object) | the module gets a test object in this build: a test build, and a module whose source declares a test or a `#[testing]` declaration |
 | [`test_build`](#test_build) | whether this build's goal builds tests |
-| [`prepare_codegen_pass`](#prepare_codegen_pass) | the import libraries the declarations name and the symbols the link entries list, which every unit's claims read, pinned before any unit runs |
+| [`prepare_codegen_pass`](#prepare_codegen_pass) | the imports every unit's claims read, pinned before any unit runs: the object cache pinned them already where the build keeps one, and a build without one pins them here |
 | [`module_bin_reads`](#module_bin_reads) | the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body of every instance of its templates the last operation typed |
 | [`run_test_pass`](#run_test_pass) | the test stage's computation: each test object's typed inputs, then each test object |
 | [`run_codegen_pass`](#run_codegen_pass) | each module in topological order, its front-end products given back once its own unit is done |
 | [`codegen_modules_reached`](#codegen_modules_reached) | how many modules, in topological order, the codegen pass lowered or would have: every one for an artifact taken whole, whose one unit lowers them all, else those up to the unit it reached |
-| [`compile_module`](#compile_module) | the mirl module `m`, the project's own, compiled into an object, which owns its storage in the session's backing allocator, the warnings mirl gave reported on `diags` |
+| [`compile_module`](#compile_module) | compile a mirl module of the project's own into an object |
 | [`run_link_pass`](#run_link_pass) | the link stage's computation: the current objects, then the link the build's job names, which runs only when one of its inputs moved |
 | [`prepare_link`](#prepare_link) | before the link stage's operation: when the artifact on disk is not what the link last wrote to `artifact`, or nothing was linked yet, LINK_ARTIFACT moves to a value it never held, the database's next revision, so the link runs again |
-| [`entryless_told`](#entryless_told) | warn into `diags` of a bin whose link left `absent`, its system's optional entry symbol, undefined, so it is a module of its exports, at the artifact's `kind` where the manifest states it |
 | [`prepare_object_cache`](#prepare_object_cache) | key the loaded modules and read `obj/` under their keys (compile/cache), reported as the cache phase carved out of resolve, which it precedes |
 | [`module_in_current_project`](#module_in_current_project) | whether a module's path starts with the configured project's id |
 
@@ -61,7 +60,7 @@ pub fun run_resolve_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fa
 ```
 
 a rejected module is one module's answer, so the pass folds it and carries
-on over the rest; an internal failure ends the pass where it met it
+on over the rest. an internal failure ends the pass where it met it
 
 ### run_sema_pass
 
@@ -70,7 +69,7 @@ pub fun run_sema_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
 a rejected module is one module's answer, so the pass folds it and carries
-on over the rest; an internal failure ends the pass where it met it. its row is the caller's
+on over the rest. an internal failure ends the pass where it met it. its row is the caller's
 to open and close, around the store settling, so what it reports lands before its row
 
 ### types_instances
@@ -89,17 +88,17 @@ pub fun retain_modules(p: *mach.compile.project.Project, rejected: bool) err[mac
 ```
 
 every module the load reached, gated out or not, is held under the session's active retainer: the
-project borrows each one's parse. a load closes its retainer's round unless a caller keeps the round
-open across builds, and then whatever no retainer holds is retired
+project borrows each one's parse. the load closes its retainer's round, and whatever no retainer
+holds is retired
 
 ### back_half_key
 
 ```mach
-pub fun back_half_key(stable: mach.session.module.StableModuleId, test_object: bool) u64
+pub fun back_half_key(stable: mach.session.module.StableModuleId) u64
 ```
 
-a module's lowering and codegen products are keyed by its stable id, and by the
-test bit for its test object
+the key of a module's own lowering and codegen products, its stable id. its test object's
+adds cache.TEST_KEY_BIT
 
 ### back_half_key_is_test
 
@@ -126,7 +125,7 @@ whole that module's key with the whole bit
 ### back_half_key_for
 
 ```mach
-pub fun back_half_key_for(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleEntry) u64
+pub fun back_half_key_for(m: *mach.compile.project.ModuleEntry) u64
 ```
 
 the normal object's key, the same in every build that compiles the module
@@ -172,8 +171,8 @@ whether this build's goal builds tests
 pub fun prepare_codegen_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
-the import libraries the declarations name and the symbols the link entries list, which every
-unit's claims read, pinned before any unit runs
+the imports every unit's claims read, pinned before any unit runs: the object cache pinned them
+already where the build keeps one, and a build without one pins them here
 
 ### module_bin_reads
 
@@ -222,8 +221,15 @@ taken whole, whose one unit lowers them all, else those up to the unit it reache
 pub fun compile_module(p: *mach.compile.project.Project, diags: *mach.base.diagnostic.DiagnosticStore, m: *Module, name: str) res[Object, mach.base.fail.Fail]
 ```
 
-the mirl module `m`, the project's own, compiled into an object, which owns its storage in the session's backing
-allocator, the warnings mirl gave reported on `diags`. compiling spends the module
+compile a mirl module of the project's own into an object
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `diags` | takes the warnings mirl gave |
+| `m` | the module, spent whether it compiles or not |
+| `name` | the object's name, no other object's in a link |
+| **returns** | the object, which owns its storage in the session's backing allocator, or the refusal |
 
 ### run_link_pass
 
@@ -243,15 +249,6 @@ pub fun prepare_link(p: *mach.compile.project.Project, artifact: str) err[mach.b
 before the link stage's operation: when the artifact on disk is not what the link last wrote
 to `artifact`, or nothing was linked yet, LINK_ARTIFACT moves to a value it never held, the
 database's next revision, so the link runs again
-
-### entryless_told
-
-```mach
-pub fun entryless_told(p: *mach.compile.project.Project, diags: *mach.base.diagnostic.DiagnosticStore, absent: str) err[mach.base.fail.Fail]
-```
-
-warn into `diags` of a bin whose link left `absent`, its system's optional entry symbol,
-undefined, so it is a module of its exports, at the artifact's `kind` where the manifest states it
 
 ### prepare_object_cache
 

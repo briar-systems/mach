@@ -66,7 +66,7 @@ caller names with the path
 ### held_file_sha256
 
 ```mach
-pub fun held_file_sha256(f: std.filesystem.File, digest: *u8) err[mach.base.fail.Cause]
+pub fun held_file_sha256(f: std.io.stream.File, digest: *u8) err[mach.base.fail.Cause]
 ```
 
 borrows the file and exclusive seek/read access, rewinds first and leaves it at eof

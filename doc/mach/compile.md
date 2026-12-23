@@ -15,7 +15,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`FrontendPhase`](#frontendphase) | `def` |  |
+| [`FrontendPhase`](#frontendphase) | `def` | how far a frontend analysis takes the modules: to their syntax, their names or their types |
 | [`Analysis`](#analysis) | `rec` | one frontend analysis for a tool: the project at a root, its request composed from the manifest and the selection as `mach check` composes it, with the modules of `files` loaded beside the root set |
 
 | Functions | |
@@ -23,7 +23,6 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 | [`append_frontend_roots`](#append_frontend_roots) | the front end's roots in topological order: each module's parse, its resolve and sema unless the build skipped its front end, and the instances of each module the build types them for |
 | [`append_test_roots`](#append_test_roots) | the codegen roots and the lowering and codegen of each test object the test pass reached |
 | [`phase_finish`](#phase_finish) | a phase the query engine does not run is published as one it does: the project's diagnostics are refreshed beside its result |
-| [`reconfigure`](#reconfigure) | a loaded project under another request from its host: the build context is frozen again, so what read the old one is computed again, and nothing reads a context no freeze captured |
 | [`run_sema_pass`](#run_sema_pass) | the sema stage: every loaded module whose front end the build did not skip typed through the query engine, and the instances they ask for |
 | [`run_codegen_pass`](#run_codegen_pass) | the codegen stage: each emitted module lowered and compiled, or its object restored from `obj/` |
 | [`run_test_pass`](#run_test_pass) | the test stage: each test object, lowered against its module's normal object |
@@ -35,8 +34,6 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 | [`run_load_phase`](#run_load_phase) | the load stage: the selected artifact's closure loaded from its entry, every artifact's under the union root set, then registered, frozen and resolved |
 | [`refresh_frontend`](#refresh_frontend) | re-derive a loaded project's frontend after one module's text changed, without reloading its closure |
 | [`load_manifest`](#load_manifest) | the root manifest of the project at `project_root`, read once: its text, an open buffer's when the session holds one, becomes the session's input for the file, so a warm session sees an edit to it as an input change, and the manifest records the input and the revision it was read at |
-| [`project_root_of`](#project_root_of) | the root of the project a file belongs to: the nearest directory above it holding a mach.toml, none when no directory does |
-| [`module_under`](#module_under) | the module the file at `path` is under the project at `root`: none when it lies outside the source directory |
 | [`file_module`](#file_module) | the module the file at `path` is loaded as beside the project at `root`: none when the file belongs to another project or lies outside the source directory |
 
 ---
@@ -56,6 +53,8 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.intern`](base/inte
 ```mach
 pub def FrontendPhase: u8
 ```
+
+how far a frontend analysis takes the modules: to their syntax, their names or their types
 
 ### Analysis
 
@@ -119,15 +118,6 @@ pub fun phase_finish(p: *mach.compile.project.Project,
 
 a phase the query engine does not run is published as one it does: the
 project's diagnostics are refreshed beside its result
-
-### reconfigure
-
-```mach
-pub fun reconfigure(p: *mach.compile.project.Project, req: mach.compile.request.BuildRequest) err[mach.base.fail.Fail]
-```
-
-a loaded project under another request from its host: the build context is frozen again, so
-what read the old one is computed again, and nothing reads a context no freeze captured
 
 ### run_sema_pass
 
@@ -291,30 +281,6 @@ records the input and the revision it was read at
 | `s` | the session; its build allocator owns the manifest |
 | `project_root` | the project root |
 | **returns** | the manifest, released with `manifest_model.dnit`; err when it cannot be read, does not parse or fails a check |
-
-### project_root_of
-
-```mach
-pub fun project_root_of(alloc: *std.allocator.Allocator, file_path: str) res[opt[str], mach.base.fail.Fail]
-```
-
-the root of the project a file belongs to: the nearest directory above it holding a
-mach.toml, none when no directory does
-
-### module_under
-
-```mach
-pub fun module_under(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, path: str, root: str, id_text: str,
-    src_text: str) res[opt[mach.base.intern.StrId], mach.base.fail.Fail]
-```
-
-the module the file at `path` is under the project at `root`: none when it lies outside the
-source directory
-
-| Parameter | |
-| :--- | :--- |
-| `id_text` | the project id, the module path's first segment |
-| `src_text` | the manifest's source directory, relative to `root` |
 
 ### file_module
 

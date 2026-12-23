@@ -1,0 +1,185 @@
+# the sealed file each store under `<out>/.cache` lives in: a magic naming the store and its layout,
+# the store's body, then the sha-256 of everything before it. a file that is missing, truncated,
+# damaged or of another layout reads as no store, so its reader starts empty and what it described
+# is built again. a file is written whole through a sibling temporary, so an interrupted build
+# leaves the old one. what the body holds is the store's own
+
+use crypto.hash.sha256;
+use mach.base.fail;
+use mach.base.wire;
+use mach.host.output;
+use A:                  std.allocator;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use fs: std.filesystem;
+use std.memory;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+#[testing]
+use std.allocator.page;
+
+# the bytes before the body, its magic
+val HEADER: usize = 4;
+
+# the bytes after the body, the digest of everything before them
+val TRAILER: usize = 32;
+
+# the mode a sealed file is written with
+val MODE: i32 = 0o644;
+
+# read the sealed file at `file` into `value`
+# ---
+# [T]:   the store
+# a:     holds the file's bytes for the read
+# magic: the magic the file has to begin with
+# file:  the file's path
+# value: the store the body is taken into, empty on entry
+# take:  takes the body into the store, rejecting the source where it holds no store. it is not
+#        called for a file that is missing or whose seal does not hold
+# ret:   whether `value` is the whole store the file holds, or the first refusal of `take`. where it
+#        is not, `value` holds what was taken so far and is the caller's to empty
+pub fun load[T](a: *A.Allocator, magic: u32, file: str, value: *T, take: fun(*wire.Source, *T) err[fail.Fail]) res[bool, fail.Fail] {
+    val res_read: res[Vector[u8], fs.FsError] = fs.read_bytes(a, file);
+    if (sel res_read.err) { ret res[bool, fail.Fail].ok{false}; }
+    var bytes: Vector[u8] = res_read.ok;
+    fin { collections_vector.dnit[u8](?bytes); }
+
+    val opt_body: opt[wire.Source] = opened(magic, bytes.data, bytes.len);
+    if (sel opt_body.none) { ret res[bool, fail.Fail].ok{false}; }
+    var body:      wire.Source    = opt_body.some;
+    val err_taken: err[fail.Fail] = take(?body, value);
+    if (sel err_taken.err) { ret res[bool, fail.Fail].err{err_taken.err}; }
+    ret res[bool, fail.Fail].ok{wire.done(?body)};
+}
+
+# the body of the sealed file the `len` bytes at `bytes` are, none where the seal does not hold
+fun opened(magic: u32, bytes: *u8, len: usize) opt[wire.Source] {
+    if (bytes == nil || len < HEADER + TRAILER) { ret opt[wire.Source].none{}; }
+
+    val body_end: usize = len - TRAILER;
+    var sum:      [32]u8;
+    sha256.hash(bytes, body_end, ?sum[0]);
+    if (!memory.raw_equal((?sum[0])::ptr, (?bytes[body_end])::ptr, TRAILER)) { ret opt[wire.Source].none{}; }
+
+    var body: wire.Source = wire.source(bytes, body_end);
+    if (wire.take_u32(?body) != magic) { ret opt[wire.Source].none{}; }
+    ret opt[wire.Source].some{body};
+}
+
+# the bytes of a sealed file on their way to its temporary
+rec Sealed {
+    bytes: *u8;
+    len:   usize;
+}
+
+# write `value` to `file` as a sealed file, replacing what stands there
+# ---
+# [T]:   the store
+# a:     holds the file's bytes for the write and the text of a refusal
+# magic: the magic the file begins with
+# root:  the output root, beneath which the file's directory is made
+# file:  the file's path
+# value: the store
+# put:   puts the store's body, the same bytes each time it is called
+# ret:   ok once the file is in place, or why it could not be written, the old file left as it was
+pub fun store[T](a: *A.Allocator, magic: u32, root: str, file: str, value: *T, put: fun(*wire.Sink, *T)) err[fail.Fail] {
+    val err_reserve: err[fail.Fail] = output.reserve(a, root, file);
+    if (sel err_reserve.err) { ret err_reserve; }
+
+    # measured first, so the bytes are allocated once
+    var measure: wire.Sink = wire.measure();
+    wire.put_u32(?measure, magic);
+    put(?measure, value);
+    val total:         usize             = measure.len + TRAILER;
+    val res_allocated: res[*u8, A.Error] = A.allocate[u8](a, total);
+    if (sel res_allocated.err) { ret err[fail.Fail].err{fail.refused(res_allocated.err)}; }
+    val bytes: *u8 = res_allocated.ok;
+    fin { A.deallocate[u8](a, bytes, total); }
+
+    var w: wire.Sink = wire.fixed(bytes, measure.len);
+    wire.put_u32(?w, magic);
+    put(?w, value);
+    val opt_failure: opt[fail.Fail] = wire.failure(?w);
+    if (sel opt_failure.some) { ret err[fail.Fail].err{opt_failure.some}; }
+    sha256.hash(bytes, w.len, ?bytes[w.len]);
+
+    var laid: Sealed = Sealed{bytes: bytes, len: total};
+    ret output.through_temporary[Sealed](a, file, ?laid, fill);
+}
+
+fun fill(laid: *Sealed, t: *output.Temporary) err[fail.Fail] {
+    ret output.fill(t, laid.bytes, laid.len, MODE);
+}
+
+#[testing]
+val TEST_MAGIC: u32 = 0x54534554;
+
+#[testing]
+fun put_number(w: *wire.Sink, value: *u64) {
+    wire.put_u64(w, @value);
+}
+
+#[testing]
+fun take_number(r: *wire.Source, value: *u64) err[fail.Fail] {
+    @value = wire.take_u64(r);
+    ret err[fail.Fail].ok{};
+}
+
+# whether the file at `path` loads as a whole store of `magic` holding `want`
+#[testing]
+fun loads(a: *A.Allocator, magic: u32, path: str, want: u64) bool {
+    var got:       u64                  = 0;
+    val res_whole: res[bool, fail.Fail] = load[u64](a, magic, path, ?got, take_number);
+    if (sel res_whole.err) { ret false; }
+    ret res_whole.ok && got == want;
+}
+
+# a file reads back as it was stored, and one that is missing, damaged, cut short, too long or of another
+# magic reads as none
+test load__only_a_whole_sealed_file {
+    var a:        A.Allocator;
+    val err_made: err[A.Error] = page.make(?a);
+    if (sel err_made.err) { ret 77; }
+    val res_temp: res[fs.TempFile, fs.FsError] = fs.temp_create(?a, "mach_sealed");
+    if (sel res_temp.err) { ret 77; }
+    var tf: fs.TempFile = res_temp.ok;
+    fin { fs.temp_close_and_remove(?tf); }
+
+    var number:     u64            = 0x0123456789ABCDEF;
+    val err_stored: err[fail.Fail] = store[u64](?a, TEST_MAGIC, "", tf.path, ?number, put_number);
+    if (sel err_stored.err)                         { ret 1; }
+    if (!loads(?a, TEST_MAGIC, tf.path, number))    { ret 2; }
+    if (loads(?a, TEST_MAGIC + 1, tf.path, number)) { ret 3; }
+
+    val res_read: res[Vector[u8], fs.FsError] = fs.read_bytes(?a, tf.path);
+    if (sel res_read.err) { ret 4; }
+    val bytes: Vector[u8] = res_read.ok;
+    if (bytes.len != HEADER + 8 + TRAILER) { ret 5; }
+
+    # cut short anywhere
+    fs.write_bytes(tf.path, bytes.data, bytes.len - 1, 0o644);
+    if (loads(?a, TEST_MAGIC, tf.path, number)) { ret 6; }
+    fs.write_bytes(tf.path, bytes.data, 0, 0o644);
+    if (loads(?a, TEST_MAGIC, tf.path, number)) { ret 7; }
+
+    # one bit of the body flipped
+    bytes.data[HEADER] = bytes.data[HEADER] ^ 1;
+    fs.write_bytes(tf.path, bytes.data, bytes.len, 0o644);
+    if (loads(?a, TEST_MAGIC, tf.path, number)) { ret 8; }
+
+    # a seal that holds over more than the store takes
+    var longer: [HEADER + 9 + TRAILER]u8;
+    memory.raw_copy((?longer[0])::ptr, bytes.data::ptr, HEADER + 8);
+    sha256.hash(?longer[0], HEADER + 9, ?longer[HEADER + 9]);
+    fs.write_bytes(tf.path, ?longer[0], $length_of(longer), 0o644);
+    if (loads(?a, TEST_MAGIC, tf.path, number)) { ret 9; }
+
+    fs.remove_file(tf.path);
+    if (loads(?a, TEST_MAGIC, tf.path, number)) { ret 10; }
+}

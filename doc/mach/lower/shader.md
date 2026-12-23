@@ -45,6 +45,11 @@ pub rec SpecVar {
 a `#[gpu.spec]` var as its specialization constant: the id the host sets it by and the
 default its initializer gives
 
+| Field | Type | |
+| :--- | :--- | :--- |
+| `id` | `u32` | the id the host sets it by |
+| `default` | `mach.front.comptime.value.CTValue` | the value its initializer gives |
+
 ## Functions
 
 ### attaching
@@ -55,6 +60,11 @@ pub fun attaching(lc: *mach.lower.context.LowerContext) bool
 
 whether the target reads shader attributes
 
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| **returns** | true where it does |
+
 ### storage_class
 
 ```mach
@@ -62,6 +72,11 @@ pub fun storage_class(name: str) opt[u64]
 ```
 
 the value of the storage class the spir-v grammar names `name`
+
+| Parameter | |
+| :--- | :--- |
+| `name` | the grammar's name |
+| **returns** | the value, none for a name it does not have |
 
 ### initialized
 
@@ -72,6 +87,12 @@ pub fun initialized(lc: *mach.lower.context.LowerContext, d: *mach.front.ast.dec
 whether a global of the declaration `d` holds the initial value it is written with: the
 host, the pipeline or the previous stage supplies an interface variable's
 
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `d` | the declaration |
+| **returns** | true where it does |
+
 ### specialized
 
 ```mach
@@ -80,6 +101,12 @@ pub fun specialized(lc: *mach.lower.context.LowerContext, d: *mach.front.ast.dec
 
 whether the declaration `d` is a `#[gpu.spec]` var on a target that states specialization
 constants, which defines no global there: each read of it is the constant
+
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `d` | the declaration |
+| **returns** | true where it is |
 
 ### spec_var
 
@@ -90,6 +117,12 @@ pub fun spec_var(lc: *mach.lower.context.LowerContext, sym: *mach.front.resolve.
 the `#[gpu.spec]` var `sym` names on a target that states specialization constants, read in
 the scope it is written in, none for any other binding or target
 
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `sym` | the symbol named |
+| **returns** | the constant, or the failure |
+
 ### global_attributes
 
 ```mach
@@ -98,6 +131,13 @@ pub fun global_attributes(lc: *mach.lower.context.LowerContext, d: *mach.front.a
 
 the attributes of global `gix` its declaration `d` states, read in the scope `d` is
 written in. a global that already carries attributes keeps them
+
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `d` | the declaration |
+| `gix` | the global |
+| **returns** | nothing, or the failure |
 
 ### extern_global_attributes
 
@@ -108,6 +148,13 @@ pub fun extern_global_attributes(lc: *mach.lower.context.LowerContext, sym: *mac
 the attributes of the global `gix` declared here for another module's declaration of
 `sym`, read in the scope it is written in
 
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `sym` | the symbol naming the other module's declaration |
+| `gix` | the global |
+| **returns** | nothing, or the failure |
+
 ### function_attributes
 
 ```mach
@@ -117,4 +164,12 @@ pub fun function_attributes(lc: *mach.lower.context.LowerContext, d: *mach.front
 the entry point function `fix` is: its stage, the bare source name a pipeline finds it
 by, a fragment stage's depth mode, and a compute stage's workgroup size, one in each
 dimension it does not state
+
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `d` | the declaration |
+| `fix` | the function |
+| `bare` | its source name |
+| **returns** | nothing, or the failure |
 

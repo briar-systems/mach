@@ -1,6 +1,6 @@
 # the build plan: the units a request selects, with every decision the engine executes
 #
-# `plan` decides what the root manifest decides. `plan_dependency_requirements` locates the
+# `plan_cells` decides what the root manifest decides. `plan_dependency_requirements` locates the
 # dependency closure and adds the cells a dependency's export library requires, and
 # `configure` fills in what the closure decides. `render` prints a plan for `mach build --plan`.
 
@@ -17,6 +17,7 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
+use std.types.string.str_contains_char;
 use std.types.string.str_equals;
 use std.types.string.str_is_empty;
 use std.types.string.str_len;
@@ -38,10 +39,12 @@ use base_catalog: mach.base.catalog;
 use mach.base.intern;
 use base_source: mach.base.source;
 use mach.base.textbuild;
+use mach.build.destination;
 use mach.build.step;
 use mach.host.output.layout;
 use manifest_artifact: mach.manifest.artifact;
 use manifest_link:     mach.manifest.link;
+use manifest_load:     mach.manifest.load;
 use manifest_model:    mach.manifest.model;
 use manifest_plan:     mach.manifest.plan;
 use manifest_project:  mach.manifest.project;
@@ -63,36 +66,44 @@ use mirl_rows:      mirl.pass.rows;
 use mirl.pass.setting;
 use std.collections.slice.Slice;
 
+# a stage of the build of one unit, run in the order `derive_phases` lists them
 pub def PhaseKind: u8;
 
+# the build steps of the dependencies the unit builds against
 pub val PH_DEP_STEPS: PhaseKind = 0;
 
+# the modules read, parsed and bound, with the files they embed
 pub val PH_LOAD: PhaseKind = 1;
 
+# the build steps the unit's own project demands
 pub val PH_STEPS: PhaseKind = 2;
 
+# every loaded module checked
 pub val PH_SEMA: PhaseKind = 3;
 
 # each unit lowered and compiled, or its object restored
 pub val PH_CODEGEN: PhaseKind = 4;
 
+# the objects and the views `--emit` names written out
 pub val PH_EMIT: PhaseKind = 5;
 
+# the unit's one output linked or archived
 pub val PH_LINK: PhaseKind = 6;
 
 # a test build's test objects, after the normal objects they are lowered against
 pub val PH_TEST: PhaseKind = 7;
 
 # one planned cell: an artifact on a target for a profile, with every decision
-# the engine executes. `plan` fills everything the root manifest decides; `configure`
+# the engine executes. `plan_cells` fills everything the root manifest decides. `configure`
 # adds what the realized dependency closure decides
 # ---
 # steps:        the declaring manifest's prerequisite steps in execution order, by name
-# dep_steps:    exported dependency steps in execution order as `<dep id>.<step>`;
+# dep_steps:    exported dependency steps in execution order as `<dep id>.<step>`.
 #               empty until `configure`
 # export_links: the dependency closure's exported link requirements for this
-#               cell, in link order; empty until `configure`
+#               cell, in link order. empty until `configure`
 # configured:   `configure` ran, so `dep_steps` and `export_links` are effective
+# is_required:  only another cell's need planned this one, which no selector did
 # built_only:   a test run's cell on a finished-module target, which links no test
 #               executable: built as its artifact, or checked for a listing, and not run
 # requires:     the declaring manifest's artifacts this cell requires, by name
@@ -101,7 +112,7 @@ pub val PH_TEST: PhaseKind = 7;
 # owner_chain:  the dependency chain that reaches `owner`, "" for the root
 # label:        the unit's artifact as requirements name it: `<artifact>` for the
 #               root, `<owner>.<artifact>` for a dependency
-# dep_requires: the labels of the dependency requirement cells this cell waits on;
+# dep_requires: the labels of the dependency requirement cells this cell waits on.
 #               empty until `plan_dependency_requirements`
 pub rec BuildUnit {
     target_entry: *project.TargetEntry;
@@ -117,8 +128,10 @@ pub rec BuildUnit {
     # the compiler-only state of the cell's output directory, `<out>/.cache`
     cache_dir: str;
     # the tree of each view of compile/view the build writes, "" for one it does not
-    view_dirs:    [compile_view.COUNT]str;
-    test_dir:     str;
+    view_dirs: [compile_view.COUNT]str;
+    test_dir:  str;
+    # where the manifest writes `out_path`, nowhere where it does not
+    out_at:       base_source.Location;
     link_inputs:  Vector[input.Input];
     phases:       Vector[PhaseKind];
     steps:        Vector[str];
@@ -145,15 +158,15 @@ pub rec BuildUnit {
 # request:  the request the plan was made for, each cell's request derived from it
 # project:  the root manifest's `[project].id`
 # units:    the planned cells in execution order, every requirement before the cells that need it
-# names:    the interner the plan's names live in; a session runs the plan only
+# names:    the interner the plan's names live in. a session runs the plan only
 #           when it holds them
-# manifest: the root manifest the plan was made from, borrowed; it outlives the plan
+# manifest: the root manifest the plan was made from, borrowed. it outlives the plan
 # closure:  the manifest's dependency closure, located once by
-#           `plan_dependency_requirements`; every cell borrows it
+#           `plan_dependency_requirements`. every cell borrows it
 # located:  whether `closure` was located as a build needs it, every dependency
 #           realized, which running the plan requires
 # sources:  the texts the manifest and closure were read into, the map of the session
-#           that located the closure; every session running the plan shares it
+#           that located the closure. every session running the plan shares it
 pub rec BuildPlan {
     request:  request.BuildRequest;
     project:  str;
@@ -165,52 +178,8 @@ pub rec BuildPlan {
     sources:  *base_source.SourceMap;
 }
 
-# plan the request's own selection: `req.artifact` on `req.target`, each an
-# exact name or a glob, or empty for the manifest's default, as
-# `manifest_select.resolve_cells` reads them. a test goal takes the one artifact the
-# default selection holds, any other goal every one
-# ---
-# a:         owns the plan
-# itn:       resolves names
-# m:         the root manifest
-# owned_req: the request; its `profile` is the plan's
-# ret:       the plan; err from request validation, selection or planning
-pub fun plan(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest, owned_req: request.BuildRequest) res[BuildPlan, fail.Fail] {
-    val err_valid: err[fail.Fail] = request.validate(a, ?owned_req);
-    if (sel err_valid.err) {
-        ret res[BuildPlan, fail.Fail].err{err_valid.err};
-    }
-    val res_made: res[manifest_select.Selectors, fail.Fail] = manifest_select.selectors_of(a, owned_req.artifact, owned_req.target, owned_req.profile);
-    if (sel res_made.err) {
-        ret res[BuildPlan, fail.Fail].err{res_made.err};
-    }
-    var selectors: manifest_select.Selectors       = res_made.ok;
-    var mode:      manifest_select.ArtifactDefault = manifest_select.ARTIFACT_DEFAULT_SET;
-    if (request.test_goal(owned_req.goal)) { mode = manifest_select.ARTIFACT_DEFAULT_ONE; }
-    val res_resolved: res[Vector[manifest_select.Cell], fail.Fail] = manifest_select.resolve_cells(a, itn, m, ?selectors, mode);
-    if (sel res_resolved.err) {
-        ret res[BuildPlan, fail.Fail].err{res_resolved.err};
-    }
-    var cells: Vector[manifest_select.Cell] = res_resolved.ok;
-    ret plan_validated(a, itn, m, owned_req, ?cells);
-}
-
-# `plan`, with the plan's dependency closure located in `s` as
-# `plan_dependency_requirements` locates it, so the plan is ready to run there
-# ---
-# s:   the session the plan's names live in; `itn` of `plan` is its interner
-# ret: the plan; err from planning or from locating the closure
-pub fun plan_to_run(a: *A.Allocator, s: *session.Session, m: *manifest_model.Manifest, owned_req: request.BuildRequest) res[BuildPlan, fail.Fail] {
-    val res_planned: res[BuildPlan, fail.Fail] = plan(a, s.interner, m, owned_req);
-    if (sel res_planned.err) { ret res_planned; }
-    var bp:          BuildPlan      = res_planned.ok;
-    val err_located: err[fail.Fail] = plan_dependency_requirements(s, ?bp, compile_closure.UNREALIZED_REFUSED);
-    if (sel err_located.err) { ret res[BuildPlan, fail.Fail].err{err_located.err}; }
-    ret res[BuildPlan, fail.Fail].ok{bp};
-}
-
 # plan resolved cells for one profile: each cell's artifact on its target, and
-# before it every artifact it requires. the request's `profile` is the plan's;
+# before it every artifact it requires. the request's `profile` is the plan's.
 # a cell's own profile is its caller's grouping and is not read here
 # ---
 # a:         owns the plan
@@ -218,18 +187,14 @@ pub fun plan_to_run(a: *A.Allocator, s: *session.Session, m: *manifest_model.Man
 # m:         the root manifest
 # owned_req: the request the cells share
 # cells:     the cells, from `manifest_select.resolve_cells`
-# ret:       the plan; err from validation or a cell's planning, or when `-o`
+# ret:       the plan. err from validation or a cell's planning, or when `-o`
 #            names one output and several cells are selected
 pub fun plan_cells(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest, owned_req: request.BuildRequest, cells: *Vector[manifest_select.Cell]) res[BuildPlan, fail.Fail] {
     val err_valid: err[fail.Fail] = request.validate(a, ?owned_req);
     if (sel err_valid.err) {
         ret res[BuildPlan, fail.Fail].err{err_valid.err};
     }
-    ret plan_validated(a, itn, m, owned_req, cells);
-}
 
-# `plan_cells` for a request its caller has validated
-fun plan_validated(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest, owned_req: request.BuildRequest, cells: *Vector[manifest_select.Cell]) res[BuildPlan, fail.Fail] {
     var bp: BuildPlan;
     bp.request  = owned_req;
     bp.units    = collections_vector.init[BuildUnit](a);
@@ -266,8 +231,8 @@ fun plan_validated(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Ma
 # report it. nothing is fetched, no step runs and no output is written
 # ---
 # s:   the session the plan was made in
-# bp:  the plan, its closure located; mutated in place, each unit becomes `configured`
-# ret: ok; the configuration failure of the first cell that has one
+# bp:  the plan, its closure located. mutated in place, each unit becomes `configured`
+# ret: ok. the configuration failure of the first cell that has one
 pub fun configure(s: *session.Session, bp: *BuildPlan) err[fail.Fail] {
     if (!bp.located) { ret err[fail.Fail].err{fail.message("a plan is configured only once its closure is located")}; }
     val m: *manifest_model.Manifest = bp.manifest;
@@ -290,16 +255,17 @@ pub fun configure(s: *session.Session, bp: *BuildPlan) err[fail.Fail] {
 }
 
 # the request cell `u` of `bp` builds for. `-o` names a selected cell's output,
-# so a required cell keeps its declared one
+# so a required cell keeps its declared one. it borrows the unit's directories
 pub fun cell_request(bp: *BuildPlan, u: *BuildUnit) request.BuildRequest {
     var req: request.BuildRequest = request.for_cell(?bp.request, u.owner, u.sel_target,
         u.sel_artifact, u.subsystem, u.goal);
     if (u.is_required || u.built_only) { req.out = ""; }
+    req.places = request.Places{out: u.out_dir, objects: u.obj_dir, cache: u.cache_dir};
     ret req;
 }
 
 fun collect_dependency_plan(p: *project.Project, u: *BuildUnit) err[fail.Fail] {
-    val itn:         *intern.Interner                        = p.s.interner;
+    val itn:         *intern.Interner                        = p.s.stores.interner;
     val res_planned: res[Vector[step.Dependency], fail.Fail] = step.dependency_plan(p,
         u.target_entry.isa_name, u.target_entry.os_name, u.target_entry.abi_name);
     if (sel res_planned.err) {
@@ -324,7 +290,7 @@ fun collect_dependency_plan(p: *project.Project, u: *BuildUnit) err[fail.Fail] {
         i = i + 1;
     }
 
-    # the claimed-symbol array belongs to the project config and dies with it; the
+    # the claimed-symbol array belongs to the project config and dies with it. the
     # plan keeps only the interned identity it displays
     var li: u32 = 0;
     for (li < p.config.cascade_lib_count) {
@@ -340,6 +306,7 @@ fun collect_dependency_plan(p: *project.Project, u: *BuildUnit) err[fail.Fail] {
     ret err[fail.Fail].ok{};
 }
 
+# how many units a selector planned, which are those `-o` could name
 fun selected_unit_count(bp: *BuildPlan) usize {
     var n: usize = 0;
     var i: usize = 0;
@@ -350,30 +317,43 @@ fun selected_unit_count(bp: *BuildPlan) usize {
     ret n;
 }
 
-fun unit_already_planned(units: *Vector[BuildUnit], owner: str, aname: str, tgt: intern.StrId) bool {
+# the unit of `units` that builds the cell and goal `u` does, nil when none is planned. one cell planned
+# for two goals is two units, as its tests or its objects are not the artifact another cell needs
+fun unit_like(units: *Vector[BuildUnit], u: *BuildUnit) *BuildUnit {
     var i: usize = 0;
     for (i < units.len) {
-        val u: *BuildUnit = ?units.data[i];
-        if (intern.str_same(u.target_entry.name, tgt) && str_equals(u.owner, owner) && str_equals(u.sel_artifact, aname)) { ret true; }
+        val held: *BuildUnit = ?units.data[i];
+        if (held.goal == u.goal && intern.str_same(held.target_entry.name, u.target_entry.name)
+            && str_equals(held.owner, u.owner) && str_equals(held.sel_artifact, u.sel_artifact)) { ret held; }
         i = i + 1;
     }
-    ret false;
+    ret nil;
+}
+
+# the goal a cell another cell needs is planned for under a request of `goal`: its artifact,
+# or its check where the request builds nothing
+pub fun required_goal(goal: request.BuildGoal) request.BuildGoal {
+    if (goal == request.GOAL_CHECK) { ret request.GOAL_CHECK; }
+    ret request.GOAL_ARTIFACT;
 }
 
 # plan a cell of `s` and, before it, every cell it requires within the declaring
-# manifest. a cell already planned is not planned again
+# manifest. a cell already planned for the same goal is not planned again: it stays one unit,
+# selected when either plan of it is
 # ---
 # s:           the scope declaring the cell
 # owner_chain: the dependency chain reaching a dependency scope, "" for the root
-# req:         the request the cell is planned for; its `owner` is replaced by the scope's
+# req:         the request the cell is planned for. its `owner` is replaced by the scope's
 # units:       receives the cells in execution order
 fun plan_cell(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, owner_chain: str, req: *request.BuildRequest, units: *Vector[BuildUnit],
     tname: str, aname: str, is_required: bool) err[fail.Fail] {
     var cell_req: request.BuildRequest = @req;
     cell_req.owner = "";
-    if (manifest_plan.scope_is_dependency(s))          { cell_req.owner = entry_name(itn, s.owner.id); }
-    if (is_required && req.goal != request.GOAL_CHECK) { cell_req.goal = request.GOAL_ARTIFACT; }
-    if (is_required)                                   { cell_req.out = ""; }
+    if (manifest_plan.scope_is_dependency(s)) { cell_req.owner = entry_name(itn, s.owner.id); }
+    if (is_required) {
+        cell_req.goal = required_goal(req.goal);
+        cell_req.out  = "";
+    }
     val res_plan_unit: res[BuildUnit, fail.Fail] = plan_unit(a, itn, s, ?cell_req,
         tname, aname, is_required);
     if (sel res_plan_unit.err) {
@@ -381,7 +361,10 @@ fun plan_cell(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, o
     }
     var u: BuildUnit = res_plan_unit.ok;
     u.owner_chain = owner_chain;
-    if (unit_already_planned(units, u.owner, u.sel_artifact, u.target_entry.name)) {
+    val held: *BuildUnit = unit_like(units, ?u);
+    if (held != nil) {
+        held.is_required = held.is_required && is_required;
+        held.built_only  = held.built_only || u.built_only;
         ret err[fail.Fail].ok{};
     }
 
@@ -435,7 +418,7 @@ fun in_dependency(a: *A.Allocator, owner_chain: str, f: fail.Fail) fail.Fail {
 
 # locate the root's dependency closure, once, into the plan, and add the cells a
 # dependency's export library requires to it. a plan runs only once this has
-# located its closure; every cell compiled against a closure that holds a dependency
+# located its closure. every cell compiled against a closure that holds a dependency
 # waits on that dependency's requirement cells, which are planned before it with
 # the root's profile, for every target they name in the dependency's manifest,
 # and against the dependency's own closure in turn. a requirement reached through
@@ -444,9 +427,9 @@ fun in_dependency(a: *A.Allocator, owner_chain: str, f: fail.Fail) fail.Fail {
 # ---
 # s:          the session the plan was made in
 # bp:         the plan, mutated in place
-# unrealized: what a dependency nothing is realized for is; a plan that leaves
+# unrealized: what a dependency nothing is realized for is. a plan that leaves
 #             one out lists what was built and never runs
-# ret:        ok; err from locating the closure, a dependency cell's planning, or an
+# ret:        ok. err from locating the closure, a dependency cell's planning, or an
 #             output collision
 pub fun plan_dependency_requirements(s: *session.Session, bp: *BuildPlan, unrealized: compile_closure.Unrealized) err[fail.Fail] {
     val m: *manifest_model.Manifest = bp.manifest;
@@ -455,7 +438,7 @@ pub fun plan_dependency_requirements(s: *session.Session, bp: *BuildPlan, unreal
     if (sel res_realized.err) { ret err[fail.Fail].err{res_realized.err}; }
     bp.closure = res_realized.ok;
     bp.located = unrealized == compile_closure.UNREALIZED_REFUSED;
-    bp.sources = s.sources;
+    bp.sources = s.stores.sources;
     if (bp.closure.count > 0) {
         val closure: *project.Closure  = ?bp.closure;
         val a:       *A.Allocator      = bp.units.a;
@@ -467,7 +450,7 @@ pub fun plan_dependency_requirements(s: *session.Session, bp: *BuildPlan, unreal
         var i: usize = 0;
         for (i < bp.units.len) {
             var u:           BuildUnit      = bp.units.data[i];
-            val err_reached: err[fail.Fail] = plan_dependency_cells(a, s.interner, closure, m,
+            val err_reached: err[fail.Fail] = plan_dependency_cells(a, s.stores.interner, closure, m,
                 -1, ?bp.request, ?planned, ?u.dep_requires);
             if (sel err_reached.err) { ret err_reached; }
             val res_pushed: res[usize, A.Error] = collections_vector.push[BuildUnit](?planned, u);
@@ -478,7 +461,37 @@ pub fun plan_dependency_requirements(s: *session.Session, bp: *BuildPlan, unreal
         bp.units = planned;
         handed   = true;
     }
-    ret check_unit_outputs(bp.units.a, ?bp.units);
+    val err_sources: err[fail.Fail] = check_dependency_sources(bp.units.a, s.stores.interner, bp);
+    if (sel err_sources.err) { ret err_sources; }
+    ret check_unit_outputs(bp.units.a, s.stores.interner, ?bp.units);
+}
+
+# refuse a cell that would write over a dependency's manifest or one of its modules
+fun check_dependency_sources(a: *A.Allocator, itn: *intern.Interner, bp: *BuildPlan) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < bp.units.len) {
+        val u: *BuildUnit = ?bp.units.data[i];
+        i = i + 1;
+        if (str_is_empty(output_file(u))) { cnt; }
+        var d: destination.Destination = destination_of(u, bp.request.project_root);
+        var k: u32                     = 0;
+        for (k < bp.closure.count) {
+            val dep: *project.DepEntry = ?bp.closure.deps[k];
+            k = k + 1;
+            val dir:       str            = intern.text(itn, dep.vendor_root);
+            val err_owned: err[fail.Fail] = project_refused(a, itn, ?d, dir, ?dep.manifest);
+            if (sel err_owned.err) { ret err_owned; }
+        }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# refuse the destination `d` when it names the manifest of the project at `dir`, which `m` was read
+# from, or one of its modules
+fun project_refused(a: *A.Allocator, itn: *intern.Interner, d: *destination.Destination, dir: str, m: *manifest_model.Manifest) err[fail.Fail] {
+    val err_manifest: err[fail.Fail] = destination.input_beneath_refused(a, d, dir, manifest_load.MANIFEST_FILE, "a project's manifest");
+    if (sel err_manifest.err) { ret err_manifest; }
+    ret destination.module_refused(a, d, dir, intern.text(itn, m.src));
 }
 
 # the dependencies a consumer compiles against: every dependency of the closure
@@ -578,7 +591,7 @@ fun plan_dependency_cell(a: *A.Allocator, itn: *intern.Interner, closure: *proje
     if (sel err_plan_cell.err) { ret err_plan_cell; }
     if (units.len == first)    { ret err[fail.Fail].ok{}; }
 
-    # the cells just planned all belong to the dependency; each compiles against
+    # the cells just planned all belong to the dependency. each compiles against
     # its closure, so each is preceded by that closure's requirement cells
     var added: Vector[BuildUnit] = collections_vector.init[BuildUnit](a);
     fin { collections_vector.dnit[BuildUnit](?added); }
@@ -617,9 +630,10 @@ fun label_listed(labels: *Vector[str], label: str) bool {
 # outputs at the same paths
 # ---
 # a:     owns the message
+# itn:   holds the units' names
 # plans: the plans, one per profile
-# ret:   ok; err naming the two cells and the path
-pub fun check_plan_outputs(a: *A.Allocator, plans: *Vector[BuildPlan]) err[fail.Fail] {
+# ret:   ok. err naming the two cells and the path
+pub fun check_plan_outputs(a: *A.Allocator, itn: *intern.Interner, plans: *Vector[BuildPlan]) err[fail.Fail] {
     var pi: usize = 0;
     for (pi < plans.len) {
         var qi: usize = pi + 1;
@@ -633,9 +647,7 @@ pub fun check_plan_outputs(a: *A.Allocator, plans: *Vector[BuildPlan]) err[fail.
                 for (j < right.len) {
                     val v: *BuildUnit = ?right.data[j];
                     if (writes_output(u) && writes_output(v) && str_equals(u.out_path, v.out_path)) {
-                        ret err[fail.Fail].err{fail.user_of(diagnostic_kind.OUTPUT_COLLISION, diagnostic.join(a,
-                            "artifact '", u.label, "' in profiles '", u.profile, "' and '", v.profile,
-                            "' collides on output path '", u.out_path, "'. put {profile.name} in [project].work"))};
+                        ret err[fail.Fail].err{output_collision(a, itn, u, v)};
                     }
                     j = j + 1;
                 }
@@ -655,13 +667,44 @@ pub fun under_dir(path: str, dir: str) bool {
     ret path[n] == '/' || dir[n - 1] == '/';
 }
 
-# a unit links one file at its `out_path`: an artifact or a test dispatcher
+# the one file a unit writes, an artifact or a test dispatcher, "" for a unit that writes none: a
+# check, a listing, and objects, whose `out_path` is the obj directory they fill
+pub fun output_file(u: *BuildUnit) str {
+    if (u.goal != request.GOAL_ARTIFACT && u.goal != request.GOAL_TESTS) { ret ""; }
+    if (str_equals(u.out_path, u.obj_dir))                               { ret ""; }
+    ret u.out_path;
+}
+
+# whether a unit writes one file
 fun writes_output(u: *BuildUnit) bool {
-    ret (u.goal == request.GOAL_ARTIFACT || u.goal == request.GOAL_TESTS) && !str_is_empty(u.out_path);
+    ret !str_is_empty(output_file(u));
+}
+
+# the file unit `u` writes, for the project at `root`, as a refusal of it reads it
+pub fun destination_of(u: *BuildUnit, root: str) destination.Destination {
+    ret destination.Destination{path: output_file(u), root: root, at: u.out_at};
+}
+
+# the refusal of two cells that write one file, naming each cell and, for one artifact, the
+# placeholders that would tell their paths apart
+fun output_collision(a: *A.Allocator, itn: *intern.Interner, u: *BuildUnit, v: *BuildUnit) fail.Fail {
+    val here:  str  = intern.text(itn, u.target_entry.name);
+    val there: str  = intern.text(itn, v.target_entry.name);
+    var apart: str  = "";
+    val one:   bool = str_equals(u.label, v.label);
+    if (one && !str_equals(u.profile, v.profile)) { apart = ". put {profile.name} in [project].work or the artifact's out"; }
+    if (one && !str_equals(here, there)) {
+        apart = ". put {target.name} in [project].work or the artifact's out";
+        if (!str_equals(u.profile, v.profile)) { apart = ". put {target.name} and {profile.name} in [project].work or the artifact's out"; }
+    }
+    ret fail.user_of(diagnostic_kind.OUTPUT_COLLISION, diagnostic.join(a,
+        "artifact '", u.label, "' for target '", here, "' (profile '", u.profile,
+        "') and artifact '", v.label, "' for target '", there, "' (profile '", v.profile,
+        "') collide on output path '", u.out_path, "'", apart));
 }
 
 # refuse two cells that would write one artifact
-fun check_unit_outputs(a: *A.Allocator, units: *Vector[BuildUnit]) err[fail.Fail] {
+fun check_unit_outputs(a: *A.Allocator, itn: *intern.Interner, units: *Vector[BuildUnit]) err[fail.Fail] {
     var i: usize = 0;
     for (i < units.len) {
         val u: *BuildUnit = ?units.data[i];
@@ -670,8 +713,7 @@ fun check_unit_outputs(a: *A.Allocator, units: *Vector[BuildUnit]) err[fail.Fail
             for (j < units.len) {
                 val v: *BuildUnit = ?units.data[j];
                 if (writes_output(v) && str_equals(u.out_path, v.out_path)) {
-                    ret err[fail.Fail].err{fail.user_of(diagnostic_kind.OUTPUT_COLLISION, diagnostic.join(a,
-                        "artifacts '", u.label, "' and '", v.label, "' collide on output path '", u.out_path, "'"))};
+                    ret err[fail.Fail].err{output_collision(a, itn, u, v)};
                 }
                 j = j + 1;
             }
@@ -702,7 +744,7 @@ fun out_conflict_msg(a: *A.Allocator, bp: *BuildPlan) res[str, fail.Fail] {
 }
 
 # the refusal of a declared subsystem on a target whose images do not state it, naming and
-# pointing at where it was written; the text is the catalog policy's
+# pointing at where it was written. the text is the catalog policy's
 fun subsystem_admitted(a: *A.Allocator, tgt: *target_resolved.Target, tname: str, sub: *mink_subsystem.Subsystem, from: *manifest_model.Origin) err[fail.Fail] {
     if (mach_target.admits_subsystem(tgt, sub)) { ret err[fail.Fail].ok{}; }
     val res_text: res[str, std_format.FormatError] = base_catalog.catalog_text(a, base_catalog.unsupported_member("subsystem", sub.name, tgt.target.sys.name));
@@ -736,6 +778,17 @@ fun subsystems_stated(a: *A.Allocator, tgt: *target_resolved.Target) res[str, st
     ret res[str, std_format.FormatError].ok{said};
 }
 
+# plan one cell of the scope `s`: its target, the paths it writes, what it links and the phases that
+# build it. a goal no target of its kind takes, and an output path it may not write, are refused
+# ---
+# a:           owns the unit's strings and lists
+# itn:         holds the manifest's names
+# s:           the scope declaring the cell
+# asked:       the request the cell is planned for
+# tname:       the target selected, as `native` or a declared name
+# aname:       the artifact's name
+# is_required: another cell's need plans it, and no selector
+# ret:         the unit, not yet configured, or the refusal
 fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, asked: *request.BuildRequest,
     tname: str, aname: str, is_required: bool) res[BuildUnit, fail.Fail] {
     val m:    *manifest_model.Manifest = s.owner;
@@ -793,7 +846,7 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     }
 
     # a declared subsystem is a capability only a format whose header carries
-    # one honors; on any other it is refused as unsupported, never read silently
+    # one honors. on any other it is refused as unsupported, never read silently
     u.subsystem = opt[*mink_subsystem.Subsystem].none{};
     if (bu.artifact != nil && bu.artifact.subsystem_declared) {
         val err_declared: err[fail.Fail] = subsystem_admitted(a, ?tgt, intern.text(itn, bu.target_name), bu.artifact.subsystem, ?bu.artifact.subsystem_from);
@@ -826,7 +879,7 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     u.cache_dir = res_under_out_dir.ok;
 
     # each unit's views are a subtree named for its label, a dependency's artifact under its
-    # owner's name, so a failed cell withdraws its own alone and no two units share a path
+    # owner's name, so a failed cell withdraws its own alone and no two cells share a path
     var v: usize = 0;
     for (v < compile_view.COUNT) {
         u.view_dirs[v] = "";
@@ -844,6 +897,8 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     val res_unit_out_path: res[str, fail.Fail] = unit_out_path(a, itn, m, req, ?bu, u.obj_dir, u.test_dir);
     if (sel res_unit_out_path.err) { ret res[BuildUnit, fail.Fail].err{res_unit_out_path.err}; }
     u.out_path = res_unit_out_path.ok;
+    u.out_at   = base_source.location_nil();
+    if (req.goal == request.GOAL_ARTIFACT && str_is_empty(req.out) && bu.artifact != nil) { u.out_at = bu.artifact.out_at; }
 
     u.link_inputs  = collections_vector.init[input.Input](a);
     u.dep_steps    = collections_vector.init[str](a);
@@ -867,9 +922,95 @@ fun plan_unit(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, a
     }
     val err_admitted: err[fail.Fail] = goal_admitted(a, ?tgt, ?u);
     if (sel err_admitted.err) { ret res[BuildUnit, fail.Fail].err{err_admitted.err}; }
+    val err_placed: err[fail.Fail] = output_admitted(a, itn, s, root, ?bu, ?u);
+    if (sel err_placed.err) { ret res[BuildUnit, fail.Fail].err{err_placed.err}; }
     ret res[BuildUnit, fail.Fail].ok{u};
 }
 
+# refuse a unit whose one output file is a directory or a file the plan knows the unit reads: its
+# project's manifest and modules, its resources, the files it links and what its steps take. what a
+# dependency holds is checked once the closure is located, and what a module embeds as the build
+# loads it
+fun output_admitted(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, root: str, bu: *manifest_plan.BuildUnit, u: *BuildUnit) err[fail.Fail] {
+    if (!writes_output(u)) { ret err[fail.Fail].ok{}; }
+    var d:             destination.Destination = destination_of(u, root);
+    val err_directory: err[fail.Fail]          = destination.directory_refused(a, ?d);
+    if (sel err_directory.err) { ret err_directory; }
+    val err_project: err[fail.Fail] = project_refused(a, itn, ?d, s.owner_dir, s.owner);
+    if (sel err_project.err) { ret err_project; }
+
+    # the resources an executable declares
+    if (bu.artifact != nil && !intern.str_is_nil(bu.artifact.icon)) {
+        val err_icon: err[fail.Fail] = destination.input_beneath_refused(a, ?d, s.owner_dir, intern.text(itn, bu.artifact.icon), "the artifact's icon");
+        if (sel err_icon.err) { ret err_icon; }
+    }
+    if (bu.artifact != nil && !intern.str_is_nil(bu.artifact.app_manifest)) {
+        val err_resource: err[fail.Fail] = destination.input_beneath_refused(a, ?d, s.owner_dir, intern.text(itn, bu.artifact.app_manifest), "the artifact's application manifest");
+        if (sel err_resource.err) { ret err_resource; }
+    }
+
+    # the files the link reads, the manifest's then the command line's
+    val err_linked: err[fail.Fail] = links_unwritten(a, itn, ?d, bu.libs, bu.lib_count);
+    if (sel err_linked.err) { ret err_linked; }
+    var i: usize = 0;
+    for (i < u.link_inputs.len) {
+        val li: *input.Input = ?u.link_inputs.data[i];
+        i = i + 1;
+        if (li.form != input.FILE) { cnt; }
+        val err_input: err[fail.Fail] = destination.input_refused(a, ?d, li.text, LINK_INPUT);
+        if (sel err_input.err) { ret err_input; }
+    }
+    ret steps_unwritten(a, itn, s, ?d, bu, u);
+}
+
+# what a refusal calls a file the link reads
+val LINK_INPUT: str = "a file the link takes";
+
+# refuse the destination `d` when it names the file of one of the `count` link requirements at `libs`
+pub fun links_unwritten(a: *A.Allocator, itn: *intern.Interner, d: *destination.Destination, libs: *manifest_link.LinkRequirement, count: u32) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < count) {
+        val l: *manifest_link.LinkRequirement = ?libs[i];
+        i = i + 1;
+        if (l.source != manifest_model.LINK_LOCAL) { cnt; }
+        val err_input: err[fail.Fail] = destination.input_refused(a, d, intern.text(itn, l.text), LINK_INPUT);
+        if (sel err_input.err) { ret err_input; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# refuse the destination `d` when a step the unit runs names it in its `in`. a glob names no file,
+# so what one happens to match is not refused
+fun steps_unwritten(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope, d: *destination.Destination, bu: *manifest_plan.BuildUnit, u: *BuildUnit) err[fail.Fail] {
+    if (u.steps.len == 0) { ret err[fail.Fail].ok{}; }
+    var v:        template.Values     = template.values_of(itn, bu.target, u.profile);
+    val res_work: res[str, fail.Fail] = manifest_project.expand_project_work(a, itn, s.root, ?v);
+    if (sel res_work.err) { ret err[fail.Fail].err{res_work.err}; }
+    fin { str_free(a, res_work.ok); }
+
+    var i: u32 = 0;
+    for (i < s.owner.step_count) {
+        val def: *manifest_model.StepDef = ?s.owner.steps[i];
+        i = i + 1;
+        if (!label_listed(?u.steps, intern.text(itn, def.name))) { cnt; }
+        var k: u32 = 0;
+        for (k < def.in_count) {
+            val raw: str = intern.text(itn, def.in[k]);
+            k = k + 1;
+            if (str_contains_char(raw, '*')) { cnt; }
+            val res_input: res[str, fail.Fail] = template.expand(a, raw, template.CONTEXT_PATH, res_work.ok, ?v);
+            if (sel res_input.err) { ret err[fail.Fail].err{fail.at(res_input.err, manifest_model.site_of(def.in_at, k - 1))}; }
+            var base: str = s.owner_dir;
+            if (template.homed(raw)) { base = s.root_dir; }
+            val err_input: err[fail.Fail] = destination.input_beneath_refused(a, d, base, res_input.ok, "a build step's input");
+            str_free(a, res_input.ok);
+            if (sel err_input.err) { ret err_input; }
+        }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the artifacts of its own manifest `bu` needs, by name in declaration order, into `u.requires`
 fun collect_requires(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest,
     bu: *manifest_plan.BuildUnit, u: *BuildUnit) err[fail.Fail] {
     u.requires = collections_vector.init[str](a);
@@ -942,7 +1083,7 @@ fun tested_name(itn: *intern.Interner, m: *manifest_model.Manifest, bu: *manifes
     ret "tests";
 }
 
-# `test/<artifact>`: where a test run's dispatcher object, dispatcher and logs go;
+# `test/<artifact>`: where a test run's dispatcher object, dispatcher and logs go.
 # empty outside a test goal
 fun unit_test_dir(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Manifest,
     req: *request.BuildRequest, bu: *manifest_plan.BuildUnit, out_dir: str) res[str, fail.Fail] {
@@ -950,6 +1091,7 @@ fun unit_test_dir(a: *A.Allocator, itn: *intern.Interner, m: *manifest_model.Man
     ret layout.within(a, out_dir, layout.TEST, tested_name(itn, m, bu));
 }
 
+# the phases the request's goal takes `u` through, and the build steps it demands, into `u`
 fun derive_phases(a: *A.Allocator, itn: *intern.Interner, s: *manifest_plan.Scope,
     req: *request.BuildRequest, bu: *manifest_plan.BuildUnit,
     tgt: *target_resolved.Target, u: *BuildUnit) err[fail.Fail] {
@@ -1118,7 +1260,7 @@ pub fun requirement_input(a: *A.Allocator, itn: *intern.Interner, req: *manifest
 # claiming an empty dependency closure. a phase outside the catalog is an
 # internal failure whose message `a` owns
 # ---
-# w:   the sink; `mach build --plan` passes the command's stdout
+# w:   the sink. `mach build --plan` passes the command's stdout
 # p:   the plan
 # itn: resolves interned names
 pub fun render(a: *A.Allocator, w: *io_writer.Writer, p: *BuildPlan, itn: *intern.Interner) err[fail.Fail] {

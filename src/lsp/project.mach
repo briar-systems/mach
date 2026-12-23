@@ -2,13 +2,13 @@
 #
 # Each project root owns a separately allocated stable Session and at most one
 # live editor project snapshot. Open documents retain their own canonical path,
-# text, and revision; a snapshot is opened through editor.project_init with every
+# text, and revision. A snapshot is opened through editor.project_init with every
 # governing buffer read in place of its file, so imports, comptime context,
 # resolve, sema, and diagnostics share `mach check`'s exact semantics.
 #
 # ModuleId, FileId, interner, type, and query identities never cross Root
 # boundaries. Documents inside an already-loaded ancestor dependency graph route
-# to that graph; otherwise the nearest manifest owns them.
+# to that graph. Otherwise the nearest manifest owns them.
 #
 # A root is one world: a project read under one target, its modules attributed
 # to one artifact where several reach them. The world a project's
@@ -32,7 +32,6 @@
 # has nothing to serve, so its FIRST build still runs inline.
 
 use lalloc:  mach.base.alloc;
-use lfail:   mach.base.fail;
 use lsrc:    mach.base.source;
 use lmodule: mach.session.module;
 use std.types.bool.bool;
@@ -53,8 +52,9 @@ use std.allocator.reallocate;
 use collections_vector: std.collections.vector;
 use std.collections.vector.Vector;
 
-use chrono:      std.chrono.time;
-use fs:          std.filesystem;
+use chrono: std.chrono.time;
+use fs:     std.filesystem;
+use std.format;
 use strutil:     std.text.string;
 use pathlib:     std.types.path;
 use toml_error:  toml.error;
@@ -63,12 +63,12 @@ use toml_parse:  toml.parse;
 use toml_tree:   toml.tree;
 use toml_value:  toml.value;
 
-use std.allocator.page;
 use mem: std.memory;
 
 use diag: mach.base.diagnostic;
 use mach.base.intern;
 use src:          mach.base.source;
+use source_text:  mach.base.source.text;
 use mach_compile: mach.compile;
 use dfront:       mach.compile.frontend;
 use dproject:     mach.compile.project;
@@ -103,12 +103,13 @@ use io_error: std.io.error;
 
 # where a resolved symbol's declaration lives - the Ast and SourceFile to
 # read its spans from, and the document URI to report. for a buffer-local symbol
-# this is the request's own buffer; for a cross-module symbol it is the defining
+# this is the request's own buffer. for a cross-module symbol it is the defining
 # dependency module's on-disk file
 # ---
 # a:     Ast owning the symbol's decl (spans are decl-ids into this tree)
 # text:  SourceFile backing `a`, paired with its length (span text, positions)
 # uri:   document URI of `text.file`
+# sym:   the declared symbol
 # owned: whether `uri` is heap-owned by this Site and must be freed
 pub rec Site {
     a:     *ast.Ast;
@@ -149,6 +150,7 @@ rec SourceFingerprint {
 #                    this one, for the modules of open documents
 # used_ns:           when a document was last routed to this world
 # loaded:            whether snap is live
+# analyzed_once:     a build has loaded this root
 # snap:              retained editor project snapshot, valid only while loaded
 # mod_paths:         canonical source path per snapshot module index
 # mod_ids:           stable module identity per snapshot module index
@@ -162,15 +164,18 @@ rec SourceFingerprint {
 # spare:             the idle Session the next build runs into
 # spare_snap:        a dead snapshot still held by `spare`, released by that build
 # spare_has_snap:    whether spare_snap is live
-# spare_cold:        the spare has never built, so its first build is a cold one
-# input_revision:    newest covered document revision mirrored into s
-# snapshot_revision: input revision captured by p
+# spare_cold:        the spare has never built and no warm-up of it has started
+# input_revision:    newest revision of what a build reads: a covered buffer's
+#                    or a change seen on disk
+# snapshot_revision: input revision captured by the serving snapshot
 # attempted_revision:last input revision analyzed, including a failed attempt
-# dirty:             explicit watcher/save invalidation requiring one attempt
 # manifest_notes:    what the client was last shown on this root's mach.toml
+# failure:           owned text of the load failure the client was last told,
+#                    nil once a build has loaded
+# refusal:           what kept the last build from loading, zero once one has
 # last_disk_scan_ns: last fallback fingerprint scan time
 # wins:              per module, where the snapshot's text differs from the open
-#                    buffer holding that module; valid for `wins_rev`, released
+#                    buffer holding that module. valid for `wins_rev`, released
 #                    whenever the snapshot is replaced
 # wins_rev:          per module, the document revision `wins` was computed for,
 #                    0 when none
@@ -202,8 +207,9 @@ pub rec Root {
     input_revision:     u64;
     snapshot_revision:  u64;
     attempted_revision: u64;
-    dirty:              bool;
     manifest_notes:     notes.Notes;
+    failure:            str;
+    refusal:            editor.Envelope;
     last_disk_scan_ns:  i64;
     wins:               *textdiff.Windows;
     wins_rev:           *u64;
@@ -221,35 +227,36 @@ pub rec Splits {
 
 # project roots and the standalone-editor fallback
 # ---
-# s:             fallback Session for documents outside projects
-# alloc:         workspace allocator
-# roots:         movable Root slots; each Root.s itself has a stable allocation
-# root_cap:      roots allocation length
-# load_epoch:    successful snapshot build counter
-# sema_epoch:    semantic snapshot build counter
-# docs:          borrowed live document store
-# builder:       the worker rebuilds run on, one build at a time
-# building:      a build is in flight or finished and uncollected
-# building_root: index of the root being built; Root slots move, so the build
-#                is tied to an index rather than a pointer
-# target:        owned name of the target a project's own world reads when its
-#                manifest declares it, nil for mach's own selection
-# max_worlds:    how many worlds of another target stay loaded
-# remarks:       the remark file each project's last build that asked for mirl's report wrote
+# s:          fallback Session for documents outside projects
+# alloc:      workspace allocator
+# roots:      one pointer per slot, each Root allocated on its own, so a
+#             *Root stays valid until `free_root` releases it
+# root_cap:   how many slots `roots` holds
+# load_epoch: successful snapshot build counter
+# sema_epoch: semantic snapshot build counter
+# docs:       borrowed live document store
+# builder:    the worker rebuilds run on, one build at a time
+# building:   the root whose build is in flight or finished and
+#             uncollected, or nil
+# target:     owned name of the target a project's own world reads when its
+#             manifest declares it, nil for mach's own selection
+# max_worlds: how many worlds of another target stay loaded
+# refused:    owned text `refusal` last composed, or nil
+# remarks:    the remark file each project's last build that asked for mirl's report wrote
 pub rec Workspace {
-    s:             *sess.Session;
-    alloc:         *Allocator;
-    roots:         *Root;
-    root_cap:      u32;
-    load_epoch:    u32;
-    sema_epoch:    u32;
-    docs:          *documents.Store;
-    builder:       build.Builder;
-    building:      bool;
-    building_root: u32;
-    target:        str;
-    max_worlds:    i64;
-    remarks:       lsp_remarks.Store;
+    s:          *sess.Session;
+    alloc:      *Allocator;
+    roots:      **Root;
+    root_cap:   u32;
+    load_epoch: u32;
+    sema_epoch: u32;
+    docs:       *documents.Store;
+    builder:    build.Builder;
+    building:   *Root;
+    target:     str;
+    max_worlds: i64;
+    refused:    str;
+    remarks:    lsp_remarks.Store;
 }
 
 # construct an empty workspace over the server's sessions
@@ -259,18 +266,18 @@ pub rec Workspace {
 # ret:   an empty, rootless Workspace
 pub fun init(s: *sess.Session, alloc: *Allocator) Workspace {
     var w: Workspace;
-    w.s             = s;
-    w.alloc         = alloc;
-    w.roots         = nil;
-    w.root_cap      = 0;
-    w.load_epoch    = 0;
-    w.sema_epoch    = 0;
-    w.docs          = nil;
-    w.building      = false;
-    w.building_root = 0;
-    w.target        = nil;
-    w.max_worlds    = 0;
-    w.remarks       = lsp_remarks.init(alloc);
+    w.s          = s;
+    w.alloc      = alloc;
+    w.roots      = nil;
+    w.root_cap   = 0;
+    w.load_epoch = 0;
+    w.sema_epoch = 0;
+    w.docs       = nil;
+    w.building   = nil;
+    w.target     = nil;
+    w.max_worlds = 0;
+    w.refused    = nil;
+    w.remarks    = lsp_remarks.init(alloc);
     build.init(?w.builder, run_build, nil, nil);
     ret w;
 }
@@ -318,18 +325,22 @@ pub fun start_builder(w: *Workspace, wake: build.WakeFn, ctx: ptr) bool {
 # root: governing compiler root
 # ret:  the session's type interner
 pub fun type_interner(w: *Workspace, root: *Root) *type.TypeInterner {
-    if (root != nil && root.s != nil) { ret root.s.types; }
-    ret w.s.types;
+    if (root != nil && root.s != nil) { ret root.s.stores.types; }
+    ret w.s.stores.types;
 }
 
 # the governing root's string interner, or the standalone fallback when root is nil
+# ---
+# w:    the workspace
+# root: the governing compiler root, or nil
+# ret:  the session's string interner
 pub fun interner(w: *Workspace, root: *Root) *intern.Interner {
-    if (root != nil && root.s != nil) { ret root.s.interner; }
-    ret w.s.interner;
+    if (root != nil && root.s != nil) { ret root.s.stores.interner; }
+    ret w.s.stores.interner;
 }
 
 # the workspace's current load epoch - a counter bumped on every
-# successful root build. the server snapshots it around a feature request; a
+# successful root build. the server snapshots it around a feature request. a
 # change means a lazy project load completed, so the open buffers it now governs
 # can have their diagnostics re-published with semantic (dep-aware) results
 # without waiting for an edit
@@ -351,7 +362,7 @@ pub fun sema_epoch(w: *Workspace) u32 {
 
 # release every retained project and its stable per-root Session
 # ---
-# w: workspace to tear down; all owned fields are zeroed
+# w: workspace to tear down. all owned fields are zeroed
 pub fun dnit(w: *Workspace) {
     # the worker owns memory this is about to release, so it stops first
     val stranded: ptr = build.dnit(?w.builder);
@@ -359,13 +370,16 @@ pub fun dnit(w: *Workspace) {
     if (w.roots != nil) {
         var i: u32 = 0;
         for (i < w.root_cap) {
-            if (w.roots[i].path != nil) { free_root(w, ?w.roots[i]); }
+            if (w.roots[i].path != nil) { free_root(w, w.roots[i]); }
+            deallocate[Root](w.alloc, w.roots[i], 1);
             i = i + 1;
         }
-        deallocate[Root](w.alloc, w.roots, w.root_cap::usize);
+        deallocate[*Root](w.alloc, w.roots, w.root_cap::usize);
     }
     w.roots    = nil;
     w.root_cap = 0;
+    if (w.refused != nil) { strutil.str_free(w.alloc, w.refused); }
+    w.refused = nil;
     if (w.target != nil) { strutil.str_free(w.alloc, w.target); }
     w.target = nil;
     lsp_remarks.dnit(?w.remarks);
@@ -417,7 +431,7 @@ fun project_for(w: *Workspace, uri: str) *Root {
 # the root governing the document at `uri` ONLY when it is
 # already loaded - never triggering a build. unlike `root_for`, this neither
 # loads a fresh root nor speculatively loads a vendoring ancestor nor reloads a
-# stale one; it returns nil when no loaded root holds the document. the
+# stale one. it returns nil when no loaded root holds the document. the
 # diagnostics publish path uses this so opening or editing a buffer publishes
 # instantly (parse-only) instead of blocking on a ~tens-of-seconds project build.
 # the project still loads lazily on the first feature request, where
@@ -448,11 +462,11 @@ fun project_for_loaded(w: *Workspace, uri: str) *Root {
 # load-and-prefer the outermost project that vendors the document
 # at `uri` (whose own fresh root is `doc_root`) and whose loaded graph holds it.
 # walks the chain of ancestor manifest dirs strictly above `dir` (`doc_root` on
-# the outer call), outermost first; an ancestor is only considered when its
+# the outer call), outermost first. an ancestor is only considered when its
 # manifest declares a dependency whose vendor dir encloses `doc_root`
 # (`vendors_enclosing`), so unrelated outer projects - a monorepo root, this repo
 # above its test fixtures - are never speculatively built. the outermost
-# considered ancestor whose loaded graph holds the document governs it; one that
+# considered ancestor whose loaded graph holds the document governs it. one that
 # loads but does not hold it stays loaded (it is a real project) and the walk
 # falls inward to the next vendoring ancestor - so a dependency nested inside
 # another dependency's tree reaches the outermost project that actually closes
@@ -504,7 +518,7 @@ fun ancestor_root(w: *Workspace, uri: str, doc_root: str, dir: str) *Root {
 # `<root>/<[project].dep>/<alias>` for some `[dep.<alias>]`, the same layout the
 # driver's dep resolution reads. one small manifest parse answers "could this
 # project's dependency tree contain that nested root?" without paying a full
-# graph build; the loaded graph remains the authority on actual containment.
+# graph build. the loaded graph remains the authority on actual containment.
 # enclosure rather than equality is the speculative-build gate that lets a dep
 # nested inside another dep's tree reach the outermost vendoring project, not
 # merely its immediate parent, while still never building unrelated outer
@@ -515,15 +529,10 @@ fun ancestor_root(w: *Workspace, uri: str, doc_root: str, dir: str) *Root {
 fun vendors_enclosing(w: *Workspace, root_path: str, dir: str) bool {
     val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(w.alloc, root_path, "mach.toml");
     if (sel res_join.err) { ret false; }
-    val mp:       str                  = res_join.ok;
-    val res_text: res[str, fs.FsError] = fs.read_string(w.alloc, mp);
-    strutil.str_free(w.alloc, mp);
-    if (sel res_text.err) { ret false; }
-    val text:      str                                         = res_text.ok;
-    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(w.alloc, text);
-    strutil.str_free(w.alloc, text);
-    if (sel res_parse.err) { ret false; }
-    var t: toml_value.Table = res_parse.ok;
+    val opt_table: opt[toml_value.Table] = manifest_table(w.alloc, res_join.ok);
+    strutil.str_free(w.alloc, res_join.ok);
+    if (sel opt_table.none) { ret false; }
+    var t: toml_value.Table = opt_table.some;
     fin { toml_tree.dnit(w.alloc, ?t); }
 
     val opt_deps: opt[*toml_value.Table] = toml_lookup.get_table(?t, "dep");
@@ -564,30 +573,154 @@ fun vendors_enclosing(w: *Workspace, root_path: str, dir: str) bool {
     ret found;
 }
 
+# the table of the manifest at `path`, none when it cannot be read or does not parse
+fun manifest_table(alloc: *Allocator, path: str) opt[toml_value.Table] {
+    val res_bytes: res[Vector[u8], fs.FsError] = fs.read_bytes(alloc, path);
+    if (sel res_bytes.err) { ret opt[toml_value.Table].none{}; }
+    var bytes: Vector[u8] = res_bytes.ok;
+    fin { collections_vector.dnit[u8](?bytes); }
+    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse_bytes(alloc, bytes.data, bytes.len);
+    if (sel res_parse.err) { ret opt[toml_value.Table].none{}; }
+    ret opt[toml_value.Table].some{res_parse.ok};
+}
+
 # whether the manifest at `root_path` declares `[target.<name>]`. one that
 # cannot be read or parsed declares nothing, and its load says why
 fun declares_target(alloc: *Allocator, root_path: str, name: str) bool {
-    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, root_path, "mach.toml");
-    if (sel res_join.err) { ret false; }
-    val res_text: res[str, fs.FsError] = fs.read_string(alloc, res_join.ok);
-    strutil.str_free(alloc, res_join.ok);
-    if (sel res_text.err) { ret false; }
-    val res_parse: res[toml_value.Table, toml_error.TomlError] = toml_parse.parse(alloc, res_text.ok);
-    strutil.str_free(alloc, res_text.ok);
-    if (sel res_parse.err) { ret false; }
-    var t: toml_value.Table = res_parse.ok;
-    fin { toml_tree.dnit(alloc, ?t); }
-    val opt_targets: opt[*toml_value.Table] = toml_lookup.get_table(?t, "target");
-    if (sel opt_targets.none) { ret false; }
+    var names: Vector[str] = collections_vector.init[str](alloc);
+    fin { free_names(alloc, ?names); }
+    if (!manifest_targets(alloc, root_path, ?names)) { ret false; }
     var i: usize = 0;
-    for (i < toml_lookup.table_len(opt_targets.some)) {
-        val opt_key: opt[str] = toml_lookup.table_key(opt_targets.some, i);
-        if (sel opt_key.some) {
-            if (str_equals(opt_key.some, name)) { ret true; }
-        }
+    for (i < names.len) {
+        if (str_equals(names.data[i], name)) { ret true; }
         i = i + 1;
     }
     ret false;
+}
+
+# the name of every `[target.<name>]` the manifest at `root_path` declares
+# ---
+# alloc:     owns the names
+# root_path: the project's directory
+# out:       receives the names, released with `free_names` whatever is returned
+# ret:       false when the manifest cannot be read or parsed, or memory ran out
+fun manifest_targets(alloc: *Allocator, root_path: str, out: *Vector[str]) bool {
+    val res_join: res[pathlib.Path, allocator.Error] = pathlib.join(alloc, root_path, "mach.toml");
+    if (sel res_join.err) { ret false; }
+    val opt_table: opt[toml_value.Table] = manifest_table(alloc, res_join.ok);
+    strutil.str_free(alloc, res_join.ok);
+    if (sel opt_table.none) { ret false; }
+    var t: toml_value.Table = opt_table.some;
+    fin { toml_tree.dnit(alloc, ?t); }
+
+    val opt_targets: opt[*toml_value.Table] = toml_lookup.get_table(?t, "target");
+    if (sel opt_targets.none) { ret true; }
+    var i: usize = 0;
+    for (i < toml_lookup.table_len(opt_targets.some)) {
+        val opt_key: opt[str] = toml_lookup.table_key(opt_targets.some, i);
+        i = i + 1;
+        if (sel opt_key.none) { cnt; }
+        val name: str = dup_str(alloc, opt_key.some);
+        if (name == nil) { ret false; }
+        val res_pushed: res[usize, allocator.Error] = collections_vector.push[str](out, name);
+        if (sel res_pushed.err) {
+            strutil.str_free(alloc, name);
+            ret false;
+        }
+    }
+    ret true;
+}
+
+# release names from `other_targets`
+pub fun free_names(alloc: *Allocator, names: *Vector[str]) {
+    var i: usize = 0;
+    for (i < names.len) {
+        strutil.str_free(alloc, names.data[i]);
+        i = i + 1;
+    }
+    collections_vector.dnit[str](names);
+}
+
+# the targets `root`'s project declares, but for the one its snapshot reads
+# ---
+# alloc: owns the names
+# root:  a loaded root
+# out:   receives the names, released with `free_names` whatever is returned
+# ret:   false when the manifest could not be read
+pub fun other_targets(alloc: *Allocator, root: *Root, out: *Vector[str]) bool {
+    if (!manifest_targets(alloc, root.path, out)) { ret false; }
+    var i: usize = 0;
+    for (i < out.len) {
+        if (root.read_target == nil || !str_equals(out.data[i], root.read_target)) {
+            i = i + 1;
+            cnt;
+        }
+        strutil.str_free(alloc, out.data[i]);
+        out.data[i] = out.data[out.len - 1];
+        collections_vector.truncate[str](out, out.len - 1);
+    }
+    ret true;
+}
+
+# the world that reads `target` of `home`'s project, current with every open buffer, loaded or
+# rebuilt here when it is not
+# ---
+# w:      the workspace
+# home:   a loaded world of the project
+# target: a declared target
+# ret:    the world, good until `trim_around`, or why there is none, borrowed likewise
+pub fun target_world(w: *Workspace, home: *Root, target: str) res[*Root, str] {
+    if (w.max_worlds <= 0) { ret res[*Root, str].err{"`maxWorlds` is 0, so no target but the project's own is read"}; }
+    var world: *Root = target_root(w, home.path, target);
+    if (world == nil) {
+        val path: str = dup_str(w.alloc, home.path);
+        val name: str = dup_str(w.alloc, target);
+        if (path == nil || name == nil) {
+            if (path != nil) { strutil.str_free(w.alloc, path); }
+            if (name != nil) { strutil.str_free(w.alloc, name); }
+            ret res[*Root, str].err{"out of memory"};
+        }
+        trace.logf("project: loading {} under {} for a rename or a reference list", path, name);
+        load_world(w, path, name, nil);
+        # a world that did not load is still tracked, with the reason
+        world = find_world(w, home.path, target, nil);
+        if (world == nil) { ret res[*Root, str].err{"out of memory"}; }
+    }
+    or {
+        maybe_reload(w, world);
+        # a build in flight that only warms a current world's spare is not worth waiting for
+        if (!world.loaded || !root_current(world)) {
+            finish_build(w, world);
+            if (snapshot_stale(world)) { try_load(w, world); }
+        }
+    }
+    world.used_ns = trace.now_ns();
+    if (world.loaded && root_current(world)) { ret res[*Root, str].ok{world}; }
+    if (world.failure != nil)                { ret res[*Root, str].err{world.failure}; }
+    ret res[*Root, str].err{"the project could not be read"};
+}
+
+# the tracked world of the project at `root_path` that reads `target`: its own world when that is
+# the target it selected, or nil
+fun target_root(w: *Workspace, root_path: str, target: str) *Root {
+    val own: *Root = find_root(w, root_path);
+    if (own != nil && same_name(own.read_target, target)) { ret own; }
+    ret find_world(w, root_path, target, nil);
+}
+
+# wait for the build in flight when it is `r`'s, and install it. the build writes into `r`'s spare
+# Session, which no other build of `r` may use meanwhile
+fun finish_build(w: *Workspace, r: *Root) {
+    if (w.building != r) { ret; }
+    val done: ptr = build.wait(?w.builder);
+    w.building = nil;
+    if (done != nil) { apply_build(w, r, done::*BuildOutput); }
+}
+
+# release worlds of other targets past the bound, keeping `home`
+pub fun trim_around(w: *Workspace, home: *Root) {
+    home.used_ns = trace.now_ns();
+    trim_worlds(w);
 }
 
 # the tracked own world of the project at `root_path`, or nil
@@ -601,7 +734,7 @@ fun find_world(w: *Workspace, root_path: str, target: str, lead: str) *Root {
     if (w.roots == nil) { ret nil; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && str_equals(r.path, root_path) && same_name(r.target, target) && same_name(r.lead, lead)) { ret r; }
         i = i + 1;
     }
@@ -639,8 +772,6 @@ fun world_for(w: *Workspace, own: *Root, uri: str, load: bool) *Root {
     }
     if (!load) { ret own; }
 
-    # claiming a slot may move every slot, so `own` is found again by index
-    val at:   u32 = root_index(w, own);
     val path: str = dup_str(w.alloc, own.path);
     val name: str = dup_str(w.alloc, target);
     if (path == nil || name == nil) {
@@ -654,12 +785,14 @@ fun world_for(w: *Workspace, own: *Root, uri: str, load: bool) *Root {
         world.used_ns = trace.now_ns();
         ret world;
     }
-    ret ?w.roots[at];
+    ret own;
 }
 
 # load every world, besides the document's own, that checks the document `d` as
-# another artifact and is not tracked yet. loading moves Root slots, so this
-# runs before anything holds a Root for the request
+# another artifact and is not tracked yet
+# ---
+# w: the workspace
+# d: the open document
 pub fun load_splits(w: *Workspace, d: *documents.Document) {
     val own: *Root = root_for(w, d.uri);
     if (own == nil) { ret; }
@@ -680,6 +813,8 @@ pub fun splits_of(w: *Workspace, own: *Root, d: *documents.Document, out: **Root
     ret split_worlds(w, own, d, out, cap, false);
 }
 
+# the worlds `splits_of` answers. with `load`, each one missing among the first `maxWorlds` of the
+# module's artifacts is loaded here, the same ones every time
 fun split_worlds(w: *Workspace, own: *Root, d: *documents.Document, out: **Root, cap: u32, load: bool) u32 {
     if (own == nil || own.target != nil || own.mod_splits == nil || own.read_target == nil || w.max_worlds <= 0) { ret 0; }
     val opt_module_for_norm: opt[u32] = module_for_norm(own, d.path);
@@ -687,19 +822,22 @@ fun split_worlds(w: *Workspace, own: *Root, d: *documents.Document, out: **Root,
     val sp: Splits = own.mod_splits[opt_module_for_norm.some];
     if (sp.len == 0) { ret 0; }
 
-    # loading a world may move every slot, so the own world is found again by index
-    val at: u32 = root_index(w, own);
-    var n:  u32 = 0;
-    var k:  u32 = 0;
+    var n: u32 = 0;
+    var k: u32 = 0;
     for (k < sp.len) {
-        val home: *Root = ?w.roots[at];
-        val lead: str   = home.mod_splits[opt_module_for_norm.some].names[k];
+        val lead: str = sp.names[k];
         k = k + 1;
-        var world: *Root = find_world(w, home.path, home.read_target, lead);
+        var world: *Root = find_world(w, own.path, own.read_target, lead);
         if (world == nil && !load) { cnt; }
+        # loading past the bound would only have the next trim release it and the next
+        # publish load it again, so the module's later artifacts are left out
+        if (world == nil && k::i64 > w.max_worlds) {
+            trace.logf("project: {} under {} led by {} is not read, past `maxWorlds`", own.path, own.read_target, lead);
+            cnt;
+        }
         if (world == nil) {
-            val path:   str = dup_str(w.alloc, home.path);
-            val target: str = dup_str(w.alloc, home.read_target);
+            val path:   str = dup_str(w.alloc, own.path);
+            val target: str = dup_str(w.alloc, own.read_target);
             val led:    str = dup_str(w.alloc, lead);
             if (path == nil || target == nil || led == nil) {
                 if (path != nil)   { strutil.str_free(w.alloc, path); }
@@ -725,6 +863,10 @@ fun split_worlds(w: *Workspace, own: *Root, d: *documents.Document, out: **Root,
 
 # the file id the document `d` has in world `r`, or nil when `r` did not load it
 # or its snapshot predates the document's text, whose spans it would misplace
+# ---
+# r:   a root, or nil
+# d:   the open document
+# ret: the file id, or nil
 pub fun document_file(r: *Root, d: *documents.Document) src.FileId {
     if (r == nil || !r.loaded || d.revision > r.snapshot_revision) { ret src.FILE_NIL; }
     val opt_module_for_norm: opt[u32] = module_for_norm(r, d.path);
@@ -750,7 +892,7 @@ fun containing_root(w: *Workspace, uri: str, doc_root: str) *Root {
     var found: *Root = nil;
     var i:     u32   = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.target == nil && r.loaded
             && (doc_root == nil || !str_equals(r.path, doc_root))
             && has_module_for_norm(module_for_norm(r, norm))) {
@@ -781,7 +923,7 @@ fun containing_root_loaded(w: *Workspace, uri: str) *Root {
     var found: *Root = nil;
     var i:     u32   = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.target == nil && r.loaded
             && has_module_for_norm(module_for_norm(r, norm))
             && (found == nil || str_len(r.path) < str_len(found.path))) {
@@ -798,7 +940,7 @@ fun containing_root_loaded(w: *Workspace, uri: str) *Root {
 # path, so every root-creating path (root_for's fresh-root load, ancestor_root's
 # speculative loads) gets it correct, and it survives in-place reloads (which keep
 # the slot). on failure the slot is kept as a remembered failed load and nil is
-# returned; on success the loaded Root pointer is returned
+# returned. on success the loaded Root pointer is returned
 # a separately allocated, initialized Session, or nil
 fun new_session(alloc: *Allocator) *sess.Session {
     val res_allocate: res[*sess.Session, allocator.Error] = allocate[sess.Session](alloc, 1);
@@ -860,7 +1002,7 @@ fun load_world(w: *Workspace, root_path: str, target: str, lead: str) *Root {
 # strict-ancestor project's declared vendor dir - i.e. this root is a vendored
 # dependency of an outer project. climbs the chain of ancestor manifest dirs
 # strictly above `root_path` (the same dirs ancestor_root walks), asking
-# vendors_enclosing of each; true on the first whose declared dep vendor dir
+# vendors_enclosing of each. true on the first whose declared dep vendor dir
 # encloses `root_path`. this is a property of the path, not of how the root was
 # reached: a root materialized as an outer vendoring project for a deeper dep is
 # still flagged when it itself sits under a grandparent's vendor dir, which is
@@ -914,43 +1056,50 @@ fun reset_slot(r: *Root) {
     r.input_revision     = 0;
     r.snapshot_revision  = 0;
     r.attempted_revision = 0;
-    r.dirty              = false;
     r.manifest_notes     = notes.empty();
+    r.failure            = nil;
+    r.refusal            = editor.Envelope{};
     r.last_disk_scan_ns  = 0;
     r.wins               = nil;
     r.wins_rev           = nil;
     r.wins_len           = 0;
 }
 
-# a reusable dead slot, growing the array when every slot is
-# tracked. nil on allocation failure
+# a reusable dead slot, adding one when every slot is tracked. the Root itself
+# never moves, only the array of pointers to them. nil on allocation failure
 fun alloc_slot(w: *Workspace) *Root {
     var i: u32 = 0;
     for (i < w.root_cap) {
-        if (w.roots[i].path == nil) { ret ?w.roots[i]; }
+        if (w.roots[i].path == nil) { ret w.roots[i]; }
         i = i + 1;
     }
-    val old_cap: u32 = w.root_cap;
-    var new_cap: u32 = old_cap;
-    if (new_cap == 0) { new_cap = 4; }
-    or                { new_cap = new_cap * 2; }
+
+    val res_slot: res[*Root, allocator.Error] = allocate[Root](w.alloc, 1);
+    if (sel res_slot.err) { ret nil; }
+    val slot: *Root = res_slot.ok;
+    reset_slot(slot);
+
+    val cap: u32 = w.root_cap + 1;
     if (w.roots == nil) {
-        val res_allocate: res[*Root, allocator.Error] = allocate[Root](w.alloc, new_cap::usize);
-        if (sel res_allocate.err) { ret nil; }
+        val res_allocate: res[**Root, allocator.Error] = allocate[*Root](w.alloc, cap::usize);
+        if (sel res_allocate.err) {
+            deallocate[Root](w.alloc, slot, 1);
+            ret nil;
+        }
         w.roots = res_allocate.ok;
     }
     or {
-        val res_reallocate: res[*Root, allocator.Error] = reallocate[Root](w.alloc, w.roots, old_cap::usize, new_cap::usize);
-        if (sel res_reallocate.err) { ret nil; }
+        val res_reallocate: res[**Root, allocator.Error] = reallocate[*Root](w.alloc, w.roots, w.root_cap::usize, cap::usize);
+        if (sel res_reallocate.err) {
+            deallocate[Root](w.alloc, slot, 1);
+            ret nil;
+        }
         w.roots = res_reallocate.ok;
     }
-    var z: u32 = old_cap;
-    for (z < new_cap) {
-        reset_slot(?w.roots[z]);
-        z = z + 1;
-    }
-    w.root_cap = new_cap;
-    ret ?w.roots[old_cap];
+
+    w.roots[w.root_cap] = slot;
+    w.root_cap          = cap;
+    ret slot;
 }
 
 # everything one project analysis reads, captured on the analysis thread
@@ -977,7 +1126,7 @@ rec DocSnapshot {
 # doc_count:      live entries in docs
 # span:           docs allocation length, which is the store's slot count, not doc_count
 # revision:       the input revision this build covers
-# sn:             BORROWED idle Session to build into; the Root owns it throughout
+# sn:             BORROWED idle Session to build into. the Root owns it throughout
 # stale_snap:     a dead snapshot still held by `sn`
 # has_stale_snap: whether stale_snap must be released before building
 # target:         owned name of the declared target to read the project under,
@@ -1010,7 +1159,7 @@ rec BuildInput {
 # ---
 # alloc:            allocator everything here came from
 # ok:               whether `snap` and the path snapshot are valid
-# s:                BORROWED Session the build ran into; the Root owns it
+# s:                BORROWED Session the build ran into. the Root owns it
 # snap:             the retained snapshot, valid only when ok
 # stale:            a snapshot `s` still holds because its release was refused,
 #                   handed back to the Root's spare
@@ -1031,6 +1180,7 @@ rec BuildInput {
 # warmup:           the build repeated the serving snapshot's input to warm the
 #                   spare, so nothing it says is news to the client
 # message:          owned failure text, nil on success
+# refusal:          what kept the project from loading, zero on success
 # manifest_notes:   what this build says about the project rather than a file
 rec BuildOutput {
     alloc:            *Allocator;
@@ -1052,6 +1202,7 @@ rec BuildOutput {
     revision:         u64;
     warmup:           bool;
     message:          str;
+    refusal:          editor.Envelope;
     manifest_notes:   notes.Notes;
 }
 
@@ -1183,6 +1334,8 @@ fun release_snapshot(snap: *editor.ProjectSnapshot) {
 #
 # `s` is borrowed from the Root and is deliberately not touched: an abandoned
 # result leaves the spare Session exactly where it was, ready for the next build.
+# ---
+# o: the result, or nil
 pub fun free_build_output(o: *BuildOutput) {
     if (o == nil) { ret; }
     val alloc: *Allocator = o.alloc;
@@ -1193,6 +1346,7 @@ pub fun free_build_output(o: *BuildOutput) {
     free_splits(alloc, o.mod_splits, o.mod_path_count);
     if (o.read_target != nil) { strutil.str_free(alloc, o.read_target); }
     if (o.message != nil)     { strutil.str_free(alloc, o.message); }
+    editor.envelope_dnit(?o.refusal);
     notes.dnit(alloc, ?o.manifest_notes);
     deallocate[BuildOutput](alloc, o, 1);
 }
@@ -1232,10 +1386,11 @@ fun run_build(arg: ptr) ptr {
     o.revision         = in.revision;
     o.warmup           = in.warmup;
     o.message          = nil;
+    o.refusal          = editor.Envelope{};
     o.manifest_notes   = notes.empty();
 
     if (o.s == nil) {
-        o.message = dup_str(alloc, "project: no session to build into");
+        refuse(o, fail.message("project: no session to build into"), nil);
         free_build_input(in);
         ret (o)::ptr;
     }
@@ -1248,7 +1403,7 @@ fun run_build(arg: ptr) ptr {
         in.has_stale_snap = false;
         val err_project_dnit: err[fail.Fail] = editor.project_dnit(?in.stale_snap);
         if (sel err_project_dnit.err) {
-            o.message   = dup_str(alloc, fail.describe(err_project_dnit.err));
+            refuse(o, err_project_dnit.err, o.s.stores.sources);
             o.stale     = in.stale_snap;
             o.has_stale = true;
             free_build_input(in);
@@ -1275,7 +1430,7 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     if (in.doc_count > 0) {
         val res_allocate: res[*editor.ProjectBuffer, allocator.Error] = allocate[editor.ProjectBuffer](alloc, in.doc_count::usize);
         if (sel res_allocate.err) {
-            o.message = dup_str(alloc, lalloc.text(res_allocate.err));
+            refuse(o, fail.refused(res_allocate.err), nil);
             ret;
         }
         buffers = res_allocate.ok;
@@ -1305,22 +1460,26 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     val res_opened: res[editor.ProjectSnapshot, fail.Fail] = editor.project_init(sn, ?req);
     if (buffers != nil) { deallocate[editor.ProjectBuffer](alloc, buffers, in.doc_count::usize); }
     if (sel res_opened.err) {
-        var f: fail.Fail = res_opened.err;
-        refuse(o, ?f, sn.sources, manifest);
+        val f: fail.Fail = res_opened.err;
+        refuse(o, f, sn.stores.sources);
+        if (!fail.is_reported(f)) { o.manifest_notes = notes.refusal(alloc, f, sn.stores.sources, o.message, manifest); }
         fail.dnit(sn.alloc, f);
         ret;
     }
 
     var snap: editor.ProjectSnapshot = res_opened.ok;
-    o.manifest_notes = notes.capture(alloc, ?snap, sn.sources, manifest);
+    o.manifest_notes = notes.capture(alloc, ?snap, sn.stores.sources, manifest);
     if (!snap.loaded) {
         o.message = dup_str(alloc, snapshot_message(?snap));
-        if (sel snap.failure.some) {
-            if (!fail.is_reported(snap.failure.some)) {
+        if (sel snap.envelope.failure.some) {
+            if (!fail.is_reported(snap.envelope.failure.some)) {
                 notes.dnit(alloc, ?o.manifest_notes);
-                o.manifest_notes = notes.refusal(alloc, snap.failure.some, sn.sources, o.message, manifest);
+                o.manifest_notes = notes.refusal(alloc, snap.envelope.failure.some, sn.stores.sources, o.message, manifest);
             }
         }
+        # the envelope outlives the snapshot, whose session the next build takes
+        o.refusal     = snap.envelope;
+        snap.envelope = editor.Envelope{};
         park_snapshot(o, ?snap);
         ret;
     }
@@ -1329,7 +1488,7 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
 
     val res_snapshot_mod_paths: res[bool, str] = snapshot_mod_paths(alloc, sn, in, ?snap, o);
     if (sel res_snapshot_mod_paths.err) {
-        o.message = dup_str(alloc, res_snapshot_mod_paths.err);
+        refuse(o, fail.message(res_snapshot_mod_paths.err), nil);
         park_snapshot(o, ?snap);
         ret;
     }
@@ -1337,7 +1496,7 @@ fun analyze_into(in: *BuildInput, o: *BuildOutput) {
     o.ok   = true;
 }
 
-# release a snapshot the build will not install; one whose release is refused
+# release a snapshot the build will not install. one whose release is refused
 # goes back to the Root's spare with the Session that still holds it
 fun park_snapshot(o: *BuildOutput, snap: *editor.ProjectSnapshot) {
     val err_project_dnit: err[fail.Fail] = editor.project_dnit(snap);
@@ -1349,15 +1508,20 @@ fun park_snapshot(o: *BuildOutput, snap: *editor.ProjectSnapshot) {
 
 # the text to show for a snapshot that could not load its project
 fun snapshot_message(snap: *editor.ProjectSnapshot) str {
-    if (snap.message != nil && str_len(snap.message) > 0) { ret snap.message; }
+    if (snap.envelope.message != nil && str_len(snap.envelope.message) > 0) { ret snap.envelope.message; }
     ret "the project does not compile; see the diagnostics on its source files";
 }
 
-# record why a load was refused: the text the server reports, and, unless the
-# detail already went to located diagnostics, a note for the manifest
-fun refuse(o: *BuildOutput, f: *lfail.Fail, sources: *src.SourceMap, manifest: str) {
+# record why a load was refused before a snapshot could say so: the text the
+# server reports, and the refusal its open documents show
+# ---
+# o:       the build
+# f:       why, borrowed for the call
+# sources: the source map its places index, nil for one with no place
+fun refuse(o: *BuildOutput, f: fail.Fail, sources: *src.SourceMap) {
     o.message = dup_str(o.alloc, fail_message(f));
-    if (!lfail.is_reported(@f)) { o.manifest_notes = notes.refusal(o.alloc, @f, sources, o.message, manifest); }
+    val res_refusal: res[editor.Envelope, fail.Fail] = editor.envelope_refused(o.alloc, f, sources);
+    if (sel res_refusal.ok) { o.refusal = res_refusal.ok; }
 }
 
 # the owned uri of the manifest at `root_path`, or nil
@@ -1377,20 +1541,33 @@ fun manifest_uri(alloc: *Allocator, root_path: str) str {
 # already returned holds nothing, and one that has not started has taken
 # nothing.
 fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
+    # a snapshot the spare could not release stays with it for the next build
+    if (o.has_stale && !r.spare_has_snap) {
+        r.spare_snap     = o.stale;
+        r.spare_has_snap = true;
+        o.has_stale      = false;
+    }
+
+    # a warm-up repeats input the root has already answered for, so one that
+    # fails says nothing new and records nothing. what moved on disk under it is
+    # still there for the next scan to find
+    if (o.warmup && !o.ok) {
+        if (o.message != nil) { trace.logf("project: warming {} failed: {}", r.path, o.message); }
+        free_build_output(o);
+        ret false;
+    }
+
     r.attempted_revision = o.revision;
     r.man_mtime          = o.man_mtime;
     r.lock_mtime         = o.lock_mtime;
     show_notes(w, r, o);
 
     if (!o.ok) {
-        # the previous snapshot keeps serving; only the attempt is recorded. a
-        # snapshot the spare could not release stays with it for the next build
-        if (o.has_stale && !r.spare_has_snap) {
-            r.spare_snap     = o.stale;
-            r.spare_has_snap = true;
-            o.has_stale      = false;
-        }
-        if (o.message != nil) { report_load_failure(w, r.path, o.message); }
+        # the previous snapshot keeps serving. only the attempt is recorded
+        if (o.message != nil) { report_load_failure(w, r, o.message); }
+        editor.envelope_dnit(?r.refusal);
+        r.refusal = o.refusal;
+        o.refusal = editor.Envelope{};
         free_build_output(o);
         ret false;
     }
@@ -1406,7 +1583,7 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
         r.spare_snap     = r.snap;
         r.spare_has_snap = true;
     }
-    # the outgoing session has built only if it was serving; at the first load
+    # the outgoing session has built only if it was serving. at the first load
     # it is the empty one made beside it
     r.spare      = r.s;
     r.spare_cold = !r.loaded;
@@ -1425,10 +1602,15 @@ fun apply_build(w: *Workspace, r: *Root, o: *BuildOutput) bool {
     r.read_target       = o.read_target;
     r.snapshot_revision = o.revision;
     r.analyzed_once     = true;
-    w.load_epoch        = w.load_epoch + 1;
-    w.sema_epoch        = w.sema_epoch + 1;
+    if (r.failure != nil) {
+        strutil.str_free(w.alloc, r.failure);
+        r.failure = nil;
+    }
+    editor.envelope_dnit(?r.refusal);
+    w.load_epoch = w.load_epoch + 1;
+    w.sema_epoch = w.sema_epoch + 1;
 
-    # the snapshot and the path snapshot moved into the Root; the Session was
+    # the snapshot and the path snapshot moved into the Root. the Session was
     # only ever borrowed from it
     o.s           = nil;
     o.ok          = false;
@@ -1474,10 +1656,9 @@ fun try_load(w: *Workspace, r: *Root) bool {
     sideband.loading(w.alloc, true);
     var token: str = nil;
     if (!r.analyzed_once) { token = progress.start(w.alloc, "mach: analyzing project"); }
-    fin { progress.finish(w.alloc, token, nil); }
+    fin { progress.finish(w.alloc, token); }
     fin { sideband.loading(w.alloc, false); }
 
-    r.dirty = false;
     val in: *BuildInput = capture_input(w, r);
     if (in == nil) { ret false; }
     val out: ptr = run_build((in)::ptr);
@@ -1491,9 +1672,8 @@ fun try_load(w: *Workspace, r: *Root) bool {
 # and `pump` schedules it again once the slot frees.
 # ---
 # warmup: build the input the snapshot already covers, to warm the spare
-fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
+fun schedule_build(w: *Workspace, r: *Root, warmup: bool) bool {
     if (build.busy(?w.builder)) { ret false; }
-    r.dirty = false;
     val in: *BuildInput = capture_input(w, r);
     if (in == nil) { ret false; }
     in.warmup = warmup;
@@ -1501,8 +1681,9 @@ fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
         free_build_input(in);
         ret false;
     }
-    w.building      = true;
-    w.building_root = index;
+    w.building = r;
+    # a spare is warmed once, whether or not the warm-up succeeds
+    if (warmup) { r.spare_cold = false; }
     if (warmup) { trace.logf("project: warming the spare session of {} off the analysis thread", r.path); }
     or          { trace.logf("project: rebuilding {} off the analysis thread", r.path); }
     ret true;
@@ -1513,17 +1694,14 @@ fun schedule_build(w: *Workspace, r: *Root, index: u32, warmup: bool) bool {
 # `attempted_revision` is what stops a failing root from spinning. A build that
 # failed still recorded the input it failed on, and rebuilding that same input
 # would fail identically while holding the one build slot - starving every other
-# root. So a retry waits for the input to actually move, or for `dirty`, which
-# is how a disk change says the same input may now produce a different result.
+# root. So a retry waits for the input to move, in a buffer or on disk.
 fun snapshot_stale(r: *Root) bool {
-    if (r.dirty)                                  { ret true; }
-    if (r.input_revision == r.attempted_revision) { ret false; }
-    if (!r.loaded)                                { ret true; }
-    ret r.input_revision != r.snapshot_revision;
+    ret r.input_revision != r.attempted_revision;
 }
 
-# what `pump` did, so the caller knows whether diagnostics moved
-pub val PUMP_IDLE:    u8 = 0;
+# what `pump` did, so the caller knows whether diagnostics moved: nothing
+pub val PUMP_IDLE: u8 = 0;
+# a snapshot was swapped in
 pub val PUMP_SWAPPED: u8 = 1;
 
 # collect a finished rebuild and start the next one
@@ -1551,26 +1729,26 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
 
     val done: ptr = build.take(?w.builder);
     if (done != nil) {
-        val idx:    u32  = w.building_root;
-        val warmup: bool = (done::*BuildOutput).warmup;
-        w.building = false;
-        if (idx < w.root_cap && w.roots[idx].path != nil) {
-            if (apply_build(w, ?w.roots[idx], done::*BuildOutput) && !warmup) { moved = PUMP_SWAPPED; }
+        val r:      *Root = w.building;
+        val warmup: bool  = (done::*BuildOutput).warmup;
+        w.building = nil;
+        if (r != nil && r.path != nil) {
+            if (apply_build(w, r, done::*BuildOutput) && !warmup) { moved = PUMP_SWAPPED; }
         }
         or { free_build_output(done::*BuildOutput); }
     }
     or {
         # a run that produced nothing frees the slot without a result
-        if (w.building && !build.busy(?w.builder)) { w.building = false; }
+        if (w.building != nil && !build.busy(?w.builder)) { w.building = nil; }
     }
 
     trim_worlds(w);
     if (w.roots == nil || build.busy(?w.builder)) { ret moved; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && r.loaded && snapshot_stale(r)) {
-            if (schedule_build(w, r, i, false)) { ret moved; }
+            if (schedule_build(w, r, false)) { ret moved; }
         }
         i = i + 1;
     }
@@ -1581,9 +1759,9 @@ pub fun pump(w: *Workspace, idle: bool) u8 {
     # later one. the result swaps in like any other, and reports nothing
     i = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && r.loaded && r.spare_cold) {
-            if (schedule_build(w, r, i, true)) { ret moved; }
+            if (schedule_build(w, r, true)) { ret moved; }
         }
         i = i + 1;
     }
@@ -1603,17 +1781,16 @@ fun trim_worlds(w: *Workspace) {
         var oldest: u32 = w.root_cap;
         var i:      u32 = 0;
         for (i < w.root_cap) {
-            val r: *Root = ?w.roots[i];
+            val r: *Root = w.roots[i];
             if (r.path != nil && r.target != nil) {
                 held = held + 1;
-                val busy: bool = w.building && w.building_root == i;
-                if (!busy && (oldest == w.root_cap || r.used_ns < w.roots[oldest].used_ns)) { oldest = i; }
+                if (w.building != r && (oldest == w.root_cap || r.used_ns < w.roots[oldest].used_ns)) { oldest = i; }
             }
             i = i + 1;
         }
         if (held <= bound || oldest == w.root_cap) { ret; }
         trace.logf("project: releasing the world of {} under {}", w.roots[oldest].path, w.roots[oldest].target);
-        free_root(w, ?w.roots[oldest]);
+        free_root(w, w.roots[oldest]);
     }
 }
 
@@ -1668,7 +1845,7 @@ fun snapshot_mod_paths(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, sn
             i = i + 1;
             cnt;
         }
-        val opt_sources_entry: opt[*src.SourceFile] = src.get(sn.sources, res_project_module_file.ok);
+        val opt_sources_entry: opt[*src.SourceFile] = src.get(sn.stores.sources, res_project_module_file.ok);
         if (sel opt_sources_entry.none) {
             free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
             ret res[bool, str].err{"project: loaded module source is unavailable"};
@@ -1678,12 +1855,12 @@ fun snapshot_mod_paths(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, sn
             free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
             ret res[bool, str].err{fail.describe(res_project_module_fqn.err)};
         }
-        val res_interner_added: res[intern.StrId, allocator.Error] = intern.add(sn.interner, res_project_module_fqn.ok);
+        val res_interner_added: res[intern.StrId, allocator.Error] = intern.add(sn.stores.interner, res_project_module_fqn.ok);
         if (sel res_interner_added.err) {
             free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
             ret res[bool, str].err{lalloc.text(res_interner_added.err)};
         }
-        ids[i]   = lmodule.stable_module_id_lookup(?sn.modules, res_interner_added.ok);
+        ids[i]   = lmodule.stable_module_id_lookup(sn.stores.modules, res_interner_added.ok);
         paths[i] = uris.normalize(alloc, opt_sources_entry.some.path);
         if (paths[i] == nil) {
             free_path_snapshot(alloc, paths, ids, files, fingerprints, n, i);
@@ -1705,7 +1882,7 @@ fun snapshot_mod_paths(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, sn
     }
     o.mod_splits = res_splits.ok;
     val read: intern.StrId = editor.project_target(snap);
-    if (!intern.str_is_nil(read)) { o.read_target = dup_str(alloc, intern.text(sn.interner, read)); }
+    if (!intern.str_is_nil(read)) { o.read_target = dup_str(alloc, intern.text(sn.stores.interner, read)); }
     o.mod_paths        = paths;
     o.mod_ids          = ids;
     o.mod_files        = files;
@@ -1736,7 +1913,7 @@ fun snapshot_routes(alloc: *Allocator, sn: *sess.Session, snap: *editor.ProjectS
     i = 0;
     for (i < n) {
         if (!intern.str_is_nil(ids[i])) {
-            routes[i] = dup_str(alloc, intern.text(sn.interner, ids[i]));
+            routes[i] = dup_str(alloc, intern.text(sn.stores.interner, ids[i]));
             if (routes[i] == nil) {
                 free_routes(alloc, routes, n);
                 ret res[*str, str].err{"project: failed to record a module's target"};
@@ -1786,7 +1963,7 @@ fun snapshot_splits(alloc: *Allocator, sn: *sess.Session, in: *BuildInput, snap:
                 }
                 k = 0;
                 for (k < names.len) {
-                    splits[i].names[k] = dup_str(alloc, intern.text(sn.interner, names.data[k]));
+                    splits[i].names[k] = dup_str(alloc, intern.text(sn.stores.interner, names.data[k]));
                     if (splits[i].names[k] == nil) {
                         free_splits(alloc, splits, n);
                         ret res[*Splits, str].err{"project: failed to record an artifact"};
@@ -1854,49 +2031,75 @@ fun free_mod_paths(w: *Workspace, r: *Root) {
     r.mod_path_count   = 0;
 }
 
-# mark `r` stale when its manifest or lockfile changed on
-# disk since the last load attempt - the conservative fallback for clients that
-# do not deliver `workspace/didChangeWatchedFiles`, and the retry path for a
-# root whose previous load failed. watcher delivery improves latency but does
-# not disable this correctness fallback. a no-op when nothing changed.
-#
-# Marking, not rebuilding: this runs on the analysis thread inside a request,
-# and `refresh_inputs` is what decides whether the rebuild it implies can go
-# off-thread.
+# reconcile `r` with its files on disk, at most once per 250 ms - the fallback
+# for clients that do not deliver `workspace/didChangeWatchedFiles`, and the
+# retry path for a root whose previous load failed. watcher delivery improves
+# latency but does not disable it
 fun maybe_reload(w: *Workspace, r: *Root) {
     val now: i64 = trace.now_ns();
     if (now == 0) { ret; }
 
-    if (!r.dirty && r.last_disk_scan_ns != 0 && now - r.last_disk_scan_ns < 250000000) { ret; }
-    r.last_disk_scan_ns = now;
+    if (r.last_disk_scan_ns != 0 && now - r.last_disk_scan_ns < 250000000) { ret; }
+    reconcile_disk(w, r);
+}
+
+# advance `r`'s input revision when its files have changed on disk
+#
+# Stamping, not rebuilding: this runs on the analysis thread inside a request,
+# and `refresh_inputs` is what decides whether the rebuild it implies can go
+# off-thread.
+fun reconcile_disk(w: *Workspace, r: *Root) {
+    r.last_disk_scan_ns = trace.now_ns();
+    if (observe_disk(w, r)) { r.input_revision = documents.stamp(w.docs); }
+}
+
+# record what `r`'s manifest, lockfile and modules look like on disk, and whether
+# any differs from what was recorded. every one is recorded, so one change is
+# reported once
+fun observe_disk(w: *Workspace, r: *Root) bool {
     var man:  i64 = 0;
     var lock: i64 = 0;
     stat_mtimes(w.alloc, r.path, ?man, ?lock);
     var changed: bool = man != r.man_mtime || lock != r.lock_mtime;
-    var i:       u32  = 0;
-    for (!changed && i < r.mod_path_count) {
+    r.man_mtime  = man;
+    r.lock_mtime = lock;
+
+    var i: u32 = 0;
+    for (i < r.mod_path_count) {
         if (r.mod_paths[i] != nil
             && !fingerprint_matches(r.mod_paths[i], ?r.mod_fingerprints[i])) { changed = true; }
         i = i + 1;
     }
-    if (!changed) { ret; }
-    r.dirty = true;
+    ret changed;
+}
+
+# bring the root of `uri` up to date with disk now, whenever it was last scanned,
+# so a request that needs a current root can tell that it is not one. never
+# builds, so it is safe on any request
+# ---
+# w:   the workspace
+# uri: a document of the root, open or not, or nil
+pub fun reconcile(w: *Workspace, uri: str) {
+    val root: *Root = root_for_loaded(w, uri);
+    if (root == nil) { ret; }
+    reconcile_disk(w, root);
 }
 
 # load every root whose last load failed and whose files have changed since
 #
-# A root with a snapshot is rebuilt by `pump` once a change marks it dirty. A
+# A root with a snapshot is rebuilt by `pump` once its input moves. A
 # root without one is otherwise retried only when a request reaches it, so a
 # manifest fixed outside the editor would keep showing its refusal until then.
 # A retry that is refused again counts too: the reason its buffers show can move.
 # ---
+# w:   the workspace
 # ret: whether any root was retried
 pub fun retry_failed(w: *Workspace) bool {
     var any: bool = false;
     var i:   u32  = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
-        if (r.path != nil && r.s != nil && !r.loaded && r.dirty) {
+        val r: *Root = w.roots[i];
+        if (r.path != nil && r.s != nil && !r.loaded && snapshot_stale(r)) {
             try_load(w, r);
             any = true;
         }
@@ -1917,30 +2120,24 @@ pub fun retry_failed(w: *Workspace) bool {
 fun refresh_inputs(w: *Workspace, r: *Root) res[bool, str] {
     if (!snapshot_stale(r)) { ret res[bool, str].ok{r.loaded}; }
     if (r.loaded) {
-        schedule_build(w, r, root_index(w, r), false);
+        schedule_build(w, r, false);
         ret res[bool, str].ok{true};
     }
     try_load(w, r);
     ret res[bool, str].ok{r.loaded};
 }
 
-# a root's slot index, or root_cap when it is not one of ours
-fun root_index(w: *Workspace, r: *Root) u32 {
-    var i: u32 = 0;
-    for (i < w.root_cap) {
-        if (?w.roots[i] == r) { ret i; }
-        i = i + 1;
-    }
-    ret w.root_cap;
-}
-
 # mirror a changed document into every already-tracked root it belongs to and
 # mark those snapshots stale. a not-yet-tracked root picks it up during load.
+# ---
+# w:   the workspace
+# d:   the open document
+# ret: ok
 pub fun document_changed(w: *Workspace, d: *documents.Document) res[bool, str] {
     if (d == nil || d.path == nil || w.roots == nil) { ret res[bool, str].ok{true}; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
             r.input_revision = d.revision;
         }
@@ -1951,11 +2148,14 @@ pub fun document_changed(w: *Workspace, d: *documents.Document) res[bool, str] {
 
 # mark every root a closing document belonged to stale. the serving snapshot
 # keeps reading the buffer's last text until the rebuild, which reads the file
+# ---
+# w: the workspace
+# d: the open document
 pub fun document_closed(w: *Workspace, d: *documents.Document) {
     if (d == nil || d.path == nil || w.roots == nil) { ret; }
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && r.s != nil && document_belongs(w, r, d.path)) {
             r.input_revision = d.revision;
         }
@@ -1963,11 +2163,10 @@ pub fun document_closed(w: *Workspace, d: *documents.Document) {
     }
 }
 
-# drop every loaded root whose tree contains the changed file, so
-# the next request rebuilds it from disk. the LSP trigger is
-# `workspace/didChangeWatchedFiles`; a changed `mach.toml` / `mach.lock` or any
-# source under a root (including a vendored dependency under `dep/`) invalidates
-# that root. each dropped root's cached results are evicted per-root by free_root
+# advance the input revision of every root whose tree or graph holds the changed
+# file: the LSP triggers are `workspace/didChangeWatchedFiles` and a save. the
+# serving snapshot is kept, and answers until the rebuild this schedules has
+# produced a replacement
 # ---
 # w:   the workspace
 # uri: the URI of the changed file
@@ -1978,15 +2177,13 @@ pub fun invalidate_uri(w: *Workspace, uri: str) {
 
     var i: u32 = 0;
     for (i < w.root_cap) {
-        val r: *Root = ?w.roots[i];
+        val r: *Root = w.roots[i];
         if (r.path != nil && (root_covers(w, norm, r.path)
             || has_module_for_norm(module_for_norm(r, norm)))) {
-            # the snapshot is kept, not dropped: it is what answers requests
-            # until the rebuild this schedules has actually produced a
-            # replacement, and a root left with nothing serves nothing
-            r.man_mtime  = 0 - 1;
-            r.lock_mtime = 0 - 1;
-            r.dirty      = true;
+            # the client's word is enough, whatever a stat says. what is on disk
+            # is recorded too, so the next scan does not report it again
+            observe_disk(w, r);
+            r.input_revision = documents.stamp(w.docs);
         }
         i = i + 1;
     }
@@ -2004,6 +2201,7 @@ fun root_covers(w: *Workspace, file_norm: str, root_path: str) bool {
     ret covered;
 }
 
+# whether the root `r` mirrors the open document at `path`: it lies in that project or in its loaded graph
 fun document_belongs(w: *Workspace, r: *Root, path: str) bool {
     val own: str = project_root_for(w.alloc, path);
     if (own != nil && str_equals(own, r.path)) {
@@ -2016,7 +2214,7 @@ fun document_belongs(w: *Workspace, r: *Root, path: str) bool {
     }
     # Before the first successful graph there are no retained module paths to
     # identify an open vendored dependency. Its declaring ancestor is the only
-    # additional root allowed to mirror it; unrelated nested projects remain
+    # additional root allowed to mirror it. Unrelated nested projects remain
     # isolated.
     var vendored: bool = false;
     if (own != nil && r.mod_path_count == 0) { vendored = vendors_enclosing(w, r.path, own); }
@@ -2042,7 +2240,7 @@ pub fun root_covers_document(w: *Workspace, r: *Root, d: *documents.Document) bo
 # release a root's retained snapshots, source index, Sessions, and owned path
 fun free_root(w: *Workspace, r: *Root) {
     free_windows(w, r);
-    free_root_graph(w, r);
+    free_root_graph(r);
     free_mod_paths(w, r);
     if (r.spare_has_snap) {
         release_snapshot(?r.spare_snap);
@@ -2056,23 +2254,19 @@ fun free_root(w: *Workspace, r: *Root) {
     if (r.target != nil)      { strutil.str_free(w.alloc, r.target); }
     if (r.lead != nil)        { strutil.str_free(w.alloc, r.lead); }
     if (r.read_target != nil) { strutil.str_free(w.alloc, r.read_target); }
+    if (r.failure != nil)     { strutil.str_free(w.alloc, r.failure); }
+    editor.envelope_dnit(?r.refusal);
     notes.dnit(w.alloc, ?r.manifest_notes);
     reset_slot(r);
 }
 
 # release the retained snapshot while preserving the root, Session, and last
 # successful source index so a failed rebuild can detect a later disk repair
-fun free_root_graph(w: *Workspace, r: *Root) {
+fun free_root_graph(r: *Root) {
     if (r.loaded) {
         release_snapshot(?r.snap);
         r.loaded = false;
     }
-}
-
-# snapshot the root's manifest / lockfile mtimes for the
-# conservative reload check
-fun record_mtimes(w: *Workspace, r: *Root) {
-    stat_mtimes(w.alloc, r.path, ?r.man_mtime, ?r.lock_mtime);
 }
 
 # write the mtimes of `<root_path>/mach.toml` and
@@ -2138,11 +2332,11 @@ fun unknown_fingerprint() SourceFingerprint {
 fun verified_fingerprint(alloc: *Allocator, in: *BuildInput, file: *src.SourceFile, path: str) SourceFingerprint {
     val fp: SourceFingerprint = file_fingerprint(path);
     if (input_buffers(in, path)) { ret fp; }
-    val res_read_string: res[str, fs.FsError] = fs.read_string(alloc, path);
-    var same:            bool                 = false;
-    if (sel res_read_string.ok) {
-        same = str_equals(res_read_string.ok, file.text);
-        strutil.str_free(alloc, res_read_string.ok);
+    val res_text: res[source_text.Text, fs.FsError] = source_text.read(alloc, path);
+    var same:     bool                              = false;
+    if (sel res_text.ok) {
+        same = str_equals(res_text.ok.data, file.text);
+        strutil.str_free(alloc, res_text.ok.data);
     }
     if (same) { ret fp; }
     ret unknown_fingerprint();
@@ -2165,7 +2359,7 @@ fun fingerprint_matches(path: str, prev: *SourceFingerprint) bool {
 
 # where symbol `sym` is declared, as an Ast / SourceFile / URI triple.
 # a buffer-local symbol (origin equals the buffer's module) reports against the
-# request buffer; a cross-module symbol reports against the defining dependency
+# request buffer. a cross-module symbol reports against the defining dependency
 # module's on-disk file, read from `root`'s own project module array (whose ids
 # are private to that root), with a freshly built `file://` URI the caller must
 # free (see `free_site`). none when there is no project, or the defining module
@@ -2226,7 +2420,7 @@ pub fun defining_symbol_in(root: *Root, sym: *rslv.Symbol) *rslv.Symbol {
 # the defining module's own symbol for `sym`. a `use` or `fwd` binding names
 # its definition by canonical name and kind and carries no DeclId of its own
 # (a `use` binding is SYM_IMPORTED over `definition_kind`, a `fwd` binding
-# carries the definition's kind directly); the origin module's table holds
+# carries the definition's kind directly). the origin module's table holds
 # the declaration-bearing symbol
 # ---
 # rr:  the origin module's resolve result
@@ -2254,10 +2448,10 @@ fun defining_symbol(rr: *rslv.ResolveResult, sym: *rslv.Symbol) *rslv.Symbol {
 # w:    the workspace
 # root: the loaded root whose session `fid` belongs to
 # fid:  a file id in that session
-# ret:  the pairing; its file is nil when `fid` is unknown
+# ret:  the pairing. its file is nil when `fid` is unknown
 pub fun file_text(w: *Workspace, root: *Root, fid: src.FileId) positions.Text {
     if (root == nil || !root.loaded) { ret positions.text_of(nil); }
-    val opt_sources_entry: opt[*src.SourceFile] = src.get(root.s.sources, fid);
+    val opt_sources_entry: opt[*src.SourceFile] = src.get(root.s.stores.sources, fid);
     if (sel opt_sources_entry.none) { ret positions.text_of(nil); }
     val opt_module_for_file: opt[u32] = module_for_file(root, fid);
     if (sel opt_module_for_file.none) { ret positions.text_of(opt_sources_entry.some); }
@@ -2293,7 +2487,11 @@ fun module_index(root: *Root, mid: lmodule.StableModuleId) opt[u32] {
 }
 
 # the identity of the module at snapshot index `i` in [0, module_count), the
-# id its symbols carry as their origin; nil when there is none
+# id its symbols carry as their origin. nil when there is none
+# ---
+# root: a root, or nil
+# i:    a snapshot module index
+# ret:  the module's identity, or the nil id
 pub fun module_id_at(root: *Root, i: u32) lmodule.StableModuleId {
     if (!module_live(root, i)) { ret lmodule.STABLE_MODULE_NIL; }
     ret root.mod_ids[i];
@@ -2302,7 +2500,7 @@ pub fun module_id_at(root: *Root, i: u32) lmodule.StableModuleId {
 # the source file the module at snapshot index `i` was read from, or none
 fun module_source(root: *Root, i: u32) opt[*src.SourceFile] {
     if (!module_live(root, i)) { ret opt[*src.SourceFile].none{}; }
-    ret src.get(root.s.sources, root.mod_files[i]);
+    ret src.get(root.s.stores.sources, root.mod_files[i]);
 }
 
 # a snapshot module's products: its tree, resolve and sema results, each nil
@@ -2378,7 +2576,16 @@ pub rec ModuleView {
 
 # compiler-owned snapshot of one open document.
 # ---
-# stale:    the snapshot predates the document's current text; `text` then maps
+# root:     the root that analyzes it
+# module:   its module's identity there
+# a:        the module's parsed Ast
+# rr:       its resolve result
+# sr:       its sema result, or nil when sema did not run
+# text:     the analyzed file, read against the client's buffer when stale
+# interner: the session's string interner
+# revision: the input revision the snapshot captured
+# file_id:  the module's source file in that session
+# stale:    the snapshot predates the document's current text. `text` then maps
 #           the snapshot's offsets into the client's buffer
 # parse_ok: the snapshot's own parse of this module was accepted
 pub rec DocumentView {
@@ -2402,7 +2609,7 @@ pub rec DocumentView {
 # still returned, marked `stale`, with its `text` read against the client's
 # buffer: every offset it reports is carried through the one window where the
 # two texts differ, and nothing inside that window crosses. A feature that
-# can answer from earlier semantics does so with no further knowledge; one that
+# can answer from earlier semantics does so with no further knowledge. One that
 # cannot - a rename, a reference list - refuses a stale view, and the server
 # holds it until the rebuild already scheduled here lands.
 #
@@ -2413,23 +2620,13 @@ pub rec DocumentView {
 # permanently stale with nothing left to schedule. Keyed on the document, a
 # failed rebuild leaves every buffer the last good snapshot still describes
 # exactly where it was, which is what "a failure keeps serving" has to mean.
+# ---
+# w:   the workspace
+# d:   the open document
+# ret: the view, or why there is none
 pub fun document_view(w: *Workspace, d: *documents.Document) res[DocumentView, str] {
     val root: *Root = root_for(w, d.uri);
     if (root == nil || !root.loaded) { ret res[DocumentView, str].err{"project: document has no compiler project"}; }
-    ret view_from_root(w, root, d);
-}
-
-# return a document view only when an already-loaded project captured its latest
-# input; this never loads, rebuilds, or runs sema and is safe on notifications
-# ---
-# w:   workspace containing retained roots
-# d:   live document
-# ret: current compiler view, or an error requiring fallback diagnostics
-pub fun document_view_loaded(w: *Workspace, d: *documents.Document) res[DocumentView, str] {
-    val root: *Root = root_for_loaded(w, d.uri);
-    if (root == nil || !root.loaded || d.revision > root.snapshot_revision) {
-        ret res[DocumentView, str].err{"project: no current loaded snapshot"};
-    }
     ret view_from_root(w, root, d);
 }
 
@@ -2448,41 +2645,100 @@ pub fun root_current(root: *Root) bool {
 }
 
 # whether `d`'s text has moved past the snapshot that analyzes it
+# ---
+# w:   the workspace
+# d:   the open document
+# ret: true when the text is newer than the loaded snapshot
 pub fun document_behind(w: *Workspace, d: *documents.Document) bool {
     val root: *Root = root_for_loaded(w, d.uri);
     if (root == nil || !root.loaded) { ret false; }
     ret d.revision > root.snapshot_revision;
 }
 
-# start the build that will bring `d`'s root up to date, when the slot is free.
-# never swaps a snapshot in, so it is safe while a request's tree is live
-pub fun catch_up(w: *Workspace, d: *documents.Document) {
-    val root: *Root = root_for_loaded(w, d.uri);
+# start the build that will bring the root of `uri` up to date, when the slot is
+# free. never swaps a snapshot in, so it is safe while a request's tree is live
+# ---
+# w:   the workspace
+# uri: a document of the root
+pub fun catch_up(w: *Workspace, uri: str) {
+    val root: *Root = root_for_loaded(w, uri);
     if (root == nil || !root.loaded || !snapshot_stale(root)) { ret; }
-    schedule_build(w, root, root_index(w, root), false);
+    schedule_build(w, root, false);
 }
 
-# whether a request on `d` that needs a current root can wait for one: the root
+# whether a request on `uri` that needs a current root can wait for one: the root
 # is behind, and a build that would bring it up to date is scheduled or running.
 # a failed attempt at this input is not pending, and waiting for it would wait
 # forever
 # ---
 # w:   the workspace
-# d:   an open document
-# ret: true when a current snapshot for `d`'s root is on its way
-pub fun current_pending(w: *Workspace, d: *documents.Document) bool {
-    val root: *Root = root_for_loaded(w, d.uri);
+# uri: a document of the root, open or not, or nil
+# ret: true when a current snapshot for its root is on its way
+pub fun current_pending(w: *Workspace, uri: str) bool {
+    val root: *Root = root_for_loaded(w, uri);
     if (root == nil || root_current(root)) { ret false; }
     if (snapshot_stale(root))              { ret true; }
-    ret w.building && w.building_root == root_index(w, root);
+    ret w.building == root;
 }
 
+# why nothing about `uri` can be answered from a snapshot that covers its buffers, or nil when
+# one covers it
+#
+# Asked once no such snapshot is on its way. The text is what the last build was refused with
+# when there is one, and is good until the next refusal.
+# ---
+# w:   the workspace
+# uri: a document inside a project
+# ret: the reason, borrowed, or nil
+pub fun refusal(w: *Workspace, uri: str) str {
+    var root: *Root = root_for_loaded(w, uri);
+    if (root == nil) { root = unloaded_root(w, uri); }
+    if (root == nil) { ret "the document's project is not loaded"; }
+    if (root_current(root)) {
+        val doc: *documents.Document = documents.find(w.docs, uri);
+        if (doc == nil) { ret nil; }
+        val opt_module: opt[u32] = module_for_norm(root, doc.path);
+        if (sel opt_module.none) { ret "the document is not a module of the project's build"; }
+        ret nil;
+    }
+    if (root.failure == nil) { ret "the project could not be rebuilt from its open documents"; }
+    if (w.refused != nil)    { strutil.str_free(w.alloc, w.refused); }
+    w.refused = nil;
+    val res_text: res[str, format.FormatError] = format.sprint(w.alloc, "the project does not load: {}", root.failure);
+    if (sel res_text.err) { ret "the project does not load"; }
+    w.refused = res_text.ok;
+    ret w.refused;
+}
+
+# the tracked root of the project holding `uri`, for a project no loaded root answers for: one whose
+# first load was refused holds its failure in a slot that never loaded. nil when it was never tried
+fun unloaded_root(w: *Workspace, uri: str) *Root {
+    val path: str = document_root(w, uri);
+    if (path == nil) { ret nil; }
+    fin { strutil.str_free(w.alloc, path); }
+    ret find_root(w, path);
+}
+
+# what kept the project of the document at `uri` from loading, whose own analysis nothing stands in for
+# ---
+# w:   the workspace
+# uri: a document inside a project
+# ret: the refusal, borrowed until the project is built again, or nil when a loaded root answers for the
+#      document or no load of its project has been refused
+pub fun load_refusal(w: *Workspace, uri: str) *editor.Envelope {
+    if (root_for_loaded(w, uri) != nil) { ret nil; }
+    val root: *Root = unloaded_root(w, uri);
+    if (root == nil || root.refusal.alloc == nil) { ret nil; }
+    ret ?root.refusal;
+}
+
+# the view `document_view` answers, of the document `d` in the loaded `root`
 fun view_from_root(w: *Workspace, root: *Root, d: *documents.Document) res[DocumentView, str] {
     val opt_module_for_norm: opt[u32] = module_for_norm(root, d.path);
     if (sel opt_module_for_norm.none) { ret res[DocumentView, str].err{"project: document module was not loaded"}; }
     val mi: u32 = opt_module_for_norm.some;
     # a module whose own parse was rejected carries its tree and resolve result
-    # but no sema product; the view says so through a nil `sr` rather than
+    # but no sema product. the view says so through a nil `sr` rather than
     # falling back to single-buffer analysis
     val a:  *ast.Ast            = module_ast(root, mi);
     val rr: *rslv.ResolveResult = module_resolve(root, mi);
@@ -2498,7 +2754,7 @@ fun view_from_root(w: *Workspace, root: *Root, d: *documents.Document) res[Docum
     v.stale  = d.revision > root.snapshot_revision;
     v.text   = positions.text_of(opt_module_source.some);
     if (v.stale) { v.text = positions.text_against(opt_module_source.some, documents.live_file(w.docs, d), module_windows(w, root, mi, opt_module_source.some, d)); }
-    v.interner = root.s.interner;
+    v.interner = root.s.stores.interner;
     v.revision = root.snapshot_revision;
     v.file_id  = root.mod_files[mi];
     v.parse_ok = module_parse_ok(root, mi);
@@ -2540,7 +2796,37 @@ pub fun module_view(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) opt
     ret opt[ModuleView].some{v};
 }
 
-# where loaded module `mid`'s snapshot text differs from `d`'s current buffer,
+# as `module_view`, for every loaded module that has a tree
+#
+# The load reads the union of what every declared target reaches, and `rr` and `sr` are nil for a
+# module this root's own target does not.
+# ---
+# w:    the workspace
+# root: the root governing the request, or nil
+# mid:  a loaded module id
+# ret:  some(ModuleView), or none when the module has no tree or no source
+pub fun module_tree(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) opt[ModuleView] {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret opt[ModuleView].none{}; }
+    val i:          u32                  = opt_module_index.some;
+    val opt_source: opt[*src.SourceFile] = module_source(root, i);
+    if (sel opt_source.none) { ret opt[ModuleView].none{}; }
+    val a: *ast.Ast = module_ast(root, i);
+    if (a == nil) { ret opt[ModuleView].none{}; }
+    ret opt[ModuleView].some{ModuleView{
+        a:    a, rr: module_resolve(root, i), sr: module_sema(root, i),
+        text: module_text(w, root, i, opt_source.some), file_id: root.mod_files[i]
+    }};
+}
+
+# whether the snapshot's parse of loaded module `mid` was accepted, so its tree holds all of it
+pub fun module_parsed(root: *Root, mid: lmodule.StableModuleId) bool {
+    val opt_module_index: opt[u32] = module_index(root, mid);
+    if (sel opt_module_index.none) { ret false; }
+    ret module_parse_ok(root, opt_module_index.some);
+}
+
+# where loaded module `mi`'s snapshot text differs from `d`'s current buffer,
 # computed once per document revision for this snapshot, or nil when it cannot
 # be computed
 #
@@ -2550,7 +2836,7 @@ pub fun module_view(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) opt
 # ---
 # w:    the workspace
 # root: the loaded root
-# mid:  the module
+# mi:   the module's index among the root's loaded modules
 # file: the module's snapshot source
 # d:    the open document holding the module
 # ret:  the windows, or nil
@@ -2580,7 +2866,7 @@ fun module_windows(w: *Workspace, root: *Root, mi: u32, file: *src.SourceFile, d
     val slot: *textdiff.Windows = ?root.wins[mi];
     if (root.wins_rev[mi] == d.revision) { ret slot; }
     root.wins_rev[mi] = 0;
-    if (!textdiff.compute(w.alloc, file, str_len(file.text), live, str_len(live.text), slot)) { ret nil; }
+    if (!textdiff.compute(w.alloc, file, file.lines.n, live, live.lines.n, slot)) { ret nil; }
     root.wins_rev[mi] = d.revision;
     ret slot;
 }
@@ -2600,7 +2886,7 @@ fun free_windows(w: *Workspace, r: *Root) {
     r.wins_len = 0;
 }
 
-# loaded module `mid`'s source read against the client's buffer, when an open
+# loaded module `mi`'s source read against the client's buffer, when an open
 # document holds that module and has moved past the snapshot
 #
 # Every Text a feature can report through is built here or in `view_from_root`,
@@ -2609,7 +2895,7 @@ fun free_windows(w: *Workspace, r: *Root) {
 # ---
 # w:    the workspace
 # root: the loaded root
-# mid:  the module
+# mi:   the module's index among the root's loaded modules
 # file: the module's snapshot source
 # ret:  the pairing
 fun module_text(w: *Workspace, root: *Root, mi: u32, file: *src.SourceFile) positions.Text {
@@ -2692,6 +2978,9 @@ pub fun type_ref_of(sr: *sema_product.SemaResult, tid: id.TypeId) type_kind.Type
 # ---
 # origin:       ModuleId of the declaring module
 # decl:         DeclId of the rec / uni declaration in `origin`'s Ast
+# file:         FileId of the declaring module's source
+# name:         the declared name
+# name_span:    where the declaration spells it
 # a:            the declaring module's parsed Ast (field spans index into it)
 # text:         SourceFile backing `a`, paired with its length
 # fields_start: start index into `a.typed_names` of the first field
@@ -2733,7 +3022,7 @@ pub fun record_decl(w: *Workspace, root: *Root, tid: type_kind.TypeId) opt[Recor
     if (sel opt_module_for_file.none) { ret opt[RecordSite].none{}; }
     val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_for_file.some);
     if (sel opt_module_source.none) { ret opt[RecordSite].none{}; }
-    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_ast(root, opt_module_for_file.some), positions.text_of(opt_module_source.some), root.s.interner, n);
+    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_resolve(root, opt_module_for_file.some), n);
     if (sel opt_decl.none) { ret opt[RecordSite].none{}; }
     ret record_site_from(root.mod_ids[opt_module_for_file.some], opt_decl.some, root.mod_files[opt_module_for_file.some], n.name, module_ast(root, opt_module_for_file.some), module_text(w, root, opt_module_for_file.some, opt_module_source.some));
 }
@@ -2743,21 +3032,23 @@ pub fun record_decl(w: *Workspace, root: *Root, tid: type_kind.TypeId) opt[Recor
 # module id (`own`), which is not in the loaded module array, so `record_decl`
 # alone would miss a field access on a record the edited buffer itself declares.
 # when the nominal's origin is `own`, the declaration is read from the buffer's
-# live Ast / text (`own_a` / `own_text`); otherwise it defers to a loaded module
+# live Ast / text (`own_a` / `own_text`). otherwise it defers to a loaded module
 # ---
 # w:        the workspace
 # root:     the root the type was resolved under, or nil
 # own:      the buffer's own module id
+# own_fid:  the buffer's file id
 # own_a:    the buffer's live Ast
+# own_rr:   the buffer's resolution, or nil
 # own_text: the buffer's text, as the request reads it
 # tid:      a TypeId, typically read from a SemaResult via `type_of`
 # ret:      some(RecordSite), or none
-pub fun record_decl_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_text: positions.Text, tid: type_kind.TypeId) opt[RecordSite] {
+pub fun record_decl_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_rr: *rslv.ResolveResult, own_text: positions.Text, tid: type_kind.TypeId) opt[RecordSite] {
     val opt_nominal_of_tid: opt[mtypes.Nominal] = nominal_of_tid(w, root, tid);
     if (sel opt_nominal_of_tid.none) { ret opt[RecordSite].none{}; }
     val n: mtypes.Nominal = opt_nominal_of_tid.some;
     if (own_text.file != nil && src.file_same(n.file, own_fid)) {
-        val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(own_a, own_text, interner(w, root), n);
+        val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(own_rr, n);
         if (sel opt_decl.none) { ret opt[RecordSite].none{}; }
         ret record_site_from(own, opt_decl.some, own_fid, n.name, own_a, own_text);
     }
@@ -2772,11 +3063,17 @@ pub fun record_decl_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, 
 # those bytes cross into the snapshot's identity. It admits any type-declaring
 # kind, so a `tag` (whose members are named through the type) resolves as well
 # as a rec / uni. A public symbol that carries its own DeclId is a local
-# declaration; one that does not is a `fwd` re-export, followed to the module
+# declaration. One that does not is a `fwd` re-export, followed to the module
 # that declares it, however many hops sit between them.
+# ---
+# w:          the workspace
+# root:       a loaded root
+# module_fqn: the module's fully qualified name
+# type_name:  a type declared there
+# ret:        where it is declared, or none
 pub fun type_in_module(w: *Workspace, root: *Root, module_fqn: str, type_name: str) opt[TypeSite] {
     if (root == nil || module_fqn == nil || type_name == nil) { ret opt[TypeSite].none{}; }
-    val opt_module_by_fqn: opt[lmodule.StableModuleId] = module_by_fqn(w, root, module_fqn);
+    val opt_module_by_fqn: opt[lmodule.StableModuleId] = module_by_fqn(root, module_fqn);
     if (sel opt_module_by_fqn.none) { ret opt[TypeSite].none{}; }
     val opt_module_view: opt[ModuleView] = module_view(w, root, opt_module_by_fqn.some);
     if (sel opt_module_view.none) { ret opt[TypeSite].none{}; }
@@ -2785,7 +3082,7 @@ pub fun type_in_module(w: *Workspace, root: *Root, module_fqn: str, type_name: s
     var i: u32 = 0;
     for (i < mv.rr.pub_count) {
         val sym:                *rslv.Symbol = ?mv.rr.symbols[i];
-        val opt_interner_entry: opt[str]     = intern.get(root.s.interner, sym.name);
+        val opt_interner_entry: opt[str]     = intern.get(root.s.stores.interner, sym.name);
         if (sel opt_interner_entry.some) {
             if (str_equals(opt_interner_entry.some, type_name)) {
                 val opt_site: opt[TypeSite] = type_site_for_symbol(w, root, opt_module_by_fqn.some, mv, sym);
@@ -2881,16 +3178,17 @@ pub rec TypeSite {
 # own:      the buffer's own module id
 # own_fid:  the buffer's own FileId
 # own_a:    the buffer's live Ast
+# own_rr:   the buffer's resolution, or nil
 # own_text: the buffer's text, as the request reads it
 # tid:      a TypeId, typically read from a SemaResult
 # ret:      some(TypeSite), or none for a type with no nominal declaration
-pub fun type_site_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_text: positions.Text, tid: type_kind.TypeId) opt[TypeSite] {
+pub fun type_site_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, own_fid: src.FileId, own_a: *ast.Ast, own_rr: *rslv.ResolveResult, own_text: positions.Text, tid: type_kind.TypeId) opt[TypeSite] {
     val opt_nominal_of_tid: opt[mtypes.Nominal] = nominal_of_tid(w, root, tid);
     if (sel opt_nominal_of_tid.none) { ret opt[TypeSite].none{}; }
     val n: mtypes.Nominal = opt_nominal_of_tid.some;
 
     if (own_text.file != nil && src.file_same(n.file, own_fid)) {
-        val opt_own_decl: opt[id.DeclId] = mtypes.nominal_decl(own_a, own_text, interner(w, root), n);
+        val opt_own_decl: opt[id.DeclId] = mtypes.nominal_decl(own_rr, n);
         if (sel opt_own_decl.none) { ret opt[TypeSite].none{}; }
         ret type_site_from(own, opt_own_decl.some, own_fid, own_a, own_text);
     }
@@ -2899,7 +3197,7 @@ pub fun type_site_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, ow
     if (sel opt_module_for_file.none) { ret opt[TypeSite].none{}; }
     val opt_module_source: opt[*src.SourceFile] = module_source(root, opt_module_for_file.some);
     if (sel opt_module_source.none) { ret opt[TypeSite].none{}; }
-    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_ast(root, opt_module_for_file.some), positions.text_of(opt_module_source.some), root.s.interner, n);
+    val opt_decl: opt[id.DeclId] = mtypes.nominal_decl(module_resolve(root, opt_module_for_file.some), n);
     if (sel opt_decl.none) { ret opt[TypeSite].none{}; }
     ret type_site_from(root.mod_ids[opt_module_for_file.some], opt_decl.some, root.mod_files[opt_module_for_file.some], module_ast(root, opt_module_for_file.some), module_text(w, root, opt_module_for_file.some, opt_module_source.some));
 }
@@ -2907,6 +3205,13 @@ pub fun type_site_in(w: *Workspace, root: *Root, own: lmodule.StableModuleId, ow
 # build a TypeSite for the decl `decl` in `a` (backed by `file`), or
 # none when the decl is absent or declares no type name. the one place a new
 # type-declaring kind is admitted
+# ---
+# origin: module declaring the type
+# decl:   its declaration
+# fid:    its source file
+# a:      the module's Ast
+# text:   the file and its length
+# ret:    the site
 pub fun type_site_from(origin: lmodule.StableModuleId, decl: id.DeclId, fid: src.FileId, a: *ast.Ast, text: positions.Text) opt[TypeSite] {
     val opt_decl: opt[*adecl.Decl] = ast.get_decl(a, decl);
     if (sel opt_decl.none) { ret opt[TypeSite].none{}; }
@@ -2984,16 +3289,22 @@ pub fun module_uri(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str 
 }
 
 # the diagnostics a root's live snapshot recorded, located through the root's
-# Session sources; nil when no snapshot is live
+# Session sources. nil when no snapshot is live
+# ---
+# root: a root, or nil
+# ret:  its snapshot's diagnostics, or nil
 pub fun diagnostics_of(root: *Root) *diag.DiagnosticStore {
     if (root == nil || !root.loaded) { ret nil; }
-    ret root.snap.diagnostics;
+    ret root.snap.envelope.diagnostics;
 }
 
 # the session a root's types and interners belong to
 #
-# Rendering a type needs the session that interned it; a type id is meaningless
+# Rendering a type needs the session that interned it. a type id is meaningless
 # against any other.
+# ---
+# r:   a root, or nil
+# ret: the session, or nil
 pub fun root_session(r: *Root) *sess.Session {
     if (r == nil) { ret nil; }
     ret r.s;
@@ -3001,35 +3312,51 @@ pub fun root_session(r: *Root) *sess.Session {
 
 # how many root slots the workspace holds
 #
-# Slots are stable addresses, so an index is a durable handle across a walk;
+# Slots are never removed, so an index is a durable handle across a walk.
 # some slots are empty and some hold roots that failed to load.
+# ---
+# w:   the workspace
+# ret: the slot count
 pub fun root_count(w: *Workspace) u32 {
     ret w.root_cap;
 }
 
 # the own world in slot `i`, or nil when the slot is empty or holds a world of
 # another target, whose modules its own world holds too
+# ---
+# w:   the workspace
+# i:   a slot index
+# ret: the own world, or nil
 pub fun root_at(w: *Workspace, i: u32) *Root {
     if (w.roots == nil || i >= w.root_cap) { ret nil; }
-    val r: *Root = ?w.roots[i];
+    val r: *Root = w.roots[i];
     if (r.path == nil || r.s == nil || r.target != nil) { ret nil; }
     ret r;
 }
 
 # the declared target a world of another target reads, or nil for a project's
 # own world and a world led by an artifact
+# ---
+# r:   a root, or nil
+# ret: the target name, or nil
 pub fun world_target(r: *Root) str {
     if (r == nil || r.lead != nil) { ret nil; }
     ret r.target;
 }
 
 # the artifact whose entry a world loads first, or nil
+# ---
+# r:   a root, or nil
+# ret: the artifact name, or nil
 pub fun world_lead(r: *Root) str {
     if (r == nil) { ret nil; }
     ret r.lead;
 }
 
 # whether `r` holds a live snapshot that can be queried without rebuilding
+# ---
+# r:   a root, or nil
+# ret: true when a snapshot is live
 pub fun root_is_loaded(r: *Root) bool {
     if (r == nil) { ret false; }
     ret r.loaded;
@@ -3037,15 +3364,14 @@ pub fun root_is_loaded(r: *Root) bool {
 
 # the interned FQN of a loaded module, or nil
 #
-# The name a module alias stands for. `module_uri` gives where it lives; this
+# The name a module alias stands for. `module_uri` gives where it lives. this
 # gives what it is called, so hover can say `module std.text.string` rather than
 # echoing the `use` line the cursor is already on.
 # ---
-# w:    the workspace
 # root: the root owning the module
 # mid:  module id within that root
 # ret:  borrowed FQN text, or nil when the module is not loaded
-pub fun module_fqn(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str {
+pub fun module_fqn(root: *Root, mid: lmodule.StableModuleId) str {
     val opt_module_index: opt[u32] = module_index(root, mid);
     if (sel opt_module_index.none) { ret nil; }
     val res_project_module_fqn: res[str, fail.Fail] = editor.project_module_fqn(?root.snap, opt_module_index.some);
@@ -3059,11 +3385,10 @@ pub fun module_fqn(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) str 
 # root's snapshot: a `use` typed since the snapshot resolves to nothing there,
 # but the path it names is text, and this finds what that text means here.
 # ---
-# w:    the workspace
 # root: the root to search, or nil
 # fqn:  a module path as written, `std.print`
 # ret:  some(ModuleId), or none when no loaded module has that name
-pub fun module_by_fqn(w: *Workspace, root: *Root, fqn: str) opt[lmodule.StableModuleId] {
+pub fun module_by_fqn(root: *Root, fqn: str) opt[lmodule.StableModuleId] {
     if (root == nil || !root.loaded || fqn == nil) { ret opt[lmodule.StableModuleId].none{}; }
     val opt_project_module_by_fqn: opt[u32] = editor.project_module_by_fqn(?root.snap, fqn);
     if (sel opt_project_module_by_fqn.none) { ret opt[lmodule.StableModuleId].none{}; }
@@ -3118,13 +3443,12 @@ fun module_for_norm(root: *Root, norm: str) opt[u32] {
 
 # whether loaded module `mid` in `root` belongs to the user's
 # own editable project rather than a dependency. False when the whole root is
-# vendored; otherwise the snapshot's own root-membership answer.
+# vendored. Otherwise the snapshot's own root-membership answer.
 # ---
-# w:    the workspace
 # root: the root governing the request, or nil
 # mid:  a loaded module id
 # ret:  true for a project-owned module
-pub fun is_project_module(w: *Workspace, root: *Root, mid: lmodule.StableModuleId) bool {
+pub fun is_project_module(root: *Root, mid: lmodule.StableModuleId) bool {
     val opt_module_index: opt[u32] = module_index(root, mid);
     if (sel opt_module_index.none) { ret false; }
     if (root.vendored)             { ret false; }
@@ -3166,42 +3490,41 @@ pub fun has_project(w: *Workspace, uri: str) bool {
     ret true;
 }
 
-# log the loader error and warn the user through
-# window/showMessage so a manifest that fails to load (a malformed or
-# unparseable mach.toml) is distinguishable from "no project found". the slot
-# itself remembers the failure (tracked + !loaded), so the load is only retried
-# when the manifest / lockfile changes
 # the text to show for a build-layer `Fail`.
 #
-# `lfail.Fail` carries a message only when the failure was NOT already filed
-# as a located diagnostic; a reported failure leaves `message` empty because the
+# `fail.Fail` carries a message only when the failure was NOT already filed
+# as a located diagnostic. a reported failure leaves `message` empty because the
 # compiler's own render step would have printed the diagnostics. the lsp has no
 # render step for a project load, so an empty message would surface as a blank
-# warning - name the channel the detail actually went to instead
-fun fail_message(f: *lfail.Fail) str {
+# warning, so it names the channel the detail actually went to instead
+fun fail_message(f: fail.Fail) str {
     if (sel f.message) { ret "internal compiler error while loading the project"; }
-    val opt_text: opt[str] = lfail.text(@f);
+    val opt_text: opt[str] = fail.text(f);
     if (sel opt_text.some) { ret opt_text.some; }
     ret "the project does not compile; see the diagnostics on its source files";
 }
 
-fun report_load_failure(w: *Workspace, root: str, msg: str) {
-    trace.log("project: failed to load project at ");
-    trace.log(root);
-    trace.log(": ");
-    trace.log(msg);
-    trace.log("\n");
+# log why `r` did not load, and warn the user through window/showMessage when
+# the reason differs from the one they were last told. a load is retried on each
+# edit of a source that broke it, and the same refusal is not news. the warning
+# is what tells a manifest that fails to load apart from "no project found"
+fun report_load_failure(w: *Workspace, r: *Root, msg: str) {
+    trace.logf("project: failed to load project at {}: {}", r.path, msg);
+    if (r.failure != nil && str_equals(r.failure, msg)) { ret; }
+    if (r.failure != nil)                               { strutil.str_free(w.alloc, r.failure); }
+    r.failure = dup_str(w.alloc, msg);
 
-    val lead:         str                       = "mach lsp: failed to load project at ";
-    val sep:          str                       = ": ";
-    val tail:         str                       = " (cross-module features disabled for this project)";
-    val total:        usize                     = str_len(lead) + str_len(root) + str_len(sep) + str_len(msg) + str_len(tail);
+    val lead: str = "mach lsp: failed to load project at ";
+    val sep:  str = ": ";
+    var tail: str = " (cross-module features disabled for this project)";
+    if (r.loaded) { tail = " (answering from the last analysis that loaded)"; }
+    val total:        usize                     = str_len(lead) + str_len(r.path) + str_len(sep) + str_len(msg) + str_len(tail);
     val res_allocate: res[*u8, allocator.Error] = allocate[u8](w.alloc, total + 1);
     if (sel res_allocate.err) { ret; }
     val buf: *u8   = res_allocate.ok;
     var off: usize = 0;
     off      = append(buf, off, lead);
-    off      = append(buf, off, root);
+    off      = append(buf, off, r.path);
     off      = append(buf, off, sep);
     off      = append(buf, off, msg);
     off      = append(buf, off, tail);
@@ -3219,7 +3542,7 @@ fun show_warning(w: *Workspace, text: str) {
     val total:        usize                     = str_len(head) + str_len(qmsg) + str_len(foot);
     val res_allocate: res[*u8, allocator.Error] = allocate[u8](w.alloc, total + 1);
     if (sel res_allocate.err) {
-        json.free_str(qmsg, w.alloc);
+        json.free_str(w.alloc, qmsg);
         ret;
     }
     val buf: *u8   = res_allocate.ok;
@@ -3228,9 +3551,9 @@ fun show_warning(w: *Workspace, text: str) {
     off      = append(buf, off, qmsg);
     off      = append(buf, off, foot);
     buf[off] = 0;
-    transport.send_message(buf::str, w.alloc);
+    transport.send_message(buf::str);
     deallocate[u8](w.alloc, buf, total + 1);
-    json.free_str(qmsg, w.alloc);
+    json.free_str(w.alloc, qmsg);
 }
 
 # the nearest ancestor directory of `file_path` that holds a

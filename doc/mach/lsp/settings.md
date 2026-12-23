@@ -45,10 +45,10 @@ Source: [`src/lsp/settings.mach`](../../../src/lsp/settings.mach)
 | Functions | |
 | :--- | :--- |
 | [`parse`](#parse) | the configuration in an `initialize` request's params |
-| [`dnit`](#dnit) | |
+| [`dnit`](#dnit) | release the strings of `s` and leave them nil |
 | [`effective`](#effective-1) | apply the environment and the defaults under what the client configured |
 | [`settle_trace`](#settle_trace) | apply the environment's trace settings when no `initialize` ever did, so what the trace kept for it is written or dropped |
-| [`effective_dnit`](#effective_dnit) | |
+| [`effective_dnit`](#effective_dnit) | release the strings of `e` and leave them nil |
 | [`lsp_level`](#lsp_level) | the trace level a `$/setTrace` or `initialize.trace` value names: the LSP spelling, where `verbose` is what this server calls bodies |
 
 ---
@@ -140,8 +140,10 @@ quietly, applies the result, and parses again with `report` to write them.
 ### dnit
 
 ```mach
-pub fun dnit(s: *Settings, alloc: *Allocator)
+pub fun dnit(alloc: *Allocator, s: *Settings)
 ```
+
+release the strings of `s` and leave them nil
 
 ### effective
 
@@ -170,8 +172,10 @@ the trace kept for it is written or dropped
 ### effective_dnit
 
 ```mach
-pub fun effective_dnit(e: *Effective, alloc: *Allocator)
+pub fun effective_dnit(alloc: *Allocator, e: *Effective)
 ```
+
+release the strings of `e` and leave them nil
 
 ### lsp_level
 

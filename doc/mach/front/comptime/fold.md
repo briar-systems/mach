@@ -10,7 +10,7 @@ folded results: which operations it admits, and when a result is out of range
 
 Source: [`src/front/comptime/fold.mach`](../../../../src/front/comptime/fold.mach)
 
-Uses types from [`mach.base.float`](../../base/float.md), [`mach.base.wide`](../../base/wide.md), [`mach.target.facts`](../../target/facts.md).
+Uses types from [`mach.base.float`](../../base/float.md), [`mach.target.facts`](../../target/facts.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ the type an operand or a result is read at
 
 ```mach
 pub tag Answer: u8 {
-    folded: [2]mach.base.wide.Wide;
+    folded: [2]u128;
     zero;
     overflow;
     nan;
@@ -70,7 +70,7 @@ what one fold gives
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `folded` | `[2]mach.base.wide.Wide` | its results, at most two, each as the low 128 bits of its value: a float's are its own encoding in its format |
+| `folded` | `[2]u128` | its results, at most two, each as the low 128 bits of its value: a float's are its own encoding in its format |
 | `zero` |  | the folder refused it by a division or remainder by zero |
 | `overflow` |  | the folder refused it by a quotient that does not fit |
 | `nan` |  | the folder refused it by a nan result whose bits the target's rule for its format leaves unknown |
@@ -81,7 +81,7 @@ what one fold gives
 ### fold_op
 
 ```mach
-pub fun fold_op(op: Opcode, k: Kind, x: [3]mach.base.wide.Wide, n: u32, to: opt[Kind], nans: mach.target.facts.Nans) Answer
+pub fun fold_op(op: Opcode, k: Kind, x: [3]u128, n: u32, to: opt[Kind], nans: mach.target.facts.Nans) Answer
 ```
 
 fold `op` over `n` operands of kind `k`, with the immediate type `to` where the row takes one
@@ -99,7 +99,7 @@ fold `op` over `n` operands of kind `k`, with the immediate type `to` where the 
 ### int
 
 ```mach
-pub fun int(op: Opcode, x: mach.base.wide.Wide, y: mach.base.wide.Wide, n: u32) Answer
+pub fun int(op: Opcode, x: u128, y: u128, n: u32) Answer
 ```
 
 an integer operation at comptime's width over one or two operands
@@ -116,7 +116,7 @@ its value in that format, a nan result made by the target's rule `nans`
 ### convert
 
 ```mach
-pub fun convert(op: Opcode, from: Kind, x: mach.base.wide.Wide, to: Kind, nans: mach.target.facts.Nans) Answer
+pub fun convert(op: Opcode, from: Kind, x: u128, to: Kind, nans: mach.target.facts.Nans) Answer
 ```
 
 a conversion of `x`, read as `from`, to `to` by mirl's conversion row `op`, a nan
@@ -125,7 +125,7 @@ result made by the target's rule `nans`
 ### first
 
 ```mach
-pub fun first(a: Answer) mach.base.wide.Wide
+pub fun first(a: Answer) u128
 ```
 
 the first result of a fold the caller knows cannot trap
@@ -149,7 +149,7 @@ the float a fold in `fmt` gave
 ### at_width
 
 ```mach
-pub fun at_width(x: mach.base.wide.Wide, width: u32, signed: bool) mach.base.wide.Wide
+pub fun at_width(x: u128, width: u32, signed: bool) u128
 ```
 
 the bits of `x` cut to `width` and extended back to comptime's width: sign

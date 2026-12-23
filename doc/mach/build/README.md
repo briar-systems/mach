@@ -8,6 +8,7 @@ steps a manifest declares, and tests
 | Module | |
 | :--- | :--- |
 | [`declassified`](declassified.md) | the listing of a checked project's declassifications, which `mach check --declassified` prints: every `:>T` of the project's own source, read off the syntax and the types sema gave it, so it lists what the source states and never what lowering or an instance makes of it |
+| [`destination`](destination.md) | what a cell's one output file, and a tree `mach clean` removes, may not stand on |
 | [`emit`](emit.md) | writing a build's products: objects into `obj/`, the static archive and the linked image |
 | [`engine`](engine.md) | the build engine, which runs a plan cell by cell through its phases |
 | [`outcome`](outcome.md) | what a build produced: artifacts, test dispatchers, declassifications, worst severity |

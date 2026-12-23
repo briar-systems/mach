@@ -2,7 +2,8 @@
 #
 # a runner the target declares, or `--runner`, launches it instead, and a target that is
 # not the host's and has neither is refused. under `--timeout` the program runs in its
-# own process group and is stopped when the time is up.
+# own process group, which has the terminal while it runs, and is stopped when the time
+# is up, or when mach is interrupted.
 
 use mach.base.fail;
 use std_args:        std.args;
@@ -27,11 +28,11 @@ use mach.base.diagnostic;
 use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.duration;
 use mach.cli.args;
-use mach.cli.cmd.build;
-use cli_diagnostic: mach.cli.diagnostic;
 use mach.cli.exit;
+use cli_report: mach.cli.report;
 use mach.cli.util;
 use mach.host;
+use mach.host.interrupt;
 use mach.host.subprocess;
 use mach.manifest.runner;
 use manifest_select: mach.manifest.select;
@@ -56,20 +57,21 @@ val REFUSED: [REFUSED_N]*std_args.Flag = [REFUSED_N]*std_args.Flag{
 };
 
 # `mach run`
-pub val COMMAND: std_args.Command = std_args.Command{name: "run", aliases: args.NO_WORDS, help: "run a built executable, passing arguments after --", usage: "<path> [-- args...]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: std_args.OPERANDS_ANY, passthrough: true};
+pub val COMMAND: std_args.Command = std_args.Command{name: "run", aliases: args.NO_WORDS, help: "run a built executable, passing arguments after --", usage: "<path> [-- args...]", flags: Slice[*std_args.Flag]{data: ?FLAGS[0], size: FLAGS_N}, commands: args.NO_COMMANDS, operand_min: 0, operand_max: 1, passthrough: true};
 # what mach holds `mach run` to beyond the parse
 pub val POLICY: args.Policy = args.Policy{refused: Slice[*std_args.Flag]{data: ?REFUSED[0], size: REFUSED_N}, refusal: "run executes an existing artifact", conflicts: args.NO_CONFLICTS};
 
 # `mach run`: execute the project's already-built binary, forwarding the arguments after
 # `--` to it. a target that declares a `runner` launches the expanded runner followed by
 # the arguments instead, and `--runner <cmd>` replaces it for this run with
-# `<cmd> <binary> <args>`; a target that is not the host's and has neither is refused.
+# `<cmd> <binary> <args>`. a target that is not the host's and has neither is refused.
 # `--timeout <duration>` runs the program in its own process group and terminates it
-# after the duration
+# after the duration, and on an interrupt of mach. the group has the terminal, so the
+# program reads it and its Ctrl-C reaches the program
 # ---
 # cx:  the call
-# ret: the program's exit code; 128 plus the signal number when it was killed by a signal;
-#      exit.TIMEOUT when the timeout expired; otherwise mach's own failure: a user failure for a
+# ret: the program's exit code. 128 plus the signal number when it was killed by a signal.
+#      exit.TIMEOUT when the timeout expired. otherwise mach's own failure: a user failure for a
 #      usage error or an artifact that is missing or that the system refuses to execute (a
 #      malformed image fails the spawn on windows), an environment failure for a wait, an
 #      internal one out of memory
@@ -85,7 +87,7 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     if (sel opt_timeout_given.some) {
         timeout_text = opt_timeout_given.some::str;
         val opt_parse: opt[chrono_duration.Duration] = duration.parse(opt_timeout_given.some);
-        if (sel opt_parse.none) { ret refused(alloc, diagnostic_kind.CLI_FLAG_VALUE, std_format.sprint(alloc, "--timeout expects {}", duration.FORMS)); }
+        if (sel opt_parse.none) { ret refused(diagnostic_kind.CLI_FLAG_VALUE, std_format.sprint(alloc, "--timeout expects {}", duration.FORMS)); }
         timeout = opt_parse.some;
     }
     var output:           *u8      = nil;
@@ -94,7 +96,7 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
 
     val arg: *u8 = args.operand(inv, 0);
 
-    val res_loc: res[util.ProjectLocation, fail.Fail] = util.resolve_project_location(alloc, arg);
+    val res_loc: res[util.ProjectLocation, fail.Fail] = util.resolve_project_location(alloc, cx.report, arg);
     if (sel res_loc.err) { ret res[i64, fail.Fail].err{res_loc.err}; }
     val root: str = res_loc.ok.root;
 
@@ -109,7 +111,7 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
 
     val res_is_file: res[bool, io_error.Error] = fs.is_file(output_path);
     if (!(sel res_is_file.ok && res_is_file.ok)) {
-        ret refused(alloc, diagnostic_kind.ARTIFACT_NOT_BUILT, std_format.sprint(alloc, "no built artifact at '{}'. run `mach build` first", output_path));
+        ret refused(diagnostic_kind.ARTIFACT_NOT_BUILT, std_format.sprint(alloc, "no built artifact at '{}'. run `mach build` first", output_path));
     }
 
     var launcher:         runner.Runner = ra.runner;
@@ -126,12 +128,12 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     }
     or (!runner.given(?launcher)) {
         if (!ra.host_runnable) {
-            ret refused(alloc, diagnostic_kind.TARGET_NOT_RUNNABLE, std_format.sprint(alloc,
+            ret refused(diagnostic_kind.TARGET_NOT_RUNNABLE, std_format.sprint(alloc,
                 "target '{}' does not run on this host and declares no runner. declare `runner` in [target.{}] or pass --runner", ra.target_name, ra.target_name));
         }
         val res_executable: res[str, fail.Fail] = host.program_resolve(alloc, output_path);
         if (sel res_executable.err) {
-            ret refused(alloc, diagnostic_kind.ARTIFACT_NOT_EXECUTABLE, std_format.sprint(alloc, "built artifact '{}' is not executable", output_path));
+            ret refused(diagnostic_kind.ARTIFACT_NOT_EXECUTABLE, std_format.sprint(alloc, "built artifact '{}' is not executable", output_path));
         }
         str_free(alloc, res_executable.ok);
     }
@@ -167,20 +169,34 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
     subprocess.init(?child);
     fin { subprocess.dnit(alloc, ?child); }
     var options: subprocess.SpawnOptions = subprocess.spawn_options();
-    options.grouped = timeout > 0;
+    # a timed program is stopped as a group, and keeps the terminal so it can still read it
+    options.foreground = timeout > 0;
     if (timeout > 0) {
         val err_bounded: err[subprocess.Error] = subprocess.bound(?child, timeout);
         if (sel err_bounded.err) { ret res[i64, fail.Fail].err{subprocess.refusal(alloc, diagnostic_kind.PROCESS_WAIT, "set the timeout of", err_bounded.err, nil)}; }
     }
+    # a signal sent to mach alone does not reach a timed program's group, nor does the
+    # terminal's when mach had no terminal to give it, so mach catches them and ends the group
+    # itself. held before the spawn, so none slips between
+    var held: bool = false;
+    if (timeout > 0) {
+        val err_held: err[io_error.Error] = interrupt.hold();
+        held = sel err_held.ok;
+    }
+
     val err_spawn: err[subprocess.Error] = subprocess.spawn(alloc, ?child, exe::str, child_argv, cx.environ, options);
     if (sel err_spawn.err) {
+        # the spawn refusal is the failure reported, over any refusal to restore the handlers
+        if (held) { val err_unheld: err[io_error.Error] = interrupt.release(); }
         var op: fail.Op = fail.Op{verb: "run", role: "the built binary", path: exe::str};
         if (through) { op = fail.Op{verb: "run", role: "the runner", path: exe::str, given: true}; }
         ret res[i64, fail.Fail].err{subprocess.refusal_of(alloc, diagnostic_kind.PROCESS_SPAWN, op, err_spawn.err)};
     }
 
     var res_wait:     res[subprocess.SubprocessTerminal, fail.Fail];
-    val res_wait_any: res[*subprocess.OwnedSubprocess, subprocess.Error] = subprocess.wait_any(alloc, ?child, 1, false);
+    val res_wait_any: res[*subprocess.OwnedSubprocess, subprocess.Error] = subprocess.wait_any(alloc, ?child, 1, held);
+    var err_released: err[io_error.Error]                                = err[io_error.Error].ok{};
+    if (held) { err_released = interrupt.release(); }
     if (sel res_wait_any.err) {
         res_wait = res[subprocess.SubprocessTerminal, fail.Fail].err{subprocess.refusal(alloc, diagnostic_kind.PROCESS_WAIT, "wait for", res_wait_any.err, nil)};
     }
@@ -192,12 +208,13 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
         if (sel res_cancelled.err) { ret res[i64, fail.Fail].err{fail.with_secondary(alloc, waited_fail, subprocess.refusal(alloc, diagnostic_kind.PROCESS_WAIT, "stop", res_cancelled.err, nil))}; }
         ret res[i64, fail.Fail].err{waited_fail};
     }
+    if (sel err_released.err) { ret res[i64, fail.Fail].err{fail.refusal(alloc, diagnostic_kind.PROCESS_WAIT, fail.Op{verb: "restore", role: "the process event handlers"}, fail.Cause.io{err_released.err})}; }
     val expired:  bool                          = subprocess.expired(?child);
     val terminal: subprocess.SubprocessTerminal = res_wait.ok;
 
     if (expired) {
         val res_said: res[str, std_format.FormatError] = std_format.sprint(alloc, "the program exceeded --timeout {} and its process group was terminated", timeout_text);
-        if (sel res_said.ok) { cli_diagnostic.report_fail(cx.report, fail.user(diagnostic_kind.PROCESS_TIMEOUT, res_said.ok), diagnostic.ORIGIN_NONE); }
+        if (sel res_said.ok) { cli_report.report_fail(cx.report, fail.user(diagnostic_kind.PROCESS_TIMEOUT, res_said.ok), diagnostic.ORIGIN_NONE); }
         ret res[i64, fail.Fail].ok{exit.TIMEOUT};
     }
     if (terminal.kind == subprocess.STATE_EXITED)   { ret res[i64, fail.Fail].ok{terminal.code::i64}; }
@@ -206,7 +223,7 @@ pub fun run(cx: *args.Call) res[i64, fail.Fail] {
 }
 
 # a user failure of kind k with the formatted text, or the refusal to format it
-fun refused(a: *A.Allocator, k: diagnostic_kind.Kind, said: res[str, std_format.FormatError]) res[i64, fail.Fail] {
+fun refused(k: diagnostic_kind.Kind, said: res[str, std_format.FormatError]) res[i64, fail.Fail] {
     if (sel said.err) { ret res[i64, fail.Fail].err{fail.format_refused(said.err)}; }
     ret res[i64, fail.Fail].err{fail.user(k, said.ok)};
 }

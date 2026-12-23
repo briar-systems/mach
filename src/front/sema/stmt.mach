@@ -20,6 +20,7 @@ use comptime_scope: mach.front.comptime.scope;
 use comptime_value: mach.front.comptime.value;
 use mach.front.resolve;
 use mach.front.sema.abitype;
+use sema_binding: mach.front.sema.binding;
 use mach.front.sema.check;
 use mach.front.sema.coerce;
 use sema_constant: mach.front.sema.constant;
@@ -34,8 +35,9 @@ use report_phase:    mach.report.phase;
 use target_baseline: mach.target.baseline;
 use target_tags:     mach.target.tags;
 use mach.type;
-use type_kind: mach.type.kind;
-use A:         std.allocator;
+use type_kind:          mach.type.kind;
+use A:                  std.allocator;
+use collections_vector: std.collections.vector;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -43,6 +45,7 @@ use std.types.bool.true;
 use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
+use std.types.size.usize;
 use std.types.string.StrError;
 use std.types.string.str;
 use std.types.string.str_copy_slice;
@@ -77,10 +80,10 @@ fun check_test_status(sc: *sema_context.SemaContext, value: ast_id.ExprId, span:
     val ctval: comptime_value.CTValue = res_eval.ok;
     if (ctval.kind != comptime_value.CT_KIND_INT) { ret; }
 
-    var mag:  wide.Wide = ctval.data.w;
-    var sign: str       = "";
+    var mag:  u128 = ctval.data.w;
+    var sign: str  = "";
     if (comptime_value.ct_is_negative(ctval)) {
-        mag  = wide.neg(mag);
+        mag  = 0 - mag;
         sign = "-";
     }
     or (wide.fits_unsigned(mag, 8)) { ret; }
@@ -169,6 +172,7 @@ fun flow_then(a: Flow, b: Flow) Flow {
 # fn_ret: its result type, nil for none
 # ret:    ok, or an internal failure of the walk
 pub fun infer_fun_body(sc: *sema_context.SemaContext, d: *ast_decl.Decl, fn_ret: type_kind.TypeId) err[fail.Fail] {
+    sc.walk.in_body = true;
     val res_flow: res[Flow, fail.Fail] = infer_stmt(sc, d.data.fun_.body, fn_ret);
     if (sel res_flow.err)    { ret err[fail.Fail].err{res_flow.err}; }
     if (!res_flow.ok.passes) { ret err[fail.Fail].ok{}; }
@@ -214,9 +218,12 @@ pub fun infer_stmt(sc: *sema_context.SemaContext, sid: ast_id.StmtId, fn_ret: ty
     }
     if (st.kind == ast_stmt.STMT_KIND_BLOCK) {
         val outer_block: base_source.Span = sc.walk.block;
-        sc.walk.block = st.span;
+        val outer_copy:  bool             = sc.walk.each_copy;
+        sc.walk.block     = st.span;
+        sc.walk.each_copy = false;
         val res_list: res[Flow, fail.Fail] = infer_stmt_list(sc, st.data.block.stmts_start, st.data.block.stmts_len, fn_ret);
-        sc.walk.block = outer_block;
+        sc.walk.block     = outer_block;
+        sc.walk.each_copy = outer_copy;
         ret res_list;
     }
     if (st.kind == ast_stmt.STMT_KIND_IF) { ret infer_if_chain(sc, sid, fn_ret, nil); }
@@ -257,6 +264,10 @@ pub fun infer_stmt(sc: *sema_context.SemaContext, sid: ast_id.StmtId, fn_ret: ty
         ret res[Flow, fail.Fail].ok{FLOW_NONE};
     }
     if (st.kind == ast_stmt.STMT_KIND_FIN) {
+        if (sc.walk.each_copy) {
+            sema_context.report_note(sc, diagnostic_kind.FIN_EACH, st.span, "`fin` cannot stand directly in a `$each` body, whose copies are spliced into the block around it",
+                "put the statements the `fin` covers in a block inside the `$each`, as `$each x in xs { { ... } }`, so each copy runs its own");
+        }
         val err_fin: err[fail.Fail] = guard.fin_begin(sc, sid, st.span);
         if (sel err_fin.err) { ret res[Flow, fail.Fail].err{err_fin.err}; }
         val outer: sema_context.Walk = sema_context.walk_begin(sc);
@@ -289,15 +300,40 @@ pub fun infer_stmt(sc: *sema_context.SemaContext, sid: ast_id.StmtId, fn_ret: ty
         asm_target_check(sc, st.span);
         asm_head_check(sc, st.data.asm_.head);
         # the walk reaches only the arms the build selects, so a block in a discarded arm is never judged
-        if (sc.walk.naked && sc.view.rr != nil && resolve.asm_binds_any(sc.view.rr, sid)) {
-            sema_context.report(sc, diagnostic_kind.ASM_OPERAND, st.span, "an asm block of a `#[naked]` function binds a local, which the function has no frame to hold");
-        }
+        val err_binds: err[fail.Fail] = asm_binds_check(sc, sid, st);
+        if (sel err_binds.err) { ret res[Flow, fail.Fail].err{err_binds.err}; }
         ret res[Flow, fail.Fail].ok{Flow{passes: !st.data.asm_.noreturn, breaks: false}};
     }
     if (st.kind == ast_stmt.STMT_KIND_ERROR) { ret res[Flow, fail.Fail].ok{FLOW_NONE}; }
     val failure: fail.Fail = resolve.unknown_catalog(sc.s, "StmtKind", st.kind::u32);
     report_phase.internal(?sc.status, failure);
     ret res[Flow, fail.Fail].err{failure};
+}
+
+# holds what the asm block `sid` binds in the walk's frame: a naked function's block binds nothing,
+# and a name only an arm not taken binds is none
+fun asm_binds_check(sc: *sema_context.SemaContext, sid: ast_id.StmtId, st: *ast_stmt.Stmt) err[fail.Fail] {
+    if (sc.view.rr == nil) { ret err[fail.Fail].ok{}; }
+    var binds: collections_vector.Vector[resolve.AsmBind] = collections_vector.init[resolve.AsmBind](sc.s.alloc);
+    fin { collections_vector.dnit[resolve.AsmBind](?binds); }
+    var in:        sema_binding.Reading = sema_context.reading(sc);
+    val err_found: err[fail.Fail]       = sema_binding.asm_binds(?in, sid, ?binds);
+    if (sel err_found.err) {
+        report_phase.internal(?sc.status, err_found.err);
+        ret err_found;
+    }
+
+    if (sc.walk.naked && binds.len != 0) {
+        sema_context.report(sc, diagnostic_kind.ASM_OPERAND, st.span, "an asm block of a `#[naked]` function binds a local, which the function has no frame to hold");
+    }
+    var i: usize = 0;
+    for (i < binds.len) {
+        if (resolve.symbol_deferred(binds.data[i].symbol)) {
+            sema_context.reportf(sc, diagnostic_kind.ASM_LOCAL, st.data.asm_.body, "'{}{}", intern.text(sc.s.interner, binds.data[i].name), resolve.ASM_NO_LOCAL);
+        }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
 }
 
 # an asm block needs an instruction set that takes assembly
@@ -349,10 +385,19 @@ rec EachIteration {
     fn_ret: type_kind.TypeId;
 }
 
+# the statements of one copy of a `$each` body, which stand in no block of their own
+fun each_copy_visit(sc: *sema_context.SemaContext, it: EachIteration, start: u32, len: u32) res[Flow, fail.Fail] {
+    val outer: bool = sc.walk.each_copy;
+    sc.walk.each_copy = true;
+    val res_visit: res[Flow, fail.Fail] = infer_stmt_list(sc, start, len, it.fn_ret);
+    sc.walk.each_copy = outer;
+    ret res_visit;
+}
+
 # visits one iteration's body in its own frame under the walk's, when the module records
 # instances, and in the walk's frame otherwise
 fun each_iteration_visit(sc: *sema_context.SemaContext, it: EachIteration, start: u32, len: u32, pack: bool) res[Flow, fail.Fail] {
-    if (sc.typing.insts == nil) { ret infer_stmt_list(sc, start, len, it.fn_ret); }
+    if (sc.typing.insts == nil) { ret each_copy_visit(sc, it, start, len); }
     val res_made: res[u32, fail.Fail] = sema_instance.iteration_add(?sc.typing.insts.set, sc.instance.frame, it.sid, it.index);
     if (sel res_made.err) { ret res[Flow, fail.Fail].err{res_made.err}; }
     val saved_frame: u32               = sc.instance.frame;
@@ -367,7 +412,7 @@ fun each_iteration_visit(sc: *sema_context.SemaContext, it: EachIteration, start
             sc.walk.silent    = false;
         }
     }
-    val res_visit: res[Flow, fail.Fail] = infer_stmt_list(sc, start, len, it.fn_ret);
+    val res_visit: res[Flow, fail.Fail] = each_copy_visit(sc, it, start, len);
     sc.instance.frame = saved_frame;
     sc.instance.quiet = saved_quiet;
     sema_context.walk_end(sc, outer);
@@ -433,7 +478,7 @@ fun walk_stmt_comptime_each(sc: *sema_context.SemaContext, sid: ast_id.StmtId, c
     ret res[Flow, fail.Fail].ok{flow};
 }
 
-# an `$each` over a pack, typed once per element where an instance binds the pack; a
+# an `$each` over a pack, typed once per element where an instance binds the pack. a
 # template binds none and leaves the body to its instances
 fun infer_pack_each(sc: *sema_context.SemaContext, ce: *ast_stmt.StmtComptimeEach, it: EachIteration) res[Flow, fail.Fail] {
     if (!sema_context.walk_binds_pack(sc)) { ret res[Flow, fail.Fail].ok{FLOW_NONE}; }
@@ -465,7 +510,7 @@ fun infer_pack_each(sc: *sema_context.SemaContext, ce: *ast_stmt.StmtComptimeEac
 }
 
 # an `$each` over a constant array, typed once per element of the array's published value with
-# the loop variable naming that element; lowering reads the same value from the frame
+# the loop variable naming that element. lowering reads the same value from the frame
 fun infer_const_array_each(sc: *sema_context.SemaContext, ce: *ast_stmt.StmtComptimeEach, span: base_source.Span, it: EachIteration, elements: type.Elements) res[Flow, fail.Fail] {
     val elem_ty: type_kind.TypeId = elements.elem;
     val count:   u32              = elements.count;
@@ -495,7 +540,7 @@ fun infer_const_array_each(sc: *sema_context.SemaContext, ce: *ast_stmt.StmtComp
         }
     }
 
-    val res_valued: res[opt[comptime_value.CTValue], fail.Fail] = sema_constant.array_value(sc, sym);
+    val res_valued: res[opt[comptime_value.CTValue], fail.Fail] = sema_constant.array_value(sc, sym, span);
     if (sel res_valued.err) { ret res[Flow, fail.Fail].err{res_valued.err}; }
     if (sel res_valued.ok.none) {
         sema_context.report(sc, diagnostic_kind.EACH_INITIALIZER, span, "a `$each` array sequence must be initialized with an array literal");
@@ -659,10 +704,10 @@ fun gate_chain_depends(sc: *sema_context.SemaContext, probe: comptime_gate.GateP
 # passes it when it passes an arm or no bare `$or` closes it
 fun infer_stmt_comptime_if(sc: *sema_context.SemaContext, start: u32, len: u32, fn_ret: type_kind.TypeId, span: base_source.Span) res[Flow, fail.Fail] {
     val res_param_gated: res[bool, fail.Fail] = gate_chain_depends(sc, comptime_gate.GATE_PROBE_COMPTIME_PARAM, start, len);
-    if (sel res_param_gated.err) { ret flow_of(gate_refused(sc, span, res_param_gated.err), FLOW_NONE); }
+    if (sel res_param_gated.err) { ret flow_none(gate_refused(sc, span, res_param_gated.err)); }
     val param_gated:      bool                 = res_param_gated.ok;
     val res_has_type_cmp: res[bool, fail.Fail] = gate_chain_depends(sc, comptime_gate.GATE_PROBE_TYPE_COMPARISON, start, len);
-    if (sel res_has_type_cmp.err) { ret flow_of(gate_refused(sc, span, res_has_type_cmp.err), FLOW_NONE); }
+    if (sel res_has_type_cmp.err) { ret flow_none(gate_refused(sc, span, res_has_type_cmp.err)); }
     val has_type_cmp: bool = res_has_type_cmp.ok;
 
     if (has_type_cmp && !param_gated) {
@@ -708,10 +753,10 @@ fun infer_stmt_comptime_if(sc: *sema_context.SemaContext, start: u32, len: u32, 
     ret select_arm(sc, start, len, fn_ret, per_instance);
 }
 
-# a walk's result `e` carried with the flow `f`
-fun flow_of(e: err[fail.Fail], f: Flow) res[Flow, fail.Fail] {
+# a walk's result `e` carried with no flow
+fun flow_none(e: err[fail.Fail]) res[Flow, fail.Fail] {
     if (sel e.err) { ret res[Flow, fail.Fail].err{e.err}; }
-    ret res[Flow, fail.Fail].ok{f};
+    ret res[Flow, fail.Fail].ok{FLOW_NONE};
 }
 
 # the first arm whose gate holds, typed. a chain gated on comptime parameters is selected
@@ -779,7 +824,7 @@ val PRUNE_SELECTED:       u8 = 0;
 val PRUNE_UNDECIDABLE:    u8 = 1;
 val PRUNE_UNINSTANTIATED: u8 = 2;
 
-# walks a `$type_of`-gated chain and type-checks only the arm this instantiation selects; an arm is
+# walks a `$type_of`-gated chain and type-checks only the arm this instantiation selects. an arm is
 # never selected while an earlier gate is still undecided. `flow` takes the selected arm's flow,
 # and stays as given when no arm is selected
 fun prune_type_comparison_chain(sc: *sema_context.SemaContext, start: u32, len: u32, fn_ret: type_kind.TypeId, flow: *Flow) res[u8, fail.Fail] {
@@ -905,7 +950,7 @@ fun gate_operand_check(sc: *sema_context.SemaContext, eid: ast_id.ExprId, e: *as
                     ret res[comptime_gate.GateNodeVerdict, fail.Fail].ok{comptime_gate.GATE_NODE_PRUNE};
                 }
             }
-            if (sel res_eval.err && !check.imported_module_const_sym(sc, sym)) {
+            if (sel res_eval.err && !check.imported_module_const_sym(sym)) {
                 check.report_named(sc, diagnostic_kind.GATE_RUNTIME_VALUE, e.span, "comptime `$if` gate cannot reference runtime value '", sym.name, "'");
             }
             ret res[comptime_gate.GateNodeVerdict, fail.Fail].ok{comptime_gate.GATE_NODE_PRUNE};
@@ -926,7 +971,7 @@ fun gate_operand_check(sc: *sema_context.SemaContext, eid: ast_id.ExprId, e: *as
             }
             val opt_sym: opt[*resolve.Symbol] = sema_context.symbol_for_expr(sc, eid);
             if (sel opt_sym.some) {
-                if (!check.imported_module_const_sym(sc, opt_sym.some)) {
+                if (!check.imported_module_const_sym(opt_sym.some)) {
                     sema_context.report(sc, diagnostic_kind.GATE_NOT_CONSTANT, e.span, "comptime `$if` gate is not a compile-time constant");
                 }
             }
@@ -953,6 +998,8 @@ fun infer_local_decl(sc: *sema_context.SemaContext, did: ast_id.DeclId) err[fail
     if (d.kind != ast_decl.DECL_KIND_VAL && d.kind != ast_decl.DECL_KIND_VAR) {
         ret err[fail.Fail].ok{};
     }
+
+    report_redeclared(sc, did, d);
 
     val ty: type_kind.TypeId = infer.infer_decl(sc, did);
     sema_context.decl_type_set(sc, did, ty);
@@ -985,6 +1032,23 @@ fun infer_local_decl(sc: *sema_context.SemaContext, did: ast_id.DeclId) err[fail
         }
     }
     ret err[fail.Fail].ok{};
+}
+
+# reports the local `d` where its name is already bound in its block by a `$if` arm the walk's
+# frame takes, or by the block itself when the arm around `d` is the one taken
+fun report_redeclared(sc: *sema_context.SemaContext, did: ast_id.DeclId, d: *ast_decl.Decl) {
+    if (sc.view.rr == nil) { ret; }
+    var in:    sema_binding.Reading = sema_context.reading(sc);
+    val prior: resolve.SymbolId     = sema_binding.redeclared(?in, did);
+    if (resolve.symbol_is_nil(prior)) { ret; }
+    val sym:       *resolve.Symbol     = ?sc.view.rr.symbols[resolve.symbol_index(prior)];
+    val opt_prior: opt[*ast_decl.Decl] = ast.get_decl(sc.view.a, sym.decl);
+    if (sel opt_prior.none) { ret; }
+    val opt_message: opt[str] = sema_context.text(sc, "`{}` is already bound in this scope", intern.text(sc.s.interner, sym.name));
+    if (sel opt_message.none) { ret; }
+    fin { sema_context.text_free(sc, opt_message.some); }
+    sema_context.report_related(sc, diagnostic_kind.NAME_DUPLICATE, d.data.bind.name, opt_message.some,
+        base_source.location(sc.view.a.file_id, opt_prior.some.data.bind.name), "previous definition here");
 }
 
 # holds the initializer `eid` of type `actual` to a binding's declared type `expected`

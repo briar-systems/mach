@@ -51,6 +51,16 @@ pointers in the classes `copy` states, under the name `name` each way. a generic
 comptime-parameter instance are lowered alike: the substitution or the bound values are the
 scope's
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `did` | the declaration instanced |
+| `d` | its syntax |
+| `name` | the name it links under |
+| `defining` | how it is bound |
+| `copy` | the signature of the class copy lowered, none for the instance itself |
+| **returns** | nothing, or the failure |
+
 ### lower_pack_instance
 
 ```mach
@@ -81,4 +91,13 @@ pub fun lower_class_copy(ctx: *mach.lower.context.LowerContext, did: mach.front.
 
 a copy of the function `did` whose pointer parameters take the classes `sig` states,
 local to the module whose call asked for it
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `did` | the declaration |
+| `d` | its syntax |
+| `name` | the copy's name |
+| `sig` | the copy's signature |
+| **returns** | nothing, or the failure |
 

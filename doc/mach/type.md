@@ -37,6 +37,8 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`TypeHandle`](#typehandle) | `rec` | the parts of a target handle type |
 | [`TypeArray`](#typearray) | `rec` | the parts of an array type |
 | [`TypeRuntime`](#typeruntime) | `rec` | the parts of a run-time array type, `[]T`, which has an element type and no count |
+| [`TypeOpenArray`](#typeopenarray) | `rec` | the parts of an array whose length waits for a type parameter |
+| [`TypeFormula`](#typeformula) | `rec` | the expression of an open length |
 | [`TypeFun`](#typefun) | `rec` | the parts of a function type |
 | [`TypeOwner`](#typeowner) | `rec` | persistent source identity, independent of the current module registry |
 | [`TypeNominal`](#typenominal) | `rec` | the identity of a record, union or tag |
@@ -64,7 +66,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`side_lend`](#side_lend) | `side` handed to the layer `ti` for a span of its work in place of the one it holds, every memo of a type past its base dropped, until layer_side takes it back |
 | [`side_take`](#side_take) | a table's side, taken from it to hand a layer, which leaves it an empty one |
 | [`side_give`](#side_give) | `side` given to `ti` in place of the one it holds |
-| [`dnit`](#dnit) | release a type store; a nil store holds nothing |
+| [`dnit`](#dnit) | release a type store |
 | [`get`](#get) | the type `tid` names |
 | [`type_count`](#type_count) | how many types the store holds |
 | [`own_type_count`](#own_type_count) | how many types the table made itself, its base's not counted |
@@ -85,11 +87,11 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`element_count`](#element_count) | the element count of an array or the lane count of a vector, any secret qualifier stripped |
 | [`vector_mask`](#vector_mask) | the unsigned vector a lane comparison of vector `tid` gives: as many lanes, each as wide |
 | [`strip_secret`](#strip_secret) | `tid` without its secret qualifier |
-| [`mentions_generic_param`](#mentions_generic_param) | whether `tid` mentions a type parameter anywhere it is spelled; it never fails |
+| [`mentions_generic_param`](#mentions_generic_param) | whether `tid` mentions a type parameter anywhere it is spelled |
 | [`shape_kind`](#shape_kind) | the kind that decides how `tid` is shaped: a secret's base's, and an instance's generic's |
 | [`is_u8`](#is_u8) | whether `tid`, any secret qualifier stripped, is shaped as u8 |
 | [`is_u1`](#is_u1) | whether `tid`, any secret qualifier stripped, is shaped as u1 |
-| [`contains_secret`](#contains_secret) | true when any byte of a value of this type may be secret: the type itself, an element, a field or a case payload; a pointer's pointee is not the object's storage and does not count |
+| [`contains_secret`](#contains_secret) | true when any byte of a value of this type may be secret: the type itself, an element, a field or a case payload |
 | [`type_scan_begin`](#type_scan_begin) | open a scan over the store's types at the next nesting level |
 | [`type_scan_end`](#type_scan_end) | close a scan and every scan opened inside it |
 | [`type_scan_mark`](#type_scan_mark) | mark a type seen in an open scan |
@@ -100,10 +102,15 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`intern_secret`](#intern_secret) | the secret type over `base` |
 | [`intern_array`](#intern_array) | the array type of `count` elements of `base` |
 | [`intern_runtime_array`](#intern_runtime_array) | the run-time array type `[]base` |
+| [`intern_open_array`](#intern_open_array) | the array type of `base` whose length is the open length `length` |
+| [`intern_formula`](#intern_formula) | the formula an open length is an instance of |
+| [`holds_open_array`](#holds_open_array) | whether the store holds an open array, so the fields of an instance may be refused for the length its arguments give one |
+| [`arrayed`](#arrayed) | the element type of an array of any kind, a fixed, an open or a run-time one, none for any other type |
+| [`same_length`](#same_length) | whether two types are arrays of one length: fixed ones of one count, or open ones whose lengths are one formula over the same types |
 | [`is_runtime_array`](#is_runtime_array) | whether `tid` is a run-time array, `[]T`, through any secret |
 | [`is_unsized`](#is_unsized) | whether `tid` has no size: a run-time array, or a record whose last field has none, as a gpu storage buffer's record ending in a run-time array does |
 | [`intern_vector`](#intern_vector) | the vector type of `lanes` lanes of `element` |
-| [`intern_window`](#intern_window) | the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a vector of that width, or `count` elements of an array, a run-time array or through a pointer as `[count]T`; a secret object gives a secret window, as a whole read of it is secret |
+| [`intern_window`](#intern_window) | the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a vector of that width, or `count` elements of an array, a run-time array or through a pointer as `[count]T` |
 | [`intern_handle`](#intern_handle) | the handle type minted by `ctor` over `ops` a handle is identified by its constructor and operands alone, so an equal pair gives back the first handle whatever its name |
 | [`is_handle`](#is_handle) | whether `tid` is itself a handle type |
 | [`is_bound_handle`](#is_bound_handle) | whether `tid` is itself a handle a descriptor binds, and so not one the program holds as a value |
@@ -115,7 +122,6 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`has_handle_pointer_pointer`](#has_handle_pointer_pointer) | a pointer to a pointer to a handle anywhere under the pointers, arrays and secrets of a type |
 | [`intern_abi_type`](#intern_abi_type) | the opaque type an ABI defines, such as va_list |
 | [`is_abi_type`](#is_abi_type) | whether `tid` is an opaque ABI type |
-| [`handle_operand`](#handle_operand) | one operand of a handle type |
 | [`intern_pack`](#intern_pack) | the one type of a variadic pack |
 | [`intern_case_selector`](#intern_case_selector) | the type of a selector naming one case of a tag |
 | [`is_case_selector`](#is_case_selector) | whether `tid` is a case selector type |
@@ -190,6 +196,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
 | `PROJECTED_REACHES_SECRET` | `Projected` | `1` | the type reaches a secret anywhere, through pointers, with an instance's arguments counted where its generic places them (`query.deep.secret`) |
 | `PROJECTED_SPELLS_SECRET` | `Projected` | `2` | a secret is spelled anywhere the type reaches, through every edge and every instance argument (`query.reach.module_secret`) |
+| `PROJECTED_STORES_ABI` | `Projected` | `3` | a value of the type is or stores an ABI type, or points at one (`query.reach.abi_type`) |
 
 ## Types
 
@@ -258,6 +265,36 @@ the parts of a run-time array type, `[]T`, which has an element type and no coun
 | Field | Type | |
 | :--- | :--- | :--- |
 | `base` | `TypeId` | the element type |
+
+### TypeOpenArray
+
+```mach
+pub rec TypeOpenArray {
+    base:   TypeId;
+    length: TypeId;
+}
+```
+
+the parts of an array whose length waits for a type parameter
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `base` | `TypeId` | the element type |
+| `length` | `TypeId` | its length, the instance of a TYPE_FORMULA at the types it measures |
+
+### TypeFormula
+
+```mach
+pub rec TypeFormula {
+    text: mach.base.intern.StrId;
+}
+```
+
+the expression of an open length
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `text` | `mach.base.intern.StrId` | its interned text, which mach.front.sema.formula writes and reads |
 
 ### TypeFun
 
@@ -336,7 +373,7 @@ of any other declaration, an enclosing generic's for one, is left as it is
 ```mach
 pub rec Type {
     kind: TypeKind;
-    # what the type spells, read from its parts when it is interned (`FACT_*`); never
+    # what the type spells, read from its parts when it is interned (`FACT_*`). never
     # part of its identity
     facts: u8;
     data:  uni {
@@ -344,6 +381,8 @@ pub rec Type {
         secret: TypeSecret;
         array: TypeArray;
         runtime: TypeRuntime;
+        open: TypeOpenArray;
+        formula: TypeFormula;
         vector: TypeVector;
         handle: TypeHandle;
         abi: TypeAbi;
@@ -362,7 +401,7 @@ one interned type
 | :--- | :--- | :--- |
 | `kind` | `TypeKind` | which kind of type it is, which picks the member of `data` in use |
 | `facts` | `u8` | what the type spells (`FACT_*`) |
-| `data` | `uni { pointer: TypePointer; secret: TypeSecret; array: TypeArray; runtime: TypeRuntime; vector: TypeVector; handle: TypeHandle; abi: TypeAbi; fn: TypeFun; nominal: TypeNominal; generic_param: TypeGenericParam; instance: TypeInstance; case_selector: TypeCaseSelector; }` | the parts of the type, one member per kind that has any |
+| `data` | `uni { pointer: TypePointer; secret: TypeSecret; array: TypeArray; runtime: TypeRuntime; open: TypeOpenArray; formula: TypeFormula; vector: TypeVector; handle: TypeHandle; abi: TypeAbi; fn: TypeFun; nominal: TypeNominal; generic_param: TypeGenericParam; instance: TypeInstance; case_selector: TypeCaseSelector; }` | the parts of the type, one member per kind that has any |
 
 ### Side
 
@@ -427,7 +466,10 @@ pub rec TypeInterner {
 
     fields: mach.type.field.Projection;
 
-    # bumped by every projection reset, which drops every fact derived from the tables;
+    # whether this table made an open array
+    opened: bool;
+
+    # bumped by every projection reset, which drops every fact derived from the tables.
     # published tables never change otherwise. a layer reads its base's
     projection_generation: u64;
 
@@ -451,8 +493,8 @@ base, which it reads as its own (the header states the contract)
 | `params_len` | `u32` | how many pool entries are in use |
 | `params_cap` | `u32` | how many the pool has room for |
 | `params_lent` | `bool` | the pool is still the base's, copied before the layer first adds to it |
-| `dedup` | `std.collections.map.MapBy[Type, TypeId]` | the type of each recipe, for every kind but functions, instances and handles; a layer's holds only the types it made |
-| `fun_index` | `std.collections.map.Map[u64, TypeId]` | the newest function type per signature hash, heading its bucket chain; a layer's heads chains of its own types, which continue into the base's |
+| `dedup` | `std.collections.map.MapBy[Type, TypeId]` | the type of each recipe, for every kind but functions, instances and handles. a layer's holds only the types it made |
+| `fun_index` | `std.collections.map.Map[u64, TypeId]` | the newest function type per signature hash, heading its bucket chain. a layer's heads chains of its own types, which continue into the base's |
 | `instance_index` | `std.collections.map.Map[u64, TypeId]` | the newest instance per hash of its generic and arguments, heading its bucket chain, layered as `fun_index` is |
 | `handles` | `*TypeId` | every handle type, searched in full on each intern |
 | `handles_len` | `u32` | how many handle types there are |
@@ -465,6 +507,7 @@ base, which it reads as its own (the header states the contract)
 | `prims` | `[type_prim.PRIM_COUNT]TypeId` | the type of each primitive, by catalog position |
 | `vecs` | `[type_prim.VEC_COUNT]TypeId` | the seeded vector types, by position below VEC_COUNT |
 | `fields` | `mach.type.field.Projection` | the current projection's field tables, discriminators and decorations |
+| `opened` | `bool` | whether this table made an open array, its base's told apart by holds_open_array |
 | `projection_generation` | `u64` | bumped by every projection reset |
 | `side` | `Side` | the memos and the visited sets of the open scans, moved, never shared |
 
@@ -681,7 +724,7 @@ pub fun side_give(ti: *TypeInterner, side: Side)
 pub fun dnit(ti: *TypeInterner)
 ```
 
-release a type store; a nil store holds nothing
+release a type store. a nil store holds nothing
 
 ### get
 
@@ -956,7 +999,7 @@ pub fun strip_secret(ti: *TypeInterner, tid: TypeId) TypeId
 pub fun mentions_generic_param(ti: *TypeInterner, tid: TypeId) res[bool, mach.base.fail.Fail]
 ```
 
-whether `tid` mentions a type parameter anywhere it is spelled; it never fails
+whether `tid` mentions a type parameter anywhere it is spelled. it never fails
 
 ### shape_kind
 
@@ -1007,9 +1050,9 @@ pub fun contains_secret(ti: *TypeInterner, tid: TypeId) res[bool, mach.base.fail
 ```
 
 true when any byte of a value of this type may be secret: the type itself, an element, a field or a case
-payload; a pointer's pointee is not the object's storage and does not count. the walk keeps the
+payload. a pointer's pointee is not the object's storage and does not count. the walk keeps the
 fields it has yet to visit on a worklist, so a type nested deeper than any stack is still
-answered; a worklist that cannot grow is the failure. an aggregate with no table yet adds
+answered. a worklist that cannot grow is the failure. an aggregate with no table yet adds
 nothing, so a clear answer that met one is not recorded
 
 ### type_scan_begin
@@ -1154,6 +1197,62 @@ the run-time array type `[]base`
 | `base` | the element type |
 | **returns** | the interned type, or the failure growing the store |
 
+### intern_open_array
+
+```mach
+pub fun intern_open_array(ti: *TypeInterner, base: TypeId, length: TypeId) res[TypeId, mach.base.fail.Fail]
+```
+
+the array type of `base` whose length is the open length `length`
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `base` | the element type |
+| `length` | the instance of a formula at the types it measures |
+| **returns** | the interned type, or the failure growing the store |
+
+### intern_formula
+
+```mach
+pub fun intern_formula(ti: *TypeInterner, text: mach.base.intern.StrId) res[TypeId, mach.base.fail.Fail]
+```
+
+the formula an open length is an instance of
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `text` | its interned text |
+| **returns** | the interned type, or the failure growing the store |
+
+### holds_open_array
+
+```mach
+pub fun holds_open_array(ti: *TypeInterner) bool
+```
+
+whether the store holds an open array, so the fields of an instance may be refused for the
+length its arguments give one. a store with none answers so without a walk
+
+### arrayed
+
+```mach
+pub fun arrayed(t: *Type) opt[TypeId]
+```
+
+the element type of an array of any kind, a fixed, an open or a run-time one, none for any
+other type
+
+### same_length
+
+```mach
+pub fun same_length(a: *Type, b: *Type) bool
+```
+
+whether two types are arrays of one length: fixed ones of one count, or open ones whose lengths are
+one formula over the same types
+
 ### is_runtime_array
 
 ```mach
@@ -1200,7 +1299,7 @@ pub fun intern_window(ti: *TypeInterner, object: TypeId, count: u32) res[TypeId,
 
 the type of the window `object[start, count]`, its one owner: `count` lanes of a vector as a
 vector of that width, or `count` elements of an array, a run-time array or through a pointer as
-`[count]T`; a secret object gives a secret window, as a whole read of it is secret
+`[count]T`. a secret object gives a secret window, as a whole read of it is secret
 
 ### intern_handle
 
@@ -1325,21 +1424,6 @@ whether `tid` is an opaque ABI type
 | `ti` | the type store |
 | `tid` | the type asked about |
 | **returns** | true when it is, false for every other type and an id the store does not hold |
-
-### handle_operand
-
-```mach
-pub fun handle_operand(ti: *TypeInterner, tid: TypeId, index: u32) u32
-```
-
-one operand of a handle type
-
-| Parameter | |
-| :--- | :--- |
-| `ti` | the type store |
-| `tid` | the handle type |
-| `index` | the operand's position |
-| **returns** | the operand, 0 when `tid` is not a handle or has no operand at `index` |
 
 ### intern_pack
 

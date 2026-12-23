@@ -6,7 +6,7 @@
 
 the paths come from planning the project as `mach build --all` plans it. they are
 removed inside the project root, and a path that escapes it or crosses a symlink is
-refused.
+refused, as is a tree that overlaps the source root or the dependencies.
 
 Source: [`src/cli/cmd/clean.mach`](../../../../src/cli/cmd/clean.mach)
 
@@ -14,7 +14,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.cli.args`](../arg
 
 | Functions | |
 | :--- | :--- |
-| [`run`](#run) | `mach clean`: remove every path a build of every cell writes, as the build plans it: each artifact's output and the object, IR, assembly, test, cache, staging and dependency trees beneath each cell's work directory, dependency requirement cells included; a dependency never realized was never built, so it adds no cell |
+| [`run`](#run) | `mach clean`: remove every path a build of every cell writes, as the build plans it: each artifact's output a build claimed and the object, IR, assembly, test, cache, staging and dependency trees beneath each cell's work directory, dependency requirement cells included |
 
 ---
 
@@ -34,16 +34,16 @@ pub fun run(cx: *mach.cli.args.Call) res[i64, mach.base.fail.Fail]
 ```
 
 `mach clean`: remove every path a build of every cell writes, as the build
-plans it: each artifact's output and the object, IR, assembly, test, cache,
+plans it: each artifact's output a build claimed and the object, IR, assembly, test, cache,
 staging and dependency trees beneath each cell's work directory, dependency
-requirement cells included; a dependency never realized was never built, so
+requirement cells included. a dependency never realized was never built, so
 it adds no cell. they are sorted, collapsed under their ancestors,
-and removed inside the project root; a path that escapes the root or crosses a symlink is refused. a missing path is
+and removed inside the project root. a path that escapes the root or crosses a symlink is refused. a missing path is
 not an error. each path removed has its result once all are tried, and a run that removed
 nothing says the project is unchanged
 
 | Parameter | |
 | :--- | :--- |
 | `cx` | the call |
-| **returns** | exit.OK, or the shared code of the failure: exit.USER for a manifest error or an escaping target, exit.INTERNAL for an allocator failure, exit.ENVIRONMENT for a read or removal failure; a removal that fails is reported and the rest are still attempted |
+| **returns** | exit.OK, or the shared code of the failure: exit.USER for a manifest error or an escaping target, exit.INTERNAL for an allocator failure, exit.ENVIRONMENT for a read or removal failure. a removal that fails is reported and the rest are still attempted |
 

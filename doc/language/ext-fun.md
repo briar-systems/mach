@@ -181,6 +181,7 @@ use std.types.size.usize;
 #[abi_type("va_list")]
 def VaList;
 
+#[convention("platform")]
 pub def TraceLogCallback: fun(i32, *u8, VaList) i64;
 
 #[library("raylib")]
@@ -188,6 +189,7 @@ ext fun SetTraceLogCallback(cb: TraceLogCallback);
 
 ext fun vsnprintf(buf: *u8, n: usize, fmt: *u8, ap: VaList) i32;
 
+#[convention("platform")]
 fun trace(level: i32, text: *u8, args: VaList) i64 {
     var buf: [512]u8;
     ret vsnprintf(?buf[0], 512, text, args)::i64;
@@ -219,7 +221,11 @@ val raw: ptr = args :~ ptr; # refused: a cast in either direction
 Each is `abi_type.opaque`: ``a `va_list` cannot be read, constructed or stored.
 receive it as a parameter and pass it to the C function that consumes it``. A
 union field, a tag payload, an array parameter and a secret parameter are refused
-the same way.
+the same way. So is a value of a type that stores one without spelling it in a
+declaration: an instance of a generic whose argument puts it in a field, as
+`Box[VaList]`, and an anonymous record. A generic function is held to the rules at
+its type arguments, so `forward[VaList](args)` may take one as a `T`, and an
+instance that returns a `T` may not.
 
 Reading one needs `va_arg`, and mach cannot have `va_arg`: it has no runtime
 variadics, so it has no callee that walks its own argument tail. That is not a gap
@@ -277,8 +283,9 @@ Everything else is refused at the declaration with `ext.type`:
   `i512` on every target, and `u128` and `i128` where the convention states no
   128-bit integer, or a record or union holding one.
 - `f16` and `bf16` on wasm, or a vector, record or union holding one.
-- an array by value. C passes an array parameter as a pointer to its first
-  element, so take `*T`, or wrap the array in a record.
+- an array by value, `^[N]T` as much as `[N]T`. C passes an array parameter as a
+  pointer to its first element, so take `*T` or `*[N]T`, or wrap the array in a
+  record.
 
 ```mach fragment
 ext fun c_area(s: Shape) f64;      # ext.type when Shape is a tag
@@ -301,12 +308,13 @@ rec Wide { a: i64; b: i64; c: i64; d: i64; }
 ext fun consume(w: Wide) i64;
 ```
 
-This is the platform convention, and mach has no second one. A Mach→Mach call, a
-call through a `fun` value, a callback C invokes and an exported symbol reached by
-`dlsym` are all the same edge, so a C caller and a mach caller hand a mach callee the
-same thing, and a C callee and a mach callee do the same thing with it.
-A mach callee copies nothing at entry: a second copy of every such argument would
-be wasted, since the caller already owns one.
+This holds under both of mach's conventions, its own and the platform's (see
+[attributes.md](attributes.md#conventionname--calling-convention)). At a platform
+boundary, such as a callback C invokes or an exported symbol reached by `dlsym`,
+a C caller and a mach caller hand a mach callee the same thing, and a C callee and
+a mach callee do the same thing with it. A mach callee copies nothing at entry: a
+second copy of every such argument would be wasted, since the caller already owns
+one.
 
 What the language guarantees on top of the convention is the capture point, not a
 second copy: reading an aggregate captures its value where it is read, so a later
@@ -652,9 +660,8 @@ ext fun report(n: i32);
 
 ## Vector arguments and the C ABI
 
-A 128-bit vector (`f32x4`, `i32x4`, …) follows the target's **C** vector
-convention, which is the only one mach has, so a call is bit-compatible with a C
-`__m128` parameter:
+At a platform boundary a 128-bit vector (`f32x4`, `i32x4`, …) follows the target's
+**C** vector convention, so a call is bit-compatible with a C `__m128` parameter:
 
 - **x86_64-windows (Microsoft x64):** the caller passes each vector argument **by
   reference** — it stores the vector to a 16-byte-aligned temporary and passes that
@@ -713,14 +720,14 @@ whatever the extensions, so `avx` changes nothing there.
 
 A size no C vector type has has no C rule to follow: C's `vector_size` takes a
 power of two, so `i32x5` (20 bytes) and `f32x6` (24 bytes) have no C counterpart.
-Mach keeps its own placement for such a vector on every convention: a pointer to
+Mach keeps its own placement for such a vector on every target: a pointer to
 its storage for an argument, and the indirect-result pointer for a return.
 
-Every call edge marshals the same way, because the C convention is the only one mach
-has: a direct call to a declared `ext fun`, an ordinary Mach→Mach call, and a call
-through a function *pointer* all place a vector where the target's C convention puts
-it. A mach function whose address reaches C is therefore callable from C whatever
-route it took.
+Every edge of the platform convention marshals the same way: a direct call to a
+declared `ext fun`, a call to a `#[symbol]` or `#[export]` function, and a call
+through a `#[convention("platform")]` function *pointer*. A mach function named
+where such a type is expected is converted to it, so it is callable from C (see
+[attributes.md](attributes.md#conventionname--calling-convention)).
 
 ## Linking external objects
 

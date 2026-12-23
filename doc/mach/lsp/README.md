@@ -22,8 +22,10 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`jobs`](jobs.md) | a single-consumer job queue handing message bodies to an analysis thread |
 | [`json`](json.md) | JSON-RPC message reading and LSP payload construction |
 | [`language`](language.md) | the rich language-feature request handlers |
+| [`memo`](memo.md) | the semantic token answers kept so a `full/delta` request can be answered |
 | [`mirror`](mirror.md) | what the supervisor must remember to rebuild a worker |
 | [`names`](names.md) | whether a rename's new name keeps each file it touches meaning the same |
+| [`naming`](naming.md) | what every name a project writes refers to, under every target at once |
 | [`notes`](notes.md) | what a project says about itself rather than about one of its files |
 | [`parked`](parked.md) | requests held until the snapshot they need exists |
 | [`pending`](pending.md) | the client requests the worker still owes an answer, as the supervisor sees them |
@@ -33,6 +35,7 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`published`](published.md) | the URIs the client is shown diagnostics on, as the supervisor relayed them |
 | [`remarks`](remarks.md) | the remarks the last build that asked for mirl's report wrote for a project (`mach.build.remarks`), shown as hints on a document whose text still hashes as that build compiled it |
 | [`render`](render.md) | the LSP value emit layer: one spelling per protocol value |
+| [`request`](request.md) | what one message is handled with: the server state a handler reads and the parts of the message that are its own |
 | [`selection`](selection.md) | selection ranges: expanding a cursor outward through the syntax around it |
 | [`server`](server.md) | top-level server state, lifecycle, message loop, and dispatch |
 | [`settings`](settings.md) | what a client configures at `initialize` |
@@ -46,5 +49,6 @@ analysis worker it restarts, the transport, and one module per protocol feature
 | [`transport`](transport.md) | bounded LSP base-protocol framing over stdin/stdout |
 | [`types`](types.md) | pure helpers over sema's typing output |
 | [`uris`](uris.md) | `file://` URIs and the filesystem paths they name |
+| [`uses`](uses.md) | references, rename and prepareRename |
 | [`workspace`](workspace.md) | workspace-wide symbol search |
 

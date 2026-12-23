@@ -389,7 +389,8 @@ A mangled name is the source FQN, dotted, with generic arguments after a `$`:
 introduced by a run of `$` whose length is its nesting depth, so a nested
 argument closes without a bracket — `f[Map[Vec[i64], str], u8]` is
 `m.f$m.Map$$m.Vec$$$i64$$p$$u8$u8`, `str` being the `*u8` it aliases. `p$u8` is `*u8`, `sec$u32` is `^u32`,
-`arr4$u8` is `[4]u8`, `fn$$i64$$u8` is `fun(u8) i64`, `fnv$$i64$$u8` is the
+`arr4$u8` is `[4]u8`, `fn$$i64$$u8` is `fun(u8) i64`, `fn$$void$$u8` is `fun(u8)`,
+which returns nothing, `fnv$$i64$$u8` is the
 C-variadic `fun(u8, ...) i64`, `fns$$i64$$u8` and `fnh$$i64$$u8` are `fun(u8) i64`
 marked soft and hard, a record is its own dotted
 origin FQN, a comptime value is its literal, and a variadic-pack instance carries
@@ -523,14 +524,17 @@ is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
 `vectorize("require")`, `ifconvert("never")`, exported from a
 shared image, run by the loader or marked `#[extension]`, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
-promotion, and whose body names neither a string literal nor a generic instance.
+promotion, and whose body names no string literal. A generic instance the body
+names is carried with it.
 A function that fails one of these is called across modules as before. A private
 function never keeps a body out of the offer: naming follows the offer, so every
 private function an offered body names, and every one those name in turn, is
 compiled as one other modules may call, and is offered too where it passes the
 rules. An `inline("always")` function is therefore expanded across modules
 whatever its body calls, and a call it makes of an `inline("never")` helper stays
-a call in each copy. A private function no offered body names stays private to
+a call in each copy. A chain of calls through other modules is followed sixteen
+modules on. Past that, only a call of an `inline("always")` function is sure to
+be expanded. A private function no offered body names stays private to
 its module. A generic instance
 is never offered: each module that uses one compiles its own copy, which the
 link folds or, where constant-time code calls it, keeps local. An offered
@@ -577,9 +581,6 @@ caller's instruction cache, or to hold code size down on a constrained target.
 - It changes nothing but which calls are expanded. It binds in every build, and
   a build that does not optimize runs no inliner at all, so `inline("never")`
   is inert there.
-- v6's bare `#[inline]` is `#[inline("always")]`, and its `#[noinline]` is
-  `#[inline("never")]`. Each v6 spelling is refused, naming its replacement (see
-  [v6 spellings](#v6-spellings)).
 
 ### `align(expr)` — alignment override
 
@@ -1022,9 +1023,6 @@ and [secrecy.md](secrecy.md#function-types-marked-constant-time).
 def Seal: fun(^Key, *u8) u64;
 ```
 
-v6 spelled it `#[oblivious]`, which is refused naming `constant_time` and its two
-modes (see [v6 spellings](#v6-spellings)).
-
 
 ### `convention(name)` — calling convention
 
@@ -1077,8 +1075,7 @@ callback, is marked `"platform"`.
 
 Excludes a function from loop auto-vectorization, so its loops compile to scalar
 code even in the release pipeline on a vector-capable target. Applies to
-functions only, and takes one mode, `"never"` here, or `"require"` (below). v6
-spelled it `#[scalar]`, which is refused naming its replacement.
+functions only, and takes one mode, `"never"` here, or `"require"` (below).
 
 ```mach fragment
 #[vectorize("never")]
@@ -1204,10 +1201,14 @@ a thread entry point whose register state at entry *is* the interface.
   define each function's entry and return in their own form, so `naked` there
   is refused where it is written (`target.unsupported_op`). A naked function
   shared between targets is declared under a `$if` that leaves such a target out.
-- **No unwind entry.** A naked function states no frame, so the object holds no
-  `.eh_frame` FDE, `.pdata` or compact unwind record for it, whatever the
-  profile's `unwind` key says: its body is entered with no frame the compiler
-  could describe.
+- **No unwind entry, unless it never returns.** A naked function states no
+  frame, so the object holds no `.eh_frame` FDE, `.pdata` or compact unwind
+  record for it, whatever the profile's `unwind` key says: its body is entered
+  with no frame the compiler could describe. One that is `#[noreturn]` as well
+  is the bottom of its stack, as a program's or a thread's first code is, and
+  that much is known: with `unwind` on, its `.eh_frame` FDE states the return
+  address undefined, so a debugger or a profiler ends its walk there. Windows'
+  unwind codes have no such statement, so there it has no record either.
 - **Debug info carries no `DW_AT_frame_base`** for a naked subprogram. Every
   other function has a frame base the compiler established and can name; this
   one does not, so it declares none rather than pointing at a register the asm
@@ -1483,9 +1484,7 @@ fun dot(x: *f64, y: *f64, n: u64) f64 { ... }
 
 Lets one function use instruction-set extensions the target does not select.
 Applies to a function with a body, once, and takes one or more extension names,
-each a string. v6 wrote `#[ext(sha)]` and `#[extensions(sha)]` with bare names,
-which are refused naming `#[extension("sha")]`. The manifest's `ext` key and
-`$mach.build.ext` keep their names.
+each a string.
 
 ```mach fragment
 #[extension("sha", "ssse3")]
@@ -1578,10 +1577,13 @@ val SECTOR: [512]u8;      # length pinned; a size change fails the build
   escapes are its value, as they are for `symbol` and `section`.
 - The path resolves relative to the **declaring source file's** directory. An
   absolute path is taken as written. The resolved file must lie inside the
-  project root: an embed that escapes it (`../../outside.txt` from `src/`) is
-  refused at the attribute with `embed.escapes_root` (`` the `embed` path is
-  outside the project root. an embedded file must be inside the project ``) and
-  the file outside is never read. Keep assets under the project.
+  project root, reached through no linked directory. The file itself may be a
+  symlink when what it leads to is inside the project. An embed that escapes
+  (`../../outside.txt` from `src/`, or a link to such a file) or goes through a
+  linked directory is refused at the attribute with `embed.escapes_root` (``
+  the `embed` path is outside the project root or goes through a linked
+  directory. an embedded file must be inside the project ``) and the file is
+  never read. Keep assets under the project.
 - A path holding `{artifact.<id>.out}` names the output of a required artifact
   and resolves against the **root project's** directory rather than the
   declaring file's directory; the required artifact is built first. The name is
@@ -1744,20 +1746,34 @@ the same type, and for `bswap` the integer's width is a whole number of bytes. F
 the float operations it is one float parameter, two for `fcopysign` and the four
 bounds and three for `fma`, all of one type, scalar or vector, and a return type
 of that type. For an atomic operation the address is a pointer and its integers
-are one type, which a load's and an update's return type is too. A secret
-parameter of an integer operation gives a secret result. A
-secret float parameter is refused with `secret.variable_latency`, as a secret
-operand of any floating-point operation is. These checks are part of building the
+are one type, which a load's and an update's return type is too.
+
+The declaration also states what is secret, and it may give no secret back
+public, since [`:>`](secrecy.md) is the only way to a public value. A secret an
+operation takes, by value or by reading memory that holds one through its address,
+makes its result secret, so the return type is `^T`, or a record whose every field
+is secret. It may be written only to secret memory, so the address is a `*^T`. That
+holds for the integer an exchange expects too, since the memory changes only where
+it matches. A declaration that states otherwise is refused with `op.signature`, and
+a secret address with `secret.address`. A secret float parameter is refused with
+`secret.variable_latency`, as a secret operand of any floating-point operation is.
+
+```mach
+#[intrinsic("mirl", "ir", "popcnt")]
+pub fun weight(v: ^u64) ^u64;
+
+#[intrinsic("mirl", "ir", "atomic.add", "seq_cst")]
+pub fun add_secret(ptr: *^u64, v: ^u64) ^u64;
+```
+
+These checks are part of building the
 module, so `mach check` does not make them.
 
 ### GPU attributes
 
 The `gpu.` attributes shape a pipeline stage and its workgroup, the shader
 interface and specialization constants. They, with the handle types a target
-mints (`handle`), are described in [gpu.md](gpu.md). v6 spelled the GPU set
-without its prefix (`#[stage]`, `#[input]` and the rest) and the instruction
-attribute `#[op]`. Each is refused naming its replacement, which takes the same
-arguments.
+mints (`handle`), are described in [gpu.md](gpu.md).
 
 ### `gpu.attachment(index)`: a subpass input's input attachment
 
@@ -1860,21 +1876,6 @@ a further rule the attribute's own section states.
 
 The set is closed. New attributes require a compiler change. A name outside it
 is refused with `attribute.unknown`, and the refusal lists every attribute.
-
-### v6 spellings
-
-A v6 spelling is refused with `attribute.unknown`, naming the v7 spelling. A bare `#[inline]` is refused with
-`attribute.arity`, for the same reason.
-
-| v6 | v7 |
-|---|---|
-| `#[ext(a, b)]`, `#[extensions(a, b)]` | `#[extension("a", "b")]` |
-| `#[inline]` | `#[inline("always")]` |
-| `#[noinline]` | `#[inline("never")]` |
-| `#[scalar]` | `#[vectorize("never")]` |
-| `#[oblivious]` | `#[constant_time("soft")]` or `#[constant_time("hard")]` |
-| `#[op(tgt, set, name)]` | `#[intrinsic(tgt, set, name)]` |
-| `#[stage]` … `#[shared]` | `#[gpu.stage]` … `#[gpu.shared]` |
 
 ## See also
 

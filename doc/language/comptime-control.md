@@ -58,18 +58,23 @@ gate with `gate.const_not_integer`, in a message naming the chain. A `def` decla
 read this way: a declaring gate on a constant typed through one is decided once
 types are checked.
 
-A comptime comparison or arithmetic relates the **mathematical values** of its
-operands, exactly as the runtime operators do (see
+A comptime comparison relates the **mathematical values** of its operands,
+exactly as the runtime operators do (see
 [operators.md](operators.md)). A constant in `2^63 .. 2^64-1` is its true
 unsigned magnitude, so `$if (0xFFFFFFFFFFFFFFFFu64 > 0)` is taken and a cross-sign
 comparison agrees with the runtime `if`: `$if (X < Y)` never selects a branch
 that `if (X < Y)` would not. A gate's literal is typed as any literal is (see
 [literals.md](literals.md)): an unsuffixed literal with no typed context is
-`i64`, so the magnitude above needs its suffix. Comptime arithmetic computes the
-exact result and never wraps to an operand's width: with `val Z: u8 = 255`,
-`$if (Z + 1 > 255)` is taken. A result outside the 128-bit range the
-evaluator works in (`i128`, or `u128` when an operand is unsigned) is refused
-with `comptime.overflow` rather than wrapped.
+`i64`, so the magnitude above needs its suffix.
+
+Comptime arithmetic wraps at the type of its operands, as it does at run time:
+with `val Z: u8 = 255`, `Z + 1` is the `u8` 0, so `$if (Z + 1 > 255)` is not taken.
+Widen an operand before a sum that may pass its type: `$if (Z::u32 + 1 > 255)` is
+taken. A literal takes the type of the operand beside it or of the place that
+expects the value, so `val C: u8 = 255 + 1;` is 0 too. Only arithmetic over
+literals alone with no type expected, and over a type wider than 128 bits, is
+exact. A result of it outside the 128-bit range the evaluator works in (`i128`, or
+`u128` when an operand is unsigned) is refused with `comptime.overflow`.
 
 ## Examples
 
@@ -314,6 +319,33 @@ it is reported where the next sections say, unless its module is refused or not
 analysed. `mach doc` only parses, decides no gate and fires no `$error`, so it
 documents a module a build would refuse.
 
+## Names an arm binds
+
+A `$if` is not a block. What its taken arm declares stands in the scope around
+the chain, at module scope and in a function body alike, so code after the chain
+uses it. An arm that is not taken declares nothing: a use after the chain reads
+the name as if that arm were not written, which is an outer binding of it or an
+unresolved name.
+
+```mach
+fun half[T](n: i64) i64 {
+    $if ($size_of(T) == 4) {
+        val by: i64 = 2;
+    }
+    $or {
+        val by: i64 = 4;
+    }
+    ret n / by;
+}
+```
+
+This holds whichever stage decides the gate. Where an instance decides it, each
+instance binds the names of the arms it takes, and a name no taken arm binds is
+reported for that instance. Two arms of one chain may declare one name, each at
+its own type, since at most one is taken. A taken arm that repeats a name already
+bound in the scope around the chain, by the scope itself or by a taken arm of
+another chain, is refused with `name.duplicate`.
+
 ## Discarded branches
 
 A `$if` branch that isn't taken is entirely absent from the compiled
@@ -351,7 +383,9 @@ A `$if` gated on a comptime **parameter** is the other exception: because arm
 selection happens per call site (at monomorphization), name resolution and
 type checking run over **all** arms structurally, and only the selected arm is
 emitted into each instance. Each arm must therefore be independently
-resolvable and type-checkable.
+resolvable and type-checkable. A function that uses a name such an arm binds
+[after the chain](#names-an-arm-binds) is typed by each instance instead, as one
+whose types a parameter sizes is (see [fun.md](fun.md)).
 
 What only a value can decide waits for the instance. Each instance evaluates
 the gates against its own arguments, and a gate that fails there (an

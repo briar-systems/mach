@@ -367,15 +367,20 @@ class LspSession:
         return code, self.message_count
 
     def abort(self) -> None:
-        """Stop a failed session without hiding its assertion."""
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        self._join()
+        """Stop a failed session without hiding its assertion.
+
+        It runs while a failure is already propagating, so a cleanup error of its
+        own is dropped rather than raised over that one.
+        """
+        with contextlib.suppress(Exception):
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+            self._join()
 
     def _join(self) -> None:
         self.reader.join(timeout=1)
@@ -1427,6 +1432,60 @@ def run_stale_strict_requests(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_stale_incoming_calls(server: Path, timeout: float) -> None:
+    """A list of callers waits for the snapshot that covers an edit, as a reference list does.
+
+    The follow-up names its document in the item and not in `textDocument`. The
+    second round closes the item's own file and types the call into another one,
+    so what has to be waited for is the item's project and not an open document.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-stale-incoming-") as directory:
+        root = Path(directory).resolve()
+        main, text, _ = stale_fixture(root, "incoming")
+        uri = main.as_uri()
+        leaf = main.parent / "leaf.mach"
+        leaf_text = "pub fun leaf() i32 {\n    ret 1;\n}\n"
+        leaf.write_text(leaf_text, encoding="utf-8")
+        text = "use incoming.leaf.leaf;\n" + text
+        main.write_text(text, encoding="utf-8")
+        session, builds = open_stale_session(server, root, timeout, main, text)
+        finished = False
+        try:
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": leaf.as_uri(), "languageId": "mach", "version": 1, "text": leaf_text}},
+            )
+            session.diagnostics(leaf.as_uri(), 1)
+            item = settled_result(session, "textDocument/prepareCallHierarchy", at(leaf.as_uri(), 0, 10),
+                                  lambda found: isinstance(found, list) and len(found) == 1, "the call hierarchy item")[0]
+            holds = lambda: builds.text().count("holding a request")
+
+            def callers(edit: dict[str, Any]) -> list[str]:
+                before = holds()
+                request_id = session.next_id
+                session.next_id += 1
+                session.send_all([edit, {"jsonrpc": "2.0", "id": request_id,
+                                         "method": "callHierarchy/incomingCalls", "params": {"item": item}}])
+                response = session.wait_for(lambda message: message.get("id") == request_id, "held incoming calls")
+                require(holds() > before, f"the list of callers was not held: {response!r}")
+                return sorted(entry["from"]["name"] for entry in response["result"])
+
+            one = text + "\nfun first() i32 {\n    ret leaf();\n}\n"
+            found = callers(change(uri, 2, one))
+            require(found == ["first"], f"the caller typed with the request is missing: {found!r}")
+            session.notify("textDocument/didClose", {"textDocument": {"uri": leaf.as_uri()}})
+            two = one + "\nfun second() i32 {\n    ret leaf();\n}\n"
+            found = callers(change(uri, 3, two))
+            require(found == ["first", "second"],
+                    f"the caller typed with the request is missing for an item in a closed file: {found!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def held_behind_busy_root(server: Path, timeout: float, prefix: str,
                           release: Callable[[LspSession, str, int], None],
                           check: Callable[[dict[str, Any]], None]) -> None:
@@ -1626,6 +1685,34 @@ def run_version(server: Path, timeout: float) -> None:
             info = session.request("initialize", {"capabilities": {}})["result"].get("serverInfo", {})
             require(info == {"name": "mach lsp", "version": expected},
                     f"initialize reported {info!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_loose_document_hints(server: Path, timeout: float) -> None:
+    """A buffer in no project names the arguments of its own functions."""
+    text = ("fun take(count: i64, flag: i64) i64 { ret count + flag; }\n"
+            "pub fun call() i64 { ret take(3, 1); }\n")
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-loose-") as directory:
+        path = Path(directory).resolve() / "loose.mach"
+        path.write_text(text, encoding="utf-8")
+        session = LspSession(server, path.parent, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": path.as_uri(), "languageId": "mach", "version": 1, "text": text}})
+            hints = session.request("textDocument/inlayHint", {
+                "textDocument": {"uri": path.as_uri()},
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": {"line": 2, "character": 0}}}).get("result")
+            labels = [hint.get("label") for hint in hints or []]
+            require(labels == ["count:", "flag:"],
+                    f"a buffer outside a project offered hints {labels!r}")
             session.finish()
             finished = True
         finally:
@@ -2210,6 +2297,62 @@ def run_manifest_document_requests(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_refused_project_document(server: Path, timeout: float) -> None:
+    """A source document of a project that does not load shows why.
+
+    What it shows is the refusal of the load that failed, beside the document's
+    own syntax errors, so a failure in the project is never read as a clean file.
+    It goes once a load succeeds.
+    """
+    linux = ("linux-x86_64", "linux", "sysv64")
+    clean = "pub fun one() i32 { ret 1; }\n"
+    broken = "pub fun one() i32 { ret 1 }\n"
+
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-refused-") as directory:
+        root = write_worlds_project(Path(directory).resolve(), "refused", [linux],
+                                    [("app", "static", "app.mach", ["linux-x86_64"])], {"app.mach": clean})
+        app = root / "src" / "app.mach"
+        manifest = root / "mach.toml"
+        valid = manifest.read_text(encoding="utf-8")
+        over = published_on(app.as_uri())
+
+        manifest.write_text(valid.replace(COMPILER_RANGE, 'mach = "^99"', 1), encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": app.as_uri(), "languageId": "mach", "version": 1, "text": clean}})
+            found = session.diagnostics(app.as_uri(), 1)["params"]["diagnostics"]
+            require(len(found) == 1 and "does not accept it" in found[0]["message"],
+                    f"a refused manifest is not on its document: {found!r}")
+            require(found[0]["range"]["start"] == {"line": 0, "character": 0},
+                    f"the refusal is not at the start of the document: {found!r}")
+            related = [uri_file(r["location"]["uri"]) for r in found[0].get("relatedInformation", [])]
+            require(related == [uri_file(manifest.as_uri())], f"the refusal does not lead to mach.toml: {found!r}")
+
+            session.notify("textDocument/didChange", {"textDocument": {"uri": app.as_uri(), "version": 2},
+                                                      "contentChanges": [{"text": broken}]})
+            found = session.diagnostics(app.as_uri(), 2)["params"]["diagnostics"]
+            require(len(found) == 2 and str(found[0].get("code", "")).startswith("syntax.")
+                    and "does not accept it" in found[1]["message"],
+                    f"the syntax error and the refusal do not stand side by side: {found!r}")
+
+            session.notify("textDocument/didChange", {"textDocument": {"uri": app.as_uri(), "version": 3},
+                                                      "contentChanges": [{"text": clean}]})
+            manifest.write_text(valid, encoding="utf-8")
+            session.notify("workspace/didChangeWatchedFiles",
+                           {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+            session.wait_for(lambda item: over(item) and item["params"]["diagnostics"] == [],
+                             "the refusal cleared from the document once the project loaded")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_unreadable_entry(server: Path, timeout: float) -> None:
     """An artifact whose entry cannot be read leaves the rest of the project served.
 
@@ -2517,6 +2660,51 @@ def run_worlds(server: Path, timeout: float) -> None:
                                   ("mach (artifact b)", "unresolved identifier `only_in_b_generic`"),
                                   ("mach (artifact c)", "unresolved identifier `only_in_object`")]),
                   "the diagnostics of every artifact that reads `$bin` otherwise")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+        # past `maxWorlds` the artifacts after the first are left out, rather than loaded and
+        # released again on every publish
+        session, path, found = opened(root, "shared.mach", {"maxWorlds": 1})
+        try:
+            until(session, path, found, sorted([("mach", "unresolved identifier `missing_everywhere`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b`"),
+                                  ("mach (artifact b)", "unresolved identifier `only_in_b_generic`")]),
+                  "the diagnostics within `maxWorlds`")
+            session.finish()
+        except BaseException:
+            session.abort()
+            raise
+
+
+def run_target_constants(server: Path, timeout: float) -> None:
+    """A gate under another target reads an imported constant with that target's value."""
+    linux = ("linux-x86_64", "linux", "sysv64")
+    windows = ("windows-x86_64", "windows", "win64")
+    main = ('use gates.a.OS;\nuse relayed: gates.relay.OS;\n'
+            '$if ($mach.build.sys == $mach.sys.windows) {\n'
+            '    $if (OS != 2) { use gates.read_directly; }\n'
+            '    $if (relayed != 2) { use gates.read_forwarded; }\n'
+            '}\n'
+            'pub fun f() i32 { ret OS; }\n')
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-targets-") as directory:
+        root = write_worlds_project(Path(directory).resolve(), "gates", [linux, windows],
+                                    [("app", "static", "main.mach", ["*"])],
+                                    {"main.mach": main,
+                                     "a.mach": "$if ($mach.build.sys == $mach.sys.windows) { pub val OS: i32 = 2; }\n"
+                                               "$or { pub val OS: i32 = 1; }\n",
+                                     "relay.mach": "fwd gates.a.OS;\n"})
+        session = LspSession(server, root, timeout)
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            path = root / "src" / "main.mach"
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": path.as_uri(), "languageId": "mach", "version": 1, "text": main}})
+            found = session.diagnostics(path.as_uri(), 1)["params"]["diagnostics"]
+            require(found == [], f"a gate under windows read the linux constant: {found!r}")
             session.finish()
         except BaseException:
             session.abort()
@@ -2837,8 +3025,7 @@ def run_settings(server: Path, timeout: float) -> None:
         try:
             to_stderr(session, doc, directory)
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # a session that ends before `initialize` still writes what it kept
     with tempfile.TemporaryDirectory(prefix="mach-lsp-settings-early-") as name:
@@ -2850,8 +3037,7 @@ def run_settings(server: Path, timeout: float) -> None:
             code = session.proc.wait(timeout=timeout)
             require(code == 1, f"input closing before initialize exited {code}, want 1")
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
         require("=== mach lsp started ===" in read(early) and "input closed" in read(early),
                 f"a session with no initialize lost its trace: {read(early)[:400]!r}")
 
@@ -2865,6 +3051,25 @@ def worker_pid(session: "LspSession") -> int:
             return int(children[0])
         time.sleep(0.02)
     raise AssertionError("no analysis worker: the supervisor exited")
+
+
+def freeze(pid: int) -> None:
+    """Stop a process and wait until all of it is stopped.
+
+    A stop is delivered to one thread, which stops the others when it next runs, so on a
+    loaded host the process can answer a request sent right after the signal.
+    """
+    os.kill(pid, signal.SIGSTOP)
+    tasks = Path(f"/proc/{pid}/task")
+    while True:
+        if tasks.is_dir():
+            states = [(task / "stat").read_text().rpartition(")")[2].split()[0] for task in tasks.iterdir()]
+        else:
+            states = [subprocess.run(["ps", "-o", "state=", "-p", str(pid)],
+                                     capture_output=True, text=True, check=False).stdout.strip()[:1]]
+        if all(state in ("T", "") for state in states):
+            return
+        time.sleep(0.002)
 
 
 class SlowProject(NamedTuple):
@@ -2928,7 +3133,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                 lambda item: (item.get("method") == "$/progress"
                               and item["params"]["value"]["kind"] == "begin"),
                 "the cold load's progress report")
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             token = begin["params"]["token"]
 
@@ -2956,7 +3161,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                                            and item["params"].get("token") == token
                                            and item["params"]["value"]["kind"] == "end"),
                              "the load's own progress end")
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             time.sleep(0.6)
             os.kill(worker, signal.SIGCONT)
@@ -2986,7 +3191,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
                                           settle=0.02)
             # the hold's sideband is written before its trace line; let the supervisor read it
             time.sleep(0.2)
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             time.sleep(1.8)
             stopped = None
@@ -3000,7 +3205,7 @@ def run_deadline_spares_load(server: Path, timeout: float) -> None:
             require(worker_pid(session) == worker, "the worker was replaced while a request was held")
 
             # a request that wedges is still ended, and the reloading replacement serves
-            os.kill(worker, signal.SIGSTOP)
+            freeze(worker)
             stopped = worker
             # a string id, which the crash answer must echo as sent
             wedged = "wedge-1"
@@ -3112,7 +3317,7 @@ def run_option_deadline(server: Path, timeout: float) -> None:
                 "uri": main.as_uri(), "languageId": "mach", "version": 1, "text": text}})
             session.diagnostics(main.as_uri(), 1)
             wedged = worker_pid(session)
-            os.kill(wedged, signal.SIGSTOP)
+            freeze(wedged)
             pending = session.next_id
             session.next_id += 1
             session._send({"jsonrpc": "2.0", "id": pending, "method": "textDocument/documentSymbol",
@@ -3137,17 +3342,20 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
     """Prove a request is ANSWERED while a project rebuild is still running.
 
     This is the contract the off-thread rebuild exists for, so it is asserted by
-    ordering rather than by a clock: the edit's own diagnostics arrive first, the
-    request is answered next, and only then does the republish that follows the
-    swap appear. If the rebuild still owned the analysis thread, the request
-    could not be answered until it finished, and the republish could not arrive
-    after an answer that never came before it.
+    ordering rather than by a clock: a gate holds the finished rebuild, the edit's
+    own diagnostics and the request's answer arrive while it is held, and only
+    releasing it lets the republish that follows the swap appear. If the rebuild
+    still owned the analysis thread, the request could not be answered at all.
     """
+    if os.name != "posix":
+        print("  rebuild concurrency: skipped (rebuild gate needs flock)")
+        return
     with tempfile.TemporaryDirectory(prefix="mach-lsp-rebuild-") as directory:
         root = Path(directory).resolve()
         main, text = write_wide_project(root, "wide", 48)
         builds = BuildLog(root / "trace.log")
-        session = LspSession(server, root, timeout, builds.env())
+        gate = RebuildGate(root)
+        session = LspSession(server, root, timeout, {**builds.env(), **gate.env})
         finished = False
         try:
 
@@ -3161,6 +3369,7 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
             session.diagnostics(main.as_uri(), 1)
             builds.settle(0, "the initial load to quiesce")
 
+            gate.hold()
             edited = text + "\n# one edit, one rebuild\n"
             session.notify(
                 "textDocument/didChange",
@@ -3175,18 +3384,19 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
                 "textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
             require(isinstance(symbols.get("result"), list) and symbols["result"],
                     f"a request during a rebuild was not answered: {symbols!r}")
-            # nothing republished while that request was outstanding, so the
-            # rebuild had not finished when it was answered
+            # the gate still holds the rebuild, so nothing has republished
             early = [item for item in session.pending if session.source_diagnostics(item)]
             require(not early,
-                    f"the rebuild finished before the request was answered: {early!r}")
+                    f"a held rebuild republished anyway: {early!r}")
 
             # and the rebuild does land, republishing the document it moved
+            gate.release()
             session.diagnostics(main.as_uri(), 2)
             builds.settle(0, "the rebuild to quiesce")
 
             # a burst of edits during a build coalesces into ONE follow-up build,
             # not one per edit. counted from the server's own log, not timed.
+            gate.hold()
             before = builds.scheduled()
             version = 2
             for _ in range(12):
@@ -3197,6 +3407,9 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
                      "contentChanges": [{"text": text + f"\n# edit {version}\n"}]},
                 )
             session.diagnostics(main.as_uri(), version)
+            # a round trip, so every edit is handled while the first build is held
+            session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
+            gate.release()
             builds.settle(0, "the burst's rebuilds to quiesce")
             after = builds.scheduled()
             require(after - before <= 2,
@@ -3207,6 +3420,7 @@ def run_rebuild_concurrency(server: Path, timeout: float) -> None:
         finally:
             if not finished:
                 session.abort()
+            gate.close()
 
 
 def run_import_navigation(server: Path, timeout: float) -> None:
@@ -3578,6 +3792,355 @@ def run_rename_validation(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+class RenameProject:
+    """A project of several targets, every file open but the `closed`, whose renames are held to their promise.
+
+    A rename the server answers with edits is applied to a copy of the project,
+    and the compiler must accept the copy under every target the project
+    declares. `texts` gives the files of the copy, so a test can also say what
+    the rename must and must not have touched.
+    """
+
+    LINUX = ("linux-x86_64", "linux", "sysv64")
+    WINDOWS = ("windows-x86_64", "windows", "win64")
+
+    def __init__(self, server: Path, timeout: float, parent: Path, name: str, files: dict[str, str],
+                 targets: list[tuple[str, str, str]] | None = None,
+                 artifacts: list[tuple[str, str, str, list[str]]] | None = None,
+                 options: dict[str, Any] | None = None,
+                 closed: tuple[str, ...] = ()) -> None:
+        self.files = files
+        self.timeout = timeout
+        self.targets = targets or [self.LINUX]
+        self.root = write_worlds_project(parent, name, self.targets,
+                                         artifacts or [("app", "static", "main.mach", ["*"])], files)
+        self.copy = parent / f"{name}-renamed"
+        self.compiler = os.environ.get("MACH_COMPILER") or shutil.which("mach")
+        self.session = LspSession(server, self.root, timeout)
+        params: dict[str, Any] = {"rootUri": self.root.as_uri(), "capabilities": {}}
+        if options is not None:
+            params["initializationOptions"] = options
+        self.session.request("initialize", params)
+        self.session.notify("initialized", {})
+        for file, text in files.items():
+            if file in closed:
+                continue
+            uri = (self.root / "src" / file).as_uri()
+            self.session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 1, "text": text}})
+            self.session.diagnostics(uri, 1)
+
+    def __enter__(self) -> "RenameProject":
+        return self
+
+    def __exit__(self, kind: Any, value: Any, trace: Any) -> None:
+        if kind is None:
+            self.session.finish()
+        else:
+            self.session.abort()
+
+    def at(self, file: str, within: str, needle: str) -> dict[str, Any]:
+        return {"textDocument": {"uri": (self.root / "src" / file).as_uri()},
+                "position": nav_position(self.files[file], within, needle)}
+
+    def token(self, file: str, within: str, needle: str) -> str | None:
+        """The text prepareRename says a rename at the cursor replaces."""
+        found = self.session.request("textDocument/prepareRename", self.at(file, within, needle))["result"]
+        if found is None:
+            return None
+        line = self.files[file].splitlines()[found["start"]["line"]]
+        return line[found["start"]["character"]:found["end"]["character"]]
+
+    def references(self, file: str, within: str, needle: str) -> dict[str, list[int]]:
+        """The lines, from 1, of every reference, by file."""
+        found: dict[str, list[int]] = {}
+        for place in self.session.request("textDocument/references", {
+                **self.at(file, within, needle), "context": {"includeDeclaration": True}})["result"]:
+            found.setdefault(Path(uri_file(place["uri"])).name, []).append(place["range"]["start"]["line"] + 1)
+        return {name: sorted(lines) for name, lines in found.items()}
+
+    def texts(self, file: str, within: str, needle: str, new_name: str) -> dict[str, str]:
+        """Rename, check the result under every target, and return its files."""
+        what = f"renaming {needle!r} of {file} to {new_name!r}"
+        answer = self.session.call("textDocument/rename", {**self.at(file, within, needle), "newName": new_name})
+        require("error" not in answer, f"{what} was refused: {answer!r}")
+        changes = (answer["result"] or {}).get("changes") or {}
+        require(changes, f"{what} produced no edits: {answer!r}")
+        if self.copy.exists():
+            shutil.rmtree(self.copy)
+        shutil.copytree(self.root, self.copy)
+        apply_workspace_edit({uri.replace(self.root.as_uri(), self.copy.as_uri(), 1): e for uri, e in changes.items()})
+        for target, _, _ in self.targets:
+            if self.compiler is None:
+                break
+            done = subprocess.run([self.compiler, "check", str(self.copy), "--target", target],
+                                  capture_output=True, text=True, timeout=self.timeout)
+            require(done.returncode == 0,
+                    f"{what} breaks the project under {target}: {(done.stdout + done.stderr)[:600]}")
+        return {name: (self.copy / "src" / name).read_text(encoding="utf-8") for name in self.files}
+
+    def refused(self, file: str, within: str, needle: str, new_name: str, *why: str) -> None:
+        """Rename, and require RequestFailed with every text of `why` in its message."""
+        answer = self.session.call("textDocument/rename", {**self.at(file, within, needle), "newName": new_name})
+        error = answer.get("error") or {}
+        require(error.get("code") == -32803 and all(text in error.get("message", "") for text in why),
+                f"renaming {needle!r} of {file} was not refused with {why!r}: {answer!r}")
+
+
+def run_rename_qualified_types(server: Path, timeout: float) -> None:
+    """A type written through a module alias is renamed like any other use of it.
+
+    A named type holds its whole path, so its name is the path's last segment,
+    and in a tag literal's head the segment before the case.
+    """
+    files = {
+        "util.mach": "pub rec Box { len: i64; }\n"
+                     "pub rec Pair[T] { a: T; b: T; }\n"
+                     "pub tag Shape: u8 { dot; line: i64; }\n",
+        "main.mach": "use u: types.util;\n\n"
+                     "pub fun boxed(b: *u.Box) i64 {\n"
+                     "    var p: u.Pair[u.Box];\n"
+                     "    p.a = u.Box{len: 3};\n"
+                     "    ret p.a.len + b.len;\n"
+                     "}\n\n"
+                     "pub fun drawn() u.Shape { ret u.Shape.line{1}; }\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-types-") as directory:
+        with RenameProject(server, timeout, Path(directory).resolve(), "types", files) as project:
+            for asked in (("util.mach", "pub rec Box", "Box"), ("main.mach", "boxed(b: *u.Box)", "Box")):
+                require(project.token(*asked) == "Box", f"prepareRename does not name the type at {asked!r}")
+                texts = project.texts(*asked, "Crate")
+                require(texts["main.mach"] == files["main.mach"].replace("Box", "Crate"),
+                        f"a qualified use of the type was not renamed: {texts['main.mach']!r}")
+            texts = project.texts("util.mach", "pub tag Shape", "Shape", "Figure")
+            require(texts["main.mach"] == files["main.mach"].replace("Shape", "Figure"),
+                    f"the head of a tag literal was not renamed: {texts['main.mach']!r}")
+
+            # a case is not renamed yet, which an empty edit would not say
+            for asked in (("util.mach", "line: i64", "line"), ("main.mach", "u.Shape.line{1}", "line")):
+                project.refused(*asked, "row", "a tag's case")
+
+
+def run_rename_aliases(server: Path, timeout: float) -> None:
+    """A rename changes the name under the cursor, and so the binding that gave it.
+
+    An alias is a name of its own: renaming it rewrites the alias and what is
+    spelled with it, and nothing it stands for. One a `fwd` exports is renamed in
+    every module that reaches it. A name with no alias is the declaration's. A
+    module's name is its file's, which an edit cannot change.
+    """
+    files = {
+        "util.mach": "pub rec Box { len: i64; }\n\npub fun helper(n: i64) i64 { ret n + 1; }\n",
+        "bridge.mach": "fwd h: al.util.helper;\nfwd al.util.Box;\n",
+        "main.mach": "use u: al.util;\n"
+                     "use h: al.util.helper;\n"
+                     "use al.bridge;\n"
+                     "use al.util;\n\n"
+                     "pub fun run() i64 {\n"
+                     "    val b: u.Box = u.Box{len: h(3)};\n"
+                     "    ret b.len + bridge.h(2) + util.helper(1);\n"
+                     "}\n",
+    }
+    main = files["main.mach"]
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-aliases-") as directory:
+        with RenameProject(server, timeout, Path(directory).resolve(), "al", files) as project:
+            token = project.token("main.mach", "use h:", "h")
+            require(token == "h", f"prepareRename does not name the alias: {token!r}")
+
+            # a module's alias, from the import and from a type path that starts with it
+            for asked in (("main.mach", "u: al.util;", "u"), ("main.mach", "b: u.Box", "u")):
+                texts = project.texts(*asked, "w")
+                require(texts == {**files, "main.mach": main.replace("use u:", "use w:").replace("u.Box", "w.Box")},
+                        f"renaming a module's alias at {asked!r} did something else: {texts!r}")
+
+            # a symbol's alias, from the import and from a use
+            for asked in (("main.mach", "use h: al", "h"), ("main.mach", "h(3)", "h")):
+                texts = project.texts(*asked, "g")
+                require(texts == {**files, "main.mach": main.replace("use h:", "use g:").replace("h(3)", "g(3)")},
+                        f"renaming a symbol's alias at {asked!r} did something else: {texts!r}")
+
+            # an alias other modules reach is renamed where they do
+            for asked in (("bridge.mach", "fwd h:", "h"), ("main.mach", "bridge.h(2)", "h")):
+                texts = project.texts(*asked, "g")
+                require(texts == {**files, "bridge.mach": files["bridge.mach"].replace("h:", "g:"),
+                                  "main.mach": main.replace("bridge.h", "bridge.g")},
+                        f"renaming a forwarded alias at {asked!r} did something else: {texts!r}")
+
+            # a name for a module is its file's own, whatever else imports the module
+            for asked, lines in ((("main.mach", "b: u.Box", "u"), [1, 7, 7]), (("main.mach", "util.helper(1)", "util"), [4, 8])):
+                found = project.references(*asked)
+                require(found == {"main.mach": lines}, f"references of a module's name at {asked!r}: {found!r}")
+
+            texts = project.texts("main.mach", "util.helper(1)", "helper", "assist")
+            require(texts == {name: text.replace("helper", "assist") for name, text in files.items()},
+                    f"a name with no alias is not the declaration's: {texts!r}")
+
+            for asked in (("main.mach", "util.helper(1)", "util"), ("main.mach", "use al.util;", "util"),
+                          ("main.mach", "use al.util;", "al.")):
+                project.refused(*asked, "other", "names a module")
+
+
+def run_rename_every_target(server: Path, timeout: float) -> None:
+    """Rename and references cover what another target reads.
+
+    An `$if` arm this target does not take and a module only another reaches are
+    searched like the rest. Where the arms take a name from different places,
+    those places are renamed together, since the uses after them have one
+    spelling. A name an arm binds is a clash whichever target takes the arm, and
+    a file no declared target loads refuses the rename that it may break.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    files = {
+        "util.mach": "pub fun helper(n: i64) i64 { ret n + 1; }\npub fun lone(n: i64) i64 { ret n; }\n",
+        "nix.mach": "pub fun open() i64 { ret 2; }\n",
+        "win.mach": "use gate.util.helper;\n\npub fun open() i64 { ret helper(1); }\n",
+        "os.mach": f"$if ({windows}) {{\n    fwd gate.win.open;\n}}\n$or {{\n    fwd gate.nix.open;\n}}\n",
+        "main.mach": "use gate.os;\n"
+                     "use u: gate.util;\n"
+                     f"$if ({windows}) {{\n"
+                     "    use gate.util.helper;\n"
+                     "    fun pick() i64 { ret helper(7); }\n"
+                     "}\n"
+                     "$or {\n"
+                     "    fun pick() i64 { ret 8; }\n"
+                     "}\n\n"
+                     "pub fun run() i64 {\n"
+                     f"    $if ({windows}) {{\n"
+                     "        val size: i64 = helper(9);\n"
+                     "    }\n"
+                     "    $or {\n"
+                     "        val size: i64 = u.helper(9);\n"
+                     "    }\n"
+                     "    ret os.open() + pick() + size;\n"
+                     "}\n",
+    }
+    main = files["main.mach"]
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-targets-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        with RenameProject(server, timeout, parent, "gate", files, targets) as project:
+            for asked in (("util.mach", "pub fun helper", "helper"), ("main.mach", "ret helper(7)", "helper"),
+                          ("win.mach", "ret helper(1)", "helper")):
+                texts = project.texts(*asked, "assist")
+                require(texts == {name: text.replace("helper", "assist") for name, text in files.items()},
+                        f"a use another target reads was missed from {asked!r}: {texts!r}")
+                found = project.references(*asked)
+                require(found == {"util.mach": [1], "win.mach": [1, 3], "main.mach": [4, 5, 13, 16]},
+                        f"references from {asked!r} missed another target's: {found!r}")
+
+            texts = project.texts("main.mach", "os.open()", "open", "start")
+            require(texts == {name: text.replace("open", "start") for name, text in files.items()},
+                    f"the places the arms forward a name from were not renamed together: {texts!r}")
+            texts = project.texts("main.mach", "pick() i64 { ret 8;", "pick", "choose")
+            require(texts == {**files, "main.mach": main.replace("pick", "choose")},
+                    f"the declarations of two arms were not renamed together: {texts!r}")
+            texts = project.texts("main.mach", "pick() + size", "size", "extent")
+            require(texts == {**files, "main.mach": main.replace("size", "extent")},
+                    f"the locals of two arms were not renamed together: {texts!r}")
+
+            # `helper` is bound in this module under windows alone
+            project.refused("main.mach", "pick() i64 { ret 8;", "pick", "helper", "is already bound in this module")
+
+        # one file is under no target, and the client has not opened it
+        files = {
+            "util.mach": files["util.mach"],
+            "mac.mach": "use apart.util.helper;\n\npub fun macs() i64 { ret helper(1); }\n",
+            "main.mach": "use apart.util;\n"
+                         "$if ($mach.build.sys == $mach.sys.darwin) {\n"
+                         "    use apart.mac.macs;\n"
+                         "}\n\n"
+                         "pub fun run() i64 { ret util.helper(1) + util.lone(2); }\n",
+        }
+        with RenameProject(server, timeout, parent, "apart", files, targets, closed=("mac.mach",)) as project:
+            project.refused("util.mach", "pub fun helper", "helper", "assist", "main.mach:3", "`apart.mac`")
+            texts = project.texts("util.mach", "pub fun lone", "lone", "sole")
+            require("util.sole(2)" in texts["main.mach"], f"a name the unread file does not spell was held back: {texts!r}")
+
+
+def run_rename_fields_every_target(server: Path, timeout: float) -> None:
+    """A field's rename covers what another target reads, or says what it could not settle.
+
+    Only the type a field is read from says whose it is, so a use this target
+    leaves untyped is asked of the worlds of the others. It is refused where the
+    targets disagree, where nothing gives a type, and where the settings leave no
+    world to ask. A field name no other type has needs none of that.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    records = ("# a box\n# ---\n# len:  its length\n# wide: its width\npub rec Box {\n    len: i64;\n    wide: i64;\n}\n\n"
+               "pub rec Text { len: i64; }\n")
+    files = {
+        "pair.mach": records,
+        "main.mach": "use fields.pair.Box;\n"
+                     "use fields.pair.Text;\n\n"
+                     "pub fun total(b: *Box, t: *Text) i64 {\n"
+                     f"    $if ({windows}) {{\n"
+                     "        val c: Box = Box{len: 4};\n"
+                     "        ret b.len + b.wide + c.len;\n"
+                     "    }\n"
+                     "    ret t.len + $offset_of(Box, len)::i64;\n"
+                     "}\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-rename-fields-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        with RenameProject(server, timeout, parent, "fields", files, targets) as project:
+            texts = project.texts("pair.mach", "    len: i64;", "len", "size")
+            require(texts["pair.mach"] == records.replace("# len:", "# size:").replace("    len:", "    size:"),
+                    f"the field's record was not renamed: {texts!r}")
+            want = files["main.mach"]
+            for old, renamed in (("Box{len", "Box{size"), ("b.len", "b.size"), ("c.len", "c.size"),
+                                 ("(Box, len)", "(Box, size)")):
+                want = want.replace(old, renamed)
+            require(texts["main.mach"] == want, f"a use another target reads was missed: {texts['main.mach']!r}")
+            found = project.references("pair.mach", "    len: i64;", "len")
+            require(found == {"pair.mach": [6], "main.mach": [6, 7, 7, 9]},
+                    f"references missed another target's use of the field: {found!r}")
+            project.refused("main.mach", "$offset_of(Box, len)", "len", "size", "main.mach:9", "cannot be renamed from here")
+
+        with RenameProject(server, timeout, parent, "alone",
+                           {n: t.replace("fields.", "alone.") for n, t in files.items()}, targets,
+                           options={"maxWorlds": 0}) as project:
+            texts = project.texts("pair.mach", "    wide: i64;", "wide", "across")
+            require("b.across" in texts["main.mach"], f"the only field of its name was not renamed: {texts!r}")
+            project.refused("pair.mach", "    len: i64;", "len", "size", "main.mach:7", "maxWorlds")
+
+        apart = {
+            "pair.mach": records,
+            "main.mach": "use split.pair;\n\n"
+                         f"$if ({windows}) {{\n    def Host: pair.Box;\n}}\n$or {{\n    def Host: pair.Text;\n}}\n\n"
+                         "pub fun host(h: *Host) i64 {\n    ret h.len;\n}\n",
+        }
+        with RenameProject(server, timeout, parent, "split", apart, targets) as project:
+            project.refused("pair.mach", "    len: i64;", "len", "size", "main.mach:11", "another record",
+                            "windows-x86_64")
+
+        loose = {
+            "pair.mach": records,
+            "main.mach": "use loose.pair.Box;\n\n"
+                         "fun size[T](v: *T) i64 {\n    ret v.len;\n}\n\n"
+                         "pub fun run(b: *Box) i64 {\n    ret size[Box](b);\n}\n",
+        }
+        with RenameProject(server, timeout, parent, "loose", loose, targets) as project:
+            project.refused("pair.mach", "    len: i64;", "len", "extent", "main.mach:4", "may be this field")
+
+        # asked in a file only windows reads, the project's own world answers for the target it reads
+        routed = {
+            "pair.mach": records,
+            "main.mach": "use routed.pair.Box;\n\npub fun near(b: *Box) i64 { ret b.len; }\n",
+            "win.mach": "use routed.pair.Box;\n\npub fun far(b: *Box) i64 { ret b.len; }\n",
+        }
+        log = parent / "routed.log"
+        with RenameProject(server, timeout, parent, "routed", routed, targets,
+                           [("app", "static", "main.mach", ["linux-x86_64"]),
+                            ("win", "static", "win.mach", ["windows-x86_64"])],
+                           options={"trace": "messages", "traceFile": str(log)}) as project:
+            texts = project.texts("win.mach", "b.len", "len", "size")
+            require("b.size" in texts["main.mach"] and "b.size" in texts["win.mach"],
+                    f"a use the project's own target reads was missed: {texts!r}")
+            require("under linux-x86_64" not in log.read_text(encoding="utf-8"),
+                    "the target the project's own world reads was loaded a second time")
+
+
 def run_cross_module_references(server: Path, timeout: float) -> None:
     """References and rename reach every module that imports the symbol.
 
@@ -3586,6 +4149,7 @@ def run_cross_module_references(server: Path, timeout: float) -> None:
     Asked from an importer, both requests must reach the declaring module, a
     third module that imports the same function, and a module that imports it
     under an alias - where rename rewrites the import path but not the alias.
+    Asked from the alias, rename changes the alias alone.
     """
     with tempfile.TemporaryDirectory(prefix="mach-lsp-xrefs-") as directory:
         root = Path(directory).resolve()
@@ -3643,16 +4207,16 @@ def run_cross_module_references(server: Path, timeout: float) -> None:
                 require(e["newText"] == "assist" and e["range"]["start"]["character"] > len("use h: nav.defs"),
                         f"the aliased import was not rewritten at its path leaf: {e!r}")
 
-            # asked through the alias, rename still renames the declaration and keeps
-            # the alias: the guard is the declared name, not the binding's own
+            # asked at the alias, rename changes the name that is there: the alias, in its own file
             via_alias = session.request("textDocument/rename", {
                 "textDocument": {"uri": alias.as_uri()},
                 "position": nav_position(NAV_ALIAS, "ret h(n);", "h"),
                 "newName": "assist"})["result"]
-            alias_changes = {Path(uri.removeprefix("file://")).name: sorted(e["range"]["start"]["line"] for e in edits)
+            alias_changes = {Path(uri.removeprefix("file://")).name:
+                             sorted((e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in edits)
                              for uri, edits in via_alias.get("changes", {}).items()}
-            require(alias_changes == changes,
-                    f"rename through the alias differs from rename at a call: {alias_changes!r} vs {changes!r}")
+            require(alias_changes == {"alias.mach": [(0, 4), (3, 8)]},
+                    f"rename at the alias did not rename the alias: {alias_changes!r}")
 
             # asked from the declaring module, the answer is the same set
             session.notify(
@@ -3864,6 +4428,96 @@ def run_call_hierarchy_standalone(server: Path, timeout: float) -> None:
                     == nav_ranges(LONE_BUFFER, "ret leaf(n) + leaf(n + 1);", "leaf"),
                     f"the caller's ranges are wrong: {incoming[0]!r}")
 
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+LOOSE_FILES: dict[str, str] = {
+    # a warning only the module's own checks report
+    "warned.mach": "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
+    # the same warning acknowledged
+    "expected.mach": '#[expect("float.inexact")]\n'
+                     "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
+    # an expectation nothing fulfils
+    "unfulfilled.mach": '#[expect("decl.deprecated")]\npub fun quiet() i64 {\n    ret 1;\n}\n',
+    # a dependency no manifest declares, beside a mistake the module makes on its own
+    "imports.mach": "use std.print;\n\npub fun g() i64 {\n    print.println(\"x\");\n    ret nowhere;\n}\n",
+    # an instance whose body is refused
+    "instance.mach": "fun add[T](a: T, b: T) T {\n    ret a + b;\n}\n\n"
+                     "pub fun g(a: *u8) *u8 {\n    ret add[*u8](a, a);\n}\n",
+    # a stem no project can be named by, which the command line asks a name for
+    "not-an-id.mach": "pub fun g() f32 {\n    val x: f32 = 16777217.0;\n    ret x;\n}\n",
+}
+LOOSE_NAMED: dict[str, list[str]] = {"not-an-id.mach": ["--source", "loose=."]}
+
+
+def checked_keys(server: Path, directory: Path, name: str) -> list[str]:
+    """The diagnostics `mach check <name>` prints, as sorted `level key` pairs."""
+    done = subprocess.run([str(server), "check", name, *LOOSE_NAMED.get(name, [])], cwd=directory,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    return sorted(" ".join(pair) for pair in
+                  re.findall(r"^(error|warning)\[([a-z0-9_.]+)\]", done.stdout + done.stderr, re.M))
+
+
+def run_loose_file(server: Path, timeout: float) -> None:
+    """A file no project holds reports what `mach check` of that file does.
+
+    The buffer's file alone makes the project, as it does on the command line, so
+    warnings, `#[expect]` and an undeclared dependency all read as they do there.
+    """
+    levels = {1: "error", 2: "warning"}
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-loose-") as directory:
+        root = Path(directory).resolve()
+        for name, text in LOOSE_FILES.items():
+            (root / name).write_text(text, encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            for name, text in LOOSE_FILES.items():
+                uri = (root / name).as_uri()
+                session.notify(
+                    "textDocument/didOpen",
+                    {"textDocument": {"uri": uri, "languageId": "mach", "version": 1, "text": text}},
+                )
+                found = session.diagnostics(uri, 1)["params"]["diagnostics"]
+                shown = sorted(f"{levels.get(d['severity'])} {d.get('code')}" for d in found)
+                checked = checked_keys(server, root, name)
+                require(shown == checked, f"{name}: the editor shows {shown!r} and `mach check` {checked!r}")
+
+            # the edited text is what is checked, not the file's
+            uri = (root / "warned.mach").as_uri()
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": uri, "version": 2},
+                            "contentChanges": [{"text": LOOSE_FILES["expected.mach"]}]})
+            assert_diagnostics(session.diagnostics(uri, 2), False, 2)
+
+            # a name read past an import nothing resolves still has its declaration
+            text = LOOSE_FILES["imports.mach"].replace("nowhere", "local")
+            text += "\nval local: i64 = 1;\n"
+            uri = (root / "imports.mach").as_uri()
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": uri, "version": 2},
+                            "contentChanges": [{"text": text}]})
+            session.diagnostics(uri, 2)
+            hover = session.request("textDocument/hover",
+                                    {"textDocument": {"uri": uri},
+                                     "position": nav_position(text, "ret local;", "local")})["result"]
+            require(hover is not None and "i64" in json.dumps(hover),
+                    f"hover past an unresolved import answered {hover!r}")
+
+            # closed, its text is gone, and opened again it reads as it did at first
+            session.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 3, "text": LOOSE_FILES["imports.mach"]}})
+            found = session.diagnostics(uri, 3)["params"]["diagnostics"]
+            shown = sorted(f"{levels.get(d['severity'])} {d.get('code')}" for d in found)
+            checked = checked_keys(server, root, "imports.mach")
+            require(shown == checked, f"reopened, the editor shows {shown!r} and `mach check` {checked!r}")
             session.finish()
             finished = True
         finally:
@@ -4142,6 +4796,207 @@ def run_folding_range(server: Path, timeout: float) -> None:
         finally:
             if not finished:
                 session.abort()
+
+
+GATED_MAIN = """use std.runtime;
+use gated.shape;
+
+$if (1 == 1) {
+    use gated.shape.Point;
+    use gated.shape.leaf;
+
+    # calls leaf
+    # from a gate
+    pub fun inner() i64 {
+        ret leaf();
+    }
+
+    $if (1 == 2) {
+        pub fun untaken() i64 {
+            ret 0;
+        }
+    }
+    $or {
+        fun nested() i64 {
+            ret inner() + leaf();
+        }
+    }
+}
+
+fun reads(p: *Point) i64 {
+    val point: *Point = p;
+    ret point.x;
+}
+
+#[symbol("main")]
+fun main(argc: i64, argv: **u8) i64 {
+    var p: Point = Point{x: 1};
+    ret nested() + reads(?p);
+}
+"""
+
+GATED_SHAPE = """$if (1 == 2) {
+    pub rec Point {
+        untaken: i64;
+    }
+}
+$or {
+    pub rec Point {
+        x: i64;
+    }
+}
+
+pub fun leaf() i64 {
+    ret 0;
+}
+"""
+
+
+def run_gated_declarations(server: Path, timeout: float) -> None:
+    """A declaration in a module-level `$if` is a declaration to every feature that lists them.
+
+    The outline and the folds show every arm, as the text holds every arm. A
+    call is attributed to the function it is written in and never to the gate
+    around it. A type two arms declare is the one of the arm the build takes.
+    """
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-gated-") as directory:
+        root = Path(directory).resolve() / "gated"
+        (root / "src").mkdir(parents=True)
+        (root / "mach.toml").write_text(NAV_MANIFEST.replace("nav", "gated"), encoding="utf-8")
+        main, shape = root / "src" / "main.mach", root / "src" / "shape.mach"
+        main.write_text(GATED_MAIN, encoding="utf-8")
+        shape.write_text(GATED_SHAPE, encoding="utf-8")
+        uri = main.as_uri()
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "mach", "version": 1, "text": GATED_MAIN}})
+            session.diagnostics(uri, 1)
+
+            def ask(method: str, params: dict[str, Any]) -> Any:
+                return session.request(method, params)["result"]
+
+            names = [s["name"] for s in ask("textDocument/documentSymbol", {"textDocument": {"uri": uri}})]
+            for wanted in ("inner", "untaken", "nested", "reads", "main"):
+                require(names.count(wanted) == 1, f"the outline does not hold {wanted!r} once: {names!r}")
+
+            lines = GATED_MAIN.splitlines()
+
+            def line(text: str, after: int = 0) -> int:
+                return next(i for i, value in enumerate(lines) if i >= after and value == text)
+
+            folds = [(f["startLine"], f["endLine"], f.get("kind"))
+                     for f in ask("textDocument/foldingRange", {"textDocument": {"uri": uri}})]
+            gate, inner = line("$if (1 == 1) {"), line("    pub fun inner() i64 {")
+            untaken, nested = line("        pub fun untaken() i64 {"), line("        fun nested() i64 {")
+            for wanted in ((0, 1, "imports"), (gate, line("}"), None), (gate + 1, gate + 2, "imports"),
+                           (inner - 2, inner - 1, "comment"), (inner, inner + 2, None),
+                           (untaken - 1, nested + 3, None), (untaken, untaken + 2, None),
+                           (nested, nested + 2, None)):
+                require(folds.count(wanted) == 1, f"no single fold {wanted!r}: {folds!r}")
+
+            def callers(line: int, name: str, document: str = uri, source: str = GATED_MAIN) -> list[str]:
+                at_name = at(document, line, source.splitlines()[line].index(name) + 1)
+                item = settled_result(session, "textDocument/prepareCallHierarchy", at_name,
+                                      lambda found: isinstance(found, list) and len(found) == 1, "the call hierarchy item")[0]
+                return [entry["from"]["name"] for entry in ask("callHierarchy/incomingCalls", {"item": item})]
+
+            require(callers(inner, "inner") == ["nested"], "a call in a gate is not its function's")
+            require(callers(nested, "nested") == ["main"], "a function in a gate has no callers")
+            require(sorted(callers(inner + 1, "leaf")) == ["inner", "nested"],
+                    "calls across modules from a gate are not their functions'")
+
+            # the field is the taken arm's, which the name alone does not say
+            read = line("    ret point.x;")
+            place = settled_result(session, "textDocument/definition", at(uri, read, len("    ret point.x") - 1),
+                                   lambda found: bool(found), "the definition of a gated record's field")
+            place = place[0] if isinstance(place, list) else place
+            wanted_line = GATED_SHAPE.splitlines().index("        x: i64;")
+            require(uri_file(place["uri"]) == uri_file(shape.as_uri())
+                    and place["range"]["start"]["line"] == wanted_line,
+                    f"a field of a gated record does not resolve: {place!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_arm_bindings(server: Path, timeout: float) -> None:
+    """A name several `$if` arms may bind is the taken arm's to every request.
+
+    Only type checking decides these gates, so name resolution binds each arm's
+    name. The arm the build takes is not the first one written.
+    """
+    main = ("fun narrow() u32 { ret 1; }\n"
+            "fun wide() u64 { ret 2; }\n\n"
+            "pub fun run() i64 {\n"
+            "    $if ($size_of(ptr) == 4) {\n"
+            "        val width: u32 = narrow();\n"
+            "    }\n"
+            "    $or {\n"
+            "        val width: u64 = wide();\n"
+            "    }\n"
+            "    ret width::i64;\n"
+            "}\n")
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-arms-") as directory:
+        parent = Path(directory).resolve()
+        with RenameProject(server, timeout, parent, "arms", {"main.mach": main}) as project:
+            use = project.at("main.mach", "ret width", "width")
+            place = settled_result(project.session, "textDocument/definition", use, bool, "a local's definition")
+            place = place[0] if isinstance(place, list) else place
+            require(place["range"]["start"]["line"] == 8, f"the definition is not the taken arm's: {place!r}")
+            hover = json.dumps(project.session.request("textDocument/hover", use)["result"])
+            require("u64" in hover and "u32" not in hover, f"the hover is not the taken arm's: {hover}")
+            marks = project.session.request("textDocument/documentHighlight", use)["result"]
+            lines = sorted(mark["range"]["start"]["line"] for mark in marks)
+            require(lines == [8, 10], f"the highlights are not the taken arm's: {marks!r}")
+
+
+def run_import_circles(server: Path, timeout: float) -> None:
+    """Imports that lead in a circle only when targets are read together are no cycle.
+
+    The server walks the arms of every declared target at once. One circle is met
+    while its first module is still being walked and the other after it was, and
+    no one target has either. A circle one target does have refuses the load.
+    """
+    windows = "$mach.build.sys == $mach.sys.windows"
+    linux = "$mach.build.sys == $mach.sys.linux"
+    files = {
+        "main.mach": "use circle.os;\nuse circle.cpu;\nuse circle.near;\nuse circle.far;\n\n"
+                     "pub fun run() i64 { ret os.pages() + cpu.count() + near.one() + far.two(); }\n",
+        # linux: os -> view -> cpu, windows: cpu -> os -> view, where a gate reads os half walked
+        "os.mach": "use circle.view;\n\npub val PAGE: i64 = 4096;\n\npub fun pages() i64 { ret view.width(); }\n",
+        "view.mach": f"$if ({linux}) {{\n    use circle.cpu;\n    pub fun width() i64 {{ ret cpu.count(); }}\n}}\n"
+                     "$or {\n    pub fun width() i64 { ret 4; }\n}\n",
+        "cpu.mach": f"$if ({windows}) {{\n    use circle.os;\n    $if (os.PAGE == 4096) {{\n        pub fun count() i64 {{ ret os.pages(); }}\n    }}\n}}\n"
+                    "$or {\n    pub fun count() i64 { ret 8; }\n}\n",
+        # windows: near -> far, linux: far -> near
+        "near.mach": f"$if ({windows}) {{\n    use circle.far;\n    pub fun one() i64 {{ ret far.two(); }}\n}}\n"
+                     "$or {\n    pub fun one() i64 { ret 1; }\n}\n",
+        "far.mach": f"$if ({linux}) {{\n    use circle.near;\n    pub fun two() i64 {{ ret near.one(); }}\n}}\n"
+                    "$or {\n    pub fun two() i64 { ret 2; }\n}\n",
+    }
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-circles-") as directory:
+        parent = Path(directory).resolve()
+        targets = [RenameProject.LINUX, RenameProject.WINDOWS]
+        for name, order in (("circle", targets), ("turned", targets[::-1])):
+            named = {file: text.replace("circle.", f"{name}.") for file, text in files.items()}
+            with RenameProject(server, timeout, parent, name, named, order) as project:
+                for file, within, old in (("os.mach", "pub fun pages", "pages"), ("cpu.mach", "count() i64 { ret 8", "count"),
+                                          ("near.mach", "one() i64 { ret 1", "one"), ("far.mach", "two() i64 { ret 2", "two")):
+                    texts = project.texts(file, within, old, "fresh")
+                    require(texts == {n: t.replace(old, "fresh") for n, t in named.items()},
+                            f"a rename across the targets' circle missed a use: {texts!r}")
+
+        closed = {file: text.replace("circle.", "closed.") for file, text in files.items()}
+        closed["far.mach"] = "use closed.near;\n\npub fun two() i64 { ret near.one(); }\n"
+        with RenameProject(server, timeout, parent, "closed", closed, targets) as project:
+            project.refused("os.mach", "pub fun pages", "pages", "fresh", "circular module dependency")
 
 
 SELECTION_BUFFER = """use std.types.size.usize;
@@ -6177,6 +7032,43 @@ def run_semantic_tokens(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_semantic_tokens_tag(server: Path, timeout: float) -> None:
+    """A tag's generic parameters and case names are classed as a record's members are."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-semtag-") as directory:
+        root = Path(directory).resolve()
+        main, _, _ = write_project(root, "semtag", 5)
+        text = "pub tag Choice[T] {\n    taken: T;\n    refused;\n}\n"
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            legend = session.request(
+                "initialize", {"rootUri": root.as_uri(), "capabilities": {}}
+            )["result"]["capabilities"]["semanticTokensProvider"]["legend"]
+            types = legend["tokenTypes"]
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+
+            data = session.request(
+                "textDocument/semanticTokens/full", {"textDocument": {"uri": main.as_uri()}}
+            )["result"]["data"]
+            lines = text.splitlines()
+            found = [(lines[row][col:col + length], types[kind])
+                     for row, col, length, kind, _ in decode_semantic_tokens(data)]
+            for want in (("T", "typeParameter"), ("taken", "property"), ("refused", "property")):
+                require(want in found, f"a tag has no {want!r} token: {found!r}")
+
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_cancellation(server: Path, timeout: float) -> None:
     """A withdrawn request is answered RequestCancelled, never dropped."""
     with tempfile.TemporaryDirectory(prefix="mach-lsp-cancel-") as directory:
@@ -6194,20 +7086,30 @@ def run_cancellation(server: Path, timeout: float) -> None:
             )
             session.diagnostics(main.as_uri(), 1)
 
-            # the cancellation is sent FIRST so this does not race the worker.
-            # Against a fixture this small the queue drains faster than a second
-            # message arrives, and cancelling work already in progress is
-            # best-effort by design; what is under test is that a request found
-            # withdrawn when the worker reaches it is answered, not dropped.
             doc = {"textDocument": {"uri": main.as_uri()}}
-            first = session.next_id
-            session.notify("$/cancelRequest", {"id": first})
-            session._send({"jsonrpc": "2.0", "id": first,
-                           "method": "textDocument/documentSymbol", "params": doc})
-            session.next_id += 1
+            busy = "".join(f"pub fun filler{i}(n: i32) i32 {{ ret n * {i} + 1; }}\n"
+                           for i in range(3000))
 
-            answer = session.wait_for(
-                lambda item: item.get("id") == first, f"a response for request {first}")
+            def cancelled(version: int, new_text: str) -> dict[str, Any]:
+                """Withdraw a request the worker has not reached.
+
+                An edit of a large buffer goes first, so the worker is still at
+                it when the reading thread has seen both the request and its
+                cancellation. What is under test is that a request found
+                withdrawn when the worker reaches it is answered, not dropped.
+                """
+                session.notify("textDocument/didChange",
+                               {"textDocument": {"uri": main.as_uri(), "version": version},
+                                "contentChanges": [{"text": new_text}]})
+                ident = session.next_id
+                session.next_id += 1
+                session._send({"jsonrpc": "2.0", "id": ident,
+                               "method": "textDocument/documentSymbol", "params": doc})
+                session.notify("$/cancelRequest", {"id": ident})
+                return session.wait_for(
+                    lambda item: item.get("id") == ident, f"a response for request {ident}")
+
+            answer = cancelled(2, text + busy)
             require("error" in answer,
                     f"a cancelled request was answered normally: {answer!r}")
             require(answer["error"].get("code") == -32800,
@@ -6223,6 +7125,23 @@ def run_cancellation(server: Path, timeout: float) -> None:
             reused = session.request("textDocument/documentSymbol", doc)
             require(isinstance(reused.get("result"), list),
                     f"a consumed cancellation still applied: {reused!r}")
+
+            # cancellations that crossed their answers name requests that are
+            # over. however many a session sends, none is remembered, so a late
+            # one neither withdraws a request that reuses its id nor costs a
+            # queued request its cancellation
+            for ident in range(5000, 5200):
+                session.notify("$/cancelRequest", {"id": ident})
+            session.request("textDocument/documentSymbol", doc)
+            session._send({"jsonrpc": "2.0", "id": 5000,
+                           "method": "textDocument/documentSymbol", "params": doc})
+            answer = session.wait_for(
+                lambda item: item.get("id") == 5000, "a response for request 5000")
+            require("result" in answer,
+                    f"a cancellation outlived the request it named: {answer!r}")
+            answer = cancelled(3, text + busy + "pub fun last() i32 { ret 0; }\n")
+            require((answer.get("error") or {}).get("code") == -32800,
+                    f"stale cancellations cost a queued request its own: {answer!r}")
 
             session.finish()
             finished = True
@@ -6503,8 +7422,7 @@ def _run_doc_structure(server: Path, timeout: float, crlf: bool) -> None:
 
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_doc_components(server: Path, timeout: float) -> None:
@@ -6641,8 +7559,7 @@ def _run_doc_components(server: Path, timeout: float, crlf: bool) -> None:
 
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_hover_presentation(server: Path, timeout: float) -> None:
@@ -6775,6 +7692,72 @@ def run_hover_presentation(server: Path, timeout: float) -> None:
                 s.abort()
 
 
+def run_open_lengths(server: Path, timeout: float) -> None:
+    """A length over a type parameter is spelled as written in a generic, and as its number at an instance."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-len-") as directory:
+        root = Path(directory).resolve()
+        main, defs, _ = write_project(root, "len", 1)
+        generics = defs.read_text(encoding="utf-8") + (
+            "pub rec Raw[T] { bytes: [8 / ($size_of(T) - 1)]u8; }\n"
+            "pub fun view[T](raw: *[$size_of(T) * 2 + 1]u8) u8 { ret (raw)[0][0]; }\n")
+        defs.write_text(generics, encoding="utf-8")
+        text = ("use len.defs;\n\n"
+                "pub fun main() i32 {\n"
+                "    var r: defs.Raw[u16];\n"
+                "    var b: [5]u8;\n"
+                "    ret (r.bytes)[7]::i32 + defs.view[u16](?b)::i32;\n"
+                "}\n")
+        main.write_text(text, encoding="utf-8")
+        session = LspSession(server, root, timeout)
+        finished = False
+
+        def hover(path: Path, source: str, within: str, needle: str) -> str:
+            lines = source.splitlines()
+            line = next(i for i, v in enumerate(lines) if within in v)
+            response = session.request(
+                "textDocument/hover",
+                {"textDocument": {"uri": path.as_uri()},
+                 "position": {"line": line, "character": lines[line].index(needle)}})
+            return json.dumps(response.get("result"))
+
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            for path, source in ((main, text), (defs, generics)):
+                session.notify("textDocument/didOpen",
+                               {"textDocument": {"uri": path.as_uri(), "languageId": "mach",
+                                                 "version": 1, "text": source}})
+                assert_diagnostics(session.diagnostics(path.as_uri(), 1), nonempty=False, version=1)
+            shown = hover(defs, generics, "pub fun view", "(raw)[0]")
+            require("*[$size_of(T) * 2 + 1]u8" in shown,
+                    f"a generic's length is not spelled as its formula: {shown}")
+            shown = hover(main, text, "ret (r.bytes)", "(r.bytes)")
+            require("[8]u8" in shown, f"an instance's length is not its number: {shown}")
+
+            # an instance no array fits is refused where it is spelled
+            broken = text.replace("defs.Raw[u16]", "defs.Raw[u8]")
+            session.notify("textDocument/didChange",
+                           {"textDocument": {"uri": main.as_uri(), "version": 2},
+                            "contentChanges": [{"text": broken}]})
+            # the edit publishes what the buffer alone says first, and the project's answer after it
+            refused = session.wait_for(
+                lambda item: (item.get("method") == "textDocument/publishDiagnostics"
+                              and item["params"].get("uri") == main.as_uri()
+                              and item["params"].get("version") == 2
+                              and bool(item["params"].get("diagnostics"))),
+                "the refusal of an instance whose length has no value")
+            assert_diagnostics(refused, nonempty=True, version=2)
+            items = refused["params"]["diagnostics"]
+            require(len(items) == 1 and "8 / ($size_of(u8) - 1)" in items[0]["message"]
+                    and items[0]["range"]["start"]["line"] == 3,
+                    f"a length with no value is not refused once at its annotation: {items!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_failed_rebuild_keeps_serving(server: Path, timeout: float) -> None:
     """A rebuild that fails must leave the previous snapshot answering.
 
@@ -6830,6 +7813,26 @@ def run_failed_rebuild_keeps_serving(server: Path, timeout: float) -> None:
                     f"load failure was not reported as a warning: {warning!r}")
 
             assert_definition(session, main, defs, text)
+
+            # a complete answer needs the sibling's new text, which no build is
+            # going to read. an empty one would say the name is used nowhere
+            at = {"textDocument": {"uri": main.as_uri()}, "position": nav_position(text, " + direct + ", "direct")}
+            for method, extra in (("textDocument/references", {"context": {"includeDeclaration": True}}),
+                                  ("textDocument/prepareRename", {}),
+                                  ("textDocument/rename", {"newName": "renamed"})):
+                refused = session.call(method, {**at, **extra}).get("error") or {}
+                require(refused.get("code") == -32803
+                        and "the project does not load: " in refused.get("message", ""),
+                        f"{method} does not say why it cannot answer: {refused!r}")
+
+            # what failed is tried again when something changes, not over and over.
+            # the manifest and the buffer each changed once and may each have failed
+            session.pending.clear()
+            session.assert_no_message(
+                lambda item: (item.get("method") == "window/showMessage"
+                              and "failed to load project" in str(item["params"].get("message", ""))),
+                "the same failed load once more",
+            )
 
             manifest.write_text(original, encoding="utf-8")
             session.finish()
@@ -7171,6 +8174,46 @@ def run_crash_containment(server: Path, timeout: float) -> None:
                 session.abort()
 
 
+def run_crash_loop_on_replay(server: Path, timeout: float) -> None:
+    """A replacement that only publishes, and answers no request, counts toward the loop guard."""
+    if os.name != "posix":
+        print("  crash loop on replay: skipped (needs pgrep and SIGKILL)")
+        return
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-replayloop-") as directory:
+        root = Path(directory).resolve()
+        main, _, text = write_project(root, "replay", 6)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+
+            # the first worker answered `initialize`; the two after it are sent a
+            # change each, which replays the session, and are asked nothing
+            for version in (2, 3):
+                os.kill(worker_pid(session), signal.SIGKILL)
+                session.wait_for(lambda item: item.get("method") == "window/showMessage",
+                                 "a message explaining the crash")
+                session.notify("textDocument/didChange",
+                               {"textDocument": {"uri": main.as_uri(), "version": version},
+                                "contentChanges": [{"text": text}]})
+                session.diagnostics(main.as_uri(), version)
+            os.kill(worker_pid(session), signal.SIGKILL)
+
+            code = session.proc.wait(timeout=timeout)
+            require(code == 3, f"a crash loop on replay exited {code}, want 3")
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
 def run_hung_worker(server: Path, timeout: float) -> None:
     """Analysis that cannot be interrupted must not hold the session forever.
 
@@ -7220,7 +8263,7 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                 session.diagnostics(main.as_uri(), 2)
 
                 wedged = worker_pid(session)
-                os.kill(wedged, signal.SIGSTOP)
+                freeze(wedged)
 
                 pending = session.next_id
                 session.next_id += 1
@@ -7263,7 +8306,11 @@ def run_hung_worker(server: Path, timeout: float) -> None:
         # shutdown terminates even while analysis is wedged, with the code the
         # protocol asks for: a server that will not exit is one the user has to
         # go and find
-        for send_shutdown, expected in ((True, 0), (False, 1)):
+        # closing stdin, with or without `exit`, must not stop the clock
+        for send_shutdown, send_exit, close_stdin, expected in (
+                (True, True, False, 0), (False, True, False, 1),
+                (True, True, True, 0), (False, True, True, 1),
+                (True, False, True, 0), (False, False, True, 1)):
             with tempfile.TemporaryDirectory(prefix="mach-lsp-downhang-") as directory:
                 root = Path(directory).resolve()
                 main, _, text = write_project(root, "downhang", 6)
@@ -7280,19 +8327,22 @@ def run_hung_worker(server: Path, timeout: float) -> None:
                     session.diagnostics(main.as_uri(), 1)
 
                     wedged = worker_pid(session)
-                    os.kill(wedged, signal.SIGSTOP)
+                    freeze(wedged)
                     if send_shutdown:
                         session._send({"jsonrpc": "2.0", "id": session.next_id,
                                        "method": "shutdown"})
                         session.next_id += 1
-                    session.notify("exit", {})
+                    if send_exit:
+                        session.notify("exit", {})
+                    if close_stdin:
+                        session.proc.stdin.close()
 
                     code = session.proc.wait(timeout=timeout)
                     require(code == expected,
-                            f"a wedged shutdown exited {code}, want {expected}")
+                            f"a wedged shutdown (exit {send_exit}, stdin closed {close_stdin}) "
+                            f"exited {code}, want {expected}")
                 finally:
-                    with contextlib.suppress(Exception):
-                        session.abort()
+                    session.abort()
                     if wedged is not None:
                         with contextlib.suppress(ProcessLookupError):
                             os.kill(wedged, signal.SIGKILL)
@@ -7343,8 +8393,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(not creates, f"a progress token was created unasked: {creates!r}")
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # the cold load reports once; the revalidations after it do not
     with tempfile.TemporaryDirectory(prefix="mach-lsp-prog-on-") as directory:
@@ -7389,8 +8438,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(len(tokens) == 1, f"begin and end used different tokens: {tokens!r}")
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
     # a report whose worker dies is still closed
     if os.name != "posix":
@@ -7436,8 +8484,7 @@ def run_progress_reporting(server: Path, timeout: float) -> None:
             require(closed["params"]["value"].get("message"),
                     f"an abandoned report closed without saying why: {closed!r}")
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
 
 
 def run_trace_policy(server: Path, timeout: float) -> None:
@@ -7473,8 +8520,7 @@ def run_trace_policy(server: Path, timeout: float) -> None:
             session.request("textDocument/documentSymbol", {"textDocument": {"uri": main.as_uri()}})
             session.finish()
         finally:
-            with contextlib.suppress(Exception):
-                session.abort()
+            session.abort()
         require(log.exists(), "MACH_LSP_TRACE_FILE was ignored")
         return log.read_text(encoding="utf-8", errors="replace")
 
@@ -7606,6 +8652,188 @@ def probe_closed_stdout(server: Path, timeout: float, restore_signals: bool) -> 
             raise ProtocolError("closed stdout reader: server did not terminate") from error
 
 
+def run_load_failure_announced_once(server: Path, timeout: float) -> None:
+    """A project that keeps failing to load warns once, not once per edit."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-load-warning-") as directory:
+        root = Path(directory).resolve()
+        main, _, text = write_project(root, "once", 5)
+        session = LspSession(server, root, timeout)
+        finished = False
+
+        def warning(item: dict[str, Any]) -> bool:
+            return item.get("method") == "window/showMessage"
+
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+            assert_definition(session, main, main.parent / "defs.mach", text)
+
+            manifest = main.parents[1] / "mach.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8") + "\n[broken\n", encoding="utf-8")
+            session.notify("workspace/didChangeWatchedFiles",
+                           {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+            session.wait_for(warning, "the first load warning")
+            for version in range(2, 7):
+                session.notify(
+                    "textDocument/didChange",
+                    {"textDocument": {"uri": main.as_uri(), "version": version},
+                     "contentChanges": [{"text": text + f"# {version}\n"}]},
+                )
+                session.diagnostics(main.as_uri(), version)
+                time.sleep(0.3)
+            session.assert_no_message(warning, "repeated load warning", settle=1.0)
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_rename_after_disk_change(server: Path, timeout: float) -> None:
+    """A rename sees a file changed on disk, whether or not the client says so."""
+    with tempfile.TemporaryDirectory(prefix="mach-lsp-disk-rename-") as directory:
+        root = Path(directory).resolve()
+        main, defs, text = write_project(root, "moved", 3)
+        session = LspSession(server, root, timeout)
+        finished = False
+        try:
+            session.request("initialize", {"rootUri": root.as_uri(), "capabilities": {}})
+            session.notify("initialized", {})
+            session.notify(
+                "textDocument/didOpen",
+                {"textDocument": {"uri": main.as_uri(), "languageId": "mach",
+                                  "version": 1, "text": text}},
+            )
+            session.diagnostics(main.as_uri(), 1)
+            assert_definition(session, main, defs, text)
+
+            lines = text.splitlines()
+            line = next(i for i, value in enumerate(lines) if " + watched;" in value)
+            params = {"textDocument": {"uri": main.as_uri()},
+                      "position": {"line": line, "character": lines[line].index("watched") + 1},
+                      "newName": "renamed"}
+            original = defs.read_text(encoding="utf-8")
+            declared = next(i for i, value in enumerate(original.splitlines()) if "watched" in value)
+
+            for shift, reported in ((3, True), (5, False)):
+                defs.write_text("# moved\n" * shift + original, encoding="utf-8")
+                if reported:
+                    session.notify("workspace/didChangeWatchedFiles",
+                                   {"changes": [{"uri": defs.as_uri(), "type": 2}]})
+                result = session.request("textDocument/rename", params).get("result")
+                edits = [e for uri, list_ in (result or {}).get("changes", {}).items()
+                         if uri_file(uri) == uri_file(defs.as_uri()) for e in list_]
+                require([e["range"]["start"]["line"] for e in edits] == [declared + shift],
+                        f"rename edited the snapshot's offsets (reported={reported}): {result!r}")
+            session.finish()
+            finished = True
+        finally:
+            if not finished:
+                session.abort()
+
+
+def run_closed_stdout(server: Path, timeout: float) -> None:
+    """A closed stdout ends the server with status 1, with SIGPIPE suppressed or not."""
+    closed_stdout_status = probe_closed_stdout(server, timeout, True)
+    suppressed_status = probe_closed_stdout(server, timeout, False)
+    require(suppressed_status == 1, f"suppressed SIGPIPE: expected exit 1, got {suppressed_status}")
+    require(closed_stdout_status == 1, f"closed stdout reader: expected exit 1, got {closed_stdout_status}")
+
+
+# every scenario after the smoke session, each independent of the others
+SCENARIOS: tuple[Callable[[Path, float], None], ...] = (
+    run_version,
+    run_path_launch,
+    run_loose_document_hints,
+    run_settings,
+    run_manifest_notes,
+    run_manifest_document,
+    run_manifest_document_keeps_refusal,
+    run_replaced_worker_releases_refusal,
+    run_manifest_document_requests,
+    run_refused_project_document,
+    run_unreadable_entry,
+    run_no_default_artifact,
+    run_embed_required_artifact,
+    run_worlds,
+    run_target_constants,
+    run_position_encoding,
+    run_option_deadline,
+    run_deadline_spares_load,
+    run_spare_warmup_after_idle,
+    run_cross_module_references,
+    run_rename_validation,
+    run_rename_qualified_types,
+    run_rename_aliases,
+    run_rename_every_target,
+    run_rename_fields_every_target,
+    run_rebuild_concurrency,
+    run_stale_hover,
+    run_stale_fast_features,
+    run_stale_strict_requests,
+    run_stale_incoming_calls,
+    run_stale_held_release,
+    run_stale_refresh,
+    run_stale_diagnostics,
+    run_disk_change_during_build,
+    run_failed_rebuild_keeps_serving,
+    run_active_watcher_fallback,
+    run_load_failure_announced_once,
+    run_rename_after_disk_change,
+    run_response_envelopes,
+    run_import_navigation,
+    run_document_symbol_hierarchy,
+    run_document_symbol_kinds,
+    run_folding_range,
+    run_gated_declarations,
+    run_arm_bindings,
+    run_import_circles,
+    run_selection_range,
+    run_loose_file,
+    run_type_definition,
+    run_call_hierarchy,
+    run_syntax_only_buffer_answers,
+    run_completion_context,
+    run_completion_freshness,
+    run_completion_alias_while_behind,
+    run_completion_past_unresolved_use,
+    run_completion_dependency_alias_while_behind,
+    run_completion_type_position_and_imported_members,
+    run_completion_fwd_reexport_members,
+    run_completion_behind_from_snapshot,
+    run_completion_members_from_ahead_document,
+    run_document_highlight,
+    run_workspace_symbol,
+    run_signature_help,
+    run_inlay_hints,
+    run_semantic_tokens,
+    run_semantic_tokens_tag,
+    run_cancellation,
+    run_incremental_sync,
+    run_code_actions,
+    run_hover_presentation,
+    run_open_lengths,
+    run_doc_structure,
+    run_doc_components,
+    run_same_fqn_reverse,
+    run_clean_eof,
+    run_exit_paths,
+    run_crash_containment,
+    run_crash_loop_on_replay,
+    run_hung_worker,
+    run_progress_reporting,
+    run_trace_policy,
+    run_transport_regressions,
+    run_closed_stdout,
+)
+
+
 def main() -> int:
     """Run the suite and print what it covered."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -7617,97 +8845,48 @@ def main() -> int:
         parser.error(f"server is not executable: {server}")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    try:
-        exit_code, message_count = run_smoke(server, args.timeout)
-        run_version(server, args.timeout)
-        run_path_launch(server, args.timeout)
-        run_settings(server, args.timeout)
-        run_manifest_notes(server, args.timeout)
-        run_manifest_document(server, args.timeout)
-        run_manifest_document_keeps_refusal(server, args.timeout)
-        run_replaced_worker_releases_refusal(server, args.timeout)
-        run_manifest_document_requests(server, args.timeout)
-        run_unreadable_entry(server, args.timeout)
-        run_no_default_artifact(server, args.timeout)
-        run_embed_required_artifact(server, args.timeout)
-        run_worlds(server, args.timeout)
-        run_position_encoding(server, args.timeout)
-        run_option_deadline(server, args.timeout)
-        run_deadline_spares_load(server, args.timeout)
-        run_spare_warmup_after_idle(server, args.timeout)
-        run_cross_module_references(server, args.timeout)
-        run_rename_validation(server, args.timeout)
-        run_rebuild_concurrency(server, args.timeout)
-        run_stale_hover(server, args.timeout)
-        run_stale_fast_features(server, args.timeout)
-        run_stale_strict_requests(server, args.timeout)
-        run_stale_held_release(server, args.timeout)
-        run_stale_refresh(server, args.timeout)
-        run_stale_diagnostics(server, args.timeout)
-        run_disk_change_during_build(server, args.timeout)
-        run_failed_rebuild_keeps_serving(server, args.timeout)
-        run_active_watcher_fallback(server, args.timeout)
-        run_response_envelopes(server, args.timeout)
-        run_import_navigation(server, args.timeout)
-        run_document_symbol_hierarchy(server, args.timeout)
-        run_document_symbol_kinds(server, args.timeout)
-        run_folding_range(server, args.timeout)
-        run_selection_range(server, args.timeout)
-        run_type_definition(server, args.timeout)
-        run_call_hierarchy(server, args.timeout)
-        run_syntax_only_buffer_answers(server, args.timeout)
-        run_completion_context(server, args.timeout)
-        run_completion_freshness(server, args.timeout)
-        run_completion_alias_while_behind(server, args.timeout)
-        run_completion_past_unresolved_use(server, args.timeout)
-        run_completion_dependency_alias_while_behind(server, args.timeout)
-        run_completion_type_position_and_imported_members(server, args.timeout)
-        run_completion_fwd_reexport_members(server, args.timeout)
-        run_completion_behind_from_snapshot(server, args.timeout)
-        run_completion_members_from_ahead_document(server, args.timeout)
-        run_document_highlight(server, args.timeout)
-        run_workspace_symbol(server, args.timeout)
-        run_signature_help(server, args.timeout)
-        run_inlay_hints(server, args.timeout)
-        run_semantic_tokens(server, args.timeout)
-        run_cancellation(server, args.timeout)
-        run_incremental_sync(server, args.timeout)
-        run_code_actions(server, args.timeout)
-        run_hover_presentation(server, args.timeout)
-        run_doc_structure(server, args.timeout)
-        run_doc_components(server, args.timeout)
-        run_same_fqn_reverse(server, args.timeout)
-        run_clean_eof(server, args.timeout)
-        run_exit_paths(server, args.timeout)
-        run_crash_containment(server, args.timeout)
-        run_hung_worker(server, args.timeout)
-        run_progress_reporting(server, args.timeout)
-        run_trace_policy(server, args.timeout)
-        run_transport_regressions(server, args.timeout)
-        closed_stdout_status = probe_closed_stdout(server, args.timeout, True)
-        suppressed_status = probe_closed_stdout(server, args.timeout, False)
-        require(suppressed_status == 1, f"suppressed SIGPIPE: expected exit 1, got {suppressed_status}")
-        require(closed_stdout_status == 1, f"closed stdout reader: expected exit 1, got {closed_stdout_status}")
-    except Exception as error:
-        print(f"protocol smoke: FAIL: {error}", file=sys.stderr)
+    failed: list[str] = []
+    def scenario(name: str, run: Callable[[], Any]) -> Any:
+        try:
+            return run()
+        except Exception as error:
+            failed.append(name)
+            print(f"protocol smoke: FAIL {name}: {error}", file=sys.stderr, flush=True)
+            return None
+
+    smoke = scenario("run_smoke", lambda: run_smoke(server, args.timeout))
+    for run in SCENARIOS:
+        scenario(run.__name__, lambda: run(server, args.timeout))
+    if failed or smoke is None:
+        print(f"protocol smoke: FAIL: {len(failed)} of {len(SCENARIOS) + 1} scenarios: {', '.join(failed)}",
+              file=sys.stderr)
         return 1
+    exit_code, message_count = smoke
     print(f"protocol smoke: PASS ({message_count} messages, exit {exit_code})")
     print("  a request is answered while a project rebuild is still running")
+    print("  a buffer outside a project gets parameter hints for its own functions")
     print("  several artifacts with no default load, and no order in mach.toml decides what a module reads")
     print("  an embed of an artifact output resolves in the project's requirement scope")
     print("  an opened mach.toml is the manifest: opening, changing, replaying and closing it publish nothing")
     print("  a refusal a load published on mach.toml outlives the client's buffer of it")
+    print("  a document of a project that does not load shows why, beside its own syntax errors")
     print("  every request on a mach.toml answers null, and formatting leaves it alone")
     print("  an idle root warms its cold spare once, before the first edit after idle")
     print("  a burst of edits during a build coalesces into one follow-up build")
     print("  a failed rebuild leaves the previous snapshot answering")
+    print("  a project that keeps failing to load warns once")
+    print("  a rename sees a file changed on disk, reported or not")
     print("  use / fwd import paths navigate to their declarations")
     print("  documentSymbol nests members, and reflects edits through its cached parse")
     print("  one SymbolKind table: every feature that names a declaration agrees")
     print("  foldingRange folds decl bodies, import runs and doc blocks from the buffer's parse")
+    print("  a declaration in a module-level $if is outlined, folded, called and typed as any other")
+    print("  a name several $if arms may bind is the taken arm's to hover, definition and highlight")
+    print("  imports that lead in a circle only across targets load, and a circle one target has does not")
     print("  selectionRange expands a cursor one syntax level at a time")
     print("  typeDefinition lands on a type's declaration: record, nested field, tag, return type")
     print("  call hierarchy resolves items across modules, and reports calls through fun values")
+    print("  a list of callers waits for the snapshot that covers an edit, open item or closed")
     print("  a syntax-only request answers the same whether or not the project loads")
     print("  completion answers for the cursor: members, exports, prefixes")
     print("  queued completion uses current editor analysis before the deferred rebuild")
@@ -7723,6 +8902,7 @@ def main() -> int:
     print("  codeAction offers the compiler's own fixes as applicable edits")
     print("  hover renders headers, expression types, and the client's format")
     print("  a hover header ends at its declaration's last byte, in markdown and unfenced")
+    print("  an array length over a type parameter is spelled as written, and as its number at an instance")
     print("  a doc comment's lists and paragraphs survive into the hover")
     print("  doc components are named by kind, and each part carries its own line")
     print("  clean EOF after shutdown: exit 0")

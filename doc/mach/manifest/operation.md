@@ -43,9 +43,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`entry_removed`](#entry_removed) | the text with the entry `name` of `section` removed, with every table under it, as written and with nothing done to what names it |
 | [`add`](#add) | add an entry, as `mach project add <path> <section> <name> [--from <name>]` does |
 | [`prefill`](#prefill) | fill the required keys a new entry leaves out with what the manifest and the catalogs give, so the entry is one a build reads where they give enough: a target's system and architecture from a name that spells them, a key's default where its domain has one, `*` for a list that admits it, the first of a closed set with no default, and false for a flag |
+| [`shell_word`](#shell_word) | a word for a shell: as it is where every byte is plain, else in single quotes |
 | [`remove`](#remove) | remove an entry, as `mach project remove <path> <section> <name>` does, refused while another entry names it |
 | [`rename`](#rename) | rename an entry, as `mach project rename <path> <section> <old> <new>` does, with every key that names it rewritten to the new name |
-| [`check`](#check) | the edited text held to the load path a build takes: parsed, checked against the schema, decoded and realized, its profiles' passes and relaxations checked against mirl, every declared target resolved against mink's catalog, and every cell of artifact, target and profile it declares resolved as a build resolves it |
+| [`check`](#check) | the edited text held to the load path a build takes: parsed, checked against the schema, decoded and realized, its profiles' passes and relaxations checked against mirl, every declared target resolved against mink's catalog, every cell of artifact, target and profile it declares resolved and its steps expanded as a build does, and its outputs held apart |
 | [`commit`](#commit) | hold the edited text to `check`, then write it over the manifest in one atomic replace, or with `write` false only say what would change |
 | [`reading`](#reading-1) | what the edited text writes under `key`, as `mach project get` reads it |
 | [`describe`](#describe) | the keys a scope holds, as `mach project keys` lists them: every section of the document root with no scope, every key of a section's or an entry's rows for one, or the one key a scope names, each with its value and its domain where the scope is edited |
@@ -54,7 +55,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`dep_added`](#dep_added) | the text with the dependency `spec` declares added, as `mach project add <path> dep` adds an entry and `set` writes its keys, the manifest's text alone and nothing fetched |
 | [`dep_removed`](#dep_removed) | the text with the dependency `name` removed, as `mach project remove <path> dep` removes it |
 | [`pin_written`](#pin_written) | the text with `[dep.<name>].pin` set to `pin`: the declaration's key when the manifest declares the dependency, and otherwise a table of the pin alone, the pin of an identity the closure reaches through another dependency |
-| [`pin_dropped`](#pin_dropped) | the text without the pin of `name`: a table of the pin alone goes, and a declaration keeps every key but `pin` |
+| [`pin_dropped`](#pin_dropped) | the text without the table of `name`, one that holds its pin alone |
 
 ---
 
@@ -310,7 +311,7 @@ the project at `root`, its manifest read from disk
 | `sources` | receives the manifest's text and every value an edit is given |
 | `root` | the project directory |
 | `shown` | the project's path as the person spelled it |
-| **returns** | the project; a refusal when the manifest cannot be read or is not TOML |
+| **returns** | the project. a refusal when the manifest cannot be read or is not TOML |
 
 ### of_text
 
@@ -342,7 +343,7 @@ set a key to a value, as `mach project set <path> <key>=<value>` does
 | `p` | the project |
 | `key` | the key, its segments joined by dots, such as `profile.release.optimize` |
 | `value` | the value as given: a string-shaped key takes it as written, any other reads it as TOML, so a list is written `["a", "b"]` |
-| **returns** | ok, the edit in `p.text`; a refusal naming the key when no row names it, it names a table, its entry is not declared, the value is not of its shape or its domain does not admit the value, or the text cannot be edited in place |
+| **returns** | ok, the edit in `p.text`. a refusal naming the key when no row names it, it names a table, its entry is not declared, the value is not of its shape or its domain does not admit the value, or the text cannot be edited in place |
 
 ### extend
 
@@ -359,7 +360,7 @@ where the manifest does not, and leaving it as it is, with a note, where it hold
 | `p` | the project |
 | `key` | the list's key |
 | `value` | the string |
-| **returns** | ok, the edit in `p.text`; a refusal as `set` refuses, or naming a key that is not a list |
+| **returns** | ok, the edit in `p.text`. a refusal as `set` refuses, or naming a key that is not a list |
 
 ### reduce
 
@@ -376,7 +377,7 @@ does
 | `p` | the project |
 | `key` | the list's key |
 | `value` | the string |
-| **returns** | ok, the edit in `p.text`; a refusal as `extend` refuses, or naming a list that does not hold the string |
+| **returns** | ok, the edit in `p.text`. a refusal as `extend` refuses, or naming a list that does not hold the string |
 
 ### unset
 
@@ -391,7 +392,7 @@ remove a key, as `mach project unset <path> <key>` does, so it takes its default
 | `a` | owns the edited text and a refusal's text |
 | `p` | the project |
 | `key` | the key |
-| **returns** | ok, the edit in `p.text`; a refusal as `set` refuses, or naming a key the manifest does not write |
+| **returns** | ok, the edit in `p.text`. a refusal as `set` refuses, or naming a key the manifest does not write |
 
 ### entry_added
 
@@ -409,7 +410,7 @@ the last entry of its section, or a copy of the entry `from` with every table un
 | `section` | the section's segments, such as `dep` or `artifact.boot.region` |
 | `name` | the entry's name |
 | `from` | the entry of the same section to copy, nil for none |
-| **returns** | the new text; a refusal when the manifest declares the entry, does not declare `from` or the entry a nested section is under, or cannot be edited in place |
+| **returns** | the new text. a refusal when the manifest declares the entry, does not declare `from` or the entry a nested section is under, or cannot be edited in place |
 
 ### entry_removed
 
@@ -436,7 +437,7 @@ it is given after are each a `set` of the new entry's
 | `section` | the section, such as `target` or `artifact.boot.region` |
 | `name` | the entry's name |
 | `from` | the entry of the same section to copy, nil for none |
-| **returns** | ok, the edit in `p.text`; a refusal as `entry_added` refuses |
+| **returns** | ok, the edit in `p.text`. a refusal as `entry_added` refuses |
 
 ### prefill
 
@@ -457,7 +458,16 @@ gives is left for the author, and `check` names it
 | `section` | the entry's section, such as `target` |
 | `name` | the entry's name |
 | `out` | receives each assignment made, as `<key>=<value>` or `<key>+=<value>` under the entry, the operands `mach project add` takes after the name |
-| **returns** | ok, the edits in `p.text`; a refusal of one of them |
+| **returns** | ok, the edits in `p.text`. a refusal of one of them |
+
+### shell_word
+
+```mach
+pub fun shell_word(a: *std.allocator.Allocator, s: str) str
+```
+
+a word for a shell: as it is where every byte is plain, else in single quotes. `*` is a glob,
+and a leading `=` expands in zsh. owned by `a`, or `s` itself
 
 ### remove
 
@@ -474,7 +484,7 @@ entry names it
 | `p` | the project |
 | `section` | the section |
 | `name` | the entry's name |
-| **returns** | ok, the edit in `p.text`; a refusal naming each key that names the entry with the command that takes the name out of it, or as `entry_removed` refuses |
+| **returns** | ok, the edit in `p.text`. a refusal naming each key that names the entry with the command that takes the name out of it, or as `entry_removed` refuses |
 
 ### rename
 
@@ -492,7 +502,7 @@ that names it rewritten to the new name
 | `section` | the section |
 | `old` | the entry's name |
 | `new` | the name it takes |
-| **returns** | ok, the edit in `p.text` and a note for each key rewritten; a refusal when the section names its entries by project id, the manifest does not declare `old` or declares `new`, or the entry is not written under a header of its own |
+| **returns** | ok, the edit in `p.text` and a note for each key rewritten. a refusal when the section names its entries by project id, the manifest does not declare `old` or declares `new`, or the entry is not written under a header of its own |
 
 ### check
 
@@ -502,14 +512,14 @@ pub fun check(a: *std.allocator.Allocator, p: *Project) res[Model, mach.base.fai
 
 the edited text held to the load path a build takes: parsed, checked against the schema,
 decoded and realized, its profiles' passes and relaxations checked against mirl, every
-declared target resolved against mink's catalog, and every cell of artifact, target and
-profile it declares resolved as a build resolves it
+declared target resolved against mink's catalog, every cell of artifact, target and profile
+it declares resolved and its steps expanded as a build does, and its outputs held apart
 
 | Parameter | |
 | :--- | :--- |
 | `a` | owns the model and a refusal's text |
 | `p` | the project |
-| **returns** | the model; the first refusal, pointing into the edited text, named as edited and not written where it is not the text read |
+| **returns** | the model. the first refusal, pointing into the edited text, named as edited and not written where it is not the text read |
 
 ### commit
 
@@ -524,8 +534,8 @@ with `write` false only say what would change
 | :--- | :--- |
 | `a` | owns the outcome and a refusal's text |
 | `p` | the project |
-| `write` | replace the manifest; false leaves the disk as it is, as `--dry-run` does |
-| **returns** | the outcome; the refusal `check` makes, or of a manifest that changed on disk since it was read, the file left as it was |
+| `write` | replace the manifest. false leaves the disk as it is, as `--dry-run` does |
+| **returns** | the outcome. the refusal `check` makes, or of a manifest that changed on disk since it was read, the file left as it was |
 
 ### reading
 
@@ -551,7 +561,7 @@ scope names, each with its value and its domain where the scope is edited
 | `p` | the project |
 | `scope` | a key read against the schema, nil or "" for the document root |
 | `out` | receives the descriptions, in the order the schema lists the rows |
-| **returns** | ok; a refusal naming a scope that names no row, or a domain's failure |
+| **returns** | ok. a refusal naming a scope that names no row, or a domain's failure |
 
 ### target_line
 
@@ -574,8 +584,8 @@ each artifact's out resolved for the one target and profile the selection names
 | :--- | :--- |
 | `a` | owns the summary and a refusal's text |
 | `p` | the project |
-| `selection` | the `-t` and `-p` patterns; an axis given none takes the manifest's default, and a target left to it is each artifact's own |
-| **returns** | the summary; the refusal `check` makes, and the selection's when it names an unknown target or profile or resolves to several cells |
+| `selection` | the `-t` and `-p` patterns. an axis given none takes the manifest's default, and a target left to it is each artifact's own |
+| **returns** | the summary. the refusal `check` makes, and the selection's when it names an unknown target or profile or resolves to several cells |
 
 ### dep_added
 
@@ -591,7 +601,7 @@ an entry and `set` writes its keys, the manifest's text alone and nothing fetche
 | `a` | owns the returned text and a refusal's text |
 | `text` | the manifest text |
 | `spec` | the dependency |
-| **returns** | the new text; a refusal when the name is not a project id, the dependency is already declared, or the text cannot be edited in place |
+| **returns** | the new text. a refusal when the name is not a project id, the dependency is already declared, or the text cannot be edited in place |
 
 ### dep_removed
 
@@ -606,7 +616,7 @@ the text with the dependency `name` removed, as `mach project remove <path> dep`
 | `a` | owns the returned text and a refusal's text |
 | `text` | the manifest text |
 | `name` | the dependency's name |
-| **returns** | the new text; a refusal when the dependency is not declared or the text cannot be edited in place |
+| **returns** | the new text. a refusal when the dependency is not declared or the text cannot be edited in place |
 
 ### pin_written
 
@@ -624,22 +634,21 @@ reaches through another dependency
 | `text` | the manifest text |
 | `name` | the dependency's name |
 | `pin` | the identity its source realizes it at |
-| **returns** | the new text; a refusal when the text cannot be edited in place |
+| **returns** | the new text. a refusal when the text cannot be edited in place |
 
 ### pin_dropped
 
 ```mach
-pub fun pin_dropped(a: *std.allocator.Allocator, text: str, name: str, record: bool) res[str, mach.base.fail.Fail]
+pub fun pin_dropped(a: *std.allocator.Allocator, text: str, name: str) res[str, mach.base.fail.Fail]
 ```
 
-the text without the pin of `name`: a table of the pin alone goes, and a declaration keeps
-every key but `pin`. a manifest holding no pin for it is returned as it is
+the text without the table of `name`, one that holds its pin alone. a manifest holding no
+pin for it is returned as it is
 
 | Parameter | |
 | :--- | :--- |
 | `a` | owns the returned text and a refusal's text |
 | `text` | the manifest text |
 | `name` | the dependency's name |
-| `record` | the table holds the pin alone, so the table goes with it |
-| **returns** | the new text; a refusal when the text cannot be edited in place |
+| **returns** | the new text. a refusal when the text cannot be edited in place |
 

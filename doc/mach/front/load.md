@@ -13,7 +13,7 @@ walks one changed module again and says whether its load surface survived.
 
 Source: [`src/front/load.mach`](../../../src/front/load.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider`](../base/source/provider.md), [`mach.front.ast`](ast.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.comptime.gate`](comptime/gate.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.facts`](../target/facts.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.source.provider`](../base/source/provider.md), [`mach.front.ast`](ast.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.comptime.gate`](comptime/gate.md), [`mach.front.comptime.scope`](comptime/scope.md), [`mach.front.load.binder`](load/binder.md), [`mach.report.phase`](../report/phase.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md), [`mach.target.facts`](../target/facts.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -28,11 +28,11 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | a loader with no modules, no host and no union tuples |
-| [`dnit`](#dnit) | release what the loader owns; each module's record is released by its row's owner |
+| [`dnit`](#dnit) | release what the loader owns |
 | [`bind`](#bind) | point the loader at what runs it, which may have moved since its last use |
 | [`unbind`](#unbind) | drop the host `bind` gave, whose context lives only as long as the walk it serves |
 | [`tuples_set`](#tuples_set) | make a union build: every gate is decided under each of `count` tuples, which the loader owns |
-| [`module_dnit`](#module_dnit) | release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index |
+| [`module_dnit`](#module_dnit) | release what a module's load record owns: its contexts, walk marks, union frames, lists and binder index |
 | [`module_find`](#module_find) | the id of the module named `fqn`, none when the load has not reached it |
 | [`module_of`](#module_of) | the id of the module a load product names by stable id, MODULE_NIL when the load has not reached it |
 | [`gated_at`](#gated_at) | whether the module is gated out of this build |
@@ -40,11 +40,10 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`module_load_one`](#module_load_one) | parse the module `fqn` names without walking it, as a root a later phase reads alone |
 | [`module_load`](#module_load) | load the module `fqn` names and everything it reaches: each is parsed, its gates decided and its imports loaded first, then handed to the host as done |
 | [`module_reload`](#module_reload) | reparse and re-walk one loaded module in place, after its text changed, and say whether its load surface survived: the modules it reaches, the public constants it declares to importers' gates, its own gate outcome and its target gating |
-| [`walked`](#walked) | whether the walk reached a declaration in the module's build target's frame |
+| [`live_decls`](#live_decls) | the live declarations of a module: those at module scope the walk reached in the build target's frame, in source order, a `$if` before the declarations of the arm the frame selected |
 | [`build_reach`](#build_reach) | mark in `reached`, by module index, every module the build target's own frame reaches from the modules marked there already: through each import declaration at module scope and in each arm its frame selected |
 | [`binding_for`](#binding_for) | the record of what the import declaration `decl` binds, none when the load recorded none |
 | [`attributes_record`](#attributes_record) | records the load's reading of the module's attribute arguments, in the build target's frame the walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names |
-| [`embeds_record`](#embeds_record) | records into the load scope `c` what each `embed` argument of a module names, reading the string `c` holds for it: a declaration `reached` does not mark is left out, where it marks any, and so is an argument with no string, which type checking reports |
 
 ---
 
@@ -76,7 +75,6 @@ pub rec Binding {
     name:      mach.base.intern.StrId;
     module:    mach.session.module.StableModuleId;
     span:      mach.base.source.Span;
-    constant:  bool;
     held:      str;
     held_kind: mach.base.diagnostic.kind.Kind;
 }
@@ -91,7 +89,6 @@ the record of one import declaration, which resolve binds from rather than readi
 | `name` | `mach.base.intern.StrId` | the name a module binding binds it under, or the member a member binding names |
 | `module` | `mach.session.module.StableModuleId` | the module it names |
 | `span` | `mach.base.source.Span` | its path |
-| `constant` | `bool` | a `use` of a member under the member's own name, so the member's public constant is bound for the importer's gates |
 | `held` | `str` | for an unbound path walked in the build target's frame, the report resolve makes unless a module-scope `$error` refuses the module, and empty otherwise |
 | `held_kind` | `mach.base.diagnostic.kind.Kind` | the kind of `held` |
 
@@ -134,9 +131,10 @@ pub rec Module {
     reach_count:  u32;
     deps:         std.collections.vector.Vector[mach.session.module.StableModuleId];
     lowers:       std.collections.vector.Vector[mach.session.module.StableModuleId];
+    elsewhere:    std.collections.vector.Vector[mach.session.module.StableModuleId];
     consts:       std.collections.vector.Vector[Const];
     bindings:     std.collections.vector.Vector[Binding];
-    binders:      DemandIndex;
+    binders:      mach.front.load.binder.Index;
 }
 ```
 
@@ -157,11 +155,12 @@ stable id
 | `walked` | `*bool` | the declarations the walk reached in its build target's frame, by declaration |
 | `frame_walked` | `*bool` | the declarations the walk reached under each union tuple, `decl_count` per tuple |
 | `reached` | `*bool` | the union tuples a walk reached it under |
-| `deps` | `std.collections.vector.Vector[mach.session.module.StableModuleId]` | the modules it imports |
-| `lowers` | `std.collections.vector.Vector[mach.session.module.StableModuleId]` | the modules it imports through a `use` or `fwd` not marked `#[testing]`, which a build that runs no tests emits along: a module reached only through `#[testing] use` is checked and emitted only in a test build |
-| `consts` | `std.collections.vector.Vector[Const]` | the public constants it exports to its importers' gates |
+| `deps` | `std.collections.vector.Vector[mach.session.module.StableModuleId]` | the modules it imports in its build target's frame |
+| `lowers` | `std.collections.vector.Vector[mach.session.module.StableModuleId]` | those of `deps` it imports through a `use` or `fwd` not marked `#[testing]`, which a build that runs no tests emits along: a module reached only through `#[testing] use` is checked and emitted only in a test build |
+| `elsewhere` | `std.collections.vector.Vector[mach.session.module.StableModuleId]` | the modules it imports in an arm only another union tuple takes. no later phase orders a build by them, since the targets' imports together may lead in a circle no one target has |
+| `consts` | `std.collections.vector.Vector[Const]` | the public constants it exports to its importers' gates, per frame |
 | `bindings` | `std.collections.vector.Vector[Binding]` | one record per import declaration the walk reached |
-| `binders` | `DemandIndex` | where a demand finds each name a declaration list binds, built once per syntax (see demand_index) |
+| `binders` | `mach.front.load.binder.Index` | what binds each name at its scope, built once per syntax when a lookup first asks |
 
 ### Row
 
@@ -198,11 +197,11 @@ attributes_record) whole, and replaces no module's syntax while one runs but thr
 | Field | Type | |
 | :--- | :--- | :--- |
 | `ctx` | `ptr` | the host's own state |
-| `add` | `fun(ptr, mach.base.intern.StrId, mach.session.module.StableModuleId) res[mach.session.module.ModuleId, mach.base.fail.Fail]` | make a row for a module with this name and stable id, with no file or syntax yet, and give its id; ids are given in order from zero |
-| `row` | `fun(ptr, mach.session.module.ModuleId) Row` | a module's row; the load record it points at stays where it is |
+| `add` | `fun(ptr, mach.base.intern.StrId, mach.session.module.StableModuleId) res[mach.session.module.ModuleId, mach.base.fail.Fail]` | make a row for a module with this name and stable id, with no file or syntax yet, and give its id. ids are given in order from zero |
+| `row` | `fun(ptr, mach.session.module.ModuleId) Row` | a module's row. the load record it points at stays where it is |
 | `syntax` | `fun(ptr, mach.session.module.ModuleId) *mach.front.ast.Ast` | a module's current syntax, nil where it has none |
 | `text` | `fun(ptr, str) opt[mach.base.source.provider.Text]` | the text a module's file at this path was read ahead with, borrowed from the host, or none for the load to read it itself |
-| `parse` | `fun(ptr, mach.session.module.ModuleId, mach.base.source.FileId, bool) err[mach.base.fail.Fail]` | give the module this file and make its syntax current; `reported` says the load reached it by walking, so a progress readout lists it |
+| `parse` | `fun(ptr, mach.session.module.ModuleId, mach.base.source.FileId, bool) err[mach.base.fail.Fail]` | give the module this file and make its syntax current. `reported` says the load reached it by walking, so a progress readout lists it |
 | `context` | `fun(ptr, mach.base.intern.StrId) res[mach.front.comptime.scope.ComptimeCtx, mach.base.fail.Fail]` | the comptime context of a module of `artifact` under the build target, with nothing of the module itself |
 | `done` | `fun(ptr, mach.session.module.ModuleId) err[mach.base.fail.Fail]` | a module and everything it imports finished loading |
 
@@ -219,6 +218,7 @@ pub rec Loader {
     by_stable:   std.collections.map.Map[mach.session.module.StableModuleId, mach.session.module.ModuleId];
     states:      std.collections.vector.Vector[State];
     held:        std.collections.vector.Vector[Held];
+    walking:     std.collections.vector.Vector[mach.session.module.ModuleId];
     entry:       u64;
     named:       std.collections.map.Map[mach.base.intern.StrId, Named];
     demands:     std.collections.vector.Vector[Demand];
@@ -246,6 +246,7 @@ those gates read, and leaves a load record on each
 | `by_stable` | `std.collections.map.Map[mach.session.module.StableModuleId, mach.session.module.ModuleId]` | each module's id by its stable id |
 | `states` | `std.collections.vector.Vector[State]` | how far each module is loaded, by id |
 | `held` | `std.collections.vector.Vector[Held]` | what the loader holds of each module, by id |
+| `walking` | `std.collections.vector.Vector[mach.session.module.ModuleId]` | the modules whose declarations the load is walking, outermost first, each met while walking the one before it |
 | `entry` | `u64` | the entry running now, numbering each from 1 |
 | `named` | `std.collections.map.Map[mach.base.intern.StrId, Named]` | whether each path a `use` or `fwd` spells names a module, as the provider answered the entry it was asked in |
 | `demands` | `std.collections.vector.Vector[Demand]` | the gates and constants the load is deciding, innermost last |
@@ -277,7 +278,7 @@ a loader with no modules, no host and no union tuples
 pub fun dnit(l: *Loader)
 ```
 
-release what the loader owns; each module's record is released by its row's owner
+release what the loader owns. each module's record is released by its row's owner
 
 ### bind
 
@@ -309,7 +310,7 @@ make a union build: every gate is decided under each of `count` tuples, which th
 pub fun module_dnit(a: *std.allocator.Allocator, m: *Module)
 ```
 
-release what a module's load record owns: its contexts, walk marks, union frames, lists and demand index
+release what a module's load record owns: its contexts, walk marks, union frames, lists and binder index
 
 | Parameter | |
 | :--- | :--- |
@@ -379,22 +380,30 @@ pub fun module_reload(l: *Loader, mid: mach.session.module.ModuleId) res[bool, m
 reparse and re-walk one loaded module in place, after its text changed, and say whether its load
 surface survived: the modules it reaches, the public constants it declares to importers' gates,
 its own gate outcome and its target gating. a surface that survived leaves every other module as
-it is; one that did not needs a full load. the record is rebuilt from a fresh comptime context,
+it is. one that did not needs a full load. the record is rebuilt from a fresh comptime context,
 since gate states and load marks are keyed by the old syntax tree's ids
 
 | Parameter | |
 | :--- | :--- |
 | `l` | the loader that loaded the module |
 | `mid` | the module whose text changed |
-| **returns** | ok(true) when the surface is unchanged; ok(false) when the caller must reload; or the parse or walk failure |
+| **returns** | ok(true) when the surface is unchanged, ok(false) when the caller must reload, or the parse or walk failure |
 
-### walked
+### live_decls
 
 ```mach
-pub fun walked(m: *Module, did: mach.front.ast.id.DeclId) bool
+pub fun live_decls(m: *Module, a: *mach.front.ast.Ast, into: *std.collections.vector.Vector[mach.front.ast.id.DeclId]) err[mach.base.fail.Fail]
 ```
 
-whether the walk reached a declaration in the module's build target's frame
+the live declarations of a module: those at module scope the walk reached in the build target's frame, in source
+order, a `$if` before the declarations of the arm the frame selected. a module never walked has none
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the module's load record |
+| `a` | the syntax the walk read |
+| `into` | the list the declarations are appended to |
+| **returns** | ok, or the allocator's refusal, which leaves `into` with some of them |
 
 ### build_reach
 
@@ -405,6 +414,12 @@ pub fun build_reach(l: *Loader, reached: *bool) err[mach.base.fail.Fail]
 mark in `reached`, by module index, every module the build target's own frame reaches from the
 modules marked there already: through each import declaration at module scope and in each arm
 its frame selected. a module the union loaded only under another tuple's arms stays unmarked
+
+| Parameter | |
+| :--- | :--- |
+| `l` | the loader |
+| `reached` | a mark for each module |
+| **returns** | ok, or the failure |
 
 ### binding_for
 
@@ -423,14 +438,9 @@ pub fun attributes_record(l: *Loader, mid: mach.session.module.ModuleId) err[mac
 records the load's reading of the module's attribute arguments, in the build target's frame the
 walk bound: the string each argument that takes one evaluates to, and what each `embed` argument names
 
-### embeds_record
-
-```mach
-pub fun embeds_record(s: *mach.session.Session, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, fqn: mach.base.intern.StrId,
-    reached: *bool) err[mach.base.fail.Fail]
-```
-
-records into the load scope `c` what each `embed` argument of a module names, reading the string
-`c` holds for it: a declaration `reached` does not mark is left out, where it marks any, and so
-is an argument with no string, which type checking reports
+| Parameter | |
+| :--- | :--- |
+| `l` | the loader |
+| `mid` | the module |
+| **returns** | ok, or the failure |
 

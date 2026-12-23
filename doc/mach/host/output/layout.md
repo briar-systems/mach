@@ -4,7 +4,7 @@
 
 the layout a build owns beneath a cell's expanded `[project].work`: where its
 objects, IR, assembly, tests, compiler state, step staging and dependency
-artifacts go. the manifest names the work directory; everything under it is
+artifacts go. the manifest names the work directory. everything under it is
 placed here, and `trees` is what a build of a cell writes there
 
 Source: [`src/host/output/layout.mach`](../../../../src/host/output/layout.mach)
@@ -32,9 +32,10 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | `TEST` | `str` | `"test"` | a test run's dispatcher and logs, one subdirectory per tested artifact |
 | `CACHE` | `str` | `".cache"` | compiler-only state: nothing but the compiler reads or writes it |
 | `STEPS` | `str` | `".cache/steps"` | one fingerprint stamp per build step, under CACHE |
+| `OUTPUTS` | `str` | `".cache/outputs"` | one claim per output file a build of the cell writes, under CACHE: the outputs mach may remove |
 | `STAGE` | `str` | `".stage"` | build step scratch space, one subdirectory per step, reset before the step runs |
 | `DEPENDENCY` | `str` | `"dep"` | a dependency's artifact outputs, one subdirectory per dependency id |
-| `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS within CACHE |
+| `TREE_COUNT` | `u32` | `8` | every tree beneath the work directory a build writes, STEPS and OUTPUTS within CACHE |
 | `TREES` | `[8]str` | `[8]str{...}` |  |
 | `REMARKS` | `str` | `".remarks"` | the file a build that asks for mirl's report writes its remarks to, which the language server reads |
 
@@ -53,7 +54,7 @@ reads its own separator, so `relative` reads a placed path back with no host rul
 | Parameter | |
 | :--- | :--- |
 | `a` | owns the path |
-| **returns** | the path; err when it cannot be formatted |
+| **returns** | the path, err when it cannot be formatted |
 
 ### relative
 
@@ -78,7 +79,7 @@ pub fun under(a: *std.allocator.Allocator, work: str, tree: str) res[str, mach.b
 | Parameter | |
 | :--- | :--- |
 | `a` | owns the path |
-| **returns** | the path; err when it cannot be formatted |
+| **returns** | the path, err when it cannot be formatted |
 
 ### within
 
@@ -104,5 +105,5 @@ of the last build that asked for them
 | :--- | :--- |
 | `a` | owns the path |
 | `root` | the project root |
-| **returns** | the path; err when it cannot be formatted |
+| **returns** | the path, err when it cannot be formatted |
 

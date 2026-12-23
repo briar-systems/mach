@@ -17,7 +17,8 @@ Uses types from [`mach.build.remarks`](../build/remarks.md), [`mach.lsp.json`](j
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init), [`dnit`](#dnit) | |
+| [`init`](#init) | an empty store taking its entries from `alloc`, released with `dnit` |
+| [`dnit`](#dnit) | release every remark file the store holds |
 | [`push`](#push) | append a hint for each remark the project at `root` was given of the document at `path`, whose text is `text`, where the text still hashes as the build compiled it |
 
 ---
@@ -69,11 +70,15 @@ the remark files of the workspace's projects
 pub fun init(alloc: *Allocator) Store
 ```
 
+an empty store taking its entries from `alloc`, released with `dnit`
+
 ### dnit
 
 ```mach
 pub fun dnit(s: *Store)
 ```
+
+release every remark file the store holds
 
 ### push
 

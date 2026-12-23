@@ -61,7 +61,7 @@ whose related site is in another file:
 
 | Member | Type | Meaning |
 |---|---|---|
-| `schema` | integer | the schema version, `3` |
+| `schema` | integer | the schema version, `4` |
 | `record` | string | the record type, `"diagnostic"`, a [failure](#failures) included |
 | `severity` | string | `"error"`, `"warning"` or `"note"` |
 | `code` | string | the diagnostic's key from the [registry](diagnostics.md#the-registry), such as `name.unresolved`; the stable identity of the kind |
@@ -381,7 +381,7 @@ holds the diff.
 {"schema":4,"record":"profile","name":"debug","default":true,"optimize":false,"debug":true}
 {"schema":4,"record":"profile","name":"release","default":false,"optimize":true,"debug":false}
 {"schema":4,"record":"artifact","name":"app","kind":"bin","entry":"bin/main.mach","targets":["*"],"out":"out/linux-x86_64/debug/bin/app","default":true}
-{"schema":4,"record":"dependency","name":"std","version":"^10.3.0","pin":"2d888a65beda","state":"realized","source":"https://github.com/briar-systems/mach-std"}
+{"schema":4,"record":"dependency","name":"std","version":"^11.0.0","pin":"e0f0c11ebc45","state":"realized","source":"https://github.com/briar-systems/mach-std"}
 ```
 
 ```

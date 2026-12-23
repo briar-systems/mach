@@ -3,7 +3,7 @@
 # Mach is a language whose meaning is not visible in its syntax. An identifier
 # may be a type, a function, a module alias, a parameter, a field, or a comptime
 # value, and nothing about how it is written says which. A regex highlighter
-# cannot tell them apart; the resolved side tables can, and that is the whole
+# cannot tell them apart. The resolved side tables can, and that is the whole
 # reason this feature is worth more here than in a language where `Foo` is
 # obviously a type because it is capitalised.
 #
@@ -30,27 +30,23 @@ use std.types.view.View;
 use std.allocator.Allocator;
 use std.allocator.allocate;
 use std.allocator.deallocate;
-use std.allocator.reallocate;
 use std.collections.sort;
-use std.types.string.str_equals;
 
 use sj:  json.value;
 use src: mach.base.source;
-use mach.editor;
 use mach.front.ast;
 use mach.front.ast.decl;
 use mach.front.ast.id;
 use mach.front.literal;
-use rslv:    mach.front.resolve;
-use strutil: std.text.string;
+use rslv: mach.front.resolve;
 
 use mach.lsp.analysis;
-use mach.lsp.documents;
 use mach.lsp.features;
 use mach.lsp.json;
+use retained: mach.lsp.memo;
 use mach.lsp.positions;
-use mach.lsp.project;
 use mach.lsp.render;
+use mach.lsp.request;
 
 use std.allocator;
 # the legend, in the order the client is told about it at initialize. an index
@@ -105,88 +101,23 @@ val MODE_FULL:  u8 = 0;
 val MODE_RANGE: u8 = 1;
 val MODE_DELTA: u8 = 2;
 
-# the previous full answer for one open document, the array a delta is
-# expressed against
-# ---
-# uri:    owned copy of the document URI
-# id:     the result id the client was told for it
-# data:   the flat integer array of that answer, owned
-# len:    integers in `data`
-# cap:    integers allocated for `data`
-# in_use: whether the slot holds an answer
-rec Prior {
-    uri:    str;
-    id:     usize;
-    data:   *i64;
-    len:    usize;
-    cap:    usize;
-    in_use: bool;
-}
-
-# every retained prior answer, at most one per open document
-# ---
-# alloc:   allocator for the slot array, URIs and integer arrays
-# entries: slot array
-# len:     slots in `entries`
-# next_id: the next result id to hand out; ids are never reused in a session,
-#          so a client holding an old one is told so by a full answer
-pub rec Memo {
-    alloc:   *Allocator;
-    entries: *Prior;
-    len:     usize;
-    next_id: usize;
-}
-
-# an empty memo over `alloc`
-pub fun memo_init(alloc: *Allocator) Memo {
-    var m: Memo;
-    m.alloc   = alloc;
-    m.entries = nil;
-    m.len     = 0;
-    m.next_id = 1;
-    ret m;
-}
-
-# release every retained answer and the slot array
-pub fun memo_dnit(m: *Memo) {
-    if (m.entries != nil && m.len > 0) {
-        var i: usize = 0;
-        for (i < m.len) {
-            release(m, ?m.entries[i]);
-            i = i + 1;
-        }
-        deallocate[Prior](m.alloc, m.entries, m.len);
-    }
-    m.entries = nil;
-    m.len     = 0;
-}
-
-# drop the retained answer for `uri`, if any. called when the document closes
-pub fun forget(m: *Memo, uri: str) {
-    val p: *Prior = find_prior(m, uri);
-    if (p != nil) { release(m, p); }
-}
-
 # answer textDocument/semanticTokens/full, and remember the answer under the
 # result id it carries
-pub fun semantic_tokens(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
-    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str) {
-    answer(ws, es, alloc, docs, memo, req_id, params, uri, MODE_FULL);
+pub fun semantic_tokens(r: *request.Request) {
+    answer(r, r.memo, MODE_FULL);
 }
 
 # answer textDocument/semanticTokens/range: the tokens of `full` that touch the
 # requested range, and no others. a range answer is never remembered
-pub fun semantic_tokens_range(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
-    docs: *documents.Store, req_id: *sj.Value, params: *sj.Value, uri: str) {
-    answer(ws, es, alloc, docs, nil, req_id, params, uri, MODE_RANGE);
+pub fun semantic_tokens_range(r: *request.Request) {
+    answer(r, nil, MODE_RANGE);
 }
 
 # answer textDocument/semanticTokens/full/delta: the edits that turn the answer
 # `previousResultId` names into the current one, or a full answer when that id
 # is not the one held for the document
-pub fun semantic_tokens_delta(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
-    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str) {
-    answer(ws, es, alloc, docs, memo, req_id, params, uri, MODE_DELTA);
+pub fun semantic_tokens_delta(r: *request.Request) {
+    answer(r, r.memo, MODE_DELTA);
 }
 
 # classify the document, or the requested range of it, and reply
@@ -198,28 +129,27 @@ pub fun semantic_tokens_delta(ws: *project.Workspace, es: *editor.EditorSession,
 # A `full` or `delta` answer that cannot be computed is sent without a result
 # id, and the document's retained answer goes with it, so what the server holds
 # never says more than what the client was told.
-fun answer(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
-    docs: *documents.Store, memo: *Memo, req_id: *sj.Value, params: *sj.Value, uri: str, mode: u8) {
-    val id_raw: str = json.id_text(req_id, alloc);
+fun answer(r: *request.Request, memo: *retained.Memo, mode: u8) {
+    val id_raw: str = json.id_text(r.id, r.alloc);
     if (id_raw == nil) { ret; }
 
     var an: analysis.Analyzed;
-    if (!analysis.analyze(ws, es, docs, uri, ?an)) {
-        reply_empty(alloc, id_raw, memo, uri);
+    if (!analysis.analyze(r.ws, r.es, r.docs, r.uri, ?an)) {
+        reply_empty(r.alloc, id_raw, memo, r.uri);
         ret;
     }
 
     var w: Window;
     w.lo = 0;
     w.hi = an.text.len;
-    if (mode == MODE_RANGE && !analysis.request_range(params, an.text, ?w.lo, ?w.hi)) {
-        reply_empty(alloc, id_raw, memo, uri);
+    if (mode == MODE_RANGE && !analysis.request_range(r.params, an.text, ?w.lo, ?w.hi)) {
+        reply_empty(r.alloc, id_raw, memo, r.uri);
         ret;
     }
 
-    val res_allocate: res[*Tok, allocator.Error] = allocate[Tok](alloc, MAX_TOKENS);
+    val res_allocate: res[*Tok, allocator.Error] = allocate[Tok](r.alloc, MAX_TOKENS);
     if (sel res_allocate.err) {
-        reply_empty(alloc, id_raw, memo, uri);
+        reply_empty(r.alloc, id_raw, memo, r.uri);
         ret;
     }
     val toks: *Tok = res_allocate.ok;
@@ -233,24 +163,24 @@ fun answer(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
     # the wire array, five integers a token at most
     var cap: usize = n * 5;
     if (cap == 0) { cap = 1; }
-    val res_allocate_alloc: res[*i64, allocator.Error] = allocate[i64](alloc, cap);
+    val res_allocate_alloc: res[*i64, allocator.Error] = allocate[i64](r.alloc, cap);
     if (sel res_allocate_alloc.err) {
-        deallocate[Tok](alloc, toks, MAX_TOKENS);
-        reply_empty(alloc, id_raw, memo, uri);
+        deallocate[Tok](r.alloc, toks, MAX_TOKENS);
+        reply_empty(r.alloc, id_raw, memo, r.uri);
         ret;
     }
     val ints: *i64  = res_allocate_alloc.ok;
     val len:  usize = encode(an.text, toks, n, ints);
-    deallocate[Tok](alloc, toks, MAX_TOKENS);
+    deallocate[Tok](r.alloc, toks, MAX_TOKENS);
 
-    var b: json.Buf = json.buf_init(alloc);
+    var b: json.Buf = json.buf_init(r.alloc);
     render.result_begin(?b, id_raw);
     if (mode == MODE_RANGE) {
         json.buf_push(?b, "{\"data\":[");
         push_ints(?b, ints, 0, len);
         json.buf_push(?b, "]}");
-        render.send(?b, alloc, id_raw);
-        deallocate[i64](alloc, ints, cap);
+        render.send(?b, r.alloc, id_raw);
+        deallocate[i64](r.alloc, ints, cap);
         ret;
     }
 
@@ -258,8 +188,8 @@ fun answer(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
     memo.next_id = rid + 1;
     json.buf_push(?b, "{\"resultId\":\"");
     json.buf_push_usize(?b, rid);
-    val prior: *Prior = find_prior(memo, uri);
-    if (mode == MODE_DELTA && prior != nil && names(json.member(params, "previousResultId"), prior.id, alloc)) {
+    val prior: *retained.Prior = retained.find_prior(memo, r.uri);
+    if (mode == MODE_DELTA && prior != nil && names(json.member(r.params, "previousResultId"), prior.id, r.alloc)) {
         json.buf_push(?b, "\",\"edits\":[");
         push_edits(?b, prior.data, prior.len, ints, len);
         json.buf_push(?b, "]}");
@@ -269,11 +199,11 @@ fun answer(ws: *project.Workspace, es: *editor.EditorSession, alloc: *Allocator,
         push_ints(?b, ints, 0, len);
         json.buf_push(?b, "]}");
     }
-    render.send(?b, alloc, id_raw);
+    render.send(?b, r.alloc, id_raw);
 
     # the answer just sent is what the next delta is against. `ints` is owned
     # by the memo from here, or freed with the entry when it cannot be kept
-    remember(memo, prior, uri, rid, ints, len, cap);
+    retained.remember(memo, prior, r.uri, rid, ints, len, cap);
 }
 
 # whether a previousResultId value spells `id`
@@ -281,7 +211,7 @@ fun names(v: *sj.Value, id: usize, alloc: *Allocator) bool {
     val want: str = json.format_usize(id, alloc);
     if (want == nil) { ret false; }
     val eq: bool = json.text_equals(v, want, alloc);
-    json.free_str(want, alloc);
+    json.free_str(alloc, want);
     ret eq;
 }
 
@@ -313,93 +243,6 @@ fun push_ints(b: *json.Buf, ints: *i64, from: usize, to: usize) {
         json.buf_push_i64(b, ints[i]);
         i = i + 1;
     }
-}
-
-# the retained answer for `uri`, or nil
-fun find_prior(m: *Memo, uri: str) *Prior {
-    if (m == nil || m.entries == nil) { ret nil; }
-    var i: usize = 0;
-    for (i < m.len) {
-        val p: *Prior = ?m.entries[i];
-        if (p.in_use && p.uri != nil && str_equals(p.uri, uri)) { ret p; }
-        i = i + 1;
-    }
-    ret nil;
-}
-
-# make `ints` the retained answer for `uri`, replacing `prior` when it is the
-# document's existing entry. when no slot can be had the array is freed and the
-# document keeps no answer, which the next delta request meets as a full reply
-fun remember(m: *Memo, prior: *Prior, uri: str, id: usize, ints: *i64, len: usize, cap: usize) {
-    var p: *Prior = prior;
-    if (p == nil) {
-        p = free_slot(m);
-        if (p == nil) {
-            deallocate[i64](m.alloc, ints, cap);
-            ret;
-        }
-        val res_str_dup: res[str, allocator.Error] = strutil.str_dup(m.alloc, uri);
-        if (sel res_str_dup.err) {
-            deallocate[i64](m.alloc, ints, cap);
-            ret;
-        }
-        p.uri    = res_str_dup.ok;
-        p.in_use = true;
-    }
-    or (p.data != nil) {
-        deallocate[i64](m.alloc, p.data, p.cap);
-    }
-    p.id   = id;
-    p.data = ints;
-    p.len  = len;
-    p.cap  = cap;
-}
-
-# an unused slot, growing the array when every slot is taken
-fun free_slot(m: *Memo) *Prior {
-    var i: usize = 0;
-    for (i < m.len) {
-        if (!m.entries[i].in_use) { ret ?m.entries[i]; }
-        i = i + 1;
-    }
-    var new_len: usize = m.len * 2;
-    if (new_len == 0) { new_len = 8; }
-    if (m.entries == nil) {
-        val res_allocate: res[*Prior, allocator.Error] = allocate[Prior](m.alloc, new_len);
-        if (sel res_allocate.err) { ret nil; }
-        m.entries = res_allocate.ok;
-    }
-    or {
-        val res_reallocate: res[*Prior, allocator.Error] = reallocate[Prior](m.alloc, m.entries, m.len, new_len);
-        if (sel res_reallocate.err) { ret nil; }
-        m.entries = res_reallocate.ok;
-    }
-    var z: usize = m.len;
-    for (z < new_len) {
-        val e: *Prior = ?m.entries[z];
-        e.uri    = nil;
-        e.id     = 0;
-        e.data   = nil;
-        e.len    = 0;
-        e.cap    = 0;
-        e.in_use = false;
-        z        = z + 1;
-    }
-    val slot: *Prior = ?m.entries[m.len];
-    m.len = new_len;
-    ret slot;
-}
-
-# free what a slot owns and retire it
-fun release(m: *Memo, p: *Prior) {
-    if (p.uri != nil)  { strutil.str_free(m.alloc, p.uri); }
-    if (p.data != nil) { deallocate[i64](m.alloc, p.data, p.cap); }
-    p.uri    = nil;
-    p.data   = nil;
-    p.len    = 0;
-    p.cap    = 0;
-    p.id     = 0;
-    p.in_use = false;
 }
 
 # gather every classifiable span in the window
@@ -454,7 +297,7 @@ fun collect(an: analysis.Analyzed, w: Window, out: *Tok, cap: usize) usize {
         val opt_type_symbol: opt[rslv.SymbolId] = type_symbol(an, id.type(ti::u32));
         if (sel opt_type_symbol.some) {
             val sid:               rslv.SymbolId = opt_type_symbol.some;
-            val opt_type_ref_span: opt[src.Span] = features.type_ref_span(an.a, an.rr, id.type(ti::u32), sid);
+            val opt_type_ref_span: opt[src.Span] = features.type_ref_span(an.a, an.rr, id.type(ti::u32), sid, an.text.file);
             if (sel opt_type_ref_span.some) {
                 n = push(out, n, cap, w, opt_type_ref_span.some, symbol_token_type(an, sid), symbol_modifiers(an, sid));
             }
@@ -483,8 +326,8 @@ fun push_multiline(text: str, tok: src.Span, w: Window, out: *Tok, count: usize,
     ret n;
 }
 
-# a declaration's own members: record fields, union variants, parameters, and
-# generic parameters, which no side table records as references
+# a declaration's own members: record fields, union variants, tag cases,
+# parameters, and generic parameters, which no side table records as references
 fun collect_members(an: analysis.Analyzed, d: *decl.Decl, w: Window, out: *Tok, count: usize, cap: usize) usize {
     var n:            usize = count;
     var fields_start: u32   = 0;
@@ -505,6 +348,12 @@ fun collect_members(an: analysis.Analyzed, d: *decl.Decl, w: Window, out: *Tok, 
         gen_start    = d.data.uni_.generics_start;
         gen_len      = d.data.uni_.generics_len;
     }
+    or (d.kind == decl.DECL_KIND_TAG) {
+        fields_start = d.data.tag_.cases_start;
+        fields_len   = d.data.tag_.cases_len;
+        gen_start    = d.data.tag_.generics_start;
+        gen_len      = d.data.tag_.generics_len;
+    }
     or (d.kind == decl.DECL_KIND_FUN) {
         fields_start = d.data.fun_.params_start;
         fields_len   = d.data.fun_.params_len;
@@ -524,9 +373,13 @@ fun collect_members(an: analysis.Analyzed, d: *decl.Decl, w: Window, out: *Tok, 
     }
     var f: u32 = 0;
     for (f < fields_len && n < cap) {
-        if (an.a.typed_names.data != nil) {
-            val tn: *decl.TypedName = ?an.a.typed_names.data[(fields_start + f)::usize];
-            n = push(out, n, cap, w, tn.name, member_type, M_DECLARATION);
+        val at: usize = (fields_start + f)::usize;
+        # a tag's cases have their own table
+        if (d.kind == decl.DECL_KIND_TAG) {
+            if (an.a.tag_cases.data != nil) { n = push(out, n, cap, w, an.a.tag_cases.data[at].name, member_type, M_DECLARATION); }
+        }
+        or (an.a.typed_names.data != nil) {
+            n = push(out, n, cap, w, an.a.typed_names.data[at].name, member_type, M_DECLARATION);
         }
         f = f + 1;
     }
@@ -534,16 +387,14 @@ fun collect_members(an: analysis.Analyzed, d: *decl.Decl, w: Window, out: *Tok, 
 }
 
 fun expr_symbol(an: analysis.Analyzed, eid: id.ExprId) opt[rslv.SymbolId] {
-    if (an.rr.expr_resolved == nil || id.expr_index(eid) >= an.rr.expr_count) { ret none_sym(); }
-    val sid: rslv.SymbolId = an.rr.expr_resolved[id.expr_index(eid)];
-    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= an.rr.symbol_count) { ret none_sym(); }
+    val sid: rslv.SymbolId = features.expr_symbol(an.a, an.rr, an.sr, eid);
+    if (rslv.symbol_is_nil(sid)) { ret none_sym(); }
     ret some_sym(sid);
 }
 
 fun type_symbol(an: analysis.Analyzed, tid: id.TypeId) opt[rslv.SymbolId] {
-    if (an.rr.type_resolved == nil || id.type_index(tid) >= an.rr.type_count) { ret none_sym(); }
-    val sid: rslv.SymbolId = an.rr.type_resolved[id.type_index(tid)];
-    if (rslv.symbol_is_nil(sid) || rslv.symbol_index(sid) >= an.rr.symbol_count) { ret none_sym(); }
+    val sid: rslv.SymbolId = features.type_symbol(an.a, an.rr, an.sr, tid);
+    if (rslv.symbol_is_nil(sid)) { ret none_sym(); }
     ret some_sym(sid);
 }
 
@@ -694,7 +545,7 @@ fun encode(t: positions.Text, toks: *Tok, n: usize, out: *i64) usize {
 
 # nothing, without a result id. a memo entry for the document is dropped with
 # it: the client has no id to send back, so there is nothing to diff against
-fun reply_empty(alloc: *Allocator, id_raw: str, memo: *Memo, uri: str) {
-    if (memo != nil) { forget(memo, uri); }
+fun reply_empty(alloc: *Allocator, id_raw: str, memo: *retained.Memo, uri: str) {
+    if (memo != nil) { retained.forget(memo, uri); }
     render.reply_literal(alloc, id_raw, "{\"data\":[]}");
 }

@@ -11,7 +11,7 @@ use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
 use std.types.string.str;
-use std.types.string.str_len;
+use std.types.string.str_view;
 use std.types.view.View;
 
 use A: std.allocator;
@@ -19,7 +19,8 @@ use std.collections.slice.Slice;
 use std.collections.vector;
 
 use core_state: masc.core.state;
-use mbuild:     mirl.build.builder;
+use mirl.base.fail.starved;
+use mbuild: mirl.build.builder;
 use mirl.build.failure;
 use mirl_assembly: mirl.ir.assembly;
 use mirl.ir.assembly.Assembly;
@@ -88,10 +89,13 @@ use mach.type.shape;
 # stated:    whether the next accesses state the memory they reach
 # marks:     the marks the next memory accesses take from the place they reach
 # loc:       the source location of what is being built
+# scope:     the debug scope of what is being built, none in the function's own body
 # debug:     whether locations are recorded, for debug information or for remarks
 # sources:   the source files locations are read against
 # files:     per source file, its debug table file, NO_FILE before one is made
 # failure:   lowering's first failure, kept until done
+# temp_open: where the scope of the statement or condition being lowered opened, none outside one (`temps_begin`)
+# temps:     the temporaries whose storage has begun and not ended, the innermost scope's last
 pub rec Builder {
     m:      *module.Module;
     a:      *A.Allocator;
@@ -110,20 +114,19 @@ pub rec Builder {
     # the next call's aggregate result is held whole, with no slot
     whole: bool;
     # the declaration the next call, one through a value, states its callee keeps
-    callee:  opt[id.Stated];
-    ended:   vector.Vector[bool];
-    secret:  bool;
-    stated:  bool;
-    marks:   Marks;
-    loc:     base_source.Location;
-    debug:   bool;
-    sources: *base_source.SourceMap;
-    files:   vector.Vector[u32];
-    failure: opt[fail.Fail];
-    # where the scope of the statement or condition being lowered opened, none outside one (`temps_begin`)
+    callee:    opt[id.Stated];
+    ended:     vector.Vector[bool];
+    secret:    bool;
+    stated:    bool;
+    marks:     Marks;
+    loc:       base_source.Location;
+    scope:     opt[debug.Scope];
+    debug:     bool;
+    sources:   *base_source.SourceMap;
+    files:     vector.Vector[u32];
+    failure:   opt[fail.Fail];
     temp_open: opt[Opening];
-    # the temporaries whose storage has begun and not ended, the innermost scope's last
-    temps: vector.Vector[value.Value];
+    temps:     vector.Vector[value.Value];
 }
 
 # where a scope of temporaries opened: past instruction `after` of `block`, or with `after` NO_INSTRUCTION at the
@@ -168,6 +171,7 @@ pub fun init(m: *module.Module, a: *A.Allocator, target: *mirl_record.Target, ct
     b.stated    = false;
     b.marks     = UNMARKED;
     b.loc       = base_source.location_nil();
+    b.scope     = opt[debug.Scope].none{};
     b.debug     = debug_info;
     b.sources   = sources;
     b.files     = vector.init[u32](a);
@@ -215,7 +219,7 @@ pub fun done(b: *Builder) err[fail.Fail] {
 
 # a refusal of mirl's builder, named by what it was building: a defect of the lowering
 fun refusal(a: *A.Allocator, f: failure.Error) fail.Fail {
-    val opt_starved: opt[A.Error] = failure.starved(f);
+    val opt_starved: opt[A.Error] = starved[failure.Error](f);
     if (sel opt_starved.some) { ret fail.refused(opt_starved.some); }
     val w: failure.Work = f.work;
     if (sel w.instruction) {
@@ -242,7 +246,7 @@ fun refusal(a: *A.Allocator, f: failure.Error) fail.Fail {
 # what: the defect's message
 # ret:  the failure
 pub fun module_refusal(e: module.Error, what: str) fail.Fail {
-    val opt_starved: opt[A.Error] = module.starved(e);
+    val opt_starved: opt[A.Error] = starved[module.Error](e);
     if (sel opt_starved.some) { ret fail.refused(opt_starved.some); }
     ret fail.message(what);
 }
@@ -435,18 +439,30 @@ fun i8(b: *Builder) Type {
 # is a 32-bit word, as spir-v writes a constant index
 pub fun index_type(b: *Builder) Type {
     if (classes(b)) { ret int_type(b, 32); }
-    val res_size: res[u64, fail.Fail] = irt.size(?b.layout, ptr_type(b));
+    val res_size: res[u64, fail.Fail] = irt.size(?b.layout, ptr_type(b), types.DEFAULT_SPACE);
     if (sel res_size.err) { ret int_type(b, 64); }
     ret int_type(b, (res_size.ok * 8)::u32);
 }
 
-# the byte size of `ty` under the target's layout, a failure kept as the builder's
-# ---
-# b:   the builder
-# ty:  the type
-# ret: the size, or 0 on failure
+# the address space of the storage address `v` points into, which an aggregate's value holds as the space of its own
+pub fun space_at(b: *Builder, v: value.Value) u32 {
+    if (irt.is_ptr(?b.m.types, v.ty)) { ret irt.space_of(?b.m.types, v.ty); }
+    ret v.space;
+}
+
+# the byte size of `ty` where the program asks of it (`shape.host_space`)
 pub fun size_of(b: *Builder, ty: Type) u64 {
-    val res_size: res[u64, fail.Fail] = irt.size(?b.layout, ty);
+    ret size_in(b, ty, shape.host_space(b.target));
+}
+
+# the byte size of `ty` in an address space of the target's layout, a failure kept as the builder's
+# ---
+# b:     the builder
+# ty:    the type
+# space: the address space
+# ret:   the size, or 0 on failure
+fun size_in(b: *Builder, ty: Type, space: u32) u64 {
+    val res_size: res[u64, fail.Fail] = irt.size(?b.layout, ty, space);
     if (sel res_size.err) {
         fault(b, res_size.err);
         ret 0;
@@ -504,27 +520,12 @@ pub fun align_of(b: *Builder, ty: Type) u64 {
     if (unheld(b, ty)) { ret 1; }
     # nor has a handle, which the target holds and its binding names
     if (irt.is_handle(?b.m.types, ty)) { ret 1; }
-    val res_align: res[u64, fail.Fail] = irt.align(?b.layout, ty);
+    val res_align: res[u64, fail.Fail] = irt.align(?b.layout, ty, shape.host_space(b.target));
     if (sel res_align.err) {
         fault(b, res_align.err);
         ret 1;
     }
     ret res_align.ok;
-}
-
-# the byte offset of member `member` of `ty`, a failure kept as the builder's
-# ---
-# b:      the builder
-# ty:     the aggregate type
-# member: the member's index
-# ret:    the offset, or 0 on failure
-pub fun offset_of(b: *Builder, ty: Type, member: u32) u64 {
-    val res_offset: res[u64, fail.Fail] = irt.offset(?b.layout, ty, member);
-    if (sel res_offset.err) {
-        fault(b, res_offset.err);
-        ret 0;
-    }
-    ret res_offset.ok;
 }
 
 # build in function `f`, whose entry block takes `params`, each secret as `secrets` says
@@ -533,6 +534,7 @@ pub fun enter(b: *Builder, f: id.Function, params: *Type, secrets: *bool, n: u32
     b.slot_last = id.NO_INSTRUCTION;
     vector.clear[bool](?b.ended);
     mbuild.enter(?b.mb, f);
+    b.scope  = opt[debug.Scope].none{};
     b.secret = false;
     b.stated = false;
     b.marks  = UNMARKED;
@@ -563,23 +565,6 @@ pub fun leave(b: *Builder) {
     b.entry = NO_BLOCK;
     b.block = NO_BLOCK;
     mbuild.detach(?b.mb);
-}
-
-# whether a function is being built
-# ---
-# b:   the builder
-# ret: true between enter and leave
-pub fun in_function(b: *Builder) bool {
-    ret sel b.fn.some;
-}
-
-# the function being built
-# ---
-# b:   the builder
-# ret: its id, or 0xFFFFFFFF outside a function
-pub fun function(b: *Builder) id.Function {
-    if (sel b.fn.some) { ret b.fn.some; }
-    ret 0xFFFFFFFF;
 }
 
 # a new block of no parameters in the function being built
@@ -626,10 +611,11 @@ pub fun block_make_with(b: *Builder, params: *Type, secrets: *bool, n: u32) id.B
     ret k;
 }
 
-# parameter `i` of block `k`, typed `ty`
+# parameter `i` of block `k`, typed `ty`: an aggregate one is the value itself, held whole
 pub fun block_param(b: *Builder, k: id.Block, i: u32, ty: Type) value.Value {
     val v: id.Value = mbuild.parameter(?b.mb, k, i);
-    ret value.ssa(v, ty, secret_of(b, v));
+    if (irt.is_aggregate(?b.m.types, ty)) { ret value.whole(v, ty, secret_of(b, v)); }
+    ret known(b, v, ty);
 }
 
 # move the cursor to the end of block `k`
@@ -679,6 +665,23 @@ pub fun current_loc(b: *Builder) base_source.Location {
     ret b.loc;
 }
 
+# the debug scope what is built next stands in
+# ---
+# b: the builder
+# s: the scope, or none in the function's own body
+pub fun set_scope(b: *Builder, s: opt[debug.Scope]) {
+    b.scope = s;
+    mbuild.scope(?b.mb, s);
+}
+
+# the debug scope of what is being built
+# ---
+# b:   the builder
+# ret: the scope set_scope last set since the function was entered
+pub fun current_scope(b: *Builder) opt[debug.Scope] {
+    ret b.scope;
+}
+
 # the debug table's location of a source location, none when it has no file
 pub fun location_of(b: *Builder, loc: base_source.Location) opt[debug.Location] {
     if (!base_source.location_is_valid(loc)) { ret opt[debug.Location].none{}; }
@@ -691,7 +694,7 @@ pub fun location_of(b: *Builder, loc: base_source.Location) opt[debug.Location] 
     }
     if (b.files.data[fi] == NO_FILE) {
         val path:     str                                = opt_sources_entry.some.path;
-        val res_made: res[debug.File, debug_table.Error] = debug_place.file(?b.m.debug, View{data: path, len: str_len(path)});
+        val res_made: res[debug.File, debug_table.Error] = debug_place.file(?b.m.debug, str_view(path));
         if (sel res_made.err) { ret opt[debug.Location].none{}; }
         b.files.data[fi] = res_made.ok;
     }
@@ -730,6 +733,7 @@ pub rec Marks {
     coherent: bool;
 }
 
+# the marks of a plain access
 pub val UNMARKED: Marks = Marks{volatile: false, coherent: false};
 
 # whether `m` marks an access at all
@@ -766,36 +770,62 @@ fun secret_of(b: *Builder, v: id.Value) bool {
 }
 
 # the most words a scalar constant takes: a 512-bit integer's
-val WORDS_MAX: usize = 8;
+pub val WORDS_MAX: usize = 8;
 
-# the words of an integer constant of `width` bits. past the 128-bit carrier a constant
-# extends by its top bit, which lowering keeps clear on every unsigned one it folds
-fun words_of(bits: wide.Wide, width: u32, out: *u64) usize {
-    if (width > 128) {
-        var fill: u64 = 0;
-        if (wide.is_negative(bits)) { fill = ~(0::u64); }
-        val n: usize = (width / 64)::usize;
-        out[0] = bits.lo;
-        out[1] = bits.hi;
-        var i: usize = 2;
-        for (i < n) {
-            out[i] = fill;
-            i      = i + 1;
-        }
-        ret n;
-    }
-    if (width > 64) {
-        out[0] = bits.lo;
-        out[1] = bits.hi;
-        if (width < 128) { out[1] = bits.hi & ((1u64 << (width - 64)::u64) - 1); }
-        ret 2;
-    }
-    out[0] = bits.lo;
-    if (width < 64) { out[0] = bits.lo & ((1u64 << width::u64) - 1); }
-    ret 1;
+# the bits an integer constant carries in place, the rest of a wider one all alike
+val CARRIED: u32 = 128;
+
+# the integer constant `bits` of `ty`, cut to the type's width. an address keeps its bits, since
+# its width is its space's
+# ---
+# b:      the builder
+# bits:   the constant's low 128 bits
+# filled: whether every bit past those is one, as a negative constant's are
+# ty:     its mirl type
+# ret:    a value of kind VAL_INT
+pub fun const_int(b: *Builder, bits: u128, filled: bool, ty: Type) value.Value {
+    val width: u32         = irt.int_width(?b.m.types, ty);
+    var v:     value.Value = value.const_int(0, ty);
+    v.bits = bits;
+    if (width != 0 && width < CARRIED) { v.bits = wide.trunc(bits, width); }
+    v.filled = filled && width > CARRIED;
+    ret v;
 }
 
-# the bits of the integer or float constant `v`, written into `words`, which holds WORDS_MAX; none,
+# the integer comptime holds as `bits`, as a constant of `ty`. comptime keeps an integer of a type
+# wider than the 128 bits it carries by a value whose top bit stands for every one past them
+# ---
+# b:    the builder
+# bits: the value as comptime holds it
+# ty:   its mirl type
+# ret:  a value of kind VAL_INT
+pub fun const_folded(b: *Builder, bits: u128, ty: Type) value.Value {
+    ret const_int(b, bits, wide.is_negative(bits), ty);
+}
+
+# the words of the integer constant `v`, whose type takes `size` bytes, written into `out`,
+# which holds WORDS_MAX. the constant is exact at its type's width, so nothing is cut here
+# ---
+# v:    a value of kind VAL_INT
+# size: the bytes of its type, at most 8 for each of WORDS_MAX words
+# out:  receives the words, the low one first
+# ret:  how many words were written
+pub fun words_of(v: value.Value, size: u64, out: *u64) usize {
+    val n:    usize = ((size + 7) / 8)::usize;
+    var fill: u64   = 0;
+    if (v.filled) { fill = ~(0::u64); }
+
+    var i: usize = 0;
+    for (i < n) {
+        out[i] = fill;
+        i      = i + 1;
+    }
+    out[0] = v.bits::u64;
+    if (n > 1) { out[1] = (v.bits >> 64)::u64; }
+    ret n;
+}
+
+# the bits of the integer or float constant `v`, written into `words`, which holds WORDS_MAX. none,
 # with the builder faulted, for any other value
 fun scalar_bits(b: *Builder, v: value.Value, words: *u64) opt[Bits] {
     if (v.kind == value.VAL_INT) {
@@ -808,7 +838,7 @@ fun scalar_bits(b: *Builder, v: value.Value, words: *u64) opt[Bits] {
             fault(b, fail.message("lower: an integer constant wider than 512 bits"));
             ret opt[Bits].none{};
         }
-        val n: usize = words_of(v.bits, w, words);
+        val n: usize = words_of(v, (w::u64 + 7) / 8, words);
         ret opt[Bits].some{Bits{type: v.ty, words: Slice[u64]{data: words, size: n}}};
     }
     if (v.kind == value.VAL_FLOAT) {
@@ -842,10 +872,10 @@ pub fun constant_of(b: *Builder, v: value.Value) id.Constant {
     if (v.kind == value.VAL_INT) {
         var words: [WORDS_MAX]u64;
         if (irt.int_width(?b.m.types, v.ty) == 0 && irt.is_ptr(?b.m.types, v.ty)) {
-            if (wide.is_zero(v.bits)) { ret mbuild.constant(?b.mb, ConstantData.zero{v.ty}); }
-            # a fixed address, which mirl holds only in a global's initial value; code forms it with `use`
+            if (v.bits == 0) { ret mbuild.constant(?b.mb, ConstantData.zero{v.ty}); }
+            # a fixed address, which mirl holds only in a global's initial value. code forms it with `use`
             held_address(b, v.ty);
-            words[0] = v.bits.lo;
+            words[0] = v.bits::u64;
             ret mbuild.constant(?b.mb, ConstantData.absolute{Bits{type: v.ty, words: Slice[u64]{data: ?words[0], size: 1}}});
         }
         val opt_bits: opt[Bits] = scalar_bits(b, v, ?words[0]);
@@ -882,8 +912,8 @@ pub fun use(b: *Builder, v: value.Value) id.Value {
         ret 0xFFFFFFFF;
     }
     # a fixed address in code is its integer read as an address, the form mirl gives code for one
-    if (v.kind == value.VAL_INT && irt.is_ptr(?b.m.types, v.ty) && !wide.is_zero(v.bits)) {
-        val res_formed: res[value.Value, fail.Fail] = emit_bitcast(b, value.const_int_wide(v.bits, address_type(b, v.ty)), v.ty);
+    if (v.kind == value.VAL_INT && irt.is_ptr(?b.m.types, v.ty) && v.bits != 0) {
+        val res_formed: res[value.Value, fail.Fail] = emit_bitcast(b, const_int(b, v.bits, false, address_type(b, v.ty)), v.ty);
         if (sel res_formed.err) { ret 0xFFFFFFFF; }
         ret use(b, res_formed.ok);
     }
@@ -920,8 +950,14 @@ fun made(b: *Builder, code: Opcode, ops: *id.Value, n: u32, imm: *Immediate, ni:
     if (mbuild.failed(?b.mb)) { ret value.none(); }
     val res_value_data: res[mirl_value.ValueData, module.Error] = body.value_data(b.m, fn_of(b), v);
     if (sel res_value_data.err) { ret value.none(); }
-    var out: value.Value = value.ssa(v, res_value_data.ok.type, res_value_data.ok.secret);
-    out.space = irt.space_of(?b.m.types, res_value_data.ok.type);
+    ret known(b, v, res_value_data.ok.type);
+}
+
+# value `v` of the function being built, of the type `ty`, in the address space a pointer points into, which it keeps
+# as the address of an aggregate
+fun known(b: *Builder, v: id.Value, ty: Type) value.Value {
+    var out: value.Value = value.ssa(v, ty, secret_of(b, v));
+    out.space = irt.space_of(?b.m.types, ty);
     ret out;
 }
 
@@ -1140,17 +1176,18 @@ pub fun emit_xor(b: *Builder, x: value.Value, y: value.Value) res[value.Value, f
 # a shift count of the shifted operand's own type, which mirl's shifts take: a scalar
 # count of a vector is splat to every lane, and a count wider than the shifted type is
 # first held to that type's width, so a count past what the narrower type holds still
-# saturates the shift where truncating it would wrap
-fun count_for(b: *Builder, x: value.Value, n: value.Value) value.Value {
+# saturates the shift where truncating it would wrap. a narrower count extends by its
+# signedness, so a negative one saturates as it does at every other width
+fun count_for(b: *Builder, x: value.Value, n: value.Value, signed: bool) value.Value {
     if (irt.same(x.ty, n.ty)) { ret n; }
     if (irt.is_vector(?b.m.types, x.ty) && !irt.is_vector(?b.m.types, n.ty)) {
-        val lane: value.Value = count_for(b, value.retype(x, irt.element(?b.m.types, x.ty)), n);
+        val lane: value.Value = count_for(b, value.retype(x, irt.element(?b.m.types, x.ty)), n, signed);
         ret take(b, emit_splat(b, x.ty, lane));
     }
     val width: u32 = irt.int_width(?b.m.types, irt.element(?b.m.types, x.ty));
-    if (irt.int_width(?b.m.types, irt.element(?b.m.types, n.ty)) <= width) { ret take(b, resize_int(b, n, x.ty, false)); }
+    if (irt.int_width(?b.m.types, irt.element(?b.m.types, n.ty)) <= width) { ret take(b, resize_int(b, n, x.ty, signed)); }
     if (n.kind == value.VAL_INT) {
-        if (n.bits.hi != 0 || n.bits.lo > width::u64) { ret value.const_int(width::u64, x.ty); }
+        if (n.filled || n.bits > width::u128) { ret value.const_int(width::u64, x.ty); }
         ret take(b, resize_int(b, n, x.ty, false));
     }
     val cap:  value.Value = value.const_int(width::u64, n.ty);
@@ -1162,32 +1199,35 @@ fun count_for(b: *Builder, x: value.Value, n: value.Value) value.Value {
 
 # `x` shifted left by `n`, the count resized or splat to `x`'s type
 # ---
-# b:   the builder
-# x:   the value shifted
-# n:   the shift count
-# ret: the result, or the failure mirl's builder kept
-pub fun emit_shl(b: *Builder, x: value.Value, n: value.Value) res[value.Value, fail.Fail] {
-    ret binary(b, opcode.SHL, x, count_for(b, x, n));
+# b:      the builder
+# x:      the value shifted
+# n:      the shift count
+# signed: whether the count's type is signed
+# ret:    the result, or the failure mirl's builder kept
+pub fun emit_shl(b: *Builder, x: value.Value, n: value.Value, signed: bool) res[value.Value, fail.Fail] {
+    ret binary(b, opcode.SHL, x, count_for(b, x, n, signed));
 }
 
 # `x` shifted right, filling with its sign bit by `n`, the count resized or splat to `x`'s type
 # ---
-# b:   the builder
-# x:   the value shifted
-# n:   the shift count
-# ret: the result, or the failure mirl's builder kept
-pub fun emit_shr_s(b: *Builder, x: value.Value, n: value.Value) res[value.Value, fail.Fail] {
-    ret binary(b, opcode.SHR_S, x, count_for(b, x, n));
+# b:      the builder
+# x:      the value shifted
+# n:      the shift count
+# signed: whether the count's type is signed
+# ret:    the result, or the failure mirl's builder kept
+pub fun emit_shr_s(b: *Builder, x: value.Value, n: value.Value, signed: bool) res[value.Value, fail.Fail] {
+    ret binary(b, opcode.SHR_S, x, count_for(b, x, n, signed));
 }
 
 # `x` shifted right, filling with zeros by `n`, the count resized or splat to `x`'s type
 # ---
-# b:   the builder
-# x:   the value shifted
-# n:   the shift count
-# ret: the result, or the failure mirl's builder kept
-pub fun emit_shr_u(b: *Builder, x: value.Value, n: value.Value) res[value.Value, fail.Fail] {
-    ret binary(b, opcode.SHR_U, x, count_for(b, x, n));
+# b:      the builder
+# x:      the value shifted
+# n:      the shift count
+# signed: whether the count's type is signed
+# ret:    the result, or the failure mirl's builder kept
+pub fun emit_shr_u(b: *Builder, x: value.Value, n: value.Value, signed: bool) res[value.Value, fail.Fail] {
+    ret binary(b, opcode.SHR_U, x, count_for(b, x, n, signed));
 }
 
 # `x` negated, a float as a float
@@ -1302,50 +1342,6 @@ pub fun emit_cmp_le_u(b: *Builder, x: value.Value, y: value.Value) res[value.Val
     ret compare(b, opcode.LE_U, opcode.FLE_O, x, y);
 }
 
-# whether `x` is greater than `y` as signed integers, as a bool byte: pointers compare their addresses,
-# floats compared ordered
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the bool byte, or the refusal of a logical pointer's address or mirl's failure
-pub fun emit_cmp_gt_s(b: *Builder, x: value.Value, y: value.Value) res[value.Value, fail.Fail] {
-    ret compare(b, opcode.LT_S, opcode.FLT_O, y, x);
-}
-
-# whether `x` is greater than `y` as unsigned integers, as a bool byte: pointers compare their addresses,
-# floats compared ordered
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the bool byte, or the refusal of a logical pointer's address or mirl's failure
-pub fun emit_cmp_gt_u(b: *Builder, x: value.Value, y: value.Value) res[value.Value, fail.Fail] {
-    ret compare(b, opcode.LT_U, opcode.FLT_O, y, x);
-}
-
-# whether `x` is at least `y` as signed integers, as a bool byte: pointers compare their addresses,
-# floats compared ordered
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the bool byte, or the refusal of a logical pointer's address or mirl's failure
-pub fun emit_cmp_ge_s(b: *Builder, x: value.Value, y: value.Value) res[value.Value, fail.Fail] {
-    ret compare(b, opcode.LE_S, opcode.FLE_O, y, x);
-}
-
-# whether `x` is at least `y` as unsigned integers, as a bool byte: pointers compare their addresses,
-# floats compared ordered
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the bool byte, or the refusal of a logical pointer's address or mirl's failure
-pub fun emit_cmp_ge_u(b: *Builder, x: value.Value, y: value.Value) res[value.Value, fail.Fail] {
-    ret compare(b, opcode.LE_U, opcode.FLE_O, y, x);
-}
-
 # a lanewise comparison of two vectors as a mask of `result_ty`, every bit of a lane set where it holds
 pub fun emit_vcompare(b: *Builder, int_code: Opcode, float_code: Opcode, x: value.Value, y: value.Value, result_ty: Type) res[value.Value, fail.Fail] {
     if (is_float(b, x)) { ret widened(b, binary(b, float_code, x, y), result_ty, true); }
@@ -1359,15 +1355,20 @@ pub fun truth(b: *Builder, c: value.Value) value.Value {
     ret take(b, binary(b, opcode.NE, c, value.const_int(0, c.ty)));
 }
 
-# an integer of `to`'s width from `x`: kept, truncated or extended by `signed`
+# an integer of `to`'s width from `x`: kept, truncated or extended by `signed`. a constant
+# stays one, but for the widening of one with ones past the bits it carries and zeros past its
+# type's width, which no constant holds
 pub fun resize_int(b: *Builder, x: value.Value, to: Type, signed: bool) res[value.Value, fail.Fail] {
     val from_w: u32 = irt.int_width(?b.m.types, irt.element(?b.m.types, x.ty));
     val to_w:   u32 = irt.int_width(?b.m.types, irt.element(?b.m.types, to));
     if (x.kind == value.VAL_INT && !irt.is_vector(?b.m.types, to)) {
-        var bits: wide.Wide = x.bits;
-        if (signed && from_w < 128 && from_w > 0) { bits = wide.sext(bits, from_w); }
-        # an unsigned constant with the carrier's top bit set extends past it in code
-        if (to_w <= 128 || signed || !wide.is_negative(bits)) { ret ok(value.const_int_wide(bits, to)); }
+        var bits:   u128 = x.bits;
+        var filled: bool = x.filled;
+        if (signed && from_w <= CARRIED) {
+            bits   = wide.sext(bits, from_w);
+            filled = wide.is_negative(bits);
+        }
+        if (signed || !filled || to_w <= from_w) { ret ok(const_int(b, bits, filled, to)); }
     }
     if (from_w == to_w) { ret ok(value.retype(x, to)); }
     if (from_w > to_w)  { ret converted(b, opcode.TRUNC, x, to); }
@@ -1480,13 +1481,17 @@ pub fun emit_ui_to_fp(b: *Builder, x: value.Value, to: Type) res[value.Value, fa
 pub fun emit_bitcast(b: *Builder, x: value.Value, to: Type) res[value.Value, fail.Fail] {
     if (irt.same(x.ty, to)) { ret ok(x); }
     val t: *types.Table = ?b.m.types;
-    if (irt.is_ptr(t, x.ty) && irt.is_ptr(t, to)) { ret ok(value.retype(x, to)); }
+    if (irt.is_ptr(t, x.ty) && irt.is_ptr(t, to)) {
+        # a pointer that names a storage class names the same one whatever type it is read to reach
+        if (classes(b)) { ret ok(x); }
+        ret ok(value.retype(x, to));
+    }
     if (irt.is_ptr(t, x.ty) && irt.is_int(t, to)) {
         if (x.kind == value.VAL_NULL) { ret ok(value.const_int(0, to)); }
         ret converted(b, opcode.PTRTOINT, x, to);
     }
     if (irt.is_int(t, x.ty) && irt.is_ptr(t, to)) {
-        if (x.kind == value.VAL_INT && wide.is_zero(x.bits)) { ret ok(value.const_null(to)); }
+        if (x.kind == value.VAL_INT && x.bits == 0) { ret ok(value.const_null(to)); }
         held_address(b, to);
         ret converted(b, opcode.INTTOPTR, x, to);
     }
@@ -1525,7 +1530,7 @@ pub fun emit_declassify(b: *Builder, x: value.Value) res[value.Value, fail.Fail]
 fun declassify_aggregate(b: *Builder, x: value.Value) res[value.Value, fail.Fail] {
     if (unaddressed(b, x)) { ret after(b, value.none()); }
     val ty:       Type                        = x.ty;
-    val n:        u64                         = size_of(b, ty);
+    val n:        u64                         = size_in(b, ty, space_at(b, x));
     val res_slot: res[value.Value, fail.Fail] = emit_alloca(b, ty);
     if (sel res_slot.err) { ret res_slot; }
     var chunk: u64 = 8;
@@ -1677,9 +1682,10 @@ pub fun alloca_aligned(b: *Builder, ty: Type, align: u64) res[value.Value, fail.
     val saved: mbuild.Cursor = mbuild.cursor(?b.mb);
     if (b.slot_last == id.NO_INSTRUCTION) { mbuild.at_start(?b.mb, b.entry); }
     or                                    { mbuild.after(?b.mb, b.slot_last); }
-    val opt_loc_saved: opt[debug.Location] = b.mb.location;
-    val secret_saved:  bool                = b.mb.secret;
-    val flags_saved:   Flags               = b.mb.flags;
+    val opt_loc_saved:   opt[debug.Location] = b.mb.location;
+    val opt_scope_saved: opt[debug.Scope]    = b.mb.scope;
+    val secret_saved:    bool                = b.mb.secret;
+    val flags_saved:     Flags               = b.mb.flags;
     mbuild.plain(?b.mb);
     var imm:  [3]Immediate = [3]Immediate{Immediate.ty{ty}, Immediate.ty{ptr_in(b, slot_space(b))}, Immediate.alignment{align}};
     var slot: value.Value  = made(b, opcode.ALLOCA, nil, 0, ?imm[0], 3);
@@ -1688,6 +1694,7 @@ pub fun alloca_aligned(b: *Builder, ty: Type, align: u64) res[value.Value, fail.
     if (sel placed.after) { b.slot_last = placed.after; }
     b.mb.cursor   = saved;
     b.mb.location = opt_loc_saved;
+    b.mb.scope    = opt_scope_saved;
     b.mb.secret   = secret_saved;
     b.mb.flags    = flags_saved;
     ret after(b, slot);
@@ -1872,8 +1879,9 @@ pub fun emit_copy(b: *Builder, dst: value.Value, src: value.Value, ty: Type) err
         set_secret(b, held);
         ret err_stored;
     }
-    if (unaddressed(b, dst) || unaddressed(b, src)) { ret after_err(b); }
-    val n: u64 = size_of(b, ty);
+    if (unaddressed(b, dst) || unaddressed(b, src))                                                                    { ret after_err(b); }
+    if (space_at(b, dst) != space_at(b, src) && !mirl_layout.alike(?b.layout, ty, space_at(b, dst), space_at(b, src))) { ret copy_relaid(b, dst, src, ty); }
+    val n: u64 = size_in(b, ty, space_at(b, src));
     if (n == 0) { ret err[fail.Fail].ok{}; }
     var ops: [3]id.Value  = [3]id.Value{use(b, dst), use(b, src), use(b, value.const_int(n, index_type(b)))};
     var imm: [1]Immediate = [1]Immediate{Immediate.alignment{copy_align(b, dst, src, ty)}};
@@ -1882,6 +1890,19 @@ pub fun emit_copy(b: *Builder, dst: value.Value, src: value.Value, ty: Type) err
     val err_stated_placed: err[fail.Fail] = stated_placed(b, b.stated && !b.secret, opcode.MEM_COPY, ?ops[0], 3, ?imm[0], 1);
     set_secret(b, was);
     ret err_stated_placed;
+}
+
+# copy a `ty` between storage that lays it out in two ways, as a tag's payloads lie one after another in a shader's own
+# storage and share their bytes in a buffer: its value is read whole and written whole, marked as `emit_copy` marks a copy
+fun copy_relaid(b: *Builder, dst: value.Value, src: value.Value, ty: Type) err[fail.Fail] {
+    val was: bool = b.secret;
+    set_secret(b, was || src.secret);
+    fin { set_secret(b, was); }
+    val res_read: res[value.Value, fail.Fail] = load_whole(b, src, ty);
+    if (sel res_read.err) { ret err[fail.Fail].err{res_read.err}; }
+    var whole: value.Value = res_read.ok;
+    whole.whole = true;
+    ret emit_store(b, whole, dst);
 }
 
 # the bytes of each of `ranges` of an aggregate of `ty` at `src`, which its type lays out as public, copied again to
@@ -1939,7 +1960,7 @@ pub fun emit_unspecified(b: *Builder, addr: value.Value, ty: Type) err[fail.Fail
 # the fill states of the memory it writes
 pub fun emit_memzero(b: *Builder, addr: value.Value, ty: Type, secret: bool) err[fail.Fail] {
     if (unaddressed(b, addr)) { ret after_err(b); }
-    val n: u64 = size_of(b, ty);
+    val n: u64 = size_in(b, ty, space_at(b, addr));
     if (n == 0) { ret err[fail.Fail].ok{}; }
     var ops: [3]id.Value  = [3]id.Value{use(b, addr), use(b, value.const_int(0, i8(b))), use(b, value.const_int(n, index_type(b)))};
     var imm: [1]Immediate = [1]Immediate{Immediate.alignment{access_align(b, addr, ty)}};
@@ -1954,7 +1975,7 @@ pub fun emit_memzero(b: *Builder, addr: value.Value, ty: Type, secret: bool) err
 # holds, through a kept fill: no pass removes or narrows it, and its length is the size of its
 # target alone
 pub fun emit_wipe(b: *Builder, addr: value.Value, count: value.Value, signed: bool, ty: Type, secret: bool) err[fail.Fail] {
-    val n: u64 = size_of(b, ty);
+    val n: u64 = size_in(b, ty, space_at(b, addr));
     if (n == 0) { ret err[fail.Fail].ok{}; }
     val res_wide_count: res[value.Value, fail.Fail] = resize_int(b, count, index_type(b), signed);
     if (sel res_wide_count.err) { ret err[fail.Fail].err{res_wide_count.err}; }
@@ -1978,18 +1999,19 @@ pub fun emit_offset(b: *Builder, addr: value.Value, bytes: value.Value) res[valu
     ret after(b, made(b, opcode.PTR_ADD, ?ops[0], 2, nil, 0));
 }
 
-# the address of member `k` of the aggregate `agg` at `addr`: a structure's member, an
-# array's or vector's element, and a union's every member, which all start where it does
+# the address of member `k` of the aggregate `agg` at `addr`: a structure's member, a payload of a tag, whose union
+# states its cases and may place each apart, an array's or vector's element, and any other union's every member, which
+# all start where it does
 pub fun emit_member(b: *Builder, addr: value.Value, agg: Type, k: u32) res[value.Value, fail.Fail] {
     if (unaddressed(b, addr)) { ret after(b, value.none()); }
     val t: *types.Table = ?b.m.types;
-    if (irt.is_union(t, agg)) {
+    if (irt.is_union(t, agg) && !irt.is_cased(t, agg)) {
         var whole: value.Value = value.retype(addr, ptr_in(b, addr.space));
         whole.align = known_align(b, addr, agg);
         ret ok(whole);
     }
-    if (irt.is_struct(t, agg)) {
-        val res_offset: res[u64, fail.Fail] = irt.offset(?b.layout, agg, k);
+    if (irt.is_struct(t, agg) || irt.is_union(t, agg)) {
+        val res_offset: res[u64, fail.Fail] = irt.offset(?b.layout, agg, space_at(b, addr), k);
         if (sel res_offset.err) { ret res[value.Value, fail.Fail].err{res_offset.err}; }
         var ops:        [1]id.Value                 = [1]id.Value{use(b, addr)};
         var imm:        [2]Immediate                = [2]Immediate{Immediate.ty{agg}, Immediate.member{k}};
@@ -2008,7 +2030,7 @@ pub fun emit_element(b: *Builder, addr: value.Value, agg: Type, ix: value.Value)
     val t:     *types.Table = ?b.m.types;
     var array: Type         = agg;
     if (irt.is_vector(t, agg)) { array = take_type(b, irt.array(t, irt.element(t, agg), irt.lanes(t, agg)::u64)); }
-    val res_stride: res[u64, fail.Fail] = irt.stride(?b.layout, array);
+    val res_stride: res[u64, fail.Fail] = irt.stride(?b.layout, array, space_at(b, addr));
     if (sel res_stride.err) { ret res[value.Value, fail.Fail].err{res_stride.err}; }
     var ops:         [2]id.Value                 = [2]id.Value{use(b, addr), use(b, ix)};
     var imm:         [1]Immediate                = [1]Immediate{Immediate.ty{array}};
@@ -2022,8 +2044,17 @@ pub fun emit_element(b: *Builder, addr: value.Value, agg: Type, ix: value.Value)
     ret ok(element);
 }
 
-# the address `ix` elements of `elem` past `addr`, as a pointer steps
+# the address `ix` elements of `elem` past `addr`, as a pointer steps. no step at all is the
+# address itself, which a logical pointer has too where nothing past it can be reached
+# ---
+# b:    the builder
+# addr: the address stepped
+# elem: the type of what it points to
+# ix:   how many elements to step, at the index width
+# ret:  the address reached, or the failure mirl's builder kept
 pub fun emit_step(b: *Builder, addr: value.Value, elem: Type, ix: value.Value) res[value.Value, fail.Fail] {
+    if (ix.kind == value.VAL_INT && !ix.filled && ix.bits == 0) { ret ok(addr); }
+
     val run: Type = take_type(b, irt.array(?b.m.types, elem, 1));
     ret emit_element(b, addr, run, ix);
 }
@@ -2162,7 +2193,7 @@ pub fun emit_atomic_cmpxchg(b: *Builder, addr: value.Value, expected: value.Valu
     mbuild.flags(?b.mb, saved);
     if (mbuild.failed(?b.mb)) { ret after(b, value.none()); }
     val v: id.Value = mbuild.result(?b.mb, i, 0);
-    ret after(b, value.ssa(v, expected.ty, secret_of(b, v)));
+    ret after(b, known(b, v, expected.ty));
 }
 
 # where the storage of `slot`, an alloca's result, begins or ends, unmarked
@@ -2257,11 +2288,11 @@ pub fun emit_call_named(b: *Builder, callee: value.Value, sig: Type, args: *valu
         out.secret = secret_of(b, r);
         ret ok(out);
     }
-    ret after(b, value.ssa(r, rt, secret_of(b, r)));
+    ret after(b, known(b, r, rt));
 }
 
 # the declaration the next call, one through a value of a function type marked constant time, states its callee
-# keeps (`lower_context.stated_callee`)
+# keeps (`mach.lower.object.stated_callee`)
 pub fun call_states(b: *Builder, callee: opt[id.Stated]) {
     b.callee = callee;
 }
@@ -2292,7 +2323,7 @@ pub fun param(b: *Builder, i: u32, ty: Type, whole: bool) res[value.Value, fail.
         out.secret = secret_of(b, v);
         ret ok(out);
     }
-    ret ok(value.ssa(v, ty, secret_of(b, v)));
+    ret ok(known(b, v, ty));
 }
 
 # give the function's entry parameter `i` its source name, which a remark names it by
@@ -2418,7 +2449,7 @@ pub fun emit_asm(b: *Builder, block: *Assembly, values: *value.Value, n: u32, re
         val o: *mirl_assembly.Operand = ?block.operands.data[k];
         if (mirl_assembly.gives(o)) {
             val v: id.Value = mbuild.result(?b.mb, made, r);
-            results[r] = value.ssa(v, o.ty, secret_of(b, v));
+            results[r] = known(b, v, o.ty);
             r          = r + 1;
         }
         k = k + 1;
@@ -2446,7 +2477,7 @@ pub fun emit_target_op(b: *Builder, op: *native.Op, values: *value.Value, n: u32
     if (mbuild.failed(?b.mb))     { ret after(b, value.none()); }
     if (stated.results.size == 0) { ret ok(value.none()); }
     val r: id.Value = mbuild.result(?b.mb, made, 0);
-    ret after(b, value.ssa(r, stated.results.data[0], secret_of(b, r)));
+    ret after(b, known(b, r, stated.results.data[0]));
 }
 
 # end the block as unreachable
@@ -2487,66 +2518,6 @@ pub fun mul(b: *Builder, x: value.Value, y: value.Value) value.Value {
     ret take(b, emit_mul(b, x, y));
 }
 
-# emit_and with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the result, or none with the failure kept as the builder's
-pub fun band(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_and(b, x, y));
-}
-
-# emit_or with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the result, or none with the failure kept as the builder's
-pub fun bor(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_or(b, x, y));
-}
-
-# emit_xor with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the result, or none with the failure kept as the builder's
-pub fun bxor(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_xor(b, x, y));
-}
-
-# emit_shl with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the value shifted
-# y:   the shift count
-# ret: the result, or none with the failure kept as the builder's
-pub fun shl(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_shl(b, x, y));
-}
-
-# emit_shr_u with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the value shifted
-# y:   the shift count
-# ret: the result, or none with the failure kept as the builder's
-pub fun shr_u(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_shr_u(b, x, y));
-}
-
-# emit_shr_s with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the value shifted
-# y:   the shift count
-# ret: the result, or none with the failure kept as the builder's
-pub fun shr_s(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_shr_s(b, x, y));
-}
-
 # emit_cmp_eq with a failure kept as the builder's
 # ---
 # b:   the builder
@@ -2555,16 +2526,6 @@ pub fun shr_s(b: *Builder, x: value.Value, y: value.Value) value.Value {
 # ret: the result, or none with the failure kept as the builder's
 pub fun eq(b: *Builder, x: value.Value, y: value.Value) value.Value {
     ret take(b, emit_cmp_eq(b, x, y));
-}
-
-# emit_cmp_ne with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the result, or none with the failure kept as the builder's
-pub fun ne(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_cmp_ne(b, x, y));
 }
 
 # emit_cmp_lt_s with a failure kept as the builder's
@@ -2587,26 +2548,6 @@ pub fun lt_u(b: *Builder, x: value.Value, y: value.Value) value.Value {
     ret take(b, emit_cmp_lt_u(b, x, y));
 }
 
-# emit_cmp_le_u with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the left operand
-# y:   the right operand
-# ret: the result, or none with the failure kept as the builder's
-pub fun le_u(b: *Builder, x: value.Value, y: value.Value) value.Value {
-    ret take(b, emit_cmp_le_u(b, x, y));
-}
-
-# emit_trunc with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the value converted
-# to:  the type converted to
-# ret: the result, or none with the failure kept as the builder's
-pub fun trunc(b: *Builder, x: value.Value, to: Type) value.Value {
-    ret take(b, emit_trunc(b, x, to));
-}
-
 # emit_zext with a failure kept as the builder's
 # ---
 # b:   the builder
@@ -2625,24 +2566,6 @@ pub fun zext(b: *Builder, x: value.Value, to: Type) value.Value {
 # ret: the result, or none with the failure kept as the builder's
 pub fun sext(b: *Builder, x: value.Value, to: Type) value.Value {
     ret take(b, emit_sext(b, x, to));
-}
-
-# emit_bitcast with a failure kept as the builder's
-# ---
-# b:   the builder
-# x:   the value converted
-# to:  the type converted to
-# ret: the result, or none with the failure kept as the builder's
-pub fun bitcast(b: *Builder, x: value.Value, to: Type) value.Value {
-    ret take(b, emit_bitcast(b, x, to));
-}
-
-# emit_br with a failure kept as the builder's
-# ---
-# b:      the builder
-# target: the block branched to
-pub fun br(b: *Builder, target: id.Block) {
-    take_err(b, emit_br(b, target));
 }
 
 # emit_cbr with a failure kept as the builder's

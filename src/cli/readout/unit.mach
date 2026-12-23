@@ -1,0 +1,273 @@
+# a build unit's events as text: its log lines, items, facts and diagnostics, and its result
+
+use A:                  std.allocator;
+use chrono_duration:    std.chrono.duration;
+use collections_vector: std.collections.vector;
+use std_format:         std.format;
+use io_writer:          std.io.writer;
+use std.text.string.str_dup;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+
+use mach.base.diagnostic;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use cli_diagnostic: mach.cli.diagnostic;
+use mach.cli.readout.recap;
+use mach.cli.readout.state;
+use cli_report: mach.cli.report;
+use mach.cli.report.column;
+use mach.report.layout;
+use mach.report.readout;
+
+# the key column of a fact beneath a log line
+val FACT_KEY_W: usize = 12;
+
+# the label a growing cycle's line carries
+val GROWTH_LABEL: str = "instantiate";
+
+# a unit's result fields: its target, errors, warnings, time and output, and each path it removed
+val SUMMARY_FIELDS: usize = 5 + readout.REMOVED_MOST;
+
+# a phase row closed: its time joins the recap, and a phase with a row of its own gets its log
+# line under -v, one that processed nothing only where its detail says so
+# ---
+# rd: the renderer
+# ev: the phase's close
+pub fun phase_shown(rd: *state.Readout, ev: *readout.PhaseEnd) {
+    val row: *state.Row = ?rd.rows[ev.phase];
+    row.seen    = true;
+    row.count   = row.count + ev.count;
+    row.elapsed = row.elapsed + ev.elapsed;
+    if (ev.threads > row.threads) { row.threads = ev.threads; }
+    if (ev.slowest != nil && (row.slowest == nil || ev.slowest_elapsed > row.slowest_elapsed)) {
+        row.slowest         = kept(rd, ev.slowest);
+        row.slowest_elapsed = ev.slowest_elapsed;
+    }
+
+    # only a phase with a row of its own has a log line, and only under -v
+    if (rd.sink.level < readout.LEVEL_PHASES)              { ret; }
+    if (readout.parent_of(ev.phase) != readout.PHASE_NONE) { ret; }
+    if (ev.count == 0 && !readout.shows_zero(ev.phase))    { ret; }
+
+    val w:  *io_writer.Writer = ?rd.r.w;
+    var dt: layout.Text;
+    state.log_head(rd, false, readout.label_of(ev.phase), layout.duration(?dt, ev.elapsed));
+
+    # what follows the time is the row's detail
+    val detail: readout.Detail = readout.detail_of(ev.phase);
+    if (detail == readout.DETAIL_TARGET) {
+        var tv: layout.Value;
+        std_format.format(w, "  {}", layout.target(?tv, rd.unit.target, rd.unit.profile));
+    }
+    or (detail == readout.DETAIL_REUSED) {
+        if (ev.count == 0) { std_format.write_str(w, "  none reused"); }
+        or                 { std_format.format(w, "  {} reused", ev.count::u64); }
+    }
+    or (detail == readout.DETAIL_SIZE && ev.sized) {
+        var st: layout.Text;
+        std_format.format(w, "  {}", layout.size(?st, ev.bytes));
+    }
+    or (detail == readout.DETAIL_SIZE && ev.count == 0) { std_format.write_str(w, "  up to date"); }
+    or                                                  { std_format.format(w, "  {} {}", ev.count::u64, readout.noun_of(ev.noun, ev.count::u64)); }
+    counted_w(w, ev.errors::u64, "error", "errors");
+    counted_w(w, ev.warnings::u64, "warning", "warnings");
+    counted_w(w, ev.dropped::u64, "target-gated", "target-gated");
+    std_format.write_newline(w);
+}
+
+# `  N noun` after a line's columns, nothing for a count of zero
+fun counted_w(w: *io_writer.Writer, n: u64, one: str, many: str) {
+    if (n == 0) { ret; }
+    std_format.format(w, "  {} {}", n, layout.noun(n, one, many));
+}
+
+# an item: under -vv a phase with a row of its own shows it as its own line. a part of codegen
+# adds its time to its module's, and the module's write, its last part, shows the module's codegen
+# time on one line
+# ---
+# rd: the renderer
+# ev: the item
+pub fun item_shown(rd: *state.Readout, ev: *readout.Item) {
+    if (readout.parent_of(ev.phase) == readout.PHASE_NONE) {
+        var dt: layout.Text;
+        state.log_head(rd, true, readout.label_of(ev.phase), layout.duration(?dt, ev.elapsed));
+        if (ev.name != nil) { std_format.format(?rd.r.w, "  {}", ev.name); }
+        std_format.write_newline(?rd.r.w);
+        ret;
+    }
+
+    # a part of codegen adds its time to its module's row
+    val m: *state.ModuleRow = module_row(rd, ev.name);
+    if (m == nil) { ret; }
+    m.times[ev.phase] = m.times[ev.phase] + ev.elapsed;
+    if (ev.phase != readout.WRITE) { ret; }
+
+    # the write is the module's last part, so its line is shown now
+    var total: chrono_duration.Duration = 0;
+    var p:     usize                    = 0;
+    for (p < readout.PHASE_COUNT) {
+        total = total + m.times[p];
+        p     = p + 1;
+    }
+    var dt: layout.Text;
+    state.log_head(rd, true, readout.label_of(readout.parent_of(ev.phase)), layout.duration(?dt, total));
+    std_format.format(?rd.r.w, "  {}\n", m.name);
+}
+
+# the row of module `name`, made on first sight, or nil when it cannot be kept
+fun module_row(rd: *state.Readout, name: str) *state.ModuleRow {
+    if (name == nil || state.held_alloc(rd) == nil) { ret nil; }
+    # a module's parts arrive together, so the last row met is most often the one asked for
+    if (rd.last < rd.modules.len && str_equals(rd.modules.data[rd.last].name, name)) { ret ?rd.modules.data[rd.last]; }
+
+    var i: usize = 0;
+    for (i < rd.modules.len && !str_equals(rd.modules.data[i].name, name)) { i = i + 1; }
+    if (i == rd.modules.len) {
+        var m: state.ModuleRow;
+        m.name = kept(rd, name);
+        var p: usize = 0;
+        for (p < readout.PHASE_COUNT) {
+            m.times[p] = 0;
+            p          = p + 1;
+        }
+        var c: usize = 0;
+        for (c < readout.COUNTER_COUNT) {
+            m.values[c] = 0;
+            m.has[c]    = false;
+            c           = c + 1;
+        }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[state.ModuleRow](?rd.modules, m);
+        if (sel res_pushed.err) {
+            cli_report.refused(rd.r, fail.refused(res_pushed.err));
+            ret nil;
+        }
+    }
+
+    rd.last = i;
+    ret ?rd.modules.data[i];
+}
+
+# a copy of s in the renderer's arena, "" when it cannot be kept, since s is borrowed for
+# the call alone
+fun kept(rd: *state.Readout, s: str) str {
+    if (s == nil)                    { ret nil; }
+    if (state.held_alloc(rd) == nil) { ret ""; }
+    val res_copy: res[str, A.Error] = str_dup(rd.a, s);
+    if (sel res_copy.err) {
+        cli_report.refused(rd.r, fail.refused(res_copy.err));
+        ret "";
+    }
+    ret res_copy.ok;
+}
+
+# a counter's value: the unit's total, held for the code and memory lines, or one module's, held
+# for the counter table under -vv
+# ---
+# rd: the renderer
+# ev: the counter's value
+pub fun tally_held(rd: *state.Readout, ev: *readout.Tally) {
+    if (ev.name == nil) {
+        rd.counts[ev.counter] = ev.value;
+        rd.held[ev.counter]   = true;
+        ret;
+    }
+    val m: *state.ModuleRow = module_row(rd, ev.name);
+    if (m == nil) { ret; }
+    m.values[ev.counter] = ev.value;
+    m.has[ev.counter]    = true;
+}
+
+# one of the target's facts beneath its log line: its key in a column, then its value
+# ---
+# w:     where the line is written
+# key:   the fact's key
+# value: its value
+pub fun fact_w(w: *io_writer.Writer, key: str, value: str) {
+    layout.spaces(w, column.FACT_LEAD);
+    column.left_w(w, key, FACT_KEY_W);
+    std_format.format(w, "{}\n", value);
+}
+
+# a growing cycle of instances as it expands, written at once so a runaway expansion shows
+# while it runs
+# ---
+# rd: the renderer
+# ev: the cycle, as it stands now
+pub fun growth_w(rd: *state.Readout, ev: *readout.Growth) {
+    state.log_head(rd, false, GROWTH_LABEL, nil);
+    std_format.format(?rd.r.w, "  growing cycle {} in {}: {} {} so far\n", ev.members, ev.module, ev.instances::u64, layout.noun(ev.instances::u64, "instance", "instances"));
+}
+
+# a diagnostic, rendered the moment the unit settled it, a blank line owed after it
+# ---
+# rd: the renderer
+# ev: the diagnostic and the source map its places are in
+pub fun reported_shown(rd: *state.Readout, ev: *readout.Reported) {
+    cli_diagnostic.render(?rd.r.w, ev.sources, ev.diag);
+    cli_report.count_record(rd.r, ev.diag);
+    if (diagnostic.is_error(ev.diag))           { rd.errors = rd.errors + 1; }
+    or (!diagnostic_kind.is_note(ev.diag.kind)) { rd.warnings = rd.warnings + 1; }
+    cli_report.owe_blank(rd.r);
+}
+
+# a failure that reached no store, rendered as the diagnostic it reads as
+# ---
+# rd: the renderer
+# ev: the failure and the phase it is reported under
+pub fun failure_shown(rd: *state.Readout, ev: *readout.Failure) {
+    if (sel ev.fail.reported) { ret; }
+    val code: i64 = cli_report.report_failure(rd.r, ev.fail, ev.origin);
+    rd.errors = rd.errors + 1;
+    cli_report.owe_blank(rd.r);
+}
+
+# whether a unit found everything current: it compiled nothing and wrote nothing
+fun unchanged(ev: *readout.Summary) bool {
+    ret ev.closed == readout.CLOSED_BUILT && ev.compiled == 0 && !ev.written;
+}
+
+# a unit's close: under -vv its recap, then its result. a test build's dispatcher has none,
+# the run that follows closing it
+# ---
+# rd: the renderer
+# ev: the unit's summary
+pub fun summary_shown(rd: *state.Readout, ev: *readout.Summary) {
+    if (ev.closed == readout.CLOSED_TESTS)               { ret; }
+    if (ev.rows && rd.sink.level >= readout.LEVEL_ITEMS) { recap.recap_w(rd, ?rd.r.w, ev); }
+    if (rd.quiet)                                        { ret; }
+
+    var verb: layout.Verb = layout.BUILT;
+    if (ev.closed == readout.CLOSED_FAILED)  { verb = layout.FAILED; }
+    or (ev.closed == readout.CLOSED_CHECKED) { verb = layout.CHECKED; }
+    or (unchanged(ev))                       { verb = layout.UNCHANGED; }
+    var output: str = nil;
+    if (verb != layout.FAILED && verb != layout.CHECKED && ev.out != nil) { output = cli_report.shown_path(ev.out); }
+
+    var tv:     layout.Value;
+    var et:     layout.Text;
+    var wt:     layout.Text;
+    var dt:     layout.Text;
+    var fields: [SUMMARY_FIELDS]layout.Field;
+    fields[0] = layout.Field{key: "target", value: layout.target(?tv, rd.unit.target, rd.unit.profile)};
+    fields[1] = layout.Field{key: "errors", value: layout.nonzero(?et, rd.errors::u64)};
+    fields[2] = layout.Field{key: "warnings", value: layout.nonzero(?wt, rd.warnings::u64)};
+    fields[3] = layout.Field{key: "time", value: layout.duration(?dt, ev.total)};
+    fields[4] = layout.Field{key: "output", value: output};
+
+    # a field for each path the unit removed
+    var n: usize = 5;
+    var i: usize = 0;
+    for (i < readout.REMOVED_MOST && ev.removed[i] != nil) {
+        fields[n] = layout.Field{key: "removed", value: cli_report.shown_path(ev.removed[i])};
+        n         = n + 1;
+        i         = i + 1;
+    }
+
+    layout.result(cli_report.out(rd.r), verb, rd.unit.artifact, ?fields[0], n);
+}

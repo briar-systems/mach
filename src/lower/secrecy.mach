@@ -1,0 +1,556 @@
+# the secrecy lowering states, and holds a declaration to
+#
+# the secret and public byte ranges of a value come from its source type, laid out as its mirl type is,
+# and a global, a slot and a function's parameters and result state them.
+#
+# a call of an `intrinsic` becomes the operation itself, so nothing but its declaration says
+# which of its values are secret. `:>` is the only way to a public value, so a declaration
+# is refused where a secret it takes, by value or in the memory an operand points to, would
+# come out in a public result or in public memory
+
+use std.collections.map;
+use std.collections.slice.Slice;
+use collections_vector: std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use A: std.allocator;
+
+use mach.base.diagnostic;
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use base_source: mach.base.source;
+use mach.base.stack;
+use mach.front.sema.typename;
+use lower_context: mach.lower.context;
+use mach.lower.irt;
+use mach.lower.irtype;
+use lower_signature: mach.lower.signature;
+use mach.type;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use mach.type.query.subst;
+use mach.type.shape;
+use mirl_global: mirl.ir.global;
+use types:       mirl.ir.type.table;
+use mirl.ir.type.table.Type;
+use mirl_layout: mirl.target.layout;
+
+# what an operand is to its operation
+# ---
+# value:   an input, or an address the operation neither reads nor writes through
+# address: the place of memory the operation reads, writes or both
+pub tag Role: u8 {
+    value;
+    address: Access;
+}
+
+# what an operation does with the memory an operand addresses
+# ---
+# reads:  it reads the memory
+# writes: it writes the memory
+pub rec Access {
+    reads:  bool;
+    writes: bool;
+}
+
+# one parameter of a declaration
+# ---
+# ty:   its type
+# role: what it is to the operation
+pub rec Operand {
+    ty:   type_kind.TypeId;
+    role: Role;
+}
+
+# a declaration held to the secrecy its operands and result state: no operand is a secret
+# address, and a secret the operation takes reaches a secret result and secret memory alone
+# ---
+# ctx:      the lowering
+# span:     where a refusal is reported
+# name:     the operation's name
+# operands: the declaration's parameters in order
+# result:   its return type, nil for none
+# unnamed:  whether the operation writes memory no operand addresses, which no type says is secret
+# ret:      ok, or the refusal or internal failure met
+pub fun held(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, operands: Slice[Operand], result: type_kind.TypeId, unnamed: bool) err[fail.Fail] {
+    var i: usize = 0;
+    for (i < operands.size) {
+        val from: Operand = operands.data[i];
+        if ((sel from.role.address) && type.is_secret(ctx.s.types, from.ty)) { ret refused_address(ctx, span, name, i); }
+        if (brings(ctx, from)) {
+            if (unnamed) { ret refused_unnamed(ctx, span, name, from, i); }
+            val opt_exposed: opt[usize] = exposed(ctx, operands, i);
+            if (sel opt_exposed.some)                                     { ret refused_memory(ctx, span, name, operands, i, opt_exposed.some); }
+            if (!type_kind.is_nil(result) && !wholly_secret(ctx, result)) { ret refused_result(ctx, span, name, from, i, result); }
+        }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# whether an operand gives its operation a secret: a value holding one, or memory holding
+# one that the operation reads
+fun brings(ctx: *lower_context.LowerContext, o: Operand) bool {
+    if (sel o.role.address) {
+        val does: Access = o.role.address;
+        ret does.reads && lower_context.type_contains_secret(ctx, pointee(ctx, o.ty));
+    }
+    ret lower_context.type_contains_secret(ctx, o.ty);
+}
+
+# the first operand whose memory the operation writes and does not hold as secret, past the
+# operand `from` the secret comes from, none where every place written is secret
+fun exposed(ctx: *lower_context.LowerContext, operands: Slice[Operand], from: usize) opt[usize] {
+    var i: usize = 0;
+    for (i < operands.size) {
+        val o: Operand = operands.data[i];
+        if (i != from && writes_public(ctx, o)) { ret opt[usize].some{i}; }
+        i = i + 1;
+    }
+    ret opt[usize].none{};
+}
+
+# whether the operation writes memory through `o` that is not secret whole
+fun writes_public(ctx: *lower_context.LowerContext, o: Operand) bool {
+    if (!(sel o.role.address)) { ret false; }
+    val does: Access = o.role.address;
+    ret does.writes && !wholly_secret(ctx, pointee(ctx, o.ty));
+}
+
+# what a pointer of type `t` points to, `t` itself for a type that is no typed pointer
+fun pointee(ctx: *lower_context.LowerContext, t: type_kind.TypeId) type_kind.TypeId {
+    val opt_t: opt[*type.Type] = type.get(ctx.s.types, t);
+    if (sel opt_t.none)                            { ret t; }
+    if (opt_t.some.kind != type_kind.TYPE_POINTER) { ret t; }
+    ret opt_t.some.data.pointer.base;
+}
+
+# whether everything a value of `t` holds is secret: a `^` type, an array of what is, or a record or union whose every
+# field is. the discriminator of a tag is public. a walk that cannot answer fails the lowering and reads as public
+fun wholly_secret(ctx: *lower_context.LowerContext, t: type_kind.TypeId) bool {
+    val res_walked: res[bool, A.Error] = secret_walk(ctx, t);
+    if (sel res_walked.err) {
+        lower_context.internal(ctx, fail.refused(res_walked.err));
+        ret false;
+    }
+    ret res_walked.ok;
+}
+
+# the walk behind `wholly_secret`, over a worklist so a type nested deeper than any stack is answered, each type once
+fun secret_walk(ctx: *lower_context.LowerContext, t: type_kind.TypeId) res[bool, A.Error] {
+    var pending: collections_vector.Vector[type_kind.TypeId] = collections_vector.init[type_kind.TypeId](ctx.s.alloc);
+    fin { collections_vector.dnit[type_kind.TypeId](?pending); }
+    var seen: map.Map[type_kind.TypeId, bool] = map.init[type_kind.TypeId, bool](ctx.s.alloc);
+    fin { map.dnit[type_kind.TypeId, bool](?seen); }
+    val res_first: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?pending, t);
+    if (sel res_first.err) { ret res[bool, A.Error].err{res_first.err}; }
+
+    for (pending.len > 0) {
+        var at: type_kind.TypeId = pending.data[pending.len - 1];
+        collections_vector.truncate[type_kind.TypeId](?pending, pending.len - 1);
+        if (type.is_secret(ctx.s.types, at) || map.contains[type_kind.TypeId, bool](?seen, ?at)) { cnt; }
+        val res_seen: res[bool, A.Error] = map.insert[type_kind.TypeId, bool](?seen, at, true);
+        if (sel res_seen.err) { ret res[bool, A.Error].err{res_seen.err}; }
+
+        val opt_t: opt[*type.Type] = type.get(ctx.s.types, at);
+        if (sel opt_t.none) { ret res[bool, A.Error].ok{false}; }
+        val k:       type_kind.TypeKind = opt_t.some.kind;
+        var element: type_kind.TypeId   = type_kind.TYPE_NIL;
+        if (k == type_kind.TYPE_ARRAY)         { element = opt_t.some.data.array.base; }
+        or (k == type_kind.TYPE_RUNTIME_ARRAY) { element = opt_t.some.data.runtime.base; }
+        if (!type_kind.is_nil(element)) {
+            val res_element: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?pending, element);
+            if (sel res_element.err) { ret res[bool, A.Error].err{res_element.err}; }
+            cnt;
+        }
+
+        # an aggregate is its fields. any other type, a tag and an aggregate with no table yet hold something public
+        if (type.shape_kind(ctx.s.types, at) == type_kind.TYPE_TAG) { ret res[bool, A.Error].ok{false}; }
+        val opt_table: opt[*type_field.Table] = type.field_table_for(ctx.s.types, at);
+        if (sel opt_table.none) { ret res[bool, A.Error].ok{false}; }
+        var i: u32 = 0;
+        for (i < opt_table.some.fields_len) {
+            val field:     type_kind.TypeId    = type.field_entry_at(ctx.s.types, opt_table.some, i).ty;
+            val res_field: res[usize, A.Error] = collections_vector.push[type_kind.TypeId](?pending, field);
+            if (sel res_field.err) { ret res[bool, A.Error].err{res_field.err}; }
+            i = i + 1;
+        }
+    }
+    ret res[bool, A.Error].ok{true};
+}
+
+# parameter `i` refused, a secret pointer the operation accesses memory through
+fun refused_address(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, i: usize) err[fail.Fail] {
+    ret refused(ctx, diagnostic_kind.SECRET_ADDRESS, span, diagnostic.format(ctx.s.alloc,
+        "parameter {} of the declaration of `{}` is a secret value used as a memory address. take a public pointer, and declassify the one passed with `:>` when disclosure is intended", i + 1, name));
+}
+
+# parameter `to` refused, public memory the operation writes the secret of parameter `from` to
+fun refused_memory(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, operands: Slice[Operand], from: usize, to: usize) err[fail.Fail] {
+    val res_from: res[str, fail.Fail] = typename.type_to_str(ctx.s, operands.data[from].ty);
+    if (sel res_from.err) { ret err[fail.Fail].err{res_from.err}; }
+    fin { typename.type_str_free(ctx.s, res_from.ok); }
+    val res_to: res[str, fail.Fail] = typename.type_to_str(ctx.s, operands.data[to].ty);
+    if (sel res_to.err) { ret err[fail.Fail].err{res_to.err}; }
+    fin { typename.type_str_free(ctx.s, res_to.ok); }
+    ret refused(ctx, diagnostic_kind.OP_SIGNATURE, span, diagnostic.format(ctx.s.alloc,
+        "parameter {} of the declaration of `{}` is `{}`, which brings a secret, but parameter {} is `{}`, public memory the operation writes. take a pointer to secret memory, as `*^T` is", from + 1, name, res_from.ok, to + 1, res_to.ok));
+}
+
+# parameter `i`, `from`, refused, a secret the operation writes to memory no operand addresses
+fun refused_unnamed(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, from: Operand, i: usize) err[fail.Fail] {
+    val res_from: res[str, fail.Fail] = typename.type_to_str(ctx.s, from.ty);
+    if (sel res_from.err) { ret err[fail.Fail].err{res_from.err}; }
+    fin { typename.type_str_free(ctx.s, res_from.ok); }
+    ret refused(ctx, diagnostic_kind.OP_SIGNATURE, span, diagnostic.format(ctx.s.alloc,
+        "parameter {} of the declaration of `{}` is `{}`, which brings a secret, but the operation writes public memory no parameter addresses. take a public type, and declassify the value passed with `:>` when disclosure is intended", i + 1, name, res_from.ok));
+}
+
+# the return type `result` refused, a public value made from the secret of `from`, parameter `i`
+fun refused_result(ctx: *lower_context.LowerContext, span: base_source.Span, name: str, from: Operand, i: usize, result: type_kind.TypeId) err[fail.Fail] {
+    val res_from: res[str, fail.Fail] = typename.type_to_str(ctx.s, from.ty);
+    if (sel res_from.err) { ret err[fail.Fail].err{res_from.err}; }
+    fin { typename.type_str_free(ctx.s, res_from.ok); }
+    val res_result: res[str, fail.Fail] = typename.type_to_str(ctx.s, result);
+    if (sel res_result.err) { ret err[fail.Fail].err{res_result.err}; }
+    fin { typename.type_str_free(ctx.s, res_result.ok); }
+    ret refused(ctx, diagnostic_kind.OP_SIGNATURE, span, diagnostic.format(ctx.s.alloc,
+        "parameter {} of the declaration of `{}` is `{}`, which brings a secret, but the declaration returns the public `{}`. return `^{}`, and declassify it with `:>` when disclosure is intended", i + 1, name, res_from.ok, res_result.ok, res_result.ok));
+}
+
+# the declaration refused at `span` with the diagnostic `kind` and the message `text`
+fun refused(ctx: *lower_context.LowerContext, kind: diagnostic_kind.Kind, span: base_source.Span, text: res[str, fail.Fail]) err[fail.Fail] {
+    if (sel text.err) { ret err[fail.Fail].err{text.err}; }
+    ret err[fail.Fail].err{lower_context.report_gate(ctx, kind, span, text.ok)};
+}
+
+# the public byte ranges of a value of source type `tid`, held in `ir` in the address space `space`, into `out`,
+# ascending and none touching another: every byte its secret ranges leave, a tag's discriminant and padding included.
+# padding of a type that holds a secret is written zero wherever a value of it is made or stored whole, and nothing
+# types a part of it, so it holds no secret
+# ---
+# lc:    the lowering context
+# tid:   the source type
+# ir:    the mirl type it is held in
+# space: the address space it is laid out in
+# out:   the ranges, appended to
+# ret:   nothing, or the failure
+pub fun public_ranges(lc: *lower_context.LowerContext, tid: type_kind.TypeId, ir: Type, space: u32, out: *collections_vector.Vector[mirl_global.Range]) err[fail.Fail] {
+    val res_size: res[u64, fail.Fail] = irt.size(?lc.builder.layout, ir, space);
+    if (sel res_size.err) { ret err[fail.Fail].err{res_size.err}; }
+    if (res_size.ok == 0) { ret err[fail.Fail].ok{}; }
+    var secrets: collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](lc.s.alloc);
+    fin { collections_vector.dnit[mirl_global.Range](?secrets); }
+    val err_walked: err[fail.Fail] = secret_ranges(lc, tid, ir, space, 0, ?secrets);
+    if (sel err_walked.err) { ret err_walked; }
+    ranges_settle(?secrets);
+    var at: u64   = 0;
+    var i:  usize = 0;
+    for (i <= secrets.len) {
+        var end: u64 = res_size.ok;
+        if (i < secrets.len) { end = secrets.data[i].offset; }
+        if (end > at) {
+            val err_added: err[fail.Fail] = range_add(out, at, end - at);
+            if (sel err_added.err) { ret err_added; }
+        }
+        if (i < secrets.len) { at = secrets.data[i].offset + secrets.data[i].length; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the secret byte ranges of a value of source type `tid`, held in `ir` in the address space `space`, laid out from
+# `base`, appended to `out` in no order: a secret's every byte, an aggregate's secret members and elements, every case
+# of a union or a tag's payload, and nothing of a tag's discriminant or of padding
+# ---
+# lc:    the lowering context
+# tid:   the source type
+# ir:    the mirl type it is held in
+# space: the address space it is laid out in
+# base:  the offset its ranges start from
+# out:   the ranges, appended to
+# ret:   nothing, or the failure
+pub fun secret_ranges(lc: *lower_context.LowerContext, tid: type_kind.TypeId, ir: Type, space: u32, base: u64, out: *collections_vector.Vector[mirl_global.Range]) err[fail.Fail] {
+    if (stack.exhausted())                            { ret err[fail.Fail].err{lower_context.refuse_type_nesting(lc)}; }
+    if (!lower_context.type_contains_secret(lc, tid)) { ret err[fail.Fail].ok{}; }
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_types_entry.none) { ret err[fail.Fail].ok{}; }
+    val t:  *type.Type          = opt_types_entry.some;
+    val k:  type_kind.TypeKind  = t.kind;
+    val tt: *types.Table        = ?lc.m.types;
+    val l:  *mirl_layout.Layout = ?lc.builder.layout;
+
+    if (k == type_kind.TYPE_SECRET) {
+        val res_size: res[u64, fail.Fail] = irt.size(l, ir, space);
+        if (sel res_size.err) { ret err[fail.Fail].err{res_size.err}; }
+        ret range_add(out, base, res_size.ok);
+    }
+
+    # a run-time array lives only in a gpu storage buffer, which no secret range maps
+    if (k == type_kind.TYPE_RUNTIME_ARRAY) { ret err[fail.Fail].ok{}; }
+    if (k == type_kind.TYPE_ARRAY) {
+        val count: u64 = irt.count(tt, ir);
+        if (count == 0) { ret err[fail.Fail].ok{}; }
+        val res_stride: res[u64, fail.Fail] = irt.stride(l, ir, space);
+        if (sel res_stride.err) { ret err[fail.Fail].err{res_stride.err}; }
+        # one element's ranges, repeated at each element's offset
+        var one: collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](lc.s.alloc);
+        fin { collections_vector.dnit[mirl_global.Range](?one); }
+        val err_walked: err[fail.Fail] = secret_ranges(lc, t.data.array.base, irt.element(tt, ir), space, 0, ?one);
+        if (sel err_walked.err) { ret err_walked; }
+        ranges_settle(?one);
+        var i: u64 = 0;
+        for (i < count) {
+            var j: usize = 0;
+            for (j < one.len) {
+                val err_added: err[fail.Fail] = range_add(out, base + i * res_stride.ok + one.data[j].offset, one.data[j].length);
+                if (sel err_added.err) { ret err_added; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        ret err[fail.Fail].ok{};
+    }
+
+    val nominal: bool = k == type_kind.TYPE_REC || k == type_kind.TYPE_UNI || k == type_kind.TYPE_TAG || k == type_kind.TYPE_INSTANCE;
+    if (!nominal) { ret err[fail.Fail].ok{}; }
+    val err_fields: err[fail.Fail] = subst.ensure_fields(lc.s.types, lc.s.type_facts, tid);
+    if (sel err_fields.err) { ret err[fail.Fail].err{lower_context.refuse(lc, err_fields.err)}; }
+    val n: u32 = type.field_count(lc.s.types, tid);
+
+    if (k == type_kind.TYPE_TAG || type.is_tag(lc.s.types, tid)) {
+        var c: u32 = 0;
+        for (c < n) {
+            val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, c);
+            if (sel opt_field_at.some) {
+                val case_ty: type_kind.TypeId = opt_field_at.some.ty;
+                if (!type_kind.is_nil(case_ty)) {
+                    val res_carried: res[shape.Carried, fail.Fail] = irtype.tag_carried(lc, tid, c);
+                    if (sel res_carried.err) { ret err[fail.Fail].err{res_carried.err}; }
+                    val area:       Type                = irt.member(tt, ir, res_carried.ok.area);
+                    val res_offset: res[u64, fail.Fail] = irt.offset(l, ir, space, res_carried.ok.area);
+                    if (sel res_offset.err) { ret err[fail.Fail].err{res_offset.err}; }
+                    val res_within: res[u64, fail.Fail] = irt.offset(l, area, space, res_carried.ok.member);
+                    if (sel res_within.err) { ret err[fail.Fail].err{res_within.err}; }
+                    val err_walked: err[fail.Fail] = secret_ranges(lc, case_ty, irt.member(tt, area, res_carried.ok.member), space, base + res_offset.ok + res_within.ok, out);
+                    if (sel err_walked.err) { ret err_walked; }
+                }
+            }
+            c = c + 1;
+        }
+        ret err[fail.Fail].ok{};
+    }
+
+    val is_union: bool = type.is_union(lc.s.types, tid);
+    var i:        u32  = 0;
+    for (i < n) {
+        val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, tid, i);
+        if (sel opt_field_at.none) { ret err[fail.Fail].err{fail.message("lower: the field table of a nominal type is missing an in-range field")}; }
+        var at: u64 = 0;
+        if (!is_union) {
+            val res_off: res[u64, fail.Fail] = irt.offset(l, ir, space, i);
+            if (sel res_off.err) { ret err[fail.Fail].err{res_off.err}; }
+            at = res_off.ok;
+        }
+        val err_walked: err[fail.Fail] = secret_ranges(lc, opt_field_at.some.ty, irt.member(tt, ir, i), space, base + at, out);
+        if (sel err_walked.err) { ret err_walked; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# `out` with the range of `length` bytes from `offset`, joined to the last range where it
+# touches it
+fun range_add(out: *collections_vector.Vector[mirl_global.Range], offset: u64, length: u64) err[fail.Fail] {
+    if (length == 0) { ret err[fail.Fail].ok{}; }
+    if (out.len > 0) {
+        val last: *mirl_global.Range = ?out.data[out.len - 1];
+        if (offset >= last.offset && offset <= last.offset + last.length) {
+            if (offset + length > last.offset + last.length) { last.length = offset + length - last.offset; }
+            ret err[fail.Fail].ok{};
+        }
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_global.Range](out, mirl_global.Range{offset: offset, length: length});
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# `ranges` sorted by offset with every overlapping or touching pair joined, the one spelling
+# mirl takes of a set of bytes
+fun ranges_settle(ranges: *collections_vector.Vector[mirl_global.Range]) {
+    var i: usize = 1;
+    for (i < ranges.len) {
+        val x: mirl_global.Range = ranges.data[i];
+        var j: usize             = i;
+        for (j > 0 && ranges.data[j - 1].offset > x.offset) {
+            ranges.data[j] = ranges.data[j - 1];
+            j              = j - 1;
+        }
+        ranges.data[j] = x;
+        i              = i + 1;
+    }
+    var kept: usize = 0;
+    i = 0;
+    for (i < ranges.len) {
+        val x: mirl_global.Range = ranges.data[i];
+        if (kept > 0 && x.offset <= ranges.data[kept - 1].offset + ranges.data[kept - 1].length) {
+            val last: *mirl_global.Range = ?ranges.data[kept - 1];
+            if (x.offset + x.length > last.offset + last.length) { last.length = x.offset + x.length - last.offset; }
+        }
+        or {
+            ranges.data[kept] = x;
+            kept              = kept + 1;
+        }
+        i = i + 1;
+    }
+    ranges.len = kept;
+}
+
+# how much of a global of source type `tid`, held in `ir`, is secret as mirl reads a declaration's ranges, in the
+# default space's layout, its ranges held in `ranges`, which must outlive the answer until the module copies it
+# ---
+# lc:     the lowering context
+# tid:    the source type
+# ir:     the mirl type it is held in
+# ranges: where the ranges are held, empty when given
+# ret:    how much is secret, or the failure
+pub fun global_secrecy(lc: *lower_context.LowerContext, tid: type_kind.TypeId, ir: Type, ranges: *collections_vector.Vector[mirl_global.Range]) res[mirl_global.Secrecy, fail.Fail] {
+    val err_walked: err[fail.Fail] = secret_ranges(lc, tid, ir, types.DEFAULT_SPACE, 0, ranges);
+    if (sel err_walked.err) { ret res[mirl_global.Secrecy, fail.Fail].err{err_walked.err}; }
+    ranges_settle(ranges);
+    if (ranges.len == 0) { ret res[mirl_global.Secrecy, fail.Fail].ok{mirl_global.Secrecy.public{}}; }
+    val res_size: res[u64, fail.Fail] = irt.size(?lc.builder.layout, ir, types.DEFAULT_SPACE);
+    if (sel res_size.err) { ret res[mirl_global.Secrecy, fail.Fail].err{res_size.err}; }
+    if (ranges.len == 1 && ranges.data[0].offset == 0 && ranges.data[0].length == res_size.ok) {
+        ret res[mirl_global.Secrecy, fail.Fail].ok{mirl_global.Secrecy.whole{}};
+    }
+    ret res[mirl_global.Secrecy, fail.Fail].ok{mirl_global.Secrecy.ranges{Slice[mirl_global.Range]{data: ranges.data, size: ranges.len}}};
+}
+
+# whether `tid` is a pointer to storage holding no secret, which a definition reads through as public
+fun public_pointer(lc: *lower_context.LowerContext, tid: type_kind.TypeId) bool {
+    if (type_kind.is_nil(tid) || type_kind.is_error(tid)) { ret false; }
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, tid);
+    if (sel opt_types_entry.none)                            { ret false; }
+    if (opt_types_entry.some.kind != type_kind.TYPE_POINTER) { ret false; }
+    ret !lower_context.type_contains_secret(lc, opt_types_entry.some.data.pointer.base);
+}
+
+# the source type of parameter `i` of signature `sig`, type_kind.TYPE_NIL where it states none
+fun param_source(lc: *lower_context.LowerContext, sig: lower_signature.FnSig, i: u32) type_kind.TypeId {
+    if (type_kind.is_nil(sig.sem)) { ret type_kind.TYPE_NIL; }
+    if (i >= sig.fixed) {
+        if (i - sig.fixed < sig.extra_len) { ret sig.extra[i - sig.fixed]; }
+        ret type_kind.TYPE_NIL;
+    }
+    val opt_types_entry: opt[*type.Type] = type.get(lc.s.types, sig.sem);
+    if (sel opt_types_entry.none) { ret type_kind.TYPE_NIL; }
+    val opt_param: opt[type_kind.TypeId] = type.get_param(lc.s.types, opt_types_entry.some.data.fn.params_start + i);
+    if (sel opt_param.some) { ret opt_param.some; }
+    ret type_kind.TYPE_NIL;
+}
+
+# where a parameter's secret ranges lie in the list of every parameter's
+rec Run {
+    first: usize;
+    count: usize;
+    whole: bool;
+}
+
+# the secret parameters a function of signature `sig` declares, into `out`, its secret result, into `result`, and the
+# positions of its parameters that point to storage holding no secret, into `pointers`: each as secret as its source
+# type holds a secret in its own bytes, the bytes a pointer reaches being its pointee's and never the pointer's. `out`
+# holds none where no parameter is secret, and their ranges are `ranges`, which must outlive them until the module
+# copies them. this is the one place a declaration's secrecy is made, of a definition and of a declaration alike, so a
+# caller and the definition it calls state one contract
+# ---
+# lc:       the lowering context
+# sig:      the function's signature
+# out:      each parameter's secrecy, appended to
+# result:   the result's secrecy
+# ranges:   where the ranges are held
+# pointers: the positions of the public pointers, appended to
+# ret:      nothing, or the failure
+pub fun declared_secrets(lc: *lower_context.LowerContext, sig: lower_signature.FnSig, out: *collections_vector.Vector[mirl_global.Secrecy], result: *mirl_global.Secrecy, ranges: *collections_vector.Vector[mirl_global.Range], pointers: *collections_vector.Vector[u32]) err[fail.Fail] {
+    val n:    u32                                          = irt.param_count(?lc.m.types, sig.sig);
+    var runs: collections_vector.Vector[Run]               = collections_vector.init[Run](lc.s.alloc);
+    var one:  collections_vector.Vector[mirl_global.Range] = collections_vector.init[mirl_global.Range](lc.s.alloc);
+    fin {
+        collections_vector.dnit[Run](?runs);
+        collections_vector.dnit[mirl_global.Range](?one);
+    }
+    # each parameter's ranges go onto one list, its run of it kept, since the list may move as it grows
+    var any: bool = false;
+    var i:   u32  = 0;
+    for (i < n) {
+        collections_vector.truncate[mirl_global.Range](?one, 0);
+        val p_sem:    type_kind.TypeId                    = param_source(lc, sig, i);
+        val res_held: res[mirl_global.Secrecy, fail.Fail] = global_secrecy(lc, p_sem, irt.param_of(?lc.m.types, sig.sig, i), ?one);
+        if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
+        if (public_pointer(lc, p_sem)) {
+            val res_pointed: res[usize, A.Error] = collections_vector.push[u32](pointers, i);
+            if (sel res_pointed.err) { ret err[fail.Fail].err{fail.refused(res_pointed.err)}; }
+        }
+        var run: Run = Run{first: ranges.len, count: 0, whole: false};
+        if (sel res_held.ok.whole) {
+            run.whole = true;
+            any       = true;
+        }
+        or (sel res_held.ok.ranges) {
+            var k: usize = 0;
+            for (k < one.len) {
+                val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_global.Range](ranges, one.data[k]);
+                if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+                k = k + 1;
+            }
+            run.count = one.len;
+            any       = true;
+        }
+        val res_kept: res[usize, A.Error] = collections_vector.push[Run](?runs, run);
+        if (sel res_kept.err) { ret err[fail.Fail].err{fail.refused(res_kept.err)}; }
+        i = i + 1;
+    }
+
+    # the result's, on the same list
+    var stated: Run  = Run{first: ranges.len, count: 0, whole: false};
+    val r_ir:   Type = irt.result_of(?lc.m.types, sig.sig);
+    if (!type_kind.is_nil(sig.ret) && !irt.is_none(r_ir)) {
+        collections_vector.truncate[mirl_global.Range](?one, 0);
+        val res_held: res[mirl_global.Secrecy, fail.Fail] = global_secrecy(lc, sig.ret, r_ir, ?one);
+        if (sel res_held.err)      { ret err[fail.Fail].err{res_held.err}; }
+        if (sel res_held.ok.whole) { stated.whole = true; }
+        or (sel res_held.ok.ranges) {
+            var k: usize = 0;
+            for (k < one.len) {
+                val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_global.Range](ranges, one.data[k]);
+                if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+                k = k + 1;
+            }
+            stated.count = one.len;
+        }
+    }
+
+    # the list has stopped growing, so the slices into it hold
+    @result = mirl_global.Secrecy.public{};
+    if (stated.whole)     { @result = mirl_global.Secrecy.whole{}; }
+    or (stated.count > 0) { @result = mirl_global.Secrecy.ranges{Slice[mirl_global.Range]{data: ?ranges.data[stated.first], size: stated.count}}; }
+    if (!any)             { ret err[fail.Fail].ok{}; }
+    var k: usize = 0;
+    for (k < runs.len) {
+        val r:   Run                 = runs.data[k];
+        var put: mirl_global.Secrecy = mirl_global.Secrecy.public{};
+        if (r.whole)     { put = mirl_global.Secrecy.whole{}; }
+        or (r.count > 0) { put = mirl_global.Secrecy.ranges{Slice[mirl_global.Range]{data: ?ranges.data[r.first], size: r.count}}; }
+        val res_pushed: res[usize, A.Error] = collections_vector.push[mirl_global.Secrecy](out, put);
+        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+        k = k + 1;
+    }
+    ret err[fail.Fail].ok{};
+}

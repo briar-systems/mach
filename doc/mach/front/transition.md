@@ -2,26 +2,19 @@
 
 # mach.front.transition
 
-the forms of the previous major and the tables that carry a project across them
-
-each form is refused, its diagnostic naming what this major spells. the asm tables are
-what `mach migrate` rewrites with, and the next major deletes them
+the tables that carry a project from the previous major to this one: what `mach migrate`
+rewrites with. the next major deletes them
 
 Source: [`src/front/transition.mach`](../../../src/front/transition.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md).
-
 | Type | | |
 | :--- | :--- | :--- |
-| [`Form`](#form) | `def` |  |
-| [`Row`](#row) | `rec` | one form |
-| [`Operands`](#operands) | `def` |  |
+| [`Operands`](#operands) | `def` | what a renamed mnemonic's operands become |
 | [`Mnemonic`](#mnemonic) | `rec` | an x86 mnemonic the previous major's masc spelled otherwise, and the one that encodes the same instruction at the width the previous major read it at |
 | [`Word`](#word) | `rec` | an x86 operand word the previous major's masc wrote after one of a set of mnemonics, and the words that encode the same operand |
 
 | Functions | |
 | :--- | :--- |
-| [`row`](#row-1) | the row of `form` |
 | [`mnemonic_at`](#mnemonic_at) | the row of renamed mnemonic `i` |
 | [`word_at`](#word_at) | the row of renamed operand word `i` |
 
@@ -31,44 +24,20 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md).
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `CONDITION_U8` | `Form` | `0` | a condition of type u8 |
-| `U1_AS_U8` | `Form` | `1` | a u1 under arithmetic, a shift, or a bitwise operator beside a wider operand |
 | `OPERANDS_KEPT` | `Operands` | `0` | the operands are written as they were |
-| `OPERANDS_JOINED` | `Operands` | `1` | a pair `sel, off` is written `sel:off` |
-| `MNEMONIC_COUNT` | `usize` | `10` |  |
-| `WORD_COUNT` | `usize` | `1` |  |
+| `OPERANDS_FAR` | `Operands` | `1` | a far target: a pair `sel, off` is written `sel:off`, and a pointer in memory states `far` and the size of its offset, which the previous major took from the code width |
+| `MNEMONIC_COUNT` | `usize` | `10` | how many mnemonics were renamed |
+| `WORD_COUNT` | `usize` | `1` | how many operand words were renamed |
 
 ## Types
-
-### Form
-
-```mach
-pub def Form: u8
-```
-
-### Row
-
-```mach
-pub rec Row {
-    refusal: mach.base.diagnostic.kind.Kind;
-    message: str;
-    note:    str;
-}
-```
-
-one form
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `refusal` | `mach.base.diagnostic.kind.Kind` | the kind it is refused with |
-| `message` | `str` | what the diagnostic says |
-| `note` | `str` | the replacement it names |
 
 ### Operands
 
 ```mach
 pub def Operands: u8
 ```
+
+what a renamed mnemonic's operands become
 
 ### Mnemonic
 
@@ -109,14 +78,6 @@ the words that encode the same operand
 | `to` | `str` | this major's words |
 
 ## Functions
-
-### row
-
-```mach
-pub fun row(form: Form) *Row
-```
-
-the row of `form`
 
 ### mnemonic_at
 

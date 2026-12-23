@@ -1,0 +1,426 @@
+# what comptime evaluation asks of a lowering: the capabilities a context is given, which read the
+# module in scope and lay types out as the object being built does
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.string.str;
+
+use A: std.allocator;
+
+use diagnostic_kind: mach.base.diagnostic.kind;
+use mach.base.fail;
+use mach.base.intern;
+use mach.front.ast;
+use ast_expr: mach.front.ast.expr;
+use ast_id:   mach.front.ast.id;
+use ast_type: mach.front.ast.type;
+use mach.front.comptime;
+use comptime_capability: mach.front.comptime.capability;
+use comptime_deep:       mach.front.comptime.deep;
+use comptime_failure:    mach.front.comptime.failure;
+use mach.front.comptime.intrinsic;
+use comptime_overlay: mach.front.comptime.overlay;
+use comptime_value:   mach.front.comptime.value;
+use mach.front.resolve;
+use sema_binding:   mach.front.sema.binding;
+use sema_declared:  mach.front.sema.declared;
+use sema_interface: mach.front.sema.interface;
+use mach.front.sema.recipe;
+use lower_context: mach.lower.context;
+use mach.lower.irt;
+use mach.lower.irtype;
+use mach.session.module;
+use mach.type;
+use type_field: mach.type.field;
+use type_kind:  mach.type.kind;
+use mach.type.shape;
+use mirl.ir.type.table.Type;
+
+# the store of constant values the module with stable id `module_index` publishes in its interface,
+# or the store of the instance being lowered
+# ---
+# lc:           the lowering context
+# module_index: the publishing module's stable id, or comptime_deep.INSTANCE_MODULE
+# ret:          the store, or the failure to reach it
+pub fun constant_store(lc: *lower_context.LowerContext, module_index: u32) res[*comptime_deep.Store, fail.Fail] {
+    if (module_index == comptime_deep.INSTANCE_MODULE) {
+        if (lc.instance_values == nil) { ret res[*comptime_deep.Store, fail.Fail].err{fail.message("lower: an instance's constant read outside the instance")}; }
+        ret res[*comptime_deep.Store, fail.Fail].ok{lc.instance_values};
+    }
+    val res_acquired: res[*sema_interface.Interface, fail.Fail] = lower_context.interface_of(lc, module.module_id_for_stable(lc.s.modules, module.stable_id(module_index)));
+    if (sel res_acquired.err) { ret res[*comptime_deep.Store, fail.Fail].err{res_acquired.err}; }
+    ret res[*comptime_deep.Store, fail.Fail].ok{?res_acquired.ok.values};
+}
+
+# `constant_store` as comptime evaluation asks it, the context's zeros for the scratch module
+# ---
+# lc:           the lowering context
+# module_index: as `constant_store` takes it, or comptime_deep.SCRATCH_MODULE
+# ret:          the store, or the evaluation failure
+pub fun constant_store_capability(lc: *lower_context.LowerContext, module_index: u32) res[*comptime_deep.Store, comptime_failure.EvalFail] {
+    if (module_index == comptime_deep.SCRATCH_MODULE) { ret res[*comptime_deep.Store, comptime_failure.EvalFail].ok{?lc.zeros}; }
+    val res_store: res[*comptime_deep.Store, fail.Fail] = constant_store(lc, module_index);
+    if (sel res_store.err) {
+        ret res[*comptime_deep.Store, comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_store.err, diagnostic_kind.COMPTIME_NOT_CONSTANT,
+            "the module that publishes this constant was rejected")};
+    }
+    ret res[*comptime_deep.Store, comptime_failure.EvalFail].ok{res_store.ok};
+}
+
+# the zero of the type `ty`, which layouts lowering reads are always ready for
+# ---
+# lc:  the lowering context
+# ty:  the type, a type id
+# ret: its zero, or the evaluation failure
+pub fun zero_capability(lc: *lower_context.LowerContext, ty: u32) res[comptime_value.CTValue, comptime_failure.EvalFail] {
+    val res_node: res[comptime_deep.Node, fail.Fail] = comptime_deep.zero_node(?lc.zeros, lc.s.types, lc.facts.pointer_width, ty::type_kind.TypeId);
+    if (sel res_node.err) {
+        ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_from_refusal(res_node.err, diagnostic_kind.COMPTIME_NOT_CONSTANT, comptime_deep.ZERO_UNKNOWN_MSG)};
+    }
+    ret comptime_deep.read(?lc.zeros, lc.s.interner, comptime_deep.SCRATCH_MODULE, res_node.ok);
+}
+
+# member type `ty` of a union constant it does not write, read from the bytes of the member it writes
+# ---
+# lc:    the lowering context
+# store: the store the union constant is in
+# node:  its node
+# ty:    the member type read, a type id
+# ret:   the value, or the evaluation failure
+pub fun overlay_capability(lc: *lower_context.LowerContext, store: *comptime_deep.Store, node: comptime_deep.Node, ty: u32) res[comptime_value.CTValue, comptime_failure.EvalFail] {
+    val res_read: res[opt[comptime_deep.Node], fail.Fail] = comptime_overlay.read(store, node, ty::type_kind.TypeId, ?lc.zeros, lc.s, lc.laying);
+    if (sel res_read.err) {
+        ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_from_refusal(res_read.err, diagnostic_kind.COMPTIME_NOT_CONSTANT, comptime_deep.OVERLAID_MSG)};
+    }
+    if (sel res_read.ok.none) { ret comptime_value.reject(diagnostic_kind.COMPTIME_NOT_CONSTANT, comptime_deep.OVERLAID_MSG); }
+    ret comptime_deep.read(?lc.zeros, lc.s.interner, comptime_deep.SCRATCH_MODULE, res_read.ok.some);
+}
+
+# fail the lowering internally when a comptime evaluation failed internally, nothing otherwise
+# ---
+# lc: the lowering context
+# r:  the evaluation's result
+pub fun record_eval_result(lc: *lower_context.LowerContext, r: res[comptime_value.CTValue, comptime_failure.EvalFail]) {
+    if (sel r.ok) { ret; }
+    val f: comptime_failure.EvalFail = r.err;
+    if (f.kind == comptime_failure.EVAL_FAIL_INTERNAL) { lower_context.internal(lc, fail.message(f.message)); }
+}
+
+# the type node `tid` as name resolution read it, a literal head it split naming the type by its
+# path's prefix and the case by the last segment
+# ---
+# lc:  the lowering context
+# tid: the type node
+# ret: the node, or the failure, reported internal
+pub fun type_node(lc: *lower_context.LowerContext, tid: ast_id.TypeId) res[ast_type.Type, fail.Fail] {
+    val res_type_node: res[ast_type.Type, fail.Fail] = resolve.type_node(lc.scope.rr, lc.scope.a, lc.scope.source, tid);
+    if (sel res_type_node.err) { lower_context.internal(lc, res_type_node.err); }
+    ret res_type_node;
+}
+
+# `type_node` as comptime evaluation asks it, of the syntax in scope alone
+# ---
+# lc:  the lowering context
+# a:   the syntax the node is of
+# tid: the type node
+# ret: the node, or the evaluation failure
+pub fun comptime_head(lc: *lower_context.LowerContext, a: *ast.Ast, tid: ast_id.TypeId) res[ast_type.Type, comptime_failure.EvalFail] {
+    if (lc == nil || lc.scope.a != a) { ret res[ast_type.Type, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, "lowering type belongs to a different parsed owner")}; }
+    val res_type_node: res[ast_type.Type, fail.Fail] = resolve.type_node(lc.scope.rr, a, lc.scope.source, tid);
+    if (sel res_type_node.err) {
+        ret res[ast_type.Type, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_type_node.err))};
+    }
+    ret res[ast_type.Type, comptime_failure.EvalFail].ok{res_type_node.ok};
+}
+
+# the expression node `eid` of the module in scope as name resolution read it
+# ---
+# lc:  the lowering context
+# eid: the expression
+# ret: the node, or the failure, reported internal, of one that cannot be read or was rejected
+pub fun expression(lc: *lower_context.LowerContext, eid: ast_id.ExprId) res[ast_expr.Expr, fail.Fail] {
+    val res_expression: res[ast_expr.Expr, fail.Fail] = resolve.expression(lc.scope.rr, lc.scope.a, eid);
+    if (sel res_expression.err) {
+        lower_context.internal(lc, res_expression.err);
+        ret res_expression;
+    }
+    if (res_expression.ok.kind == ast_expr.EXPR_KIND_ERROR) {
+        val message: str = "lowering cannot consume a rejected expression";
+        lower_context.internal(lc, fail.message(message));
+        ret res[ast_expr.Expr, fail.Fail].err{fail.message(message)};
+    }
+    ret res_expression;
+}
+
+# `expression` as comptime evaluation asks it, of the syntax in scope alone
+# ---
+# lc:  the lowering context
+# a:   the syntax the node is of
+# eid: the expression
+# ret: the node, or the evaluation failure
+pub fun comptime_expression(lc: *lower_context.LowerContext, a: *ast.Ast, eid: ast_id.ExprId) res[ast_expr.Expr, comptime_failure.EvalFail] {
+    if (lc == nil || lc.scope.a != a) { ret res[ast_expr.Expr, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, "lowering expression belongs to a different parsed owner")}; }
+    val res_expression: res[ast_expr.Expr, fail.Fail] = expression(lc, eid);
+    if (sel res_expression.err) {
+        ret res[ast_expr.Expr, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_expression.err))};
+    }
+    ret res[ast_expr.Expr, comptime_failure.EvalFail].ok{res_expression.ok};
+}
+
+# a lowering capability. a nil context, which the capability check refuses before any call,
+# answers as an evaluation with no lowering would
+# ---
+# lc:  the lowering context
+# eid: the expression
+# ret: another module's scalar `val` the expression names, none for any other expression
+pub fun resolve_module_member_const(lc: *lower_context.LowerContext, eid: ast_id.ExprId) res[opt[comptime_value.CTValue], comptime_failure.EvalFail] {
+    if (lc == nil) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
+    val rr: *resolve.ResolveResult = lc.scope.rr;
+    if (rr == nil || rr.expr_resolved == nil || eid::u32 >= rr.expr_count) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
+    }
+    var in:  sema_binding.Reading = lower_context.reading(lc);
+    val sid: resolve.SymbolId     = sema_binding.expr_symbol(?in, eid);
+    if (resolve.symbol_is_nil(sid) || sid::u32 >= rr.symbol_count) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
+    }
+    val sym: *resolve.Symbol = ?rr.symbols[resolve.symbol_index(sid)];
+    if (!lower_context.foreign(lc, sym) || sym.definition_kind != resolve.SYM_VAL) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
+    }
+    val res_found: res[lower_context.Declared, fail.Fail] = lower_context.declared(lc, sym);
+    if (sel res_found.err) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
+    val opt_scalar: opt[comptime_value.CTValue] = lower_context.declared_scalar(res_found.ok);
+    if (sel opt_scalar.none) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
+    ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt_scalar};
+}
+
+# a lowering capability. a nil context, which the capability check refuses before any call,
+# answers as an evaluation with no lowering would
+# ---
+# lc:  the lowering context
+# eid: the expression
+# ret: what kind of name it is, NAME_NONE for one bound to nothing
+pub fun comptime_ident_kind(lc: *lower_context.LowerContext, eid: ast_id.ExprId) comptime_capability.NameKind {
+    if (lc == nil) { ret comptime_capability.NAME_NONE; }
+    val rr: *resolve.ResolveResult = lc.scope.rr;
+    if (rr == nil || rr.expr_resolved == nil || ast_id.expr_is_nil(eid) || ast_id.expr_index(eid) >= rr.expr_count) { ret comptime_capability.NAME_NONE; }
+    var in:  sema_binding.Reading = lower_context.reading(lc);
+    val sid: resolve.SymbolId     = sema_binding.expr_symbol(?in, eid);
+    if (resolve.symbol_index(sid) >= rr.symbol_count) { ret comptime_capability.NAME_NONE; }
+    ret resolve.symbol_name_kind(?rr.symbols[resolve.symbol_index(sid)]);
+}
+
+# `value` as expression `eid`'s own type holds it
+# ---
+# lc:    the lowering context
+# eid:   the expression
+# value: the value
+# ret:   the value in that type, or the evaluation failure
+pub fun resolve_scalar_value(lc: *lower_context.LowerContext, eid: ast_id.ExprId, value: comptime_value.CTValue) res[comptime_value.CTValue, comptime_failure.EvalFail] {
+    val ty: type_kind.TypeId = lower_context.expr_type_of(lc, eid);
+    ret comptime_value.cast_scalar(lc.s.types, lc.s.interner, lc.facts.pointer_width, lc.facts.nans, lc.facts.arch_id, value, ty, ty, false);
+}
+
+# `value` as the cast expression `eid` converts or reinterprets it
+# ---
+# lc:    the lowering context
+# eid:   the cast expression
+# value: the operand's value
+# ret:   the value cast, or the evaluation failure
+pub fun resolve_scalar_cast(lc: *lower_context.LowerContext, eid: ast_id.ExprId, value: comptime_value.CTValue) res[comptime_value.CTValue, comptime_failure.EvalFail] {
+    val res_expression: res[ast_expr.Expr, fail.Fail] = expression(lc, eid);
+    if (sel res_expression.err) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_expression.err))}; }
+    val node: ast_expr.Expr = res_expression.ok;
+    if (node.kind != ast_expr.EXPR_KIND_CAST) { ret res[comptime_value.CTValue, comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, "lowering cast capability requires a cast expression")}; }
+    ret comptime_value.cast_scalar(lc.s.types, lc.s.interner, lc.facts.pointer_width, lc.facts.nans, lc.facts.arch_id, value,
+        lower_context.expr_type_of(lc, node.data.cast.value), lower_context.type_resolved_of(lc, node.data.cast.ty), node.data.cast.reinterpret);
+}
+
+# a lowering capability. a nil context, which the capability check refuses before any call,
+# answers as an evaluation with no lowering would
+# ---
+# lc:  the lowering context
+# eid: the expression
+# ret: its type id, none for no type, or the failure of one that needs an instance
+pub fun resolve_type_comparison_operand(lc: *lower_context.LowerContext, eid: ast_id.ExprId) res[opt[u32], comptime_failure.EvalFail] {
+    if (lc == nil) { ret res[opt[u32], comptime_failure.EvalFail].ok{opt[u32].none{}}; }
+    val t: type_kind.TypeId = lower_context.expr_type_of(lc, eid);
+    if (type_kind.is_nil(t) || type_kind.is_error(t)) { ret res[opt[u32], comptime_failure.EvalFail].ok{opt[u32].none{}}; }
+    val res_open: res[bool, fail.Fail] = type.mentions_generic_param(lc.s.types, t);
+    if (sel res_open.err) { ret res[opt[u32], comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_open.err))}; }
+    if (res_open.ok) {
+        ret res[opt[u32], comptime_failure.EvalFail].err{comptime_failure.eval_error(
+            comptime_failure.EVAL_FAIL_NEEDS_INSTANCE, diagnostic_kind.COMPTIME_NEEDS_INSTANCE, comptime.COMPTIME_TYPE_NEEDS_INSTANCE_MSG)};
+    }
+    ret res[opt[u32], comptime_failure.EvalFail].ok{opt[u32].some{t::u32}};
+}
+
+# a lowering capability. a nil context, which the capability check refuses before any call,
+# answers as an evaluation with no lowering would
+# ---
+# lc:    the lowering context
+# tid:   the type, a type id
+# which: the query
+# ret:   the answer, or the evaluation failure
+pub fun resolve_type_query(lc: *lower_context.LowerContext, tid: u32, which: u8) res[opt[comptime_value.CTValue], comptime_failure.EvalFail] {
+    if (lc == nil) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
+    ret sema_declared.answer_type_query(lc.s, tid, which);
+}
+
+# the type the layout intrinsics read for source type `tid`: a handle sizes and aligns as the
+# target's `ptr`, as a name for a resource the target mints or an inert one it does not, and any
+# other type as it lowers. sema refuses the layout of a handle held as a value
+# ---
+# lc:  the lowering context
+# tid: the source type
+# ret: the mirl type, or the refusal of its lowering
+pub fun laid_type(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[Type, fail.Fail] {
+    if (!type.is_handle(lc.s.types, tid)) { ret irtype.lower_type(lc, tid); }
+    val opt_pointer: opt[type_kind.TypeId] = type.prim(lc.s.types, type_kind.TYPE_PTR);
+    if (sel opt_pointer.none) { ret res[Type, fail.Fail].err{fail.message("lower: the type table holds no `ptr`")}; }
+    ret irtype.lower_type(lc, opt_pointer.some);
+}
+
+# the value of the `$size_of`, `$align_of`, `$length_of`, `$offset_of` or `$type_id` call at
+# `eid`, none for any other expression
+#
+# a lowering capability. a nil context, which the capability check refuses before any call,
+# answers as an evaluation with no lowering would
+# ---
+# lc:  the lowering context
+# eid: the call, an expression id
+# ret: the value, or the evaluation failure
+pub fun resolve_layout_intrinsic(lc: *lower_context.LowerContext, eid: u32) res[opt[comptime_value.CTValue], comptime_failure.EvalFail] {
+    if (lc == nil) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}}; }
+    val e:         ast_id.ExprId = eid::ast_id.ExprId;
+    val src:       str           = lower_context.module_source(lc);
+    val is_size:   bool          = intrinsic.is_size_of_call(lc.scope.a, src, e);
+    val is_align:  bool          = intrinsic.is_align_of_call(lc.scope.a, src, e);
+    val is_len:    bool          = intrinsic.is_length_of_call(lc.scope.a, src, e);
+    val is_offset: bool          = intrinsic.is_offset_of_call(lc.scope.a, src, e);
+    val is_id:     bool          = intrinsic.is_type_id_call(lc.scope.a, src, e);
+    if (!is_size && !is_align && !is_len && !is_offset && !is_id) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
+    }
+
+    val arg: ast_id.ExprId = intrinsic.layout_intrinsic_type_arg(lc.scope.a, e);
+    if (ast_id.expr_is_nil(arg)) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_REJECTED, diagnostic_kind.COMPTIME_INTRINSIC_ARITY, "a layout intrinsic takes one type argument")};
+    }
+    if (is_id) { ret resolve_type_id(lc, lower_context.expr_type_of(lc, arg)); }
+    val op_ty: type_kind.TypeId = type.strip_secret(lc.s.types, lower_context.expr_type_of(lc, arg));
+
+    if (is_len) {
+        val opt_element_count: opt[u32] = type.element_count(lc.s.types, op_ty);
+        if (sel opt_element_count.none) {
+            ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_REJECTED, diagnostic_kind.COMPTIME_LENGTH_OF, "`$length_of` expects a fixed array or a vector")};
+        }
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].some{comptime_value.ct_uint(opt_element_count.some::u64)}};
+    }
+
+    val res_ir: res[Type, fail.Fail] = laid_type(lc, op_ty);
+    if (sel res_ir.err) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_ir.err, diagnostic_kind.LAYOUT_UNAVAILABLE, "layout lowering was rejected")};
+    }
+    val op_ir: Type = res_ir.ok;
+
+    var res_size: res[u64, fail.Fail] = irt.size(?lc.builder.layout, op_ir, lower_context.host_space(lc));
+    if (is_align) { res_size = irt.align(?lc.builder.layout, op_ir, lower_context.host_space(lc)); }
+    if (is_offset) {
+        # type checking already tied the member to a field or payload case of the operand type
+        val opt_member: opt[u32] = offset_of_member_index(lc, e, op_ty);
+        if (sel opt_member.none) {
+            ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_REJECTED, diagnostic_kind.COMPTIME_OFFSET_OF, "`$offset_of` names a member the operand type does not have")};
+        }
+        res_size = member_offset(lc, op_ty, op_ir, opt_member.some);
+    }
+    if (sel res_size.err) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_size.err, diagnostic_kind.LAYOUT_UNAVAILABLE, "the target lays the type out nowhere")};
+    }
+    ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].some{comptime_value.ct_uint(res_size.ok)}};
+}
+
+# the byte offset of field or case `index` of the source type `tid`, lowered as `ir`: a
+# record's field, a union's member at zero, or a tag case's payload, which a case with none
+# does not have
+# ---
+# lc:    the lowering context
+# tid:   the source type
+# ir:    the mirl type it is held in
+# index: the field or case
+# ret:   the offset in bytes, or the refusal
+pub fun member_offset(lc: *lower_context.LowerContext, tid: type_kind.TypeId, ir: Type, index: u32) res[u64, fail.Fail] {
+    val base: type_kind.TypeId = type.strip_secret(lc.s.types, tid);
+    if (type.is_tag(lc.s.types, base)) {
+        val res_placed: res[shape.Placement, fail.Fail] = irtype.tag_placement(lc, base);
+        if (sel res_placed.err) { ret res[u64, fail.Fail].err{res_placed.err}; }
+        val opt_held: opt[shape.Carried] = shape.carried(res_placed.ok, index);
+        if (sel opt_held.none) { ret res[u64, fail.Fail].err{fail.message("lower: an offset asked of a tag case with no payload")}; }
+        ret irt.offset(?lc.builder.layout, ir, lower_context.host_space(lc), opt_held.some.area);
+    }
+    if (irt.is_union(?lc.m.types, ir)) { ret res[u64, fail.Fail].ok{0}; }
+    ret irt.offset(?lc.builder.layout, ir, lower_context.host_space(lc), index);
+}
+
+# the identity keeps `^`: a secret is a different type from its base
+fun resolve_type_id(lc: *lower_context.LowerContext, tid: type_kind.TypeId) res[opt[comptime_value.CTValue], comptime_failure.EvalFail] {
+    if (type_kind.is_nil(tid) || type_kind.is_error(tid)) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].none{}};
+    }
+    val res_open: res[bool, fail.Fail] = type.mentions_generic_param(lc.s.types, tid);
+    if (sel res_open.err) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_error(comptime_failure.EVAL_FAIL_INTERNAL, diagnostic_kind.COMPILER_INTERNAL, fail.describe(res_open.err))}; }
+    if (res_open.ok) {
+        ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_error(
+            comptime_failure.EVAL_FAIL_NEEDS_INSTANCE, diagnostic_kind.COMPTIME_NEEDS_INSTANCE, comptime.COMPTIME_TYPE_NEEDS_INSTANCE_MSG)};
+    }
+    val res_identity: res[u64, fail.Fail] = recipe.identity(lc.s, tid);
+    if (sel res_identity.err) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_identity.err, diagnostic_kind.COMPTIME_TYPE_ID, "`$type_id` has no identity for this type")}; }
+    ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].some{comptime_value.ct_uint(res_identity.ok)}};
+}
+
+# the index of the member the `$offset_of` call `call_eid` names in `owner`, none where it names no member
+fun offset_of_member_index(lc: *lower_context.LowerContext, call_eid: ast_id.ExprId, owner: type_kind.TypeId) opt[u32] {
+    val res_expression: res[ast_expr.Expr, fail.Fail] = expression(lc, call_eid);
+    if (sel res_expression.err) { ret opt[u32].none{}; }
+    val c: ast_expr.Expr = res_expression.ok;
+    if (c.kind != ast_expr.EXPR_KIND_CALL || c.data.call.args_len < 2) { ret opt[u32].none{}; }
+    val res_expression_data: res[ast_expr.Expr, fail.Fail] = expression(lc, lc.scope.a.expr_ids.data[c.data.call.args_start + 1]);
+    if (sel res_expression_data.err)                             { ret opt[u32].none{}; }
+    if (res_expression_data.ok.kind != ast_expr.EXPR_KIND_IDENT) { ret opt[u32].none{}; }
+    val res_name: res[intern.StrId, A.Error] = intern.range_add(lc.s.interner, lower_context.module_source(lc), res_expression_data.ok.data.ident.tok.offset, res_expression_data.ok.data.ident.tok.len);
+    if (sel res_name.err) { ret opt[u32].none{}; }
+    val name: intern.StrId = res_name.ok;
+    val n:    u32          = type.field_count(lc.s.types, owner);
+    var i:    u32          = 0;
+    for (i < n) {
+        val opt_field_at: opt[*type_field.Entry] = type.field_at(lc.s.types, owner, i);
+        if (sel opt_field_at.some && intern.str_same(opt_field_at.some.name, name)) { ret opt[u32].some{i}; }
+        i = i + 1;
+    }
+    ret opt[u32].none{};
+}
+
+# a field descriptor's offset, from the layout lowering gives the owning type
+# ---
+# lc:    the lowering context
+# owner: the owning type, a type id
+# index: the field or case
+# ret:   the offset in bytes, or the evaluation failure
+pub fun field_offset(lc: *lower_context.LowerContext, owner: u32, index: u32) res[opt[comptime_value.CTValue], comptime_failure.EvalFail] {
+    val res_ir: res[Type, fail.Fail] = irtype.lower_type(lc, owner::type_kind.TypeId);
+    if (sel res_ir.err) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_ir.err, diagnostic_kind.LAYOUT_UNAVAILABLE, "layout lowering was rejected")}; }
+    val res_off: res[u64, fail.Fail] = member_offset(lc, owner::type_kind.TypeId, res_ir.ok, index);
+    if (sel res_off.err) { ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].err{comptime_failure.eval_from_fail(res_off.err, diagnostic_kind.LAYOUT_UNAVAILABLE, "the target lays the type out nowhere")}; }
+    ret res[opt[comptime_value.CTValue], comptime_failure.EvalFail].ok{opt[comptime_value.CTValue].some{comptime_value.ct_uint(res_off.ok)}};
+}
+
+# the type store a comptime evaluation during lowering reads
+# ---
+# lc:  the lowering context
+# ret: the type table
+pub fun type_store(lc: *lower_context.LowerContext) *type.TypeInterner {
+    ret lc.s.types;
+}

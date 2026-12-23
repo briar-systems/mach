@@ -41,9 +41,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | [`is_array`](#is_array) | whether `ty` is an array |
 | [`is_runtime`](#is_runtime) | whether `ty` is a run-time array, whose length is the bound buffer's |
 | [`is_union`](#is_union) | whether `ty` is a union |
+| [`is_cased`](#is_cased) | whether `ty` is a union that states its cases, as the one a tag's payloads lie in does |
+| [`case_of`](#case_of) | the case the union `ty`, one `is_cased` answers true of, states for member `i` |
 | [`is_aggregate`](#is_aggregate) | a structure, union or array, sized or run-time: what lowering holds in storage and passes by its address |
 | [`is_float_like`](#is_float_like) | a float or a vector of floats |
-| [`is_ptr_like`](#is_ptr_like) | a pointer or a vector of pointers |
 | [`lanes`](#lanes) | a vector's lane count, 0 for any other type |
 | [`element`](#element) | the element of a vector or an array, the type itself for a scalar |
 | [`count`](#count) | an array's element count, 0 for any other type |
@@ -53,10 +54,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | [`param_count`](#param_count) | a signature's parameter count |
 | [`takes_pointer`](#takes_pointer) | whether a signature takes a pointer |
 | [`param_of`](#param_of) | parameter `i` of a signature, NONE past them |
-| [`size`](#size) | the size in bytes the target's data layout gives `ty` |
-| [`align`](#align) | the alignment in bytes the target's data layout gives `ty` |
-| [`offset`](#offset) | the byte offset of member `i` of a structure or union |
-| [`stride`](#stride) | the bytes from one element of the array `ty` to the next |
+| [`size`](#size) | the size in bytes the target's data layout gives `ty` in the address space `space` |
+| [`align`](#align) | the alignment in bytes the target's data layout gives `ty` in the address space `space` |
+| [`offset`](#offset) | the byte offset of member `i` of a structure or union in the address space `space` |
+| [`stride`](#stride) | the bytes from one element of the array `ty` to the next in the address space `space` |
 | [`padded`](#padded) | whether `ty` lays out a byte no member or element of it covers: a gap between a structure's members or after its last, a union member shorter than the union, or such a byte inside any member or element |
 
 ---
@@ -413,6 +414,22 @@ whether `ty` is a union
 | `ty` | the type to test |
 | **returns** | true for a union, false for any other type or NONE |
 
+### is_cased
+
+```mach
+pub fun is_cased(t: *mirl.ir.type.table.Table, ty: Type) bool
+```
+
+whether `ty` is a union that states its cases, as the one a tag's payloads lie in does
+
+### case_of
+
+```mach
+pub fun case_of(t: *mirl.ir.type.table.Table, ty: Type, i: u32) u64
+```
+
+the case the union `ty`, one `is_cased` answers true of, states for member `i`
+
 ### is_aggregate
 
 ```mach
@@ -429,14 +446,6 @@ pub fun is_float_like(t: *mirl.ir.type.table.Table, ty: Type) bool
 ```
 
 a float or a vector of floats
-
-### is_ptr_like
-
-```mach
-pub fun is_ptr_like(t: *mirl.ir.type.table.Table, ty: Type) bool
-```
-
-a pointer or a vector of pointers
 
 ### lanes
 
@@ -513,39 +522,39 @@ parameter `i` of a signature, NONE past them
 ### size
 
 ```mach
-pub fun size(l: *mirl.target.layout.Layout, ty: Type) res[u64, mach.base.fail.Fail]
+pub fun size(l: *mirl.target.layout.Layout, ty: Type, space: u32) res[u64, mach.base.fail.Fail]
 ```
 
-the size in bytes the target's data layout gives `ty`
+the size in bytes the target's data layout gives `ty` in the address space `space`
 
 ### align
 
 ```mach
-pub fun align(l: *mirl.target.layout.Layout, ty: Type) res[u64, mach.base.fail.Fail]
+pub fun align(l: *mirl.target.layout.Layout, ty: Type, space: u32) res[u64, mach.base.fail.Fail]
 ```
 
-the alignment in bytes the target's data layout gives `ty`
+the alignment in bytes the target's data layout gives `ty` in the address space `space`
 
 ### offset
 
 ```mach
-pub fun offset(l: *mirl.target.layout.Layout, ty: Type, i: u32) res[u64, mach.base.fail.Fail]
+pub fun offset(l: *mirl.target.layout.Layout, ty: Type, space: u32, i: u32) res[u64, mach.base.fail.Fail]
 ```
 
-the byte offset of member `i` of a structure or union
+the byte offset of member `i` of a structure or union in the address space `space`
 
 ### stride
 
 ```mach
-pub fun stride(l: *mirl.target.layout.Layout, ty: Type) res[u64, mach.base.fail.Fail]
+pub fun stride(l: *mirl.target.layout.Layout, ty: Type, space: u32) res[u64, mach.base.fail.Fail]
 ```
 
-the bytes from one element of the array `ty` to the next
+the bytes from one element of the array `ty` to the next in the address space `space`
 
 ### padded
 
 ```mach
-pub fun padded(l: *mirl.target.layout.Layout, t: *mirl.ir.type.table.Table, ty: Type) res[bool, mach.base.fail.Fail]
+pub fun padded(l: *mirl.target.layout.Layout, t: *mirl.ir.type.table.Table, ty: Type, space: u32) res[bool, mach.base.fail.Fail]
 ```
 
 whether `ty` lays out a byte no member or element of it covers: a gap between a

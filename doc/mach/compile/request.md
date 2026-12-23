@@ -14,10 +14,11 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Type | | |
 | :--- | :--- | :--- |
 | [`Lever`](#lever) | `def` | a binary profile lever as the command line sets it |
-| [`Overrides`](#overrides) | `rec` | what a build-shaped command sets over the profile it builds, already typed; a lever or value left unset leaves the profile's |
-| [`BuildGoal`](#buildgoal) | `def` |  |
+| [`Overrides`](#overrides) | `rec` | what a build-shaped command sets over the profile it builds, already typed |
+| [`BuildGoal`](#buildgoal) | `def` | what a build makes of its cells |
 | [`LinkToken`](#linktoken) | `rec` | a `-l` value or path operand the build plan links |
-| [`BuildRequest`](#buildrequest) | `rec` | owner: "" for a cell of the root manifest, or the id of the closure dependency        whose export library requires the cell; `target` and        `artifact` then name that dependency's declarations |
+| [`Places`](#places) | `rec` | where a build cell writes what its build keeps, borrowed from the cell's plan |
+| [`BuildRequest`](#buildrequest) | `rec` | what a host asks of one build: the cell, what it makes of it and how, composed from the manifest and the command line |
 
 | Functions | |
 | :--- | :--- |
@@ -46,12 +47,12 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | `LEVER_ON` | `Lever` | `1` | `--key` |
 | `LEVER_OFF` | `Lever` | `2` | `--no-key` |
 | `GOAL_ARTIFACT` | `BuildGoal` | `0` | the finished artifact of the unit's kind: an executable, a static archive or a shared library |
-| `GOAL_OBJECTS` | `BuildGoal` | `1` |  |
-| `GOAL_TESTS` | `BuildGoal` | `2` |  |
-| `GOAL_TEST_LIST` | `BuildGoal` | `3` |  |
-| `GOAL_CHECK` | `BuildGoal` | `4` | `mach check`: load, resolve and check the selected artifacts' reachable source through the frontend and stop; no step runs and no product is written |
+| `GOAL_OBJECTS` | `BuildGoal` | `1` | the modules' objects, linked into nothing |
+| `GOAL_TESTS` | `BuildGoal` | `2` | the test executable, for a run of the tests |
+| `GOAL_TEST_LIST` | `BuildGoal` | `3` | the names of the tests, none of them run |
+| `GOAL_CHECK` | `BuildGoal` | `4` | `mach check`: load, resolve and check the selected artifacts' reachable source through the frontend and stop |
 | `PARALLEL` | `bool` | `capability.HAS_THREADS` | whether a run can have more than one worker: the host has threads to give them |
-| `HASH_SIZE` | `usize` | `32` |  |
+| `HASH_SIZE` | `usize` | `32` | the bytes of a request's hash |
 
 ## Types
 
@@ -86,7 +87,7 @@ pub rec Overrides {
 }
 ```
 
-what a build-shaped command sets over the profile it builds, already typed;
+what a build-shaped command sets over the profile it builds, already typed.
 a lever or value left unset leaves the profile's
 
 | Field | Type | |
@@ -105,6 +106,8 @@ a lever or value left unset leaves the profile's
 pub def BuildGoal: u8
 ```
 
+what a build makes of its cells
+
 ### LinkToken
 
 ```mach
@@ -114,6 +117,25 @@ pub rec LinkToken {
 ```
 
 a `-l` value or path operand the build plan links
+
+### Places
+
+```mach
+pub rec Places {
+    out:     str;
+    objects: str;
+    cache:   str;
+}
+```
+
+where a build cell writes what its build keeps, borrowed from the cell's plan. a request no plan
+made, as an analysis's, names none of them and keeps nothing
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `out` | `str` | the expanded `[project].work`, beneath which the build owns the layout, nil for none |
+| `objects` | `str` | where each module's object is written and the object cache reads it back, nil for none |
+| `cache` | `str` | the compiler-only state, `<out>/.cache`, nil for none |
 
 ### BuildRequest
 
@@ -174,7 +196,9 @@ pub rec BuildRequest {
     # the views of each unit written beside its object (compile/view)
     views: mach.compile.view.Set;
     out:   str;
-    # `-w`, the root manifest's work directory in place of its `[project].work`;
+    # where the cell writes what the build keeps, no part of the request hash
+    places: Places;
+    # `-w`, the root manifest's work directory in place of its `[project].work`.
     # "" for none
     work: str;
 
@@ -190,12 +214,18 @@ pub rec BuildRequest {
     test_filter: str;
     # a check lists the source's declassifications: presentation only, so no part of the request hash
     declassified: bool;
+    # MACH_CONVENTION_REPORT is set, so the build shows its `convention.address` notes: presentation only,
+    # so no part of the request hash
+    convention_audit: bool;
 }
 ```
 
-owner: "" for a cell of the root manifest, or the id of the closure dependency
-       whose export library requires the cell; `target` and
-       `artifact` then name that dependency's declarations
+what a host asks of one build: the cell, what it makes of it and how, composed from the manifest
+and the command line. a phase reads what the build is from here and the manifest alone
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `owner` | `str` | "" for a cell of the root manifest, or the id of the closure dependency whose export library requires the cell. `target` and `artifact` then name that dependency's declarations |
 
 ## Functions
 
@@ -310,7 +340,7 @@ the request for a build of `m`: the selected profile's levers with the command l
 ### target_checks
 
 ```mach
-pub fun target_checks(a: *std.allocator.Allocator, r: *BuildRequest, f: *mach.target.facts.Facts) err[mach.base.fail.Fail]
+pub fun target_checks(r: *BuildRequest, f: *mach.target.facts.Facts) err[mach.base.fail.Fail]
 ```
 
 the run-time checks of request `r` on the target whose facts are `f`: those the build states,
@@ -320,7 +350,6 @@ none, and a build stating them for it is refused where it states them
 
 | Parameter | |
 | :--- | :--- |
-| `a` | allocator for the refusal |
 | `r` | the request, whose `checks` is set |
 | `f` | the selected target's facts |
 | **returns** | ok, or the refusal of checks stated for a target that cannot trap |

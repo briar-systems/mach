@@ -16,24 +16,24 @@ Uses types from [`mach.base.fail`](base/fail.md).
 | [`NativeTextError`](#nativetexterror) | `tag` | why text could not be put in native units |
 | [`ProbeKind`](#probekind) | `def` | what a component is, read without following it |
 | [`Probe`](#probe) | `rec` | cause: what refused the probe, read only for PROBE_ABSENT and PROBE_FAILED |
-| [`Cursor`](#cursor) | `rec` | a contained walk's hold on a path: on posix a descriptor for the directory the next component is read beneath, opened one component at a time; windows reads each prefix by path, beneath the same root |
+| [`Cursor`](#cursor) | `rec` | a contained walk's hold on a path: on posix a descriptor for the directory the next component is read beneath, opened one component at a time |
 | [`Fault`](#fault) | `rec` | a refusal to read the running image's identity |
 
 | Functions | |
 | :--- | :--- |
-| [`terminate_command`](#terminate_command) | the program that ends a process the host cannot signal directly, and its arguments for the process named by pid, written to argv and ended by nil |
+| [`open_dir`](#open_dir) | open the directory `name` in the open directory `dir`, never following a symlink there |
 | [`native_text`](#native_text) | `text` in std.runtime.native units, owned and terminated: converted from UTF-8 once on windows, the bytes as they are elsewhere |
-| [`native_text_dnit`](#native_text_dnit) | release a native text; an empty one owns no units |
+| [`native_text_dnit`](#native_text_dnit) | release a native text |
 | [`native_text_message`](#native_text_message) | the refusal of a native text conversion as text |
 | [`compare_env_names`](#compare_env_names) | compare two environment variable names in native units by the host's identity, returning -1, 0 or 1, as std.process.env.compare_names_native orders them: ordinal case-insensitive UTF-16 order on windows, byte order elsewhere |
-| [`program_resolve`](#program_resolve) | locate an executable the way a shell would: a name with a path separator is used directly and must be an existing executable file; any other name is searched on PATH |
+| [`program_resolve`](#program_resolve) | locate an executable the way a shell would: a name with a path separator is used directly and must be an existing executable file |
 | [`cursor_open`](#cursor_open) | start a contained walk at `root`, opening it as a directory on posix |
 | [`cursor_close`](#cursor_close) | release the directory a cursor holds, a closed cursor holds none |
-| [`cursor_probe`](#cursor_probe) | the component's kind; windows resolves the prefix against the root |
-| [`cursor_make`](#cursor_make) | a directory for a missing component; one a concurrent writer made first is as good |
+| [`cursor_probe`](#cursor_probe) | the component's kind |
+| [`cursor_make`](#cursor_make) | a directory for a missing component |
 | [`cursor_unlink`](#cursor_unlink) | remove a stale non-directory component, never following it |
-| [`cursor_enter`](#cursor_enter) | step beneath a component already read as a real directory, checking that what was opened is still one enter:   the refusal of a component that cannot be opened, formatted with label, rel, prefix and the native detail invalid: the refusal of one that opened as something else, formatted with label, rel and prefix |
-| [`cursor_root`](#cursor_root) | the root itself, which posix opened as a directory; windows reads it by path, so a symlinked root is refused there as any component is |
+| [`cursor_enter`](#cursor_enter) | step beneath a component already read as a real directory, checking that what was opened is still one, so one a symlink has since replaced is refused |
+| [`cursor_root`](#cursor_root) | the root itself, which posix opened as a directory |
 | [`image_digest`](#image_digest) | the sha-256 of the running image's file, read through a handle checked to be the file the process maps |
 
 ---
@@ -42,8 +42,8 @@ Uses types from [`mach.base.fail`](base/fail.md).
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `OPEN_NOFOLLOW` | `i32` | `native_os.O_NOFOLLOW` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
-| `OPEN_NONBLOCK` | `i32` | `native_os.O_NONBLOCK` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo; 0 where the host's open has neither |
+| `OPEN_NOFOLLOW` | `i32` | `native_os.O_NOFOLLOW` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo |
+| `OPEN_NONBLOCK` | `i32` | `native_os.O_NONBLOCK` where `$mach.build.sys == $mach.sys.linux \|\| $mach.build.sys == $mach.sys.darwin`; `0` otherwise | the open flag that refuses a symlink at the leaf, and the one that keeps an open from blocking on a fifo |
 | `PERMISSIONS` | `bool` | `false` where `$mach.build.sys == $mach.sys.windows`; `true` otherwise | whether the host keeps posix permission bits on a file |
 | `PROBE_ABSENT` | `ProbeKind` | `0` |  |
 | `PROBE_FAILED` | `ProbeKind` | `1` |  |
@@ -69,7 +69,7 @@ why text could not be put in native units
 
 | Case | Payload | |
 | :--- | :--- | :--- |
-| `native` | `i64` | the conversion refused it, malformed UTF-8 on windows; the native code |
+| `native` | `i64` | the conversion refused it, malformed UTF-8 on windows. the native code |
 | `alloc` | `std.allocator.Error` | the owned copy could not be acquired |
 
 ### ProbeKind
@@ -79,6 +79,15 @@ pub def ProbeKind: u8
 ```
 
 what a component is, read without following it
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `absent` |  | nothing by that name |
+| `failed` |  | the host refused to say |
+| `link` |  | a symlink, wherever it leads |
+| `dir` |  | a real directory |
+| `file` |  | a regular file |
+| `other` |  | anything else, as a device or a fifo |
 
 ### Probe
 
@@ -102,7 +111,7 @@ pub rec Cursor {
 ```
 
 a contained walk's hold on a path: on posix a descriptor for the directory the next
-component is read beneath, opened one component at a time; windows reads
+component is read beneath, opened one component at a time. windows reads
 each prefix by path, beneath the same root
 
 ### Fault
@@ -120,20 +129,21 @@ a refusal to read the running image's identity
 
 ## Functions
 
-### terminate_command
+### open_dir
 
 ```mach
-pub fun terminate_command(pid: *u8, argv: **u8) *u8
+pub fun open_dir(dir: usize, name: str, out: *usize) i64
 ```
 
-the program that ends a process the host cannot signal directly, and its
-arguments for the process named by pid, written to argv and ended by nil
+open the directory `name` in the open directory `dir`, never following a symlink there. a
+host with no OPEN_NOFOLLOW follows one
 
 | Parameter | |
 | :--- | :--- |
-| `pid` | the process id as decimal text |
-| `argv` | room for four entries |
-| **returns** | the program's path, which argv[0] also names |
+| `dir` | handle of the directory `name` is in |
+| `name` | the directory's name, one component |
+| `out` | receives the handle on success |
+| **returns** | 0 on success, otherwise the negative native error code, of a symlink too |
 
 ### native_text
 
@@ -156,7 +166,7 @@ UTF-8 once on windows, the bytes as they are elsewhere
 pub fun native_text_dnit(a: *std.allocator.Allocator, name: *NativeName)
 ```
 
-release a native text; an empty one owns no units
+release a native text. an empty one owns no units
 
 ### native_text_message
 
@@ -179,6 +189,11 @@ elsewhere
 
 | Parameter | |
 | :--- | :--- |
+| `a` | allocates the text of a refusal |
+| `left` | the first name's units |
+| `left_length` | how many there are |
+| `right` | the second name's units |
+| `right_length` | how many there are |
 | **returns** | the order, or the refusal of a name past the platform's length limit |
 
 ### program_resolve
@@ -188,13 +203,14 @@ pub fun program_resolve(a: *std.allocator.Allocator, name: str) res[str, mach.ba
 ```
 
 locate an executable the way a shell would: a name with a path separator is used directly
-and must be an existing executable file; any other name is searched on PATH
+and must be an existing executable file. any other name is searched on PATH as
+std.process.exec.resolve does, the current directory never among it
 
 | Parameter | |
 | :--- | :--- |
 | `a` | allocator for the returned path |
 | `name` | the program name or path |
-| **returns** | the resolved path, owned by the caller; "PATH unset", "not found on PATH", or the direct-path error |
+| **returns** | the resolved path, owned by the caller, or why nothing can be run by that name |
 
 ### cursor_open
 
@@ -231,7 +247,7 @@ release the directory a cursor holds, a closed cursor holds none
 pub fun cursor_probe(c: *Cursor, component: str, prefix: str) res[Probe, mach.base.fail.Fail]
 ```
 
-the component's kind; windows resolves the prefix against the root
+the component's kind. windows resolves the prefix against the root
 
 ### cursor_make
 
@@ -239,7 +255,7 @@ the component's kind; windows resolves the prefix against the root
 pub fun cursor_make(c: *Cursor, component: str, prefix: str) opt[mach.base.fail.Cause]
 ```
 
-a directory for a missing component; one a concurrent writer made first is as good
+a directory for a missing component. one a concurrent writer made first is as good
 
 ### cursor_unlink
 
@@ -256,9 +272,18 @@ pub fun cursor_enter(c: *Cursor, enter: str, invalid: str, label: str, rel: str,
 ```
 
 step beneath a component already read as a real directory, checking that
-what was opened is still one
-enter:   the refusal of a component that cannot be opened, formatted with label, rel, prefix and the native detail
-invalid: the refusal of one that opened as something else, formatted with label, rel and prefix
+what was opened is still one, so one a symlink has since replaced is refused
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the walk, left on the component on success |
+| `enter` | the refusal of a component that cannot be opened, formatted with label, rel, prefix and the native detail |
+| `invalid` | the refusal of one that opened as something else, formatted with label, rel and prefix |
+| `label` | what the walked path is, as a refusal names it |
+| `rel` | the walked path |
+| `component` | the component's name |
+| `prefix` | the walked path up to and with the component |
+| **returns** | ok, or the refusal |
 
 ### cursor_root
 
@@ -266,7 +291,7 @@ invalid: the refusal of one that opened as something else, formatted with label,
 pub fun cursor_root(c: *Cursor) Probe
 ```
 
-the root itself, which posix opened as a directory; windows reads it by path,
+the root itself, which posix opened as a directory. windows reads it by path,
 so a symlinked root is refused there as any component is
 
 ### image_digest

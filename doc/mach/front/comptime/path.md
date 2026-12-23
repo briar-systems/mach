@@ -5,7 +5,7 @@
 the comptime path registry: one row per `$root.segment...` path the compiler
 answers, matched once against a written path's segments
 
-a row names the value its path reads; the evaluator reads it by that id and
+a row names the value its path reads. the evaluator reads it by that id and
 never by a segment's spelling. a path that matches no row is refused with the
 message of the most specific family it falls in, or, when a previous major
 named its leading segments, with the name this one gives them. a new path is a row here and its read
@@ -16,14 +16,14 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Read`](#read) | `def` | what a path reads; `Row.arg` refines the version components, 0 major, 1 minor and 2 patch |
+| [`Read`](#read) | `def` | what a path reads |
 | [`Row`](#row) | `rec` | one path |
 
 | Functions | |
 | :--- | :--- |
-| [`at`](#at) | the row at `i` in declaration order, nil past the end |
-| [`lookup`](#lookup) | the row a written path matches, called or not; nil when none does |
-| [`unknown`](#unknown) | the refusal of a path no row matches; nil when its root names no family |
+| [`lookup`](#lookup) | the row a written path matches, called or not |
+| [`unknown`](#unknown) | the refusal of a path no row matches |
+| [`varies`](#varies) | whether the expression `e` is a path whose value two builds of one source may read differently (Row.varies) |
 | [`eval_path`](#eval_path) | the value of a rooted comptime path expression `$root.segment...` |
 | [`resolve_comptime_path`](#resolve_comptime_path) | the value of a written comptime path given as its segments |
 | [`sys_tag_for`](#sys_tag_for) | the tag of `$mach.sys.<name>`: the position of mink's system of that name |
@@ -43,8 +43,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | `READ_BUILD_CT_MUL` | `Read` | `22` |  |
 | `READ_REFUSED` | `Read` | `30` |  |
 | `READ_RESERVED` | `Read` | `31` |  |
-| `COMPTIME_BARE_IDENT_MSG` | `str` | `` "comptime parameters are referenced without `$`. a comptime path starts at `$mach`, `$project` or `$bin`" `` |  |
-| `MODE_DEBUG` | `u32` | `0` |  |
+| `COMPTIME_BARE_IDENT_MSG` | `str` | `` "comptime parameters are referenced without `$`. a comptime path starts at `$mach`, `$project` or `$bin`" `` | the refusal of a comptime parameter spelled with a `$` |
+| `MODE_DEBUG` | `u32` | `0` | the values of `$mach.build.mode`, each its tag's place in MODES |
 | `MODE_RELEASE` | `u32` | `1` |  |
 | `MODE_COUNT` | `usize` | `2` | the `$mach.mode.*` tags, each at its mode's value |
 | `SIMD_COUNT` | `usize` | `2` | the `$mach.simd.*` tags, each at its lever's value in the manifest model |
@@ -57,17 +57,18 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 pub def Read: u8
 ```
 
-what a path reads; `Row.arg` refines the version components, 0 major, 1 minor and 2 patch
+what a path reads. `Row.arg` refines the version components, 0 major, 1 minor and 2 patch
 
 ### Row
 
 ```mach
 pub rec Row {
-    path: str;
-    read: Read;
-    arg:  u32;
-    call: bool;
-    note: str;
+    path:   str;
+    read:   Read;
+    arg:    u32;
+    call:   bool;
+    varies: bool;
+    note:   str;
 }
 ```
 
@@ -78,17 +79,10 @@ one path
 | `path` | `str` | its segments after the `$`, `.`-separated, where `*` is any one segment |
 | `arg` | `u32` | what `read` needs beyond the path, a version component |
 | `call` | `bool` | the path is called with arguments, `$mach.build.ct_mul(op, width)` |
+| `varies` | `bool` | two builds of one source that link into one image may read it differently, so an instance whose modules read it is named for its value (compile/facts). the target and its instruction set are not such a fact, since the link holds every input to one |
 | `note` | `str` | the refusal READ_REFUSED and READ_RESERVED report |
 
 ## Functions
-
-### at
-
-```mach
-pub fun at(i: usize) *Row
-```
-
-the row at `i` in declaration order, nil past the end
 
 ### lookup
 
@@ -96,7 +90,7 @@ the row at `i` in declaration order, nil past the end
 pub fun lookup(source: str, stack: *mach.base.source.Span, depth: u32, call: bool) *Row
 ```
 
-the row a written path matches, called or not; nil when none does. `stack`
+the row a written path matches, called or not. nil when none does. `stack`
 holds its `depth` segments innermost first, the root at `depth - 1`
 
 ### unknown
@@ -105,7 +99,23 @@ holds its `depth` segments innermost first, the root at `depth - 1`
 pub fun unknown(source: str, stack: *mach.base.source.Span, depth: u32) str
 ```
 
-the refusal of a path no row matches; nil when its root names no family
+the refusal of a path no row matches. nil when its root names no family
+
+### varies
+
+```mach
+pub fun varies(a: *mach.front.ast.Ast, source: str, e: mach.front.ast.id.ExprId) bool
+```
+
+whether the expression `e` is a path whose value two builds of one source may read differently
+(Row.varies)
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the tree |
+| `source` | the tree's source text |
+| `e` | the expression, of any kind |
+| **returns** | true for such a path, written whole, and false for anything else |
 
 ### eval_path
 
@@ -145,7 +155,7 @@ the value of a written comptime path given as its segments
 | `stack` | the `depth` segments innermost first, the root at `depth - 1` |
 | `depth` | how many segments |
 | `interner` | the interner names are ids in |
-| **returns** | the value, or a refusal naming a renamed path, the family an unknown path falls in, a root that is no comptime path or a value the build does not have |
+| **returns** | the value, or a refusal naming the family an unknown path falls in, a root that is no comptime path or a value the build does not have |
 
 ### sys_tag_for
 

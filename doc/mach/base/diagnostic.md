@@ -18,9 +18,9 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 | :--- | :--- | :--- |
 | [`Origin`](#origin) | `def` | the phase or command that produced a diagnostic |
 | [`FixId`](#fixid) | `def` | a fix's position in its diagnostic's fix list |
-| [`Diagnostic`](#diagnostic) | `rec` | one diagnostic; its severity is its kind's, read with `is_error` |
+| [`Diagnostic`](#diagnostic) | `rec` | one diagnostic |
 | [`DiagnosticStore`](#diagnosticstore) | `rec` | the diagnostics of a build, in the order they were committed |
-| [`Governance`](#governance) | `rec` | how the owner of a warning, the project being built or one of its dependencies, governs it as it reaches a store: whether the build shows the owner's warnings at all, and the kinds the owner's own `allow` silences |
+| [`Governance`](#governance) | `rec` | how the owner of a diagnostic, the project being built or one of its dependencies, governs it as it reaches a store: whether the build shows the owner's warnings at all, and the kinds that are silenced, those of the owner's own `allow` and of an audit not asked for |
 | [`Expectation`](#expectation) | `rec` | one key of a declaration's `#[expect]`: a warning of a kind it selects, located in the declaration's own file between `start` and `end`, is acknowledged there and dropped |
 | [`DiagnosticBuilder`](#diagnosticbuilder) | `rec` | a diagnostic being assembled: notes, help, related places and fixes attach here, and `commit` hands the whole to a store |
 | [`SourceTable`](#sourcetable) | `rec` | how an encoded store names its files: by path, which outlives the file ids of the session that encoded it |
@@ -30,43 +30,42 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 | [`origin_name`](#origin_name) | the stable name of an origin |
 | [`store_init`](#store_init) | an empty store attributing to no origin, showing every warning of the project being built |
 | [`is_error`](#is_error) | the diagnostic is an error: its kind's row declares it one |
-| [`set_origin`](#set_origin) | attribute every diagnostic committed to the store from now on whose builder names no origin to `o`; a diagnostic already committed keeps its own |
+| [`set_origin`](#set_origin) | attribute every diagnostic committed to the store from now on whose builder names no origin to `o` |
 | [`govern`](#govern) | govern the warnings of the project being built that reach the store from now on by `g` |
 | [`owner_add`](#owner_add) | a further owner of warnings, governed by `g`, whose files `own` hands it |
 | [`own`](#own) | the warnings that stand in `file` belong to `owner`, one `owner_add` gave |
-| [`expect`](#expect) | acknowledge every warning an expectation in `list` covers as it reaches the store; the store takes the list, whatever the outcome, and indexes it by file |
+| [`expect`](#expect) | acknowledge every warning an expectation in `list` covers as it reaches the store |
 | [`report_unfulfilled`](#report_unfulfilled) | an expectation nothing fulfilled is itself a warning, where it is judged: a build with errors judges none, since a pass it stopped may have been the one to raise the warning |
 | [`drop_file`](#drop_file) | drop every diagnostic located in one file, keeping the rest in order |
 | [`drop_file_except`](#drop_file_except) | drop every diagnostic located in one file except those that begin at one of `sites`, keeping the rest in order, as drop_file does |
-| [`store_dnit`](#store_dnit) | release a store and every diagnostic it holds; a nil store holds nothing and releases nothing |
-| [`len`](#len) | how many diagnostics `store` holds; a nil store, as a walk that reports nowhere has, holds none |
-| [`error_count`](#error_count) | how many errors `store` counts; a nil store counts none |
+| [`store_dnit`](#store_dnit) | release a store and every diagnostic it holds |
+| [`len`](#len) | how many diagnostics `store` holds |
+| [`error_count`](#error_count) | how many errors `store` counts |
 | [`builder_init`](#builder_init) | a builder for a diagnostic of kind `k` |
-| [`builder_initf`](#builder_initf) | a builder for a diagnostic of kind `k` whose message is `fmt` formatted with `args`; a format the allocator refuses is a failure, never a substitute message |
-| [`format`](#format) | `fmt` formatted with `va` into `a`, which owns the text; a refusal to format is the failure instead |
-| [`join`](#join) | the texts `va` joined into `a`, which owns the result; a refusal to join is the failure instead |
+| [`builder_initf`](#builder_initf) | a builder for a diagnostic of kind `k` whose message is `fmt` formatted with `args` |
+| [`format`](#format) | `fmt` formatted with `va` into `a`, which owns the text |
+| [`join`](#join) | the texts `va` joined into `a`, which owns the result |
 | [`text_retain`](#text_retain) | the interner's copy of a borrowed `text`, which outlives the storage `text` came from |
 | [`failure_retain`](#failure_retain) | `f` with its text the interner's copy, so it outlives the storage its text was made in, as a failure a product or a status keeps past the operation that made it does |
 | [`text_intern`](#text_intern) | `text`, owned by `a`, moved into the interner: the interned copy outlives `a`'s storage, and `text` is released either way |
 | [`format_intern`](#format_intern) | `fmt` formatted with `va` through `a` as scratch and interned, so the text outlives `a`'s storage |
-| [`refusal_interned`](#refusal_interned) | `fail.refusal` of `op` with its text interned, so the failure outlives `a`'s storage; a failure that stands in for the text carries a static one and is returned as it is |
+| [`refusal_interned`](#refusal_interned) | `fail.refusal` of `op` with its text interned, so the failure outlives `a`'s storage |
 | [`failure_builder`](#failure_builder) | a builder of the diagnostic the failure `f` reads as, through `a`: its kind and text, at its place, naming its related places and carrying its notes and its fix, each copied |
-| [`builder_dnit`](#builder_dnit) | release what a builder owns; a nil builder, or one already committed or released, owns nothing |
+| [`builder_dnit`](#builder_dnit) | release what a builder owns |
 | [`attach_note`](#attach_note) | attach a note, copied through the builder's allocator |
 | [`attach_help`](#attach_help) | attach a help line, copied through the builder's allocator |
-| [`attach_related`](#attach_related) | a related place; a nil or empty label shows the place without one |
+| [`attach_related`](#attach_related) | a related place |
 | [`attach_fix`](#attach_fix) | a fix of one edit, which `attach_fix_edit` extends |
 | [`attach_fix_edit`](#attach_fix_edit) | a further edit of fix `fix`, which may not overlap one it already makes |
 | [`withdraw_fix`](#withdraw_fix) | drop the most recently attached fix, as a fix whose later edit could not be attached is withdrawn whole |
 | [`report_key`](#report_key) | what tells one report from another wherever it is held: the digest of everything it reports but its origin, so a store rebuilt from its sources gives a report it held before the same key |
-| [`commit`](#commit) | hand the builder's diagnostic to the store; the builder is consumed whatever the outcome |
+| [`commit`](#commit) | hand the builder's diagnostic to the store |
 | [`report`](#report) | a diagnostic of kind `k` with no attachments |
 | [`reportf`](#reportf) | a diagnostic of kind `k` with no attachments, its message `fmt` formatted with `args` |
 | [`record`](#record) | a diagnostic of kind `k` reported where the reporter has no failure to return: one the store cannot take is counted lost, which fails the build |
 | [`record_unlocated`](#record_unlocated) | a diagnostic about the build as a whole, located at no source |
 | [`reject`](#reject) | a pass past the front end rejects the program: the refusal is an error located at `loc` on the store and the pass answers `reported`, exactly as a front-end pass does, so rendering, the tally and the exit status derive from one list |
-| [`note_lost`](#note_lost) | count a diagnostic `store` could not take, which fails the build; the store is live, as `live` holds |
-| [`lost_count`](#lost_count) | how many diagnostics `store` could not take; a nil store lost none |
+| [`note_lost`](#note_lost) | count a diagnostic `store` could not take, which fails the build |
 | [`suggestion_build`](#suggestion_build) | the text "did you mean `name`?", owned by `a` |
 | [`fix_label_replace`](#fix_label_replace) | the fix label "replace with `name`", owned by `a` |
 | [`content_equal`](#content_equal) | compare observable diagnostic content without allocation or store identity |
@@ -83,15 +82,15 @@ Uses types from [`mach.base.diagnostic.annotation`](diagnostic/annotation.md), [
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `ORIGIN_NONE` | `Origin` | `0` |  |
-| `ORIGIN_BUILD` | `Origin` | `1` |  |
-| `ORIGIN_LOAD` | `Origin` | `2` |  |
-| `ORIGIN_RESOLVE` | `Origin` | `3` |  |
-| `ORIGIN_SEMA` | `Origin` | `4` |  |
-| `ORIGIN_LOWER` | `Origin` | `5` |  |
-| `ORIGIN_CODEGEN` | `Origin` | `6` |  |
-| `ORIGIN_LINK` | `Origin` | `7` |  |
-| `ORIGIN_TEST` | `Origin` | `8` |  |
+| `ORIGIN_NONE` | `Origin` | `0` | nothing has attributed it |
+| `ORIGIN_BUILD` | `Origin` | `1` | the build engine |
+| `ORIGIN_LOAD` | `Origin` | `2` | module loading |
+| `ORIGIN_RESOLVE` | `Origin` | `3` | name resolution |
+| `ORIGIN_SEMA` | `Origin` | `4` | type checking |
+| `ORIGIN_LOWER` | `Origin` | `5` | lowering |
+| `ORIGIN_CODEGEN` | `Origin` | `6` | code generation |
+| `ORIGIN_LINK` | `Origin` | `7` | the link |
+| `ORIGIN_TEST` | `Origin` | `8` | the test run |
 
 ## Types
 
@@ -102,7 +101,7 @@ pub def Origin: u8
 ```
 
 the phase or command that produced a diagnostic. ORIGIN_NONE is a store
-nothing has attributed yet; every other member has a stable name that the
+nothing has attributed yet. every other member has a stable name that the
 machine-readable rendering carries
 
 ### FixId
@@ -127,7 +126,7 @@ pub rec Diagnostic {
 }
 ```
 
-one diagnostic; its severity is its kind's, read with `is_error`
+one diagnostic. its severity is its kind's, read with `is_error`
 
 ### DiagnosticStore
 
@@ -174,9 +173,9 @@ pub rec Governance {
 }
 ```
 
-how the owner of a warning, the project being built or one of its dependencies, governs
+how the owner of a diagnostic, the project being built or one of its dependencies, governs
 it as it reaches a store: whether the build shows the owner's warnings at all, and the
-kinds the owner's own `allow` silences
+kinds that are silenced, those of the owner's own `allow` and of an audit not asked for
 
 ### Expectation
 
@@ -213,19 +212,18 @@ fulfilled: a warning matched it
 pub rec DiagnosticBuilder {
     a:    *std.allocator.Allocator;
     live: bool;
-    kind: mach.base.diagnostic.kind.Kind;
-    # ORIGIN_NONE takes the store's origin at commit
-    origin:   Origin;
-    loc:      mach.base.source.Location;
-    message:  str;
-    children: Vector[mach.base.diagnostic.annotation.Child];
-    related:  Vector[mach.base.diagnostic.annotation.Related];
-    fixes:    Vector[mach.base.diagnostic.annotation.Fix];
+    diag: Diagnostic;
 }
 ```
 
 a diagnostic being assembled: notes, help, related places and fixes attach
 here, and `commit` hands the whole to a store
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `a` | `*std.allocator.Allocator` | owns everything `diag` holds, the committing store's allocator |
+| `live` | `bool` | the builder still owns `diag`, false once it is committed or released |
+| `diag` | `Diagnostic` | the diagnostic so far, its origin ORIGIN_NONE taking the store's at commit |
 
 ### SourceTable
 
@@ -243,7 +241,7 @@ of the session that encoded it
 ctx:     the table's own state, passed back to each function
 path_of: the path a file was loaded from, nil for one the table does not hold
 file_at: the file the reading session loaded from `path`, FILE_NIL when it
-         loaded none; a refusal when the lookup cannot be made
+         loaded none. a refusal when the lookup cannot be made
 
 ## Functions
 
@@ -288,7 +286,7 @@ pub fun set_origin(store: *DiagnosticStore, o: Origin)
 ```
 
 attribute every diagnostic committed to the store from now on whose builder
-names no origin to `o`; a diagnostic already committed keeps its own
+names no origin to `o`. a diagnostic already committed keeps its own
 
 ### govern
 
@@ -325,7 +323,7 @@ pub fun expect(store: *DiagnosticStore, list: Vector[Expectation]) err[mach.base
 ```
 
 acknowledge every warning an expectation in `list` covers as it reaches the
-store; the store takes the list, whatever the outcome, and indexes it by file
+store. the store takes the list, whatever the outcome, and indexes it by file
 
 ### report_unfulfilled
 
@@ -345,7 +343,7 @@ pub fun drop_file(store: *DiagnosticStore, file_id: mach.base.source.FileId)
 ```
 
 drop every diagnostic located in one file, keeping the rest in order. a module refreshed
-in place re-reports its own load diagnostics, so the old ones go; a mark taken before the
+in place re-reports its own load diagnostics, so the old ones go. a mark taken before the
 drop is stale afterwards, as after a truncate
 
 | Parameter | |
@@ -374,7 +372,7 @@ keeping the rest in order, as drop_file does
 pub fun store_dnit(store: *DiagnosticStore)
 ```
 
-release a store and every diagnostic it holds; a nil store holds nothing and releases
+release a store and every diagnostic it holds. a nil store holds nothing and releases
 nothing
 
 ### len
@@ -383,7 +381,7 @@ nothing
 pub fun len(store: *DiagnosticStore) usize
 ```
 
-how many diagnostics `store` holds; a nil store, as a walk that reports nowhere has, holds none
+how many diagnostics `store` holds. a nil store, as a walk that reports nowhere has, holds none
 
 ### error_count
 
@@ -391,7 +389,7 @@ how many diagnostics `store` holds; a nil store, as a walk that reports nowhere 
 pub fun error_count(store: *DiagnosticStore) usize
 ```
 
-how many errors `store` counts; a nil store counts none
+how many errors `store` counts. a nil store counts none
 
 ### builder_init
 
@@ -407,7 +405,7 @@ a builder for a diagnostic of kind `k`
 pub fun builder_initf(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, file_id: mach.base.source.FileId, span: mach.base.source.Span, fmt: str, args: ...) res[DiagnosticBuilder, mach.base.fail.Fail]
 ```
 
-a builder for a diagnostic of kind `k` whose message is `fmt` formatted with `args`; a
+a builder for a diagnostic of kind `k` whose message is `fmt` formatted with `args`. a
 format the allocator refuses is a failure, never a substitute message
 
 ### format
@@ -416,7 +414,7 @@ format the allocator refuses is a failure, never a substitute message
 pub fun format(a: *std.allocator.Allocator, fmt: str, va: ...) res[str, mach.base.fail.Fail]
 ```
 
-`fmt` formatted with `va` into `a`, which owns the text; a refusal to format
+`fmt` formatted with `va` into `a`, which owns the text. a refusal to format
 is the failure instead
 
 ### join
@@ -425,7 +423,7 @@ is the failure instead
 pub fun join(a: *std.allocator.Allocator, va: ...) res[str, mach.base.fail.Fail]
 ```
 
-the texts `va` joined into `a`, which owns the result; a refusal to join is
+the texts `va` joined into `a`, which owns the result. a refusal to join is
 the failure instead
 
 ### text_retain
@@ -472,7 +470,7 @@ pub fun refusal_interned(itn: *mach.base.intern.Interner, a: *std.allocator.Allo
 ```
 
 `fail.refusal` of `op` with its text interned, so the failure outlives `a`'s
-storage; a failure that stands in for the text carries a static one and is
+storage. a failure that stands in for the text carries a static one and is
 returned as it is
 
 ### failure_builder
@@ -491,7 +489,7 @@ attaches anything more and commits it
 pub fun builder_dnit(b: *DiagnosticBuilder)
 ```
 
-release what a builder owns; a nil builder, or one already committed or released, owns
+release what a builder owns. a nil builder, or one already committed or released, owns
 nothing
 
 ### attach_note
@@ -528,7 +526,7 @@ attach a help line, copied through the builder's allocator
 pub fun attach_related(b: *DiagnosticBuilder, file_id: mach.base.source.FileId, span: mach.base.source.Span, label: str) err[mach.base.fail.Fail]
 ```
 
-a related place; a nil or empty label shows the place without one
+a related place. a nil or empty label shows the place without one
 
 ### attach_fix
 
@@ -570,7 +568,7 @@ but its origin, so a store rebuilt from its sources gives a report it held befor
 pub fun commit(b: *DiagnosticBuilder, store: *DiagnosticStore) err[mach.base.fail.Fail]
 ```
 
-hand the builder's diagnostic to the store; the builder is consumed whatever
+hand the builder's diagnostic to the store. the builder is consumed whatever
 the outcome. a warning the store silences or an expectation acknowledges is
 dropped, and so is a report the store already holds
 
@@ -617,7 +615,7 @@ pub fun reject(store: *DiagnosticStore, k: mach.base.diagnostic.kind.Kind, loc: 
 a pass past the front end rejects the program: the refusal is an error
 located at `loc` on the store and the pass answers `reported`, exactly as a
 front-end pass does, so rendering, the tally and the exit status derive from
-one list. an append the store refuses is an internal failure; a store wired
+one list. an append the store refuses is an internal failure. a store wired
 as nil is a compiler defect, and the text then stands as an internal failure
 rather than vanishing
 
@@ -627,16 +625,8 @@ rather than vanishing
 pub fun note_lost(store: *DiagnosticStore)
 ```
 
-count a diagnostic `store` could not take, which fails the build; the store is live, as `live`
+count a diagnostic `store` could not take, which fails the build. the store is live, as `live`
 holds
-
-### lost_count
-
-```mach
-pub fun lost_count(store: *DiagnosticStore) usize
-```
-
-how many diagnostics `store` could not take; a nil store lost none
 
 ### suggestion_build
 
@@ -725,7 +715,7 @@ pub fun encode(w: *mach.base.wire.Sink, store: *DiagnosticStore, sources: *Sourc
 write the store's diagnostics as bytes: their count, then per diagnostic its
 origin, its kind's key, location and message, then its notes, related places
 and fixes. a location is its file's path (absent as 0xFFFFFFFF), offset and
-length; a text is its length (absent as 0xFFFFFFFF) and bytes; every number
+length. a text is its length (absent as 0xFFFFFFFF) and bytes. every number
 little endian. a kind travels by its key, which never changes meaning
 
 ### decode
@@ -736,5 +726,6 @@ pub fun decode(r: *mach.base.wire.Source, sources: *SourceTable, into: *Diagnost
 
 read one store `encode` wrote and commit its diagnostics to `into`: false
 when the bytes are malformed or name a kind this compiler does not raise,
-which ends the read where it stands
+which ends the read where it stands. err when an allocation or a commit is
+refused
 

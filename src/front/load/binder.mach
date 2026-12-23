@@ -1,0 +1,411 @@
+# what binds each name at the scope of a module, as its syntax alone shows
+#
+# an `Index` files every declaration of a module that binds a name under the declaration list it
+# stands in, the module's own or one arm of a `$if` chain, and files a chain under each name an arm
+# of it binds at any depth. a lookup steps from `find` through `inside` and `past`: it answers the
+# first binder in declaration order and stops at each chain that may bind the name first, so the
+# caller decides which arm the lookup goes on in and no arm is searched twice.
+
+use std.collections.map;
+use collections_vector: std.collections.vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use A: std.allocator;
+#[testing]
+use std.allocator.page;
+
+#[testing]
+use mach.base.diagnostic;
+use mach.base.fail;
+use mach.base.intern;
+use base_source: mach.base.source;
+use mach.front.ast;
+use ast_decl:   mach.front.ast.decl;
+use ast_id:     mach.front.ast.id;
+use ast_module: mach.front.ast.module;
+#[testing]
+use mach.front.lexer;
+#[testing]
+use mach.front.parser;
+#[testing]
+use mach.front.parser.state;
+use front_path: mach.front.path;
+#[testing]
+use mach.report.phase;
+
+# the kinds of declaration a lookup takes for its name, a set of the KIND_ bits
+pub def Kinds: u8;
+
+pub val KIND_VAL: Kinds = 0x01;
+pub val KIND_DEF: Kinds = 0x02;
+# a `rec`, `uni`, `tag` or `fun`, which names itself
+pub val KIND_NOMINAL: Kinds = 0x04;
+pub val KIND_USE:     Kinds = 0x08;
+pub val KIND_FWD:     Kinds = 0x10;
+
+# no binder, where a lookup ends
+pub val NONE: u32 = 0xFFFFFFFF;
+
+# one declaration as a declaration list binds one name through it
+# ---
+# decl:  the declaration, or the `$if` chain an arm of which binds the name
+# kinds: what the declaration is, or what its arms bind the name as at any depth
+# chain: `decl` is a chain, which binds nothing itself
+# next:  the next binder of the name in the same list, NONE past the last
+# up:    the chain whose arm the list is, as it binds the name in the list around it, NONE in the
+#        module's own list
+# last:  the last binder of the name in the list, kept on the first
+pub rec Binder {
+    decl:  ast_id.DeclId;
+    kinds: Kinds;
+    chain: bool;
+    next:  u32;
+    up:    u32;
+    last:  u32;
+}
+
+# every module-scope binder of one module's syntax
+# ---
+# first:   the first binder of a name in a list, by the list's first place in the declaration id
+#          table and the name (see key)
+# binders: the binders, in the order the lists hold them
+# root:    where the module's own list starts in the declaration id table
+# built:   the index describes the module's current syntax
+pub rec Index {
+    first:   map.Map[u64, u32];
+    binders: collections_vector.Vector[Binder];
+    root:    u32;
+    built:   bool;
+}
+
+# a declaration list `build` is reading
+# ---
+# start: its first place in the declaration id table
+# at:    the next place to read
+# end:   the place past its last
+# chain: the chain it reached last, whose arms are read before its next declaration
+# arm:   the next arm of that chain, in the arm table
+# arms:  the arm past that chain's last
+rec List {
+    start: u32;
+    at:    u32;
+    end:   u32;
+    chain: ast_id.DeclId;
+    arm:   u32;
+    arms:  u32;
+}
+
+# the name a declaration binds at module scope, empty for one that binds none
+# ---
+# name:  the name's text
+# kinds: the kind that binds it
+rec Bound {
+    name:  base_source.Span;
+    kinds: Kinds;
+}
+
+# an index of nothing, not yet built
+# ---
+# alloc: what the index allocates from
+# ret:   the index
+pub fun init(alloc: *A.Allocator) Index {
+    ret Index{first: map.init[u64, u32](alloc), binders: collections_vector.init[Binder](alloc)};
+}
+
+# release what an index holds
+# ---
+# ix: the index, not usable after
+pub fun dnit(ix: *Index) {
+    map.dnit[u64, u32](?ix.first);
+    collections_vector.dnit[Binder](?ix.binders);
+}
+
+# forget the syntax an index was built from, for a module whose syntax is replaced
+# ---
+# ix: the index, which `build` fills again
+pub fun clear(ix: *Index) {
+    map.clear[u64, u32](?ix.first);
+    collections_vector.clear[Binder](?ix.binders);
+    ix.built = false;
+}
+
+# file every module-scope binder of a module, once for each syntax it has
+# ---
+# ix:     the index, left as it is when already built
+# itn:    where the names are interned
+# a:      the module's syntax
+# source: the module's text
+# ret:    ok, or the failure, which leaves the index empty
+pub fun build(ix: *Index, itn: *intern.Interner, a: *ast.Ast, source: str) err[fail.Fail] {
+    if (ix.built) { ret err[fail.Fail].ok{}; }
+    val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
+    if (sel opt_module.none) { ret err[fail.Fail].err{fail.message("module root not set on Ast")}; }
+    val err_filed: err[fail.Fail] = lists_file(ix, itn, a, source, opt_module.some.decls_start, opt_module.some.decls_len);
+    if (sel err_filed.err) {
+        clear(ix);
+        ret err_filed;
+    }
+    ix.root  = opt_module.some.decls_start;
+    ix.built = true;
+    ret err[fail.Fail].ok{};
+}
+
+# the first binder of a name in a module's own list
+# ---
+# ix:    the module's index
+# name:  the name
+# kinds: the kinds of declaration to take it from
+# ret:   the binder, a declaration of one of `kinds` or a chain an arm of which holds one, or NONE
+pub fun find(ix: *Index, name: intern.StrId, kinds: Kinds) u32 {
+    ret taken(ix, first_of(ix, ix.root, name), kinds);
+}
+
+# the first binder of a name in the arm a chain selects, or past the chain when the arm has none
+# ---
+# ix:    the module's index
+# at:    the chain, as a lookup of the name answered it
+# arm:   the arm of it the lookup goes on in
+# name:  the name
+# kinds: the kinds of declaration to take it from
+# ret:   the binder, or NONE
+pub fun inside(ix: *Index, at: u32, arm: *ast_decl.ComptimeBranch, name: intern.StrId, kinds: Kinds) u32 {
+    # an empty arm starts where the list after it does
+    if (arm.body_len != 0) {
+        val held: u32 = taken(ix, first_of(ix, arm.body_start, name), kinds);
+        if (held != NONE) { ret held; }
+    }
+    ret past(ix, at, kinds);
+}
+
+# the next binder of a name after a chain that binds it in no selected arm: in the chain's own
+# list, then after each chain around it
+# ---
+# ix:    the module's index
+# at:    the chain, as a lookup of the name answered it
+# kinds: the kinds of declaration to take the name from
+# ret:   the binder, or NONE
+pub fun past(ix: *Index, at: u32, kinds: Kinds) u32 {
+    var from: u32 = at;
+    for (from != NONE) {
+        val b:    Binder = ix.binders.data[from];
+        val next: u32    = taken(ix, b.next, kinds);
+        if (next != NONE) { ret next; }
+        from = b.up;
+    }
+    ret NONE;
+}
+
+# the first binder of one of `kinds` from `from` on in its list
+fun taken(ix: *Index, from: u32, kinds: Kinds) u32 {
+    var at: u32 = from;
+    for (at != NONE && (ix.binders.data[at].kinds & kinds) == 0) { at = ix.binders.data[at].next; }
+    ret at;
+}
+
+fun first_of(ix: *Index, start: u32, name: intern.StrId) u32 {
+    val k:         u64       = key(start, name);
+    val opt_first: opt[*u32] = map.get[u64, u32](?ix.first, ?k);
+    if (sel opt_first.none) { ret NONE; }
+    ret @opt_first.some;
+}
+
+# what the list starting at `start` files `name` under
+fun key(start: u32, name: intern.StrId) u64 {
+    ret (start::u64 << 32) | intern.str_index(name)::u64;
+}
+
+# read the module's list and every arm in it, in declaration order, the lists still open held in
+# `open` rather than on the stack so no depth of chains is refused
+fun lists_file(ix: *Index, itn: *intern.Interner, a: *ast.Ast, source: str, start: u32, len: u32) err[fail.Fail] {
+    var open: collections_vector.Vector[List] = collections_vector.init[List](ix.binders.a);
+    fin { collections_vector.dnit[List](?open); }
+    val err_root: err[fail.Fail] = list_open(?open, start, len);
+    if (sel err_root.err) { ret err_root; }
+    for (open.len > 0) {
+        val list: *List = ?open.data[open.len - 1];
+        if (list.arm < list.arms) {
+            val arm: ast_decl.ComptimeBranch = a.comptime_branches.data[list.arm];
+            list.arm = list.arm + 1;
+            val err_opened: err[fail.Fail] = list_open(?open, arm.body_start, arm.body_len);
+            if (sel err_opened.err) { ret err_opened; }
+            cnt;
+        }
+        if (list.at >= list.end) {
+            open.len = open.len - 1;
+            cnt;
+        }
+        val did:      ast_id.DeclId       = a.decl_ids.data[list.at];
+        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(a, did);
+        if (sel opt_decl.none) { ret err[fail.Fail].err{fail.message("DeclId out of range in a module's declarations")}; }
+        list.at = list.at + 1;
+        val d: *ast_decl.Decl = opt_decl.some;
+        if (d.kind == ast_decl.DECL_KIND_COMPTIME_IF) {
+            list.chain = did;
+            list.arm   = d.data.comptime_if.branches_start;
+            list.arms  = d.data.comptime_if.branches_start + d.data.comptime_if.branches_len;
+            cnt;
+        }
+        val b: Bound = bound_by(source, d);
+        if (b.name.len == 0) { cnt; }
+        val res_name: res[intern.StrId, A.Error] = intern.range_add(itn, source, b.name.offset, b.name.len);
+        if (sel res_name.err) { ret err[fail.Fail].err{fail.refused(res_name.err)}; }
+        val err_filed: err[fail.Fail] = file(ix, ?open, res_name.ok, did, b.kinds);
+        if (sel err_filed.err) { ret err_filed; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+fun list_open(open: *collections_vector.Vector[List], start: u32, len: u32) err[fail.Fail] {
+    val res_pushed: res[usize, A.Error] = collections_vector.push[List](open, List{start: start, at: start, end: start + len});
+    if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# file `did` under `name` in the innermost of the `open` lists, and the chain each list around it
+# is reading under the name in that list
+fun file(ix: *Index, open: *collections_vector.Vector[List], name: intern.StrId, did: ast_id.DeclId, kinds: Kinds) err[fail.Fail] {
+    var depth:     usize               = open.len - 1;
+    val res_filed: res[u32, fail.Fail] = append(ix, open.data[depth].start, name, Binder{decl: did, kinds: kinds});
+    if (sel res_filed.err) { ret err[fail.Fail].err{res_filed.err}; }
+    var inner: u32 = res_filed.ok;
+    for (depth > 0) {
+        depth = depth - 1;
+        val around: List = open.data[depth];
+        var at:     u32  = first_of(ix, around.start, name);
+        if (at != NONE) { at = ix.binders.data[at].last; }
+        if (at == NONE || !ast_id.decl_same(ix.binders.data[at].decl, around.chain)) {
+            val res_chain: res[u32, fail.Fail] = append(ix, around.start, name, Binder{decl: around.chain, chain: true});
+            if (sel res_chain.err) { ret err[fail.Fail].err{res_chain.err}; }
+            at = res_chain.ok;
+        }
+        ix.binders.data[inner].up = at;
+        # the chains further out already hold what this one does
+        if ((ix.binders.data[at].kinds & kinds) != 0) { brk; }
+        ix.binders.data[at].kinds = ix.binders.data[at].kinds | kinds;
+        inner                     = at;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# add `made` as the last binder of `name` in the list starting at `start`, and give its place
+fun append(ix: *Index, start: u32, name: intern.StrId, made: Binder) res[u32, fail.Fail] {
+    val at: u32 = ix.binders.len::u32;
+    made.next = NONE;
+    made.up   = NONE;
+    made.last = at;
+    val res_pushed: res[usize, A.Error] = collections_vector.push[Binder](?ix.binders, made);
+    if (sel res_pushed.err) { ret res[u32, fail.Fail].err{fail.refused(res_pushed.err)}; }
+    val first: u32 = first_of(ix, start, name);
+    if (first == NONE) {
+        val res_first: res[bool, A.Error] = map.insert[u64, u32](?ix.first, key(start, name), at);
+        if (sel res_first.err) { ret res[u32, fail.Fail].err{fail.refused(res_first.err)}; }
+        ret res[u32, fail.Fail].ok{at};
+    }
+    ix.binders.data[ix.binders.data[first].last].next = at;
+    ix.binders.data[first].last                       = at;
+    ret res[u32, fail.Fail].ok{at};
+}
+
+fun bound_by(source: str, d: *ast_decl.Decl) Bound {
+    if (d.kind == ast_decl.DECL_KIND_VAL) { ret Bound{name: d.data.bind.name, kinds: KIND_VAL}; }
+    if (d.kind == ast_decl.DECL_KIND_DEF) { ret Bound{name: d.data.def_.name, kinds: KIND_DEF}; }
+    if (d.kind == ast_decl.DECL_KIND_REC) { ret Bound{name: d.data.rec_.name, kinds: KIND_NOMINAL}; }
+    if (d.kind == ast_decl.DECL_KIND_UNI) { ret Bound{name: d.data.uni_.name, kinds: KIND_NOMINAL}; }
+    if (d.kind == ast_decl.DECL_KIND_TAG) { ret Bound{name: d.data.tag_.name, kinds: KIND_NOMINAL}; }
+    if (d.kind == ast_decl.DECL_KIND_FUN) { ret Bound{name: d.data.fun_.name, kinds: KIND_NOMINAL}; }
+    if (d.kind == ast_decl.DECL_KIND_USE) { ret Bound{name: import_name(source, d.data.use_.alias, d.data.use_.path), kinds: KIND_USE}; }
+    if (d.kind == ast_decl.DECL_KIND_FWD) { ret Bound{name: import_name(source, d.data.fwd_.alias, d.data.fwd_.path), kinds: KIND_FWD}; }
+    ret Bound{};
+}
+
+# the name an import binds: its alias, or its path's last segment
+fun import_name(source: str, alias: base_source.Span, path: base_source.Span) base_source.Span {
+    if (path.len == 0)  { ret path; }
+    if (alias.len != 0) { ret alias; }
+    ret front_path.leaf(source, path);
+}
+
+#[testing]
+val NESTED: str =
+    \\use a.first;
+    \\$if ($mach.version == "0") {
+    \\    $if ($mach.version == "1") { val first: u8 = 1; }
+    \\    $or { rec other { v: u8; } }
+    \\}
+    \\$or { fwd b.first; }
+    \\$if ($mach.version == "2") { }
+    \\def first: u8;
+    \\val first: u8 = 2;
+;
+
+# the index of `NESTED`, with its syntax in `a`
+#[testing]
+fun nested(ix: *Index, itn: *intern.Interner, a: *ast.Ast, alloc: *A.Allocator) bool {
+    var diags: diagnostic.DiagnosticStore = diagnostic.store_init(alloc);
+    fin { diagnostic.store_dnit(?diags); }
+    val res_stream: res[lexer.TokenStream, fail.Fail] = lexer.tokenize(NESTED, alloc, base_source.FILE_NIL);
+    if (sel res_stream.err) { ret false; }
+    var stream: lexer.TokenStream = res_stream.ok;
+    fin { lexer.dnit(alloc, ?stream); }
+    val res_status: res[phase.PhaseStatus, state.ParseFail] = parser.parse(?stream, a, itn, ?diags);
+    if (sel res_status.err || diags.items.len != 0) { ret false; }
+    val err_built: err[fail.Fail] = build(ix, itn, a, NESTED);
+    ret sel err_built.ok;
+}
+
+test find__stops_at_each_chain_that_may_bind_the_name_first {
+    var alloc:    A.Allocator;
+    val err_made: err[A.Error] = page.make(?alloc);
+    if (sel err_made.err) { ret 18; }
+    var itn: intern.Interner = intern.init(?alloc);
+    var a:   ast.Ast         = ast.init(?alloc, base_source.FILE_NIL);
+    var ix:  Index           = init(?alloc);
+    fin { intern.dnit(?itn); }
+    fin { ast.dnit(?a); }
+    fin { dnit(?ix); }
+    if (!nested(?ix, ?itn, ?a, ?alloc)) { ret 1; }
+    val res_first: res[intern.StrId, A.Error] = intern.add(?itn, "first");
+    val res_other: res[intern.StrId, A.Error] = intern.add(?itn, "other");
+    if (sel res_first.err) { ret 2; }
+    if (sel res_other.err) { ret 2; }
+    val first: intern.StrId = res_first.ok;
+    val other: intern.StrId = res_other.ok;
+
+    # every kind: the import stands before the chain
+    val used: u32 = find(?ix, first, KIND_VAL | KIND_USE | KIND_FWD);
+    if (used == NONE)                                                           { ret 3; }
+    if (ix.binders.data[used].chain || ix.binders.data[used].kinds != KIND_USE) { ret 4; }
+
+    # a constant: the outer chain, then the inner one in its first arm, then the one past them both
+    val outer: u32 = find(?ix, first, KIND_VAL);
+    if (outer == NONE || !ix.binders.data[outer].chain) { ret 5; }
+    val opt_outer: opt[*ast_decl.Decl] = ast.get_decl(?a, ix.binders.data[outer].decl);
+    if (sel opt_outer.none) { ret 6; }
+    val arms:  *ast_decl.ComptimeBranch = ?a.comptime_branches.data[opt_outer.some.data.comptime_if.branches_start];
+    val inner: u32                      = inside(?ix, outer, arms, first, KIND_VAL);
+    if (inner == NONE || inner == outer || !ix.binders.data[inner].chain) { ret 7; }
+    val opt_inner: opt[*ast_decl.Decl] = ast.get_decl(?a, ix.binders.data[inner].decl);
+    if (sel opt_inner.none) { ret 8; }
+    val deep:  *ast_decl.ComptimeBranch = ?a.comptime_branches.data[opt_inner.some.data.comptime_if.branches_start];
+    val bound: u32                      = inside(?ix, inner, deep, first, KIND_VAL);
+    if (bound == NONE || ix.binders.data[bound].chain) { ret 9; }
+    # the inner chain's second arm holds only the record, so the lookup goes on past both chains
+    val after: u32 = inside(?ix, inner, ?deep[1], first, KIND_VAL);
+    if (after == NONE || after == bound || ix.binders.data[after].chain) { ret 10; }
+    if (after != past(?ix, outer, KIND_VAL))                             { ret 11; }
+    if (past(?ix, after, KIND_VAL) != NONE)                              { ret 12; }
+
+    # a chain is no step for a name or kind none of its arms bind
+    if (find(?ix, other, KIND_VAL) != NONE)                        { ret 13; }
+    if (find(?ix, other, KIND_NOMINAL) == NONE)                    { ret 14; }
+    if (ix.binders.data[find(?ix, first, KIND_DEF)].chain)         { ret 15; }
+    if (inside(?ix, outer, ?arms[1], first, KIND_FWD) == NONE)     { ret 16; }
+    if (inside(?ix, outer, ?arms[1], other, KIND_NOMINAL) != NONE) { ret 17; }
+}

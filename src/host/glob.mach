@@ -9,12 +9,14 @@ use std.allocator.page;
 use collections_vector: std.collections.vector;
 use fs:                 std.filesystem;
 use io_error:           std.io.error;
-use system_os:          std.system.os;
+use std.io.stream;
+use system_os: std.system.os;
 use std.text.string.str_free;
 use std.types.bool.bool;
 use std.types.bool.false;
 use std.types.bool.true;
 use std.types.error.err;
+use std.types.option.opt;
 use types_path: std.types.path;
 use std.types.result.res;
 use std.types.size.usize;
@@ -178,56 +180,70 @@ fun walk(alloc: *A.Allocator, role: *Role, root: str, base_rel: str, pat: str, r
     ret err_walked;
 }
 
-# whether a pattern has an allowed shape: wildcards only in the last segment, no
-# two adjacent there, and at most one `**` directory segment before it
+# what a pattern of an allowed shape asks for
+# ---
+# dir_len:   the length of the directory the pattern starts with, 0 for the root itself
+# recursive: whether every directory beneath that one is walked too, as `**` asks
+# name_at:   where the pattern's last segment starts, which file names are matched against
+rec Pattern {
+    dir_len:   usize;
+    recursive: bool;
+    name_at:   usize;
+}
+
+# read a pattern: directories, an optional `**` as the last of them, and a last segment, never
+# empty, where alone a wildcard may be, never two adjacent. none for any other shape
+fun parse(pattern: str) opt[Pattern] {
+    val n: usize = str_len(pattern);
+    var p: Pattern;
+    var i: usize = 0;
+    for (i < n) {
+        if (pattern[i] == '/') { p.name_at = i + 1; }
+        i = i + 1;
+    }
+    # a pattern that ends in `/` names no file
+    if (p.name_at == n) { ret opt[Pattern].none{}; }
+
+    # the directory segments, empty ones passed over
+    var start: usize = 0;
+    for (start < p.name_at) {
+        var end:  usize = start;
+        var wild: bool  = false;
+        for (pattern[end] != '/') {
+            wild = wild || pattern[end] == '*';
+            end  = end + 1;
+        }
+        if (end > start) {
+            # nothing but the last segment comes after `**`
+            if (p.recursive)                                                            { ret opt[Pattern].none{}; }
+            if (end - start == 2 && pattern[start] == '*' && pattern[start + 1] == '*') { p.recursive = true; }
+            or (wild)                                                                   { ret opt[Pattern].none{}; }
+            or                                                                          { p.dir_len = end; }
+        }
+        start = end + 1;
+    }
+
+    i = p.name_at;
+    for (i + 1 < n) {
+        if (pattern[i] == '*' && pattern[i + 1] == '*') { ret opt[Pattern].none{}; }
+        i = i + 1;
+    }
+    ret opt[Pattern].some{p};
+}
+
+# whether a pattern has an allowed shape: wildcards only in the last segment, which is not
+# empty, no two adjacent there, and at most one `**` directory segment, right before it
 # ---
 # pattern: the pattern, relative to its root
 # ret:     true when the shape is allowed
 pub fun shape_ok(pattern: str) bool {
-    val n:           usize = str_len(pattern);
-    var final_start: usize = 0;
-    var j:           usize = 0;
-    for (j < n) {
-        if (pattern[j] == '/'::u8) { final_start = j + 1; }
-        j = j + 1;
-    }
-
-    var dstar: u32   = 0;
-    var i:     usize = 0;
-    for (i < final_start) {
-        var seg_end: usize = i;
-        for (seg_end < n && pattern[seg_end] != '/'::u8) { seg_end = seg_end + 1; }
-        val slen: usize = seg_end - i;
-        if (slen > 0) {
-            if (slen == 2 && pattern[i] == '*'::u8 && pattern[i + 1] == '*'::u8) { dstar = dstar + 1; }
-            or {
-                var k: usize = i;
-                for (k < seg_end) {
-                    if (pattern[k] == '*'::u8) { ret false; }
-                    k = k + 1;
-                }
-            }
-        }
-        i = seg_end + 1;
-    }
-    if (dstar > 1) { ret false; }
-
-    var f:         usize = final_start;
-    var prev_star: bool  = false;
-    for (f < n) {
-        if (pattern[f] == '*'::u8) {
-            if (prev_star) { ret false; }
-            prev_star = true;
-        }
-        or { prev_star = false; }
-        f = f + 1;
-    }
-    ret true;
+    val opt_parsed: opt[Pattern] = parse(pattern);
+    ret sel opt_parsed.some;
 }
 
-# the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them. a pattern with `**` walks every
-# directory beneath the part before it, skipping dot directories, and one without walks
-# only the directory its last segment is in
+# the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them.
+# a pattern with `**` walks every directory beneath the part before it, skipping dot directories,
+# and one without walks only the directory its last segment is in
 # ---
 # alloc:        owns the paths appended to `out`
 # role:         what the pattern is, as a refusal names it
@@ -236,49 +252,18 @@ pub fun shape_ok(pattern: str) bool {
 # out:          receives the matched paths, the caller's to free
 # ret:          ok, or the refusal of a directory that cannot be read, a symlink or a special entry
 pub fun expand(alloc: *A.Allocator, role: *Role, project_root: str, pattern: str, out: *collections_vector.Vector[str]) err[fail.Fail] {
-    val n:        usize = str_len(pattern);
-    var globstar: i64   = -1;
-    var i:        usize = 0;
-    for (i + 1 < n && globstar < 0) {
-        if (pattern[i] == '*'::u8 && pattern[i + 1] == '*'::u8) { globstar = i::i64; }
-        i = i + 1;
-    }
+    val opt_parsed: opt[Pattern] = parse(pattern);
+    if (sel opt_parsed.none) { ret err[fail.Fail].err{fail.message("glob: a pattern whose shape was never checked is expanded")}; }
+    val p: Pattern = opt_parsed.some;
 
-    if (globstar >= 0) {
-        val sp:       usize = globstar::usize;
-        var base_end: usize = sp;
-        if (base_end > 0 && pattern[base_end - 1] == '/'::u8) { base_end = base_end - 1; }
-        val res_base: res[str, types_string.StrError] = str_copy_slice(alloc, pattern, 0, base_end);
-        if (sel res_base.err) { ret err[fail.Fail].err{fail.message(fail.str_text(res_base.err))}; }
-        val base: str = res_base.ok;
-        fin { str_free(alloc, base); }
-        var pat_start: usize = sp + 2;
-        if (pat_start < n && pattern[pat_start] == '/'::u8) { pat_start = pat_start + 1; }
-        val res_pat: res[str, types_string.StrError] = str_copy_slice(alloc, pattern, pat_start, n - pat_start);
-        if (sel res_pat.err) { ret err[fail.Fail].err{fail.message(fail.str_text(res_pat.err))}; }
-        val pat: str = res_pat.ok;
-        fin { str_free(alloc, pat); }
-        var base_use: str = base;
-        if (str_is_empty(base)) { base_use = "."; }
-        ret walk(alloc, role, project_root, base_use, pat, true, out);
-    }
-
-    var last: i64 = -1;
-    i = 0;
-    for (i < n) {
-        if (pattern[i] == '/'::u8) { last = i::i64; }
-        i = i + 1;
-    }
-    if (last < 0) { ret walk(alloc, role, project_root, ".", pattern, false, out); }
-    val res_dir: res[str, types_string.StrError] = str_copy_slice(alloc, pattern, 0, last::usize);
+    val res_dir: res[str, types_string.StrError] = str_copy_slice(alloc, pattern, 0, p.dir_len);
     if (sel res_dir.err) { ret err[fail.Fail].err{fail.message(fail.str_text(res_dir.err))}; }
-    val dir: str = res_dir.ok;
-    fin { str_free(alloc, dir); }
-    val res_pat: res[str, types_string.StrError] = str_copy_slice(alloc, pattern, (last::usize) + 1, n - ((last::usize) + 1));
-    if (sel res_pat.err) { ret err[fail.Fail].err{fail.message(fail.str_text(res_pat.err))}; }
-    val pat: str = res_pat.ok;
-    fin { str_free(alloc, pat); }
-    ret walk(alloc, role, project_root, dir, pat, false, out);
+    fin { str_free(alloc, res_dir.ok); }
+    var dir: str = res_dir.ok;
+    if (str_is_empty(dir)) { dir = "."; }
+
+    # the last segment ends where the pattern does, so its text is a string of its own
+    ret walk(alloc, role, project_root, dir, ?pattern[p.name_at], p.recursive, out);
 }
 
 #[testing]
@@ -291,7 +276,7 @@ fun test_expand_one(alloc: *A.Allocator, pattern: str) str {
     val res_temp: res[fs.TempFile, fs.FsError] = fs.temp_create(alloc, "mach_glob");
     if (sel res_temp.err) { ret nil; }
     var tf: fs.TempFile = res_temp.ok;
-    fs.close(?tf.file);
+    stream.close(?tf.file);
     fs.remove_file(tf.path);
     fs.create_dir(tf.path, 0o755);
     val root: str = tf.path;
@@ -323,4 +308,27 @@ test expand__root_level_recursive_is_relative_to_the_root {
     page.make(?alloc);
     val got: str = test_expand_one(?alloc, "**/x*.mach");
     if (got == nil || !str_equals(got, "2026/xday01.mach")) { ret 1; }
+}
+
+test shape_ok__recursion_is_right_before_the_name {
+    if (!shape_ok("a/b/*.c"))   { ret 1; }
+    if (!shape_ok("a/**/*.c"))  { ret 2; }
+    if (!shape_ok("**/x*.c"))   { ret 3; }
+    if (!shape_ok("a/b.c"))     { ret 4; }
+    if (shape_ok("a/**/x/*.c")) { ret 5; }
+    if (shape_ok("**/x/a.c"))   { ret 6; }
+    if (shape_ok("**/**/*.c"))  { ret 7; }
+    if (shape_ok("a*/*.c"))     { ret 8; }
+    if (shape_ok("a/**"))       { ret 9; }
+    if (shape_ok("a/x**.c"))    { ret 10; }
+    if (shape_ok("a/**/"))      { ret 11; }
+}
+
+test expand__a_directory_before_the_name {
+    var alloc: A.Allocator;
+    page.make(?alloc);
+    val flat: str = test_expand_one(?alloc, "2026/*.mach");
+    if (flat == nil || !str_equals(flat, "2026/xday01.mach")) { ret 1; }
+    val deep: str = test_expand_one(?alloc, "2026/**/*.mach");
+    if (deep == nil || !str_equals(deep, "2026/xday01.mach")) { ret 2; }
 }

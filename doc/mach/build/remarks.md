@@ -27,7 +27,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.build.outcome`](outc
 | [`settle`](#settle) | put the remarks of `bo` in source order, by the place of what each is about, its kind, and the place of what stands against it, and drop a remark two cells gave of one module |
 | [`write`](#write) | write the remarks of `bo` to the remark file of the plan's project, replacing what an earlier build wrote there |
 | [`fields`](#fields) | the fields of a `remark` record, after its schema and type, in the order the record page lists them, the file of what it is about named `at_file` and that of what stands against its missing fact `against_file` |
-| [`read_dnit`](#read_dnit) | |
+| [`read_dnit`](#read_dnit) | release what `read` made, the file's text staying the caller's |
 | [`read`](#read-1) | read the records of a remark file's text, skipping a line of any other type or one that does not parse, as a newer compiler may add both |
 | [`value_is`](#value_is) | whether the value `v`, escaped as the `lines` encoding writes it, reads as `s` |
 | [`unescaped`](#unescaped) | `v`, a value as the `lines` encoding escapes it, with its escapes read, allocated through `a` |
@@ -139,6 +139,8 @@ what it is about named `at_file` and that of what stands against its missing fac
 ```mach
 pub fun read_dnit(r: *Read)
 ```
+
+release what `read` made, the file's text staying the caller's
 
 ### read
 

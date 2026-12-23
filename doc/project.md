@@ -33,15 +33,15 @@ generated reference prints it at the top of the area's page. Where an area has
 nothing to declare at its root, the root module holds that docstring alone.
 
 The areas are listed from the bottom up. A module imports from its own area and
-from the areas listed before it, never from one listed after it. The one
-exception is the ring described below the table.
+from the areas listed before it, never from one listed after it. The two
+exceptions are described below the table.
 
 | Area | What it is |
 | --- | --- |
 | `base/` | What every other area is written in: the allocation refusal, failures and diagnostics, interned strings and stores whose elements never move, source locations and the providers source text comes from, and plain utilities (array growth, checked arithmetic, 128-bit integers, floats, the binary codec, fingerprints, durations, the compiler's version). Nothing here knows the language or a build. |
 | `report/` | How running work reports itself: the status a phase ends with, the progress readout a command renders, and the results of a test run. |
 | `host/`, `host.mach` | The operating-system boundary: the primitives whose spelling differs by host, supervised child processes and their environment, directory listings, and how an output file reaches its final name. |
-| `session/`, `session.mach` | The state one compiler process keeps across its work: the session, the module table, the query database, what is retained between builds, and the files a build embeds. |
+| `session/`, `session.mach` | The state one compiler process keeps across its work: the session and the stores it hands a phase, the module table, the query database, what is retained between builds, and the files a build embeds. |
 | `type/`, `type.mach` | The type system: types, their kinds, fields and shapes, the queries over them, and deprecation notices. |
 | `target/`, `target.mach` | What a target is: its inputs and defaults, the resolved target, its facts, tags and baselines, and the capability each constant-time operation needs of it. |
 | `manifest/` | `mach.toml`: its schema and model, loading, the selection of targets, profiles and artifacts, templates, steps, and edits. |
@@ -51,27 +51,27 @@ exception is the ring described below the table.
 | `build/` | Running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests. |
 | `package/`, `package.mach` | Dependencies, behind `mach dep` and `mach init`: resolution, pins, pulling and verification. |
 | `tool/` | Whole-source tools built on the front end: the formatter, the migrator and the documentation generator. |
-| `skill/`, `skill.mach` | The agent skills `mach skill` serves: one Markdown file a skill, embedded into the executable, and the table that names each and says when an agent loads it. |
+| `skill/`, `skill.mach` | The agent skills `mach skill` serves, embedded into the executable: one Markdown file a skill, a directory of the same name for its references, and the tables that name each page and say when an agent loads it. A test holds every exported file under 24,000 bytes. |
 | `editor.mach` | The analysis surface the language server builds on: open buffers and whole projects analyzed for a tool. |
 | `lsp/`, `lsp.mach` | The language server `mach lsp` runs: the supervisor and its analysis worker, the transport, and one module per protocol feature. |
 | `cli/` | The command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress. |
 | `bin/` | The entry of the `mach` executable. |
 
-### The ring
+### Mutual imports
 
-`session`, `type`, `target` and `manifest` import each other, so the order of
-those four in the table is not a strict one.
+Both exceptions are `session` and an area listed after it that import each
+other.
 
-- The session holds the type store, and the type queries read the session
-  (`session` imports `type`, and `type/query/` imports `session`).
-- A target's facts are stated over type shapes (`target/facts` imports
-  `type/shape`), and the manifest is stated over targets.
-- An embedded file's path is expanded as a manifest template (`session/embed`
-  imports `manifest/template`), and the manifest's model records the query
-  database's revision of its source (`manifest/model` imports `session/query`).
+- `session` and `type`: the session holds the type store and its facts
+  (`session` imports `type`), and a nominal type names its module by the
+  identity the module table gives it (`type` imports `session/module`).
+- `session` and `manifest`: an embedded file's path is expanded as a manifest
+  template (`session/embed` imports `manifest/template`), and the manifest's
+  model records the query database's revision of its source (`manifest/model`
+  imports `session/query`).
 
-No other pair of areas imports each other. A change that would add a second
-ring belongs in a lower area or is shaped wrong.
+`target` is in neither pair. No other pair of areas imports each other. A change
+that would add a third pair belongs in a lower area or is shaped wrong.
 
 ## Where a module goes
 

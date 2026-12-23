@@ -10,7 +10,7 @@ not read, and fixes the array's length to the file's size.
 
 Source: [`src/front/sema/embed.mach`](../../../../src/front/sema/embed.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.sema.context`](context.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.sema.context`](context.md).
 
 | Functions | |
 | :--- | :--- |
@@ -23,7 +23,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast.decl`](
 ### resolve_one
 
 ```mach
-pub fun resolve_one(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, d: *mach.front.ast.decl.Decl,
+pub fun resolve_one(sc: *mach.front.sema.context.SemaContext, d: *mach.front.ast.decl.Decl,
     attr: *mach.front.ast.decl.Attribute) err[mach.base.fail.Fail]
 ```
 
@@ -34,7 +34,6 @@ inferred lengths are marked failed so its uses say nothing more
 | Parameter | |
 | :--- | :--- |
 | `sc` | the sema context of the module being typed |
-| `did` | the declaration's id |
 | `d` | the declaration carrying the attribute |
 | `attr` | the `embed` attribute |
 | **returns** | ok when the declaration was resolved or refused with a diagnostic, an error when the load recorded no path for the argument or the path could not be recorded |

@@ -1,0 +1,427 @@
+# what a constant's declared type tells a load, which has syntax and no types
+#
+# a gate computes with the width and sign the program declared, so a type is followed through its
+# `def`s, across `use` and `fwd`, to the primitive its chain ends at. the modules a chain leads
+# through are read through `Modules`, which the loader answers, so nothing here loads or decides.
+
+use std.collections.set;
+use collections_vector: std.collections.vector;
+use std.text.string.str_free;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.view.view;
+
+use A: std.allocator;
+
+use mach.base.diagnostic;
+use mach.base.fail;
+use mach.base.intern;
+use base_source: mach.base.source;
+use mach.base.stack;
+use mach.front.ast;
+use ast_decl:       mach.front.ast.decl;
+use ast_id:         mach.front.ast.id;
+use ast_type:       mach.front.ast.type;
+use comptime_value: mach.front.comptime.value;
+use front_path:     mach.front.path;
+use mach.session.module;
+use type_kind: mach.type.kind;
+use type_prim: mach.type.prim;
+
+# a name of a module's public surface
+# ---
+# module: the module
+# name:   the name
+pub rec Member {
+    module: module.ModuleId;
+    name:   intern.StrId;
+}
+
+# what a name at a module's scope means to a type that names it
+# ---
+# none:       nothing a type is read through
+# definition: a `def`, by the type it names
+# nominal:    a `rec`, `uni`, `tag` or `fun`, by its declaration
+# module:     a module an import binds
+# member:     a name of another module an import binds
+pub tag Meaning: u8 {
+    none;
+    definition: ast_id.TypeId;
+    nominal:    ast_id.DeclId;
+    module:     module.ModuleId;
+    member:     Member;
+}
+
+# the modules a walk reads, as the loader holds them
+# ---
+# ctx:      what the functions below are called with
+# alloc:    what a walk allocates from
+# interner: where names and messages are interned
+# syntax:   a module's syntax
+# source:   a module's text
+# meaning:  what a name means in a module: at its own scope, or in its public surface when the flag
+#           is false
+# nested:   the refusal of a type at a place that nests too deeply to walk
+pub rec Modules {
+    ctx:      ptr;
+    alloc:    *A.Allocator;
+    interner: *intern.Interner;
+    syntax:   fun(ptr, module.ModuleId) *ast.Ast;
+    source:   fun(ptr, module.ModuleId) res[str, fail.Fail];
+    meaning:  fun(ptr, module.ModuleId, intern.StrId, bool) res[Meaning, fail.Fail];
+    nested:   fun(ptr, module.ModuleId, base_source.Span) fail.Fail;
+}
+
+# a name a walk looks up in a module: its own scope when `local`, else its public surface
+rec Entered {
+    module: module.ModuleId;
+    name:   intern.StrId;
+    local:  bool;
+}
+
+# one walk from a declared type to the type its chain ends at
+# ---
+# modules: the modules it reads
+# steps:   the type spellings the chain passes through, for the refusal that names it
+# entered: the names it looked up, each read once
+pub rec Walk {
+    modules: *Modules;
+    steps:   collections_vector.Vector[intern.StrId];
+    entered: set.Set[Entered];
+}
+
+# how a declared type ends
+# ---
+# unread:  not readable from syntax, a computed type or a name the loaded modules do not bind yet
+# integer: at an integer primitive
+# array:   at an array, which a string literal initializes with its bytes
+# other:   at a record, pointer, float or other type that is no integer
+pub tag End: u8 {
+    unread;
+    integer: comptime_value.IntShape;
+    array;
+    other;
+}
+
+# how a constant's declared type reads its initializer
+# ---
+# spelled: at the type the annotation spells or its chain ends at
+# unread:  untyped, and type checking decides it
+# refused: an integer value is refused to every gate, since the chain ends at no integer
+pub tag Reading: u8 {
+    spelled: comptime_value.Expected;
+    unread;
+    refused;
+}
+
+# a walk that has read nothing
+# ---
+# modules: the modules it reads, held until `dnit`
+# ret:     the walk
+pub fun walk(modules: *Modules) Walk {
+    ret Walk{modules: modules, steps: collections_vector.init[intern.StrId](modules.alloc), entered: set.init[Entered](modules.alloc)};
+}
+
+# release what a walk holds
+# ---
+# w: the walk, not usable after
+pub fun dnit(w: *Walk) {
+    collections_vector.dnit[intern.StrId](?w.steps);
+    set.dnit[Entered](?w.entered);
+}
+
+# how the declared type `ty` of a constant reads its value: a primitive's name as spelled, and any
+# other name as its `def` chain ends, whose steps `w` keeps for `value`
+# ---
+# w:   the walk
+# mid: the constant's module
+# ty:  its declared type, TYPE_NIL for none
+# ret: how it reads, or the failure
+pub fun reading(w: *Walk, mid: module.ModuleId, ty: ast_id.TypeId) res[Reading, fail.Fail] {
+    val a:          *ast.Ast            = w.modules.syntax(w.modules.ctx, mid);
+    val res_source: res[str, fail.Fail] = w.modules.source(w.modules.ctx, mid);
+    if (sel res_source.err)                     { ret res[Reading, fail.Fail].err{res_source.err}; }
+    if (!names_def_chain(a, res_source.ok, ty)) { ret res[Reading, fail.Fail].ok{Reading.spelled{comptime_value.expected_spelled(a, res_source.ok, ty)}}; }
+    val res_end: res[End, fail.Fail] = type_end(w, mid, ty);
+    if (sel res_end.err)        { ret res[Reading, fail.Fail].err{res_end.err}; }
+    if (sel res_end.ok.integer) { ret res[Reading, fail.Fail].ok{Reading.spelled{comptime_value.Expected.integer{res_end.ok.integer}}}; }
+    if (sel res_end.ok.unread)  { ret res[Reading, fail.Fail].ok{Reading.unread{}}; }
+    ret res[Reading, fail.Fail].ok{Reading.refused{}};
+}
+
+# the type a reading gives the initializer to be evaluated at
+# ---
+# r:   the reading
+# ret: the type, none where the load reads no number type
+pub fun expected(r: Reading) comptime_value.Expected {
+    if (sel r.spelled) { ret r.spelled; }
+    ret comptime_value.Expected.none{};
+}
+
+# the value a constant holds. an integer its type refuses holds the refusal reading it gives
+# ---
+# w:    the walk that read its type
+# name: the constant
+# r:    how its type reads
+# v:    the value of its initializer
+# ret:  the value as declared, or the failure
+pub fun value(w: *Walk, name: intern.StrId, r: Reading, v: comptime_value.CTValue) res[comptime_value.CTValue, fail.Fail] {
+    if (sel r.spelled)                        { ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.declared_at(v, r.spelled)}; }
+    if (v.kind != comptime_value.CT_KIND_INT) { ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.declared_at(v, comptime_value.Expected.none{})}; }
+    if (sel r.unread)                         { ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.untyped(v)}; }
+    val res_message: res[intern.StrId, fail.Fail] = non_integer_message(w, name);
+    if (sel res_message.err) { ret res[comptime_value.CTValue, fail.Fail].err{res_message.err}; }
+    ret res[comptime_value.CTValue, fail.Fail].ok{comptime_value.non_integer(res_message.ok)};
+}
+
+# how the declared type `ty` of module `mid` ends: a `def` chain is followed across `use` and `fwd`
+# to the type it names, and a `^` is looked through
+# ---
+# w:   the walk, whose steps take each spelling the chain passes through
+# mid: the module that spells the type
+# ty:  the type, TYPE_NIL for none
+# ret: how it ends, or the failure
+pub fun type_end(w: *Walk, mid: module.ModuleId, ty: ast_id.TypeId) res[End, fail.Fail] {
+    if (ast_id.type_is_nil(ty)) { ret res[End, fail.Fail].ok{End.unread{}}; }
+    val res_source: res[str, fail.Fail] = w.modules.source(w.modules.ctx, mid);
+    if (sel res_source.err) { ret res[End, fail.Fail].err{res_source.err}; }
+    val source:    str                 = res_source.ok;
+    val opt_found: opt[*ast_type.Type] = ast.get_type(w.modules.syntax(w.modules.ctx, mid), ty);
+    if (sel opt_found.none) { ret res[End, fail.Fail].err{fail.message("declared TypeId out of range")}; }
+    var copied: ast_type.Type  = @opt_found.some;
+    val t:      *ast_type.Type = ?copied;
+    if (stack.exhausted())                   { ret res[End, fail.Fail].err{w.modules.nested(w.modules.ctx, mid, t.span)}; }
+    if (t.kind == ast_type.TYPE_KIND_SECRET) { ret type_end(w, mid, t.data.secret.inner); }
+
+    val res_step: res[intern.StrId, A.Error] = intern.range_add(w.modules.interner, source, t.span.offset, t.span.len);
+    if (sel res_step.err) { ret res[End, fail.Fail].err{fail.refused(res_step.err)}; }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[intern.StrId](?w.steps, res_step.ok);
+    if (sel res_pushed.err) { ret res[End, fail.Fail].err{fail.refused(res_pushed.err)}; }
+
+    if (t.kind == ast_type.TYPE_KIND_PTR || t.kind == ast_type.TYPE_KIND_ARRAY || t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY
+        || t.kind == ast_type.TYPE_KIND_FUN || t.kind == ast_type.TYPE_KIND_REC || t.kind == ast_type.TYPE_KIND_UNI) {
+        if (t.kind == ast_type.TYPE_KIND_ARRAY) { ret res[End, fail.Fail].ok{End.array{}}; }
+        ret res[End, fail.Fail].ok{End.other{}};
+    }
+    if (t.kind != ast_type.TYPE_KIND_NAMED) { ret res[End, fail.Fail].ok{End.unread{}}; }
+    # a def is never generic, so a name taking arguments is a record, union or tag
+    if (t.data.named.args_len != 0) { ret res[End, fail.Fail].ok{End.other{}}; }
+
+    val path: base_source.Span = t.data.named.name;
+    if (front_path.prefix(source, path).len == 0) {
+        # a vector spelling names a type as a primitive does, and no vector is an integer
+        val opt_spelled: opt[str] = intern.get(w.modules.interner, res_step.ok);
+        if (sel opt_spelled.some) {
+            if (type_prim.is_vector_spelling(opt_spelled.some)) { ret res[End, fail.Fail].ok{End.other{}}; }
+        }
+        val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[path.offset], path.len));
+        if (sel opt_prim.some) {
+            val pd: type_prim.PrimDesc = type_prim.prim_desc(opt_prim.some);
+            if (pd.class != type_prim.PRIM_CLASS_INT) { ret res[End, fail.Fail].ok{End.other{}}; }
+            ret res[End, fail.Fail].ok{End.integer{comptime_value.IntShape{width: pd.width, signed: pd.signed}}};
+        }
+    }
+    val res_owner: res[opt[module.ModuleId], fail.Fail] = qualifier_module(w.modules, mid, source, front_path.prefix(source, path));
+    if (sel res_owner.err)     { ret res[End, fail.Fail].err{res_owner.err}; }
+    if (sel res_owner.ok.none) { ret res[End, fail.Fail].ok{End.unread{}}; }
+    val leaf:     base_source.Span           = front_path.leaf(source, path);
+    val res_leaf: res[intern.StrId, A.Error] = intern.range_add(w.modules.interner, source, leaf.offset, leaf.len);
+    if (sel res_leaf.err) { ret res[End, fail.Fail].err{fail.refused(res_leaf.err)}; }
+    val local: bool = front_path.prefix(source, path).len == 0;
+    ret name_end(w, res_owner.ok.some, res_leaf.ok, local);
+}
+
+# the type a name binds in a module: its own scope when `local`, else its public surface
+fun name_end(w: *Walk, mid: module.ModuleId, name: intern.StrId, local: bool) res[End, fail.Fail] {
+    # a def chain that comes back to a name is a cycle, which type checking reports
+    val res_new: res[bool, fail.Fail] = enter(?w.entered, mid, name, local);
+    if (sel res_new.err) { ret res[End, fail.Fail].err{res_new.err}; }
+    if (!res_new.ok)     { ret res[End, fail.Fail].ok{End.unread{}}; }
+    val res_meaning: res[Meaning, fail.Fail] = w.modules.meaning(w.modules.ctx, mid, name, local);
+    if (sel res_meaning.err) { ret res[End, fail.Fail].err{res_meaning.err}; }
+    val b: Meaning = res_meaning.ok;
+    if (sel b.definition) { ret type_end(w, mid, b.definition); }
+    if (sel b.nominal)    { ret res[End, fail.Fail].ok{End.other{}}; }
+    if (sel b.member)     { ret name_end(w, b.member.module, b.member.name, false); }
+    ret res[End, fail.Fail].ok{End.unread{}};
+}
+
+# whether a declared type holds a secret as far as its syntax shows: a `^` in its spelling, in a
+# type argument, an element, or a field or case of a type it names, followed through `def`s across
+# `use` and `fwd`. a pointer's pointee is not the value's storage
+# ---
+# modules: the modules it reads
+# mid:     the module that spells the type
+# ty:      the type, TYPE_NIL for none
+# ret:     whether it holds one, or the failure
+pub fun secret(modules: *Modules, mid: module.ModuleId, ty: ast_id.TypeId) res[bool, fail.Fail] {
+    var entered: set.Set[Entered] = set.init[Entered](modules.alloc);
+    fin { set.dnit[Entered](?entered); }
+    ret secret_in(modules, ?entered, mid, ty);
+}
+
+# the message that refuses a gate a constant whose type is no integer, naming the chain the walk
+# followed to it
+# ---
+# w:    the walk that found how the type ends
+# name: the constant
+# ret:  the message, interned, or the failure
+pub fun non_integer_message(w: *Walk, name: intern.StrId) res[intern.StrId, fail.Fail] {
+    val opt_name_text: opt[str] = intern.get(w.modules.interner, name);
+    if (sel opt_name_text.none) { ret res[intern.StrId, fail.Fail].err{fail.message("constant name is not interned")}; }
+    var chain: str = nil;
+    var i:     u32 = 0;
+    for (i::usize < w.steps.len) {
+        val opt_step: opt[str] = intern.get(w.modules.interner, w.steps.data[i]);
+        if (sel opt_step.none) { ret res[intern.StrId, fail.Fail].err{fail.message("def chain step is not interned")}; }
+        var res_next: res[str, fail.Fail];
+        if (chain == nil)     { res_next = diagnostic.format(w.modules.alloc, "`{}`", opt_step.some); }
+        or                    { res_next = diagnostic.format(w.modules.alloc, "{} -> `{}`", chain, opt_step.some); }
+        if (chain != nil)     { str_free(w.modules.alloc, chain); }
+        if (sel res_next.err) { ret res[intern.StrId, fail.Fail].err{res_next.err}; }
+        chain = res_next.ok;
+        i     = i + 1;
+    }
+    var res_msg: res[str, fail.Fail];
+    if (w.steps.len == 1) {
+        res_msg = diagnostic.format(w.modules.alloc, "`{}` cannot be read by a gate, because its type {} is not an integer primitive",
+            opt_name_text.some, chain);
+    }
+    or {
+        res_msg = diagnostic.format(w.modules.alloc,
+            "`{}` cannot be read by a gate, because its type follows the def chain {} to a type that is not an integer primitive",
+            opt_name_text.some, chain);
+    }
+    if (chain != nil)    { str_free(w.modules.alloc, chain); }
+    if (sel res_msg.err) { ret res[intern.StrId, fail.Fail].err{res_msg.err}; }
+    val res_interned: res[intern.StrId, A.Error] = intern.add(w.modules.interner, res_msg.ok);
+    str_free(w.modules.alloc, res_msg.ok);
+    if (sel res_interned.err) { ret res[intern.StrId, fail.Fail].err{fail.refused(res_interned.err)}; }
+    ret res[intern.StrId, fail.Fail].ok{res_interned.ok};
+}
+
+# a declared type that is a name no primitive spells, so only its def chain types the value
+fun names_def_chain(a: *ast.Ast, source: str, ty: ast_id.TypeId) bool {
+    if (ast_id.type_is_nil(ty)) { ret false; }
+    val opt_found: opt[*ast_type.Type] = ast.get_type(a, ty);
+    if (sel opt_found.none) { ret false; }
+    val t: *ast_type.Type = opt_found.some;
+    if (t.kind == ast_type.TYPE_KIND_SECRET)                              { ret names_def_chain(a, source, t.data.secret.inner); }
+    if (t.kind != ast_type.TYPE_KIND_NAMED || t.data.named.args_len != 0) { ret false; }
+    val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[t.data.named.name.offset], t.data.named.name.len));
+    ret sel opt_prim.none;
+}
+
+# every cycle among declared types, through a def, a field, a case or a type argument, passes
+# through a name, so a walk that looks each name up once reads each declaration once. a name
+# met again adds nothing: a cycle binds no type and holds no secret its first visit missed
+fun enter(entered: *set.Set[Entered], mid: module.ModuleId, name: intern.StrId, local: bool) res[bool, fail.Fail] {
+    val res_new: res[bool, A.Error] = set.insert[Entered](entered, Entered{module: mid, name: name, local: local});
+    if (sel res_new.err) { ret res[bool, fail.Fail].err{fail.refused(res_new.err)}; }
+    ret res[bool, fail.Fail].ok{res_new.ok};
+}
+
+# the module a qualified type's prefix names: its first segment is a module this
+# one imports, and each further segment a module the previous one forwards
+fun qualifier_module(ms: *Modules, mid: module.ModuleId, source: str, prefix: base_source.Span) res[opt[module.ModuleId], fail.Fail] {
+    if (prefix.len == 0) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].some{mid}}; }
+    var owner:  module.ModuleId = mid;
+    var local:  bool            = true;
+    var cursor: usize           = prefix.offset;
+    for (cursor < prefix.offset + prefix.len) {
+        val segment: base_source.Span = front_path.next(source, prefix, ?cursor);
+        if (segment.len == 0) { brk; }
+        val res_seg: res[intern.StrId, A.Error] = intern.range_add(ms.interner, source, segment.offset, segment.len);
+        if (sel res_seg.err) { ret res[opt[module.ModuleId], fail.Fail].err{fail.refused(res_seg.err)}; }
+        val res_meaning: res[Meaning, fail.Fail] = ms.meaning(ms.ctx, owner, res_seg.ok, local);
+        if (sel res_meaning.err)        { ret res[opt[module.ModuleId], fail.Fail].err{res_meaning.err}; }
+        if (!sel res_meaning.ok.module) { ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].none{}}; }
+        owner = res_meaning.ok.module;
+        local = false;
+    }
+    ret res[opt[module.ModuleId], fail.Fail].ok{opt[module.ModuleId].some{owner}};
+}
+
+fun secret_in(ms: *Modules, entered: *set.Set[Entered], mid: module.ModuleId, ty: ast_id.TypeId) res[bool, fail.Fail] {
+    if (ast_id.type_is_nil(ty)) { ret res[bool, fail.Fail].ok{false}; }
+    val a:         *ast.Ast            = ms.syntax(ms.ctx, mid);
+    val opt_found: opt[*ast_type.Type] = ast.get_type(a, ty);
+    if (sel opt_found.none) { ret res[bool, fail.Fail].err{fail.message("declared TypeId out of range")}; }
+    var copied: ast_type.Type  = @opt_found.some;
+    val t:      *ast_type.Type = ?copied;
+    if (stack.exhausted())                          { ret res[bool, fail.Fail].err{ms.nested(ms.ctx, mid, t.span)}; }
+    if (t.kind == ast_type.TYPE_KIND_SECRET)        { ret res[bool, fail.Fail].ok{true}; }
+    if (t.kind == ast_type.TYPE_KIND_ARRAY)         { ret secret_in(ms, entered, mid, t.data.array.element); }
+    if (t.kind == ast_type.TYPE_KIND_RUNTIME_ARRAY) { ret secret_in(ms, entered, mid, t.data.runtime.element); }
+    if (t.kind == ast_type.TYPE_KIND_REC)           { ret fields_secret(ms, entered, mid, t.data.rec_.fields_start, t.data.rec_.fields_len); }
+    if (t.kind == ast_type.TYPE_KIND_UNI)           { ret fields_secret(ms, entered, mid, t.data.uni_.fields_start, t.data.uni_.fields_len); }
+    if (t.kind != ast_type.TYPE_KIND_NAMED)         { ret res[bool, fail.Fail].ok{false}; }
+    var i: u32 = 0;
+    for (i < t.data.named.args_len) {
+        val res_arg: res[bool, fail.Fail] = secret_in(ms, entered, mid, a.type_ids.data[t.data.named.args_start + i]);
+        if (sel res_arg.err) { ret res_arg; }
+        if (res_arg.ok)      { ret res_arg; }
+        i = i + 1;
+    }
+    val res_source: res[str, fail.Fail] = ms.source(ms.ctx, mid);
+    if (sel res_source.err) { ret res[bool, fail.Fail].err{res_source.err}; }
+    val source: str              = res_source.ok;
+    val path:   base_source.Span = t.data.named.name;
+    if (front_path.prefix(source, path).len == 0) {
+        val opt_prim: opt[type_kind.TypeKind] = type_prim.prim_from_view(view(?source[path.offset], path.len));
+        if (sel opt_prim.some) { ret res[bool, fail.Fail].ok{false}; }
+    }
+    val res_owner: res[opt[module.ModuleId], fail.Fail] = qualifier_module(ms, mid, source, front_path.prefix(source, path));
+    if (sel res_owner.err)     { ret res[bool, fail.Fail].err{res_owner.err}; }
+    if (sel res_owner.ok.none) { ret res[bool, fail.Fail].ok{false}; }
+    val leaf:     base_source.Span           = front_path.leaf(source, path);
+    val res_leaf: res[intern.StrId, A.Error] = intern.range_add(ms.interner, source, leaf.offset, leaf.len);
+    if (sel res_leaf.err) { ret res[bool, fail.Fail].err{fail.refused(res_leaf.err)}; }
+    ret name_secret(ms, entered, res_owner.ok.some, res_leaf.ok, front_path.prefix(source, path).len == 0);
+}
+
+fun name_secret(ms: *Modules, entered: *set.Set[Entered], mid: module.ModuleId, name: intern.StrId, local: bool) res[bool, fail.Fail] {
+    val res_new: res[bool, fail.Fail] = enter(entered, mid, name, local);
+    if (sel res_new.err) { ret res_new; }
+    if (!res_new.ok)     { ret res[bool, fail.Fail].ok{false}; }
+    val res_meaning: res[Meaning, fail.Fail] = ms.meaning(ms.ctx, mid, name, local);
+    if (sel res_meaning.err) { ret res[bool, fail.Fail].err{res_meaning.err}; }
+    val b: Meaning = res_meaning.ok;
+    if (sel b.definition) { ret secret_in(ms, entered, mid, b.definition); }
+    if (sel b.member)     { ret name_secret(ms, entered, b.member.module, b.member.name, false); }
+    if (!sel b.nominal)   { ret res[bool, fail.Fail].ok{false}; }
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(ms.syntax(ms.ctx, mid), b.nominal);
+    if (sel opt_decl.none) { ret res[bool, fail.Fail].err{fail.message("a nominal's DeclId is out of range")}; }
+    val d: *ast_decl.Decl = opt_decl.some;
+    if (d.kind == ast_decl.DECL_KIND_REC) { ret fields_secret(ms, entered, mid, d.data.rec_.fields_start, d.data.rec_.fields_len); }
+    if (d.kind == ast_decl.DECL_KIND_UNI) { ret fields_secret(ms, entered, mid, d.data.uni_.fields_start, d.data.uni_.fields_len); }
+    if (d.kind != ast_decl.DECL_KIND_TAG) { ret res[bool, fail.Fail].ok{false}; }
+    val start: u32 = d.data.tag_.cases_start;
+    val len:   u32 = d.data.tag_.cases_len;
+    var i:     u32 = 0;
+    for (i < len) {
+        val payload:  ast_id.TypeId        = ms.syntax(ms.ctx, mid).tag_cases.data[start + i].payload;
+        val res_held: res[bool, fail.Fail] = secret_in(ms, entered, mid, payload);
+        if (sel res_held.err) { ret res_held; }
+        if (res_held.ok)      { ret res_held; }
+        i = i + 1;
+    }
+    ret res[bool, fail.Fail].ok{false};
+}
+
+fun fields_secret(ms: *Modules, entered: *set.Set[Entered], mid: module.ModuleId, start: u32, len: u32) res[bool, fail.Fail] {
+    var i: u32 = 0;
+    for (i < len) {
+        val ty:       ast_id.TypeId        = ms.syntax(ms.ctx, mid).typed_names.data[start + i].ty;
+        val res_held: res[bool, fail.Fail] = secret_in(ms, entered, mid, ty);
+        if (sel res_held.err) { ret res_held; }
+        if (res_held.ok)      { ret res_held; }
+        i = i + 1;
+    }
+    ret res[bool, fail.Fail].ok{false};
+}

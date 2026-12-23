@@ -14,7 +14,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`BuildSeverity`](#buildseverity) | `def` |  |
+| [`BuildSeverity`](#buildseverity) | `def` | how badly a build stood, ordered from best to worst |
 | [`BuildOutcome`](#buildoutcome) | `rec` | what a build produced |
 | [`Point`](#point) | `rec` | a place in a source file a remark names: the one byte there |
 | [`Remark`](#remark) | `rec` | one remark of a build, as its record and its text show it (`mach.compile.remark`) |
@@ -23,14 +23,14 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 | Functions | |
 | :--- | :--- |
 | [`outcome_init`](#outcome_init) | an empty outcome whose records `oa` will own |
-| [`outcome_dnit`](#outcome_dnit) | release an outcome and everything it recorded; nil is a no-op |
-| [`record_artifact`](#record_artifact) | every record_* copies what it stores into the outcome's allocator; a refused copy or push leaves the outcome exactly as it was and releases the copies made before the refusal |
-| [`record_test`](#record_test) | t's text is borrowed; the outcome keeps its own copy |
+| [`outcome_dnit`](#outcome_dnit) | release an outcome and everything it recorded |
+| [`record_artifact`](#record_artifact) | every record_* copies what it stores into the outcome's allocator |
+| [`record_test`](#record_test) | t's text is borrowed |
 | [`remark_dnit`](#remark_dnit) | give back what a remark the outcome holds owns through `a`, the outcome's allocator |
-| [`record_remark`](#record_remark) | r's texts but its kind, cause and fact, which are static, are borrowed; the outcome keeps its own copies |
-| [`record_declassified`](#record_declassified) | d's texts are borrowed; the outcome keeps its own copies |
+| [`record_remark`](#record_remark) | r's texts but its kind, cause and fact, which are static, are borrowed |
+| [`record_declassified`](#record_declassified) | d's texts are borrowed |
 | [`severity_of`](#severity_of) | the build severity a failure stands at |
-| [`fold_fail`](#fold_fail) | a reported or user failure is the user's; the severity never regresses |
+| [`fold_fail`](#fold_fail) | a reported or user failure is the user's |
 | [`merge`](#merge) | capacity is reserved for all three transfers before any element moves, so a refused reservation leaves both outcomes exactly as they were |
 
 ---
@@ -52,6 +52,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.testrun`](../
 pub def BuildSeverity: u8
 ```
 
+how badly a build stood, ordered from best to worst
+
 ### BuildOutcome
 
 ```mach
@@ -71,7 +73,7 @@ way, failures and diagnostics included, went to the build's readout sink
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `severity` | `BuildSeverity` | the worst standing recorded, BUILD_OK to BUILD_INTERNAL; ordered, compared with > |
+| `severity` | `BuildSeverity` | the worst standing recorded, BUILD_OK to BUILD_INTERNAL. ordered, compared with > |
 | `artifacts` | `Vector[Artifact]` | the outputs written, in build order |
 | `tests` | `Vector[mach.report.testrun.TestArtifact]` | the test dispatchers built, for the runner |
 | `declassified` | `Vector[Declassified]` | the declassifications a check listed, in module then source order |
@@ -167,7 +169,7 @@ an empty outcome whose records `oa` will own
 pub fun outcome_dnit(bo: *BuildOutcome)
 ```
 
-release an outcome and everything it recorded; nil is a no-op
+release an outcome and everything it recorded. nil is a no-op
 
 ### record_artifact
 
@@ -175,7 +177,7 @@ release an outcome and everything it recorded; nil is a no-op
 pub fun record_artifact(bo: *BuildOutcome, kind: Spelled, path: str) err[std.allocator.Error]
 ```
 
-every record_* copies what it stores into the outcome's allocator; a refused
+every record_* copies what it stores into the outcome's allocator. a refused
 copy or push leaves the outcome exactly as it was and releases the copies
 made before the refusal
 
@@ -185,7 +187,7 @@ made before the refusal
 pub fun record_test(bo: *BuildOutcome, t: mach.report.testrun.TestArtifact) err[std.allocator.Error]
 ```
 
-t's text is borrowed; the outcome keeps its own copy. a nil text stays nil
+t's text is borrowed. the outcome keeps its own copy. a nil text stays nil
 
 ### remark_dnit
 
@@ -201,7 +203,7 @@ give back what a remark the outcome holds owns through `a`, the outcome's alloca
 pub fun record_remark(bo: *BuildOutcome, r: Remark) err[std.allocator.Error]
 ```
 
-r's texts but its kind, cause and fact, which are static, are borrowed; the outcome keeps its own copies
+r's texts but its kind, cause and fact, which are static, are borrowed. the outcome keeps its own copies
 
 ### record_declassified
 
@@ -209,7 +211,7 @@ r's texts but its kind, cause and fact, which are static, are borrowed; the outc
 pub fun record_declassified(bo: *BuildOutcome, d: Declassified) err[std.allocator.Error]
 ```
 
-d's texts are borrowed; the outcome keeps its own copies
+d's texts are borrowed. the outcome keeps its own copies
 
 ### severity_of
 
@@ -230,7 +232,7 @@ the build severity a failure stands at
 pub fun fold_fail(bo: *BuildOutcome, f: *mach.base.fail.Fail)
 ```
 
-a reported or user failure is the user's; the severity never regresses
+a reported or user failure is the user's. the severity never regresses
 
 ### merge
 
