@@ -152,7 +152,7 @@ A command that is not a build logs its own stages the same way: `format` for
 `mach fmt`, `remove` for `mach clean`, `load`, `sema` and `write` for `mach
 doc`, `migrate` for `mach migrate`, `scaffold`, `git` and `fetch` for `mach
 init`, and `fetch` for the dependency commands, whose items are the sources
-they read.
+they read, once for the releases of a source and once for its files.
 
 ## The live line
 
