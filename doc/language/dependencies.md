@@ -300,7 +300,7 @@ reads `-`:
 
 ```
 dependency  selector  pin           state     source
-std         ^10.1.1   378ad6bb40a8  realized  https://github.com/briar-systems/mach-std
+std         ^11.0.0   e0f0c11ebc45  realized  https://github.com/briar-systems/mach-std
 ``` `mach dep outdated` names the requirements of a chosen
 release that a root or a fixed dependency overrides (`app declares b by ref
 "branch/main", overriding app -> a 1.0.0 requires b ^1.2`).
@@ -366,8 +366,8 @@ everything but that source. For a Git source it is a full commit id:
 ```toml
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.6.0"
-pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
+version = "^11.0.0"
+pin     = "e0f0c11ebc45d0d873631be79ccfefc2a09d21bf"
 ```
 
 The root pins its whole closure, not only what it declares. An identity the
@@ -578,7 +578,7 @@ still names every dependency it checked:
 
 ```
 realized std
-  range    ^10.5.0
+  range    ^11.0.0
   release  10.7.0
   pin      195d5a43ff38
 updated tls

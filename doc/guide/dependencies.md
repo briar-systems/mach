@@ -7,7 +7,7 @@ A dependency is another Mach project, realized under `dep/<id>`. `mach.toml` dec
 ```toml
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.2.0"
+version = "^11.0.0"
 
 [dep.helper]
 path = "../helper"
@@ -27,7 +27,7 @@ An exact ref takes the place of the range:
 ```toml
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-ref = "tag/v10.2.0"
+ref = "tag/v11.0.0"
 ```
 
 ## Version ranges
@@ -66,8 +66,8 @@ There is no lock file. A git dependency's pin is the `pin` key of its `[dep.<id>
 ```toml
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.6.0"
-pin     = "cd3194fa207b169ef4218ce64bc5e251cd9949d5"
+version = "^11.0.0"
+pin     = "e0f0c11ebc45d0d873631be79ccfefc2a09d21bf"
 ```
 
 - `mach dep update` moves a pin, and `mach dep add` writes the pin of what it adds.

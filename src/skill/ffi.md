@@ -244,7 +244,7 @@ pub fun trace(level: i32, text: *u8, args: VaList) i64 {
 
 - A string literal is a NUL-terminated `*u8` in static data and passes to `const char *` as is.
 - A `[N]u8` initialized from a literal holds only the bytes written: write `"abc\0"` into `[4]u8` before handing its address to C.
-- A `char *` C returns is a `*u8`. Read it with `std.types.string` (`str_len`, `str_equals`, `str_copy`). There is no length and `==` compares addresses.
+- A `char *` C returns is a `*u8`. Read it with `std.types.string` (`str_len`, `str_equals`, `str_copy_slice`). There is no length and `==` compares addresses.
 - Address of an element: `?buf[0]`. Through a pointer to an array: `?xs[0][i]`. Never `p + i`.
 - `ptr` converts to and from any `*T` implicitly, so a `void *ctx` lands in a typed local with `val w: *i64 = ctx;`.
 - `nil` is the null pointer and the null function value.

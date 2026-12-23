@@ -262,7 +262,7 @@ targets = ["*"]
 
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^10.7.0"
+version = "^11.0.0"
 ```
 
 | Table | Required keys | Optional keys an agent edits |

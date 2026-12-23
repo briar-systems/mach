@@ -48,14 +48,14 @@ print.printlnf("n {} hex {:x}", n, mask);
 # wrong: print.printlnf("{}", key_view);   -> comptime.user_error
 ```
 
-**Maps take keys by pointer.** `get`, `contains` and `remove` take `*K`, `insert` takes the key by value. `length` and `is_empty` take the map by value for `Map`, `Set`, `Deque` and collection `Heap`, but by pointer for `Vector`.
+**Maps take keys by pointer.** `get`, `contains` and `remove` take `*K`, `insert` takes the key by value. `length` and `is_empty` take every collection by pointer.
 
 ```mach fragment
 var key: u32 = 7;
 val got: opt[*i64] = map.get[u32, i64](?m, ?key);
-val n: usize = map.length[u32, i64](m);
+val n: usize = map.length[u32, i64](?m);
 # wrong: map.get[u32, i64](?m, key);      -> type.mismatch
-# wrong: map.length[u32, i64](?m);        -> type.mismatch
+# wrong: map.length[u32, i64](m);         -> type.mismatch
 ```
 
 **`dnit` frees the container, not its elements.** A `Vector[str]` of owned strings needs each string freed before `vector.dnit`. A map's `insert` on an existing key overwrites the value without freeing the old one.
@@ -67,11 +67,11 @@ thread.spawn_with(work, (?shared)::*u8, ?t);
 # wrong: thread.spawn_with(work, ?shared, ?t);   -> type.mismatch
 ```
 
-**Handles close by pointer.** `fs.close(?f)`, since close invalidates the handle.
+**Handles close by pointer.** `stream.close(?f)`, since close invalidates the handle. An open file is a `std.io.stream.File`, and `std.filesystem` holds what works by path.
 
 ```mach fragment
-fin { fs.close(?f); }
-# wrong: fin { fs.close(f); }   -> type.mismatch
+fin { stream.close(?f); }
+# wrong: fin { stream.close(f); }   -> type.mismatch
 ```
 
 ## Module map
@@ -81,7 +81,7 @@ fin { fs.close(?f); }
 | entry point | `std.runtime` | import it in the file with `#[symbol("main")] fun main(argc: i64, argv: **u8) i64` |
 | scalar aliases | `std.types.bool`, `size`, `char` | `bool` (`u1`), `true`, `false`, `usize`, `isize`, `char` (`u8`), `char_is_digit`, `char_to_lower` |
 | outcomes | `std.types.result`, `option`, `error` | `res`, `opt`, `err` |
-| strings (borrowed queries, allocating builders) | `std.types.string` | `str`, `str_len`, `str_equals`, `str_compare`, `str_starts_with`, `str_ends_with`, `str_index_of`, `str_find`, `str_contains`, `str_copy`, `str_copy_slice`, `str_join`, `str_trim`, `str_replace`, `str_to_lower`, `OwnedString`, `owned_dup`, `owned_dnit` |
+| strings (borrowed queries, allocating builders) | `std.types.string` | `str`, `str_len`, `str_equals`, `str_compare`, `str_starts_with`, `str_ends_with`, `str_index_of`, `str_find`, `str_contains`, `str_copy_slice`, `str_join`, `str_trim`, `str_replace`, `str_to_lower`, `OwnedString`, `owned_dup`, `owned_dnit` |
 | owned str copies and freeing | `std.text.string` | `str_dup`, `str_dup_range`, `str_free` |
 | borrowed span | `std.types.view` | `View{data, len}`, `view`, `view_eq_str` |
 | number parsing | `std.text.parse` | `parse_i64`, `parse_u64`, `parse_i64_exact`, `parse_f64`, `ParseError` |
@@ -95,10 +95,11 @@ fin { fs.close(?f); }
 | I/O errors | `std.io.error` | `Error{kind, code, operation}`, `kind_name`, `retryable` |
 | line input | `std.input` | `read_line`, `read_line_from` |
 | files and directories | `std.filesystem` | `open`, `create`, `read_string`, `read_bytes`, `write_bytes`, `read_dir`, `create_dir_all`, `remove_all`, `exists`, `metadata`, `temp_create` |
+| open files | `std.io.stream` | `File`, `read`, `write`, `seek`, `sync`, `close`, `reader`, `writer`, `STDIN`, `STDOUT`, `STDERR` |
 | paths | `std.types.path` | `Path` (a `str`), `join`, `parent`, `filename`, `extension`, `stem`, `clean`, `is_abs` |
 | command line | `std.args`, `std.args.help` | `of`, `get`, `Flag`, `Command`, `parse`, `given`, `value`, `operand`, `describe`, `help.render` |
 | environment | `std.process.env` | `value`, `get`, `current_dir`, `environ` |
-| child processes | `std.process.exec` | `run`, `run_shell`, `output`, `spawn`, `wait`, `code`, `exited`, `error_message` |
+| child processes | `std.process.exec` | `run`, `run_shell`, `output`, `spawn`, `wait`, `code`, `exited`, `message` |
 | exit, sleep, OS calls | `std.process.exec`, `std.system.os` | `exec.exit(code)`, `os.sleep(nsec)`, `os.Environment` |
 | abort | `std.system.panic` | `panic("msg")` writes to stderr, exits 255 |
 | time | `std.chrono.time`, `duration`, `date`, `format` | `now`, `instant`, `elapsed`, `Duration` (`i64` ns), `SECOND`, `MILLISECOND`, `format_duration`, `date_from_time` |
@@ -115,7 +116,7 @@ Modules are imported by path. Two conventions keep call sites readable: alias a 
 
 ## Allocators and ownership
 
-`A.Allocator` is a record of a context and three function pointers. A backing fills one in, and every allocating call borrows it. The allocator must outlive everything allocated from it.
+`A.Allocator` is a record of a context and the backing's function pointers. A backing fills one in, and every allocating call borrows it. The allocator must outlive everything allocated from it.
 
 | Backing | Make | Release | Use for |
 |---|---|---|---|
@@ -126,7 +127,7 @@ Modules are imported by path. Two conventions keep call sites readable: alias a 
 | `std.allocator.bump` | `bump.make(...)` | none | brk-based, never reuses |
 | `std.allocator.testing` | `T.init(?t)`, `T.allocator_of(?t)` | `T.dnit(?t)` | tests: guard pages, leak and double free counts, failure injection |
 
-A.Error cases: `exhausted`, `overflow` (byte count does not fit `usize`), `invalid` (nil allocator, bad alignment), `release: i64` (the backend refused a free).
+A.Error cases: `exhausted`, `overflow` (byte count does not fit `usize`), `invalid` (nil allocator, bad alignment), `release: io_error.Error` (the system refused a free).
 
 Raw arrays: `A.allocate[T](?a, n)` gives `res[*T, A.Error]` (nil for `n == 0`), `A.zallocate[T]` zeroes, `A.reallocate[T](?a, p, old, new)`, `A.deallocate[T](?a, p, n)` must name the same count. Index the result as `p[i]`.
 
@@ -135,13 +136,13 @@ Who frees what:
 | Produced by | Owned value | Release with |
 |---|---|---|
 | `vector.init`, `map.init`, `set.init`, `deque.init`, `heap.init` | the container's buffers | `vector.dnit[T](?v)` and so on. Elements are not visited |
-| `str_copy`, `str_copy_slice`, `str_join`, `str_trim*`, `str_replace`, `str_to_*`, `str_dup`, `format.sprint`, `fs.read_string`, `path.join`, `path.parent`, `path.clean` | a plain `str` sized `str_len + 1` | `str_free(?a, s)` from `std.text.string` |
+| `str_copy_slice`, `str_join`, `str_trim*`, `str_replace`, `str_to_*`, `str_dup`, `format.sprint`, `fs.read_string`, `path.join`, `path.parent`, `path.clean` | a plain `str` sized `str_len + 1` | `str_free(?a, s)` from `std.text.string` |
 | `owned_dup`, `env.value`, `env.current_dir`, `reader.read_str` | `OwnedString{data, len, extent, a}` | `owned_dnit(?o)`, which remembers its allocator |
 | `fs.read_bytes`, `reader.read_all`, `exec.output` (`.bytes`) | `Vector[u8]` | `vector.dnit[u8](?v)` |
 | `fs.read_dir` | `Vector[fs.Listed]` | `fs.listed_dnit(?v)`, frees names and vector |
 | `env.environ` | `Vector[env.Listed]` | `env.environ_dnit(?v)` |
 | `writer.memory_growing` | the grown buffer | `writer.memory_dnit(?m)` |
-| `fs.open`, `fs.create`, `fs.open_append` | `fs.File` | `fs.close(?f)` |
+| `fs.open`, `fs.create`, `fs.open_append` | `stream.File` | `stream.close(?f)` |
 | `thread.spawn*` | the thread | `thread.join(?t)` or `thread.detach(?t)` |
 
 Release in a `fin` placed right after the success check, so every later `ret` runs it. A `dnit` result may be dropped there (`fin { vector.dnit[i64](?v); }`) or bound and ignored. A function that builds a container and fails halfway frees it itself before returning the error.
@@ -186,7 +187,7 @@ fun main(argc: i64, argv: **u8) i64 {
     val got: opt[*i64] = map.get[u32, i64](?m, ?key);
     if (sel got.none) { ret 5; }
 
-    print.printlnf("len {} third {} map {} n {}", vector.length[i64](?v), @third.some, @got.some, map.length[u32, i64](m));
+    print.printlnf("len {} third {} map {} n {}", vector.length[i64](?v), @third.some, @got.some, map.length[u32, i64](?m));
     # prints: len 4 third 4 map 49 n 1
     ret 0;
 }
@@ -219,18 +220,18 @@ Each module names its failure tag. Match the case you can act on with `sel`, rep
 
 | Module | Outcome | Cases and helpers |
 |---|---|---|
-| allocator | `A.Error` | `exhausted`, `overflow`, `invalid`, `release: i64` |
+| allocator | `A.Error` | `exhausted`, `overflow`, `invalid`, `release: io_error.Error` |
 | types.string | `StrError` | `alloc: A.Error`, `bounds` |
 | format, print | `format.FormatError` | `syntax: usize`, `few_holes: usize` (more arguments than holes), `many_holes: usize` (more holes than arguments), `write: WriteError`, `alloc` (sprint) |
 | io.writer | `WriteError` | `stalled: usize`, `would_block: usize`, `native: WriteFailure`; payload is bytes already persisted |
 | io.reader | `ReadError` | `eof: usize`, `would_block: usize`, `native: ReadFailure`, `alloc`; `eof{0}` is a clean end |
 | io.error | `io_error.Error` record | `kind`, `code` (native errno, 0 if std raised it), `operation`; `io_error.kind_name(e.kind)` names it, `io_error.retryable(e)` |
 | filesystem composites | `fs.FsError` | `io: io_error.Error`, `alloc`, `read`, `write`, `removal`, `exhausted`, `published` |
-| process.env | `env.EnvError` | `native: i64`, `alloc`, `changed`, `unavailable` |
-| process.exec | `exec.Error` | `exec.error_message(e)` renders it |
+| process.env | `env.EnvError` | `native: io_error.Error`, `alloc`, `changed`, `unavailable` |
+| process.exec | `exec.Error` | `exec.message(e)` renders it |
 | text.parse | `parse.ParseError` | from `parse_*` |
 | input | `input.InputError` | `read: ReadError` (`read{eof{0}}` is end of input), `too_long: usize` |
-| sync.thread | `thread.Operation` = `err[ThreadError]` | `invalid`, `exhausted`, `unsupported`, `native: i64` |
+| sync.thread | `thread.Operation` = `err[ThreadError]` | `invalid`, `exhausted`, `unsupported`, `native: io_error.Error` |
 | chrono.time | `time.Clock`, `InstantClock`, `Elapsed` | `res[Time, io_error.Error]`, `res[Instant, ...]`, `res[Duration, ...]` |
 
 Results nest when a miss is not an error: `env.value` is `res[opt[OwnedString], EnvError]`, so test `sel r.err`, then `sel r.ok.some`. Existence queries (`fs.exists`, `fs.is_file`, `fs.is_dir`) answer `res[bool, io_error.Error]`, a missing path being `ok` false. Print and format results may be dropped when output failure does not matter. Several aliases name outcomes (`thread.Operation`, `time.Elapsed`, `log.Made`): hover shows what they expand to.
@@ -242,7 +243,7 @@ Results nest when a miss is not an error: `env.value` is `res[opt[OwnedString], 
 | length, empty | `str_len(s)`, `str_is_empty(s)` (nil is empty) |
 | compare | `str_equals(a, b)`, `str_compare(a, b)` (`i64` sign), `str_region_equals(s, start, len, other)` |
 | search | `str_index_of(s, sub)` and `str_index_char(s, c)` give `opt[usize]`; `str_find(s, sub)` gives `opt[str]` pointing into `s`; `str_contains`, `str_starts_with`, `str_ends_with`, `str_last_index_of` |
-| allocate | `str_copy(?a, s)`, `str_copy_slice(?a, s, start, len)`, `str_join(?a, s1, s2, ...)` (every argument a `str`), `str_trim`, `str_replace(?a, s, old, new)`, `str_repeat`, `str_to_upper` |
+| allocate | `str_dup(?a, s)` from `std.text.string`, `str_copy_slice(?a, s, start, len)`, `str_join(?a, s1, s2, ...)` (every argument a `str`), `str_trim`, `str_replace(?a, s, old, new)`, `str_repeat`, `str_to_upper` |
 | owned with a known extent | `owned_dup(?a, s)` gives `res[OwnedString, A.Error]`, read `.data` and `.len`, release with `owned_dnit(?o)` |
 | substring without copying | `view(s, len)` or `View{data: p, len: n}`, compare with `view_eq_str(v, s)` |
 | characters | `std.types.char`: `char_is_space`, `char_is_alpha`, `char_digit_val`, `char_to_lower` |
@@ -328,7 +329,7 @@ fun main(argc: i64, argv: **u8) i64 {
 
 | Get a writer | Call |
 |---|---|
-| over an open file | `fs.writer(f)` (the file must outlive it) |
+| over an open file | `stream.writer(f)` (the file must outlive it) |
 | into a fixed buffer | `writer.memory(?mem, ?buf[0], cap)`; full means `stalled` |
 | into growing memory | `writer.memory_growing(?mem, ?a)`, text via `writer.memory_text(?mem)`, release `writer.memory_dnit(?mem)` |
 | buffered over another | `writer.buffered(?b, ?inner, ?buf[0], cap)`, then `writer.flush(?b)` before the end |
@@ -344,7 +345,7 @@ fun main(argc: i64, argv: **u8) i64 {
 
 ## Filesystem and paths
 
-A `Path` is a UTF-8 `str`, so a literal passes as one. Handle calls (`open`, `read`, `write`, `seek`, `close`) report `io_error.Error`. Composite calls (`read_string`, `read_bytes`, `write_bytes`, `read_dir`, `create_dir_all`, `remove_all`, `replace_bytes_atomic`) report `fs.FsError`, naming the step that refused. Each has a `_native` twin taking host units (UTF-16 on windows) for names that are not valid UTF-8. Modes are octal `i32` (`0o644`). `fs.replace_bytes_atomic(?a, p, data, len, 0o644, 0o755)` writes through a temporary and renames. `fs.temp_create(?a, prefix)` makes a `TempFile`, released by `fs.temp_close_and_remove(?tf)`.
+A `Path` is a UTF-8 `str`, so a literal passes as one. `fs.open`, `create` and `open_append` give a `std.io.stream.File`, whose `read`, `write`, `seek`, `sync` and `close` are in `std.io.stream`. These calls report `io_error.Error`. Composite calls (`read_string`, `read_bytes`, `write_bytes`, `read_dir`, `create_dir_all`, `remove_all`, `replace_bytes_atomic`) report `fs.FsError`, naming the step that refused. Each has a `_native` twin taking host units (UTF-16 on windows) for names that are not valid UTF-8. Modes are octal `i32` (`0o644`). `fs.replace_bytes_atomic(?a, p, data, len, 0o644, 0o755)` writes through a temporary and renames. `fs.temp_create(?a, prefix)` makes a `TempFile`, released by `fs.temp_close_and_remove(?tf)`.
 
 ```mach
 use A: std.allocator;
@@ -352,6 +353,7 @@ use std.allocator.page;
 use fs: std.filesystem;
 use io_error: std.io.error;
 use std.io.reader;
+use std.io.stream;
 use std.collections.vector;
 use std.collections.vector.Vector;
 use std.print;
@@ -389,14 +391,14 @@ fun main(argc: i64, argv: **u8) i64 {
     fin { str_free(?a, read.ok); }
     print.printf("{}", read.ok);
 
-    val opened: res[fs.File, io_error.Error] = fs.open(p);
+    val opened: res[stream.File, io_error.Error] = fs.open(p);
     if (sel opened.err) {
         print.eprintlnf("open failed: {}", io_error.kind_name(opened.err.kind));
         ret 6;
     }
-    var f: fs.File = opened.ok;
-    fin { fs.close(?f); }
-    var r: reader.Reader = fs.reader(f);
+    var f: stream.File = opened.ok;
+    fin { stream.close(?f); }
+    var r: reader.Reader = stream.reader(f);
     val all: res[Vector[u8], reader.ReadError] = reader.read_all(?a, ?r);
     if (sel all.err) { ret 7; }
     var bytes: Vector[u8] = all.ok;
@@ -525,7 +527,7 @@ Processes: `argv` is a nil-terminated `[N]*u8` passed as `?arr[0]`, the environm
 ```mach fragment
 var argvv: [3]*u8 = [3]*u8{"/bin/echo", "hello", nil};
 val out: res[exec.Output, exec.Error] = exec.output(?a, "/bin/echo", ?argvv[0], system_os.Environment.inherit{});
-if (sel out.err) { print.eprintln(exec.error_message(out.err)); ret 7; }
+if (sel out.err) { print.eprintln(exec.message(out.err)); ret 7; }
 var o: exec.Output = out.ok;
 fin { vector.dnit[u8](?o.bytes); }
 print.printlnf("code {} bytes {}", exec.code(o.status), vector.length[u8](?o.bytes));

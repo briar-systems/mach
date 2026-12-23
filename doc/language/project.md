@@ -59,7 +59,7 @@ artifact  kind  entry          targets  out
 app       bin   bin/main.mach  *        out/linux-x86_64/debug/bin/app  default
 
 dependency  selector  pin           state     source
-std         ^10.3.0   2d888a65beda  realized  https://github.com/briar-systems/mach-std
+std         ^11.0.0   e0f0c11ebc45  realized  https://github.com/briar-systems/mach-std
 ```
 
 `-t` and `-p` select a target and a profile as [`mach build`](build.md)

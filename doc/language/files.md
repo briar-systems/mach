@@ -102,7 +102,7 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^10.0.0"
+version = "^11.0.0"
 ```
 
 The manifest declares no `[link.*]` table: the system libraries a program
