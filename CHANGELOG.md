@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.5] - 2026-12-23
+
+mach takes mach-git 0.8.0 and mach-fetch 0.3.0.
+
+### Changed
+
+- A dependency command names each source on its live line while it fetches that source's files, with the time so far, and logs each under `-vv`. Only the listing of a source's releases was shown, so a long download looked like a hang (#5517).
+
+### Fixed
+
+- `mach dep pull` and the other commands that fetch dependencies no longer slow to about 300 KB/s, now and then, with next to no CPU in use. They waited 50 ms at each chunk of a download where the server sent the chunk framing as TLS records of its own (#5517).
+
 ## [8.24.4] - 2026-12-23
 
 mach takes mirl 0.35.5, masc 0.10.3, mink 0.11.2 and mach-std 11.1.0.
