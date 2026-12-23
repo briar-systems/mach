@@ -51,7 +51,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`type_declared`](#type_declared) | the symbol type node `tid` names past every binding a `$if` arm may give it, as `expr_declared` answers for an expression |
 | [`param_symbol`](#param_symbol) | the symbol of parameter `slot` of function `decl`, SYMBOL_NIL when it has none |
 | [`own_nominal`](#own_nominal) | the symbol of the record, union or tag of `kind` the module defines under `canon`: SYMBOL_NIL when it defines none, SYMBOL_AMBIGUOUS when more than one declaration does |
-| [`own_declared`](#own_declared) | the symbol of `kind` the module declares under `canon`, the last of them: SYMBOL_NIL when it declares none, SYMBOL_AMBIGUOUS when more than one declaration does |
+| [`own_declared`](#own_declared) | the symbol of `kind` the module declares at module scope under `canon`, the last of them: SYMBOL_NIL when it declares none, SYMBOL_AMBIGUOUS when more than one declaration does |
 | [`stable_of_module`](#stable_of_module) | the stable id of module `mid`, nil for a nil module or one with no name |
 | [`type_owner`](#type_owner) | the owner the types module `mid` declares in `file` carry |
 | [`origin_of`](#origin_of) | the module a symbol is defined in, as the current operation numbers it |
@@ -383,7 +383,7 @@ pub rec ResolveResult {
     param_index: std.collections.map.Map[u64, SymbolId];
     # the record, union and tag symbols the module defines, by nominal_key (see own_nominal)
     nominals: std.collections.map.Map[u64, SymbolId];
-    # every symbol the module declares, by nominal_key (see own_declared)
+    # every symbol the module declares at module scope, by nominal_key (see own_declared)
     declared: std.collections.map.Map[u64, SymbolId];
 
     public_constants:      *ExportConstant;
@@ -598,8 +598,8 @@ when it defines none, SYMBOL_AMBIGUOUS when more than one declaration does
 pub fun own_declared(r: *ResolveResult, kind: SymKind, canon: mach.base.intern.StrId) SymbolId
 ```
 
-the symbol of `kind` the module declares under `canon`, the last of them: SYMBOL_NIL when it
-declares none, SYMBOL_AMBIGUOUS when more than one declaration does
+the symbol of `kind` the module declares at module scope under `canon`, the last of them:
+SYMBOL_NIL when it declares none, SYMBOL_AMBIGUOUS when more than one declaration does
 
 ### stable_of_module
 
