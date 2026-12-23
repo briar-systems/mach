@@ -60,8 +60,7 @@ one bit of a parameter's places
 ```mach
 pub rec Places {
     q:       *mach.type.query.Query;
-    index:   std.collections.map.Map[mach.type.kind.TypeId, u32];
-    entries: Vector[Entry];
+    entries: std.collections.ordered_map.OrderedMap[mach.type.kind.TypeId, Entry];
     params:  Vector[Param];
     # a generic met had no field table, so no answer is final
     incomplete: bool;
@@ -74,8 +73,7 @@ the parameter places of every generic a question has met
 | Field | Type | |
 | :--- | :--- | :--- |
 | `q` | `*mach.type.query.Query` | the query they are answered within |
-| `index` | `std.collections.map.Map[mach.type.kind.TypeId, u32]` | the entry of each generic, by its type |
-| `entries` | `Vector[Entry]` | one entry per generic met |
+| `entries` | `std.collections.ordered_map.OrderedMap[mach.type.kind.TypeId, Entry]` | one entry per generic met, by its type |
 | `params` | `Vector[Param]` | every parameter's places, linked from its entry |
 | `incomplete` | `bool` | whether a generic met had no field table |
 | `grew` | `bool` | whether the current pass added anything |

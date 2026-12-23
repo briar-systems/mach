@@ -35,11 +35,11 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`dnit`](#dnit) | release an instance set; a nil set, or one never made, holds nothing |
 | [`count`](#count) | how many instances `set` holds, zero for a nil set |
 | [`at`](#at) | the instance `id`, which must be below `count` |
-| [`add`](#add) | the instance `item` names, added when no instance has its key; the arrays it points at are copied, and its frame and chain are the set's to fill |
+| [`add`](#add) | the instance `item` names, added when no instance has its key; the arrays it points at are copied, and its frame is the set's to fill |
 | [`copy`](#copy) | an owned copy of `src`, every instance's arrays and every frame's tables its own, drawn from `alloc`: a set read where `src` is not, as an importer's lowering reads the set its module's template publishes |
 | [`find`](#find) | the instance with `item`'s key, if the set holds one |
 | [`key_same`](#key_same) | whether `a` and `b`, of one set or of two, are one instance: the same declaration at the same arguments |
-| [`iteration_at`](#iteration_at) | the frame of iteration `index` of the `$each` at `stmt` typed in frame `parent` |
+| [`iteration_at`](#iteration_at) | the frame of iteration `iteration` of the `$each` at `stmt` typed in frame `parent` |
 | [`iteration_add`](#iteration_add) | the frame of an iteration, made the first time it is typed |
 | [`frame_is_iteration`](#frame_is_iteration) | an iteration's frame, rather than an instance's or the module's |
 | [`expr_record`](#expr_record) | records `ty` as the type of the expression `eid` in `frame` |
@@ -118,8 +118,6 @@ pub rec Instance {
     site:      mach.base.source.Span;
     site_file: mach.base.source.FileId;
     frame:     u32;
-    # the next instance whose key hashes alike
-    next: u32;
 }
 ```
 
@@ -146,8 +144,6 @@ pub rec Frame {
     gates:  std.collections.map.Map[u32, bool];
     arrays: std.collections.map.Map[u32, mach.front.comptime.value.CTValue];
     cases:  std.collections.map.Map[u32, u32];
-    # the next iteration frame whose key hashes alike
-    next: u32;
 }
 ```
 
@@ -173,8 +169,8 @@ pub rec Set {
     alloc:     *std.allocator.Allocator;
     items:     std.collections.vector.Vector[Instance];
     frames:    std.collections.vector.Vector[Frame];
-    by_key:    std.collections.map.Map[u64, u32];
-    iteration: std.collections.map.Map[u64, u32];
+    by_key:    std.collections.index.Index;
+    by_origin: std.collections.index.Index;
 }
 ```
 
@@ -185,8 +181,8 @@ a module's instances and every frame of their typing
 | `alloc` | `*std.allocator.Allocator` | the allocator everything is held in, nil once released |
 | `items` | `std.collections.vector.Vector[Instance]` | the instances, by id |
 | `frames` | `std.collections.vector.Vector[Frame]` | the frames, by id, frame 0 the module's own typing |
-| `by_key` | `std.collections.map.Map[u64, u32]` | the latest instance of each key hash, earlier ones chained through `next` |
-| `iteration` | `std.collections.map.Map[u64, u32]` | the latest iteration frame of each iteration hash, earlier ones chained through `next` |
+| `by_key` | `std.collections.index.Index` | the hash of each instance's key, by id |
+| `by_origin` | `std.collections.index.Index` | the hash of each frame's parent, statement and index, by id |
 
 ### Added
 
@@ -260,7 +256,7 @@ the instance of the generic function `decl` of `origin` a type instance stands f
 | `decl` | its declaration there |
 | `canon` | the name its module defines it under |
 | `key` | its signature and type arguments, as one type instance |
-| **returns** | the instance, whose arguments the type store owns, with no site, frame or chain; none when `key` is no type instance |
+| **returns** | the instance, whose arguments the type store owns, with no site or frame; none when `key` is no type instance |
 
 ### dnit
 
@@ -304,7 +300,7 @@ pub fun add(set: *Set, item: Instance) res[Added, mach.base.fail.Fail]
 ```
 
 the instance `item` names, added when no instance has its key; the arrays it points at are
-copied, and its frame and chain are the set's to fill
+copied, and its frame is the set's to fill
 
 ### copy
 
@@ -347,15 +343,15 @@ whether `a` and `b`, of one set or of two, are one instance: the same declaratio
 ### iteration_at
 
 ```mach
-pub fun iteration_at(set: *Set, parent: u32, stmt: mach.front.ast.id.StmtId, index: u32) opt[u32]
+pub fun iteration_at(set: *Set, parent: u32, stmt: mach.front.ast.id.StmtId, iteration: u32) opt[u32]
 ```
 
-the frame of iteration `index` of the `$each` at `stmt` typed in frame `parent`
+the frame of iteration `iteration` of the `$each` at `stmt` typed in frame `parent`
 
 ### iteration_add
 
 ```mach
-pub fun iteration_add(set: *Set, parent: u32, stmt: mach.front.ast.id.StmtId, index: u32) res[u32, mach.base.fail.Fail]
+pub fun iteration_add(set: *Set, parent: u32, stmt: mach.front.ast.id.StmtId, iteration: u32) res[u32, mach.base.fail.Fail]
 ```
 
 the frame of an iteration, made the first time it is typed

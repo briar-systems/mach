@@ -83,7 +83,6 @@ how the demand types an instance: the typing of the instance a symbol and its de
 
 ```mach
 pub rec Entry {
-    name:  mach.base.intern.StrId;
     text:  str;
     typed: *mach.front.sema.product.InstanceResult;
 }
@@ -93,16 +92,16 @@ one instance the closure reached
 
 | Field | Type | |
 | :--- | :--- | :--- |
+| `text` | `str` | its symbol's text |
 | `typed` | `*mach.front.sema.product.InstanceResult` | its typing this build, nil when it could not be typed |
 
 ### Demand
 
 ```mach
 pub rec Demand {
-    entries:  Vector[Entry];
+    entries:  OrderedMap[mach.base.intern.StrId, Entry];
     edges:    Vector[Edge];
     asks:     Vector[Ask];
-    index:    Map[mach.base.intern.StrId, u32];
     rejected: bool;
 }
 ```
@@ -111,6 +110,7 @@ the closure, in the order it was met
 
 | Field | Type | |
 | :--- | :--- | :--- |
+| `entries` | `OrderedMap[mach.base.intern.StrId, Entry]` | the instances reached, by symbol |
 | `rejected` | `bool` | an instance in the closure does not type check, or could not be typed |
 
 ## Functions
@@ -187,7 +187,7 @@ an empty demand
 
 | Parameter | |
 | :--- | :--- |
-| `a` | allocator the demand's entries, edges, asks and index grow in |
+| `a` | allocator the demand's entries, edges and asks grow in |
 | **returns** | the demand, which the caller frees with dnit |
 
 ### dnit
