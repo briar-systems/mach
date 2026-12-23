@@ -11,7 +11,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [8.24.0] - 2026-12-22
 
-mach takes mirl 0.35.0, masc 0.10.0, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
+mach takes mirl 0.35.0, masc 0.10.1, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
 
 **Refused now, accepted before.**
 
