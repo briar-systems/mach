@@ -9,6 +9,23 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.3] - 2026-12-23
+
+mach takes mirl 0.35.4 and mach-std 11.0.1.
+
+### Added
+
+- `product` in a profile's `passes` table, the optimization pass that takes both halves of a product from one multiply on x86-64.
+
+### Changed
+
+- A release build runs faster where a function returns a `res` or another tag that holds a pointer or a float beside a large error, as every allocation through std 11 does. Such a result was kept in memory and stalled each call. A program that does little but allocate and free small nodes takes 9.3 ms, from 13.1 ms.
+- Code that uses both halves of a 64-bit product takes one multiply for them on x86-64. std's `Map` hashes integer keys this way.
+
+### Fixed
+
+- The `mach.wasm` compiler links again. Since 8.24.0 each build that links failed with `fs.write` and "not supported", since WASI has no way to flush a directory and mach took that for a failed write (#5511).
+
 ## [8.24.2] - 2026-12-23
 
 mach takes mirl 0.35.3.
