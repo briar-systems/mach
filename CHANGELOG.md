@@ -9,6 +9,175 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.0] - 2026-12-22
+
+mach takes mirl 0.35.0, masc 0.10.0, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
+
+**Refused now, accepted before.**
+
+- A `fin` written directly in a `$each` body (`fin.each`). It ran at the exit of the block around the loop with the last copy's bindings. Put it in a plain `{ }` block inside the `$each`.
+- An argument of the wrong kind for a `$` parameter that the function never reads, as a string for a `u8` (`type.mismatch`).
+- An `#[intrinsic]` declaration, or a target instruction, that makes a secret public with no `:>`, as a `popcnt` of a `^u64` that returns a `u64`, or an atomic store of a `^u64` through a `*u64` (`op.signature`).
+- `use` or `fwd` of a type under a built-in or vector type name, as `use i32: p.m.Rec` (`name.builtin_type`, `decl.vector_spelled_name`). This includes a `fwd` whose name was reached as `s.i32`. Modules, values and functions may still take these names.
+- An object artifact family that writes `out` (`manifest.key_conflict`), as an object artifact already is. The key was ignored.
+- `^[N]T` by value in an `ext fun`, as `[N]T` already is.
+- In an initializer, a cast that narrows an address and widens it again. The initializer kept the whole address where the same code at run time kept the low bits.
+- A va_list held in a generic instance or an anonymous record that is a global, a parameter, a local or a generic result.
+- A comptime cast of a `u128` above 2^127 - 1 to a 256 or 512-bit integer (`comptime.cast_range`). It gave a wrong value.
+- A module or a `mach.toml` holding a nul byte (`source.nul_byte`, `manifest.nul_byte`). Everything after it was dropped without a word.
+- A dependency that requires the root project back (`dep.cycle`). `mach build` and `mach dep verify` accepted it and the next `mach dep pull` refused it.
+- An `$embed` of a symlink whose target the project tree does not hold.
+- An artifact output path that is a directory or a file the build reads (`output.path_invalid`).
+- A bare `pushf` or `popf` in 64-bit `asm`. It was encoded as the 16-bit form, which moves the stack pointer by 2. Write `pushfq` and `popfq`, or `pushfw` and `popfw`.
+- In a `#[constant_time]` function, an `asm` block that jumps out to a symbol (`secret.unverifiable`), and a memory access masked by a secret. The check of `asm` blocks also refuses a secret register offset on `bt`, `bts`, `btr` or `btc` with a memory operand, a secret in a register a system call or hypercall reads, a masked store that was taken to clear a secret, a RISC-V vector length kept across a call, and code that leaves or runs off the end of the function while anything is secret.
+- In a shader, a write to a `readonly` binding through a copy, a fill or a block parameter, and indexing an array of images by a value that is not constant without the capability that needs.
+- At the link, a COFF include directive that names something nothing defines, a hidden or protected reference that only a shared library defines, a passive wasm element segment the image would have to renumber, and an object holding something its output format cannot carry, which the wasm and SPIR-V writers dropped.
+- `mach run` with a program argument given without `--`, and `mach run` or `mach clean` with an extra operand. All but the first operand were ignored.
+- `mach doc` into a directory that lies in the source root or holds it. It could delete modules.
+- `mach clean` where the work directory puts a tree it removes inside the source root or `dep/`, or over it (`clean.path_invalid`). Builds are unchanged.
+
+**Behaving differently.**
+
+- Arithmetic on typed comptime operands wraps at their type, as at run time, in module constants, `$if` gates, array lengths and comptime arguments. `val C: u8 = 255 + 1` is 0, and for a `u8` constant `Z` of 255, `$if (Z + 1 > 255)` is no longer taken. Arithmetic over untyped literals stays exact. A guard that relied on exact arithmetic has to widen first.
+- An integer constant narrowed by a cast is cut to the new width. `0x1FFu32::u8::u64` is 255, where it was 511.
+- A negative run-time shift count saturates at every width. A narrow one was read as unsigned, so an `i8` of -1 shifted a `u256` by 255.
+- An anonymous record or union is spelled by its fields, as `rec { ... }`, in `$type_name`, diagnostics, hover and debug names, where it was `__anon_rec`.
+- The C convention passes some vectors differently (see Fixed). An object or a library built by an earlier release that passes one across a C boundary does not match.
+- A wasm image whose inputs have init functions that nothing calls now runs them, from the entry or from an `_initialize` export. A wasm function that its object exports under a name of its own is exported under that name.
+- A function that a shared library leaves to the loader now makes the load fail when it is missing, where it was called at address zero.
+- An executable exports the definitions its shared libraries bind to.
+- The token variable of a host with a hyphen spells it `__`, so `git-sr.ht` reads `MACH_GIT_TOKEN_GIT__SR_HT`. Rename a variable set for such a host. A refusal says when only the old name is set.
+- A failed build and `mach clean` remove only an output that a build claimed. An artifact built by an earlier release has no claim and stays until the next build of it.
+
+### Added
+
+- `res`, `opt` and other tags work in shaders wherever each payload is a type the GPU holds a value of. A payload it cannot hold is refused by its case and type, naming the capability where the target only lacks one. An 8 or 16-bit integer in a shader's own memory no longer needs `Int8` or `Int16`, and a pointer cast is accepted for Vulkan 1.0 to 1.2. See `doc/language/gpu.md`.
+- Unary `-` negates an integer or float vector lane by lane.
+- `$size_of(T)`, `$align_of(T)` and `$length_of(T)` over a type parameter size an array wherever a type is written, including fields of generic records, unions and tags, parameters and return types. A length that no array can have is refused with `array.length_value`, and one that measures the type holding it with `layout.cycle`.
+- An instance of a generic function, as `inc[u32]`, is a constant, alone or in a constant table.
+- A `[profile]`'s `passes` table names more passes, among them the machine-level optimizations that could not be turned off before.
+
+### Changed
+
+- Building mach from source needs mach 8.23.0 or later, which mach-std 11.0.0 requires.
+- An edit rebuilds fewer objects. A change to comments or layout no longer rebuilds what imports the module, and where bodies are expanded across modules an object is rebuilt for a body it chose from, not for any change to an import.
+- A unit expands calls to bodies from at most 16 modules on from its own code, where there was no limit. `#[inline("always")]` functions are expanded however far away they are.
+- A file outside any project is analyzed by the language server as `mach check <file>` analyzes it, with its warnings and `#[expect]`.
+- Rename in the language server covers every declared target and every `$if` arm, or refuses and says where it cannot be sure. At an import alias it renames the alias, not what the alias stands for. The name of a module is its file's and is refused.
+- Rename, references and call hierarchy fail with the reason when the project does not load, where they answered with nothing, and renaming a tag's case is refused where it did nothing.
+- `mach dep remove --purge` also deletes the directories of dependencies that only the removed one brought in.
+- A refusal from the back end names its rule, function and source place where it can, so many former `compiler.internal` errors are ordinary diagnostics. The `spirv.control_flow` key is retired.
+- mirl 0.35.0: optimized builds vectorise more loops: ones with a 32-bit index, a constant in the loop test, narrowing casts, selects and clamps, several output arrays, or arrays of two element sizes that may overlap. Lane minimum and maximum are one instruction.
+- mirl 0.35.0: better instruction selection in optimized builds, among it one division for a quotient and its remainder, add with carry for 128-bit sums, float selects kept in float registers on x86-64, small records moved through vector registers, lookup tables for branches that only choose constants, and shorter forms on AArch64 and RISC-V. A RISC-V build without `zicond` keeps a branch where a select took more work than the branch.
+- mink 0.11.0: Windows linker options in an object each have a stated behaviour. `NODEFAULTLIB` and `aligncomm` are applied, `FAILIFMISMATCH` and `DISALLOWLIB` are checked, `MERGE`, `MANIFESTDEPENDENCY`, `GUARDSYM`, `THROWINGNEW` and `EDITANDCONTINUE` are ignored with a warning, and any other is refused by name. Any option outside a short list used to fail the link.
+- mink 0.11.0: alignment padding in an image is left as holes in the file where the file system allows. An ELF or COFF section alignment above 1 GiB is refused.
+- The compiler is faster on long chains of imports, long comment runs, long operator chains, nested anonymous types, unions that reuse a type, large diffs in `mach fmt`, files with many diagnostics, and dependency resolution that rejects many releases.
+
+### Removed
+
+- The diagnostics written for mach 6 spellings are gone, with the keys `manifest.removed_key` and `cli.flag_removed`. Each spelling is still refused, as any unknown one is. `mach migrate` moves a project from mach 7.
+
+### Fixed
+
+Compile time and the front end:
+
+- A generic function over `fun()` or `fun(u32)`, as a `Vector` of callbacks, failed as an internal error.
+- An instance of a generic function declared in a module-level `$if` failed when its body named a private declaration.
+- A `fin` opened outside a `$each` and replayed by an exit from inside it could fail or read the wrong element.
+- A record, array, tag or vector constant passed as a `$` argument failed as an internal error. It is refused with `comptime.parameter_type`. A large literal such as `0xFFFFFFFFFFFFFFFF` is accepted for a `$v: u64`.
+- A name declared by a statement `$if` that only type checking or an instance decides came from the first arm whichever arm was taken, and two arms could not declare one name. Only the taken arm declares.
+- A gate could not read a constant forwarded by `fwd` or imported under an alias, a `fwd` through a module alias failed when written above its `use`, and in the language server a gate for another target read the build target's constants.
+- A record constant that reads itself and a record that holds itself through a generic argument are reported for what they are, where they ran out of stack or failed later.
+- A tag with secret pointer payloads that lead back to the tag could fail to build, or take a different size depending on the order of its cases. Such a tag can be smaller than before.
+- A generic that grows without end through an array length, a function type argument or an anonymous record crashed the compiler or ran until memory ran out.
+- An array sized by what a `$each` variable or a type parameter measures was refused in a body, and one passed as a type argument was refused in a generic.
+- A layout measurement of a type into a `u128` or wider, an aggregate constant holding a 256 or 512-bit integer, an aggregate block parameter and an unused `#[gpu]` binding under `--verify` failed as internal errors.
+- A union constant read back out of another union lost the bytes past its first member.
+- Two instances over strings that differ only after a nul byte were one symbol, and the second was dropped for the first.
+- Two libraries built from one source linked their instances as one even where the code read a build fact they answer differently, so one library ran the other's copy.
+- `#[cold]` and `#[ifconvert("never")]` were ignored on a function called above its definition, and `#[naked]` and `#[vectorize("require")]` on a pack function.
+- A literal beside a typed operand could be refused with `comptime.overflow`, a binary operator could not follow a function type with no result, a typed literal did not take an inline `rec` or `uni` generic argument, and an attribute on a tag case could not name an imported constant.
+- A byte order mark is one error naming it, where it was one per byte. A shift count too large under a cast is reported as one, a misspelled import suggests the name in scope, an import read only by `$error` no longer warns as unused, and underlines line up after non-ASCII text and tabs.
+- A warning held in the cache could be lost, with every one after it, when memory ran short, and a link skipped as current dropped its warnings.
+- A trailing comment on a declaration spread over lines made `mach fmt` fail with an internal error. `mach fmt` sorts `use` lines by path segment, so it settles in one run, and no longer mangles the function around an inline record argument.
+- `mach doc` removed every page in a subdirectory on Windows right after writing it. It also dropped text after an unpaired backtick, missed links for paths written over lines, and hid one arm of a name declared in one arm and forwarded in another.
+
+Code generation:
+
+- mirl 0.35.0: an optimized x86-64 or AArch64 build could sum the old value of an element that a vectorised loop had stored and then loaded in the same trip.
+- mirl 0.35.0: other wrong code, mostly in optimized builds. A loop bounded below its start could run billions of trips. A product reduced in a loop with two entries could be wrong. A pair of masked shifts joined by `^` or `+` became a rotate. Widening half a vector narrower than a register gave garbage, as did widening to lanes four or more times as wide on AArch64. A spill inside an x86-64 expansion could drop the upper bits of a float to unsigned conversion or a per-lane shift. A branch written on a tag's case could read an empty register. One value passed twice to a call could share one stack slot. A narrow index or copy length could be read with the wrong sign. An `i128` `atomic.nand` left the high word unchanged. Loads could be moved across a relaxed atomic or joined across a fence, and two volatile loads could become one.
+- mirl 0.35.0: on x86-64 and AArch64, a C `bool` parameter or result was read as the whole register, so a false one with junk above its byte, which the convention allows, could be taken as true.
+- mirl 0.35.0: on wasm, a call whose result a branch both tested and passed on ran twice, and a narrow integer or a `bool` in a record from C carried stray bits or crashed the build.
+- mirl 0.35.0: an optimized build could crash or refuse a valid function on a switch with two edges into one block, on reductions over narrow counters, on certain mask and vector operations on x86-64 and AArch64, and on a chain of regrouped sums. `#[vectorize("never")]` no longer stops tail recursion becoming a loop.
+- mirl 0.35.0: the C convention passes these as the platform does: vectors of 1, 2 or 4 bytes in registers, vectors of 3, 5, 6 or 7 bytes on RISC-V, 32 and 64-byte vectors aligned to their size on the x86-64 stack, 8 and 16-byte aligned and over-aligned arguments on AArch64 and Apple arm64, two-word values under `ilp32e`, a small vector inside a record under System V and a record of one vector on wasm. A narrow argument of a foreign System V call is extended as its type states.
+- mirl 0.35.0: in Windows objects the table of initializers was writable, which Microsoft's linker keeps apart from the C runtime's, so an initializer might never run.
+- mirl 0.35.0: two objects holding one instance of a generic function placed in a named section failed to link, and an unoptimized build refused a `#[naked]` function with a narrow parameter.
+- mirl 0.35.0: on Windows x86-64, unwinding from inside an epilogue, a stack move or the stack probe could read the wrong caller.
+
+Shaders:
+
+- mirl 0.35.0: an image or a sampler chosen between two paths produced an invalid module, as did a constant built from specialization constants, a fragment input holding a union of integers and indexing an array of images at run time.
+- mirl 0.35.0: an atomic or a fence did not order all shared memory, a needed `NonUniform` decoration could be missing, a binding written through a block parameter was declared `NonWritable`, and a group operation in an unrolled loop could reach only part of the subgroup.
+- `p[0]` and `p[0][i]` through a pointer were refused.
+- A shader for Vulkan 1.0 to 1.2 could not use `res`, because of a pointer cast in it.
+
+Inline assembly:
+
+- masc 0.10.0: a block with constant operands could be refused, a named constant was refused by operands with a restricted range, and a far stack slot or an operand wider than a register gave a confusing refusal.
+- masc 0.10.0: a `{rex}` marker could be lost or moved to another branch, RISC-V vector types are read in any case, AArch64 `smstart` and `smstop` enable the streaming instructions after them, and a deeply nested expression is refused instead of overflowing the stack.
+
+Linking:
+
+- mink 0.11.0: identical code folding could fold functions with different exception tables or different preemptible callees, and could drop parts of `.init` and `.fini`.
+- mink 0.11.0: inputs that were refused or mislinked now link, among them COFF objects with more than 32767 sections or from `cl.exe`, ELF libraries with reordered version records, a library that names `__global_pointer$`, `_end`, `__bss_start`, `__dso_handle` or `___dso_handle`, undefined weak references on AArch64 and at fixed addresses, and relocatable RISC-V and Mach-O outputs.
+- mink 0.11.0: a Mach-O image could unwind through the wrong frame, and a shared library that defines versioned symbols exported them under names no reference could bind.
+- mink 0.11.0: WebAssembly and SPIR-V outputs could lose or corrupt entries under dead code removal, large type groups or relocations out of order.
+
+Debugging:
+
+- A local is read in its own block, so a shadowed name shows the right variable, and a function keeps its source name, result type and declaration, also where it was inlined. A function value is shown with its signature.
+- mirl 0.35.0 and mink 0.11.0: a breakpoint on a function stops after its parameters are in place, a variable no longer shows another value's register or stack slot, or a value from before a vectorised loop, a stack walk ends at a naked function that never returns, and thread-local variables are located.
+
+Build, test and run:
+
+- Failed builds and `mach clean` removed whatever stood at an output path, whole directories and embedded files included.
+- An artifact that another one needs could lose its tests or its archive, so `mach test --all` skipped tests, and a failure for one target blocked the same artifact's dependents for other targets.
+- Two builds of one target sharing a work directory could link each other's objects and exit 0. The second is refused by name.
+- An incremental link kept a `#[library]` pin that had moved in a module the object does not import, and said unchanged where a clean build refuses `pad`.
+- `mach fmt` and `mach migrate` wrote through `<source>.tmp`, overwriting a file of that name. Manifest, dependency and formatter writes through a symlinked file keep the link.
+- `mach migrate` turned a far `ljmp` or `lcall` through memory into a near one.
+- `mach run --timeout` left the program running after Ctrl-C and stopped a program that read the terminal.
+- `mach fmt`, `mach doc`, `mach migrate` and `mach clean` show paths from the project root, as build and test do.
+- Test logs of earlier runs are all cleared, a test's captured output is no longer leaked, `-vv` could print freed memory, and `MACH_CONVENTION_REPORT` shows its notes for a cached build too.
+
+Dependencies and the manifest:
+
+- Two paths to one directory were refused as a conflict, and a conflict now names each side as its manifest spells it, without suggesting a root `version` that cannot help.
+- `mach dep add` could write a range that mach refuses or report a range you never wrote, `dep info` hid the compiler requirement behind another refusal, and a requirement cycle could surface as `compiler.internal`.
+- A path dependency's copy did not follow a mode change in its source, and was reported as refreshed on every pull.
+- A credential store that cannot be read is an error, not a missing credential.
+- `mach project rename` left `{artifact.<id>.out}` templates and family member names behind, and dotted keys, inline tables and headers under them could be edited wrongly or delete a whole table. The interactive editor left a broken file behind on a syntax error and could remove the wrong entry after a refused rename. `mach project` now refuses the colliding outputs and bad step templates that a build refuses.
+- A `**` glob in an unsupported shape is `glob.shape`, where it was `glob.no_match`, and a collision of two outputs names each target and profile.
+
+Language server:
+
+- Rename and references missed uses written through a module alias, uses in `$if` arms and other targets, and could report a partial edit as whole.
+- Declarations inside a module-level `$if` were missing from the outline, folds and call hierarchy, and hover, definition and highlight read the first arm's binding.
+- Requests after a change on disk, or incoming calls just after typing, could answer from an old snapshot and put edits in the wrong place.
+- Messages past 256 queued were dropped, losing edits. After 64 crossed cancellations every later one was ignored.
+- A replaced worker received damaged text under UTF-8 or UTF-32 positions, columns past a line's end landed on the next line, and a crash could occur while worlds loaded.
+- The server hung or looped on a closed client, a failed thread start, a failing warm-up or a crashing worker, and repeated one load warning on every edit. A load past `maxWorlds` rebuilt those worlds on each edit.
+- A project with an import circle that no single target has was refused.
+- Closing a file outside a project did not free it, a quick fix that reached another file was offered incomplete, and signature help, parameter hints and semantic tokens are right in the cases where comments, literals, missing projects or tag generics misled them.
+
+### Security
+
+- Constant-time code: besides the refusals above, a secret stack slot could share storage with one a callee writes, and a static library or object linked by another toolchain ran its soft constant-time functions without the CPU's data-independent timing mode. A soft constant-time function now compiles for macOS without that mode in its baseline.
+- Two hosts could share one `MACH_GIT_TOKEN_<HOST>` variable, so a dependency naming a look-alike domain could receive another host's token.
+- A directory walk followed a symlink swapped in for a directory, out of the tree.
+- On Windows, stopping a child could run a `taskkill.exe` found in the current directory.
+- mink 0.11.0: PE import tables and Mach-O `__DATA_CONST`, with its GOT, are read only while the program runs.
+
 ## [8.23.0] - 2026-12-22
 
 mach takes mirl 0.34.11 and has a new float type, `bf16`. mach-std 10.24.0 formats, parses and hashes one.
