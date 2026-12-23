@@ -11,7 +11,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [8.24.3] - 2026-12-23
 
-mach takes mirl 0.35.4 and mach-std 11.0.1.
+mach takes mirl 0.35.4 and mach-std 11.0.2.
 
 ### Added
 
@@ -24,6 +24,7 @@ mach takes mirl 0.35.4 and mach-std 11.0.1.
 
 ### Fixed
 
+- On macOS `mach run` and a build step no longer hang, now and then, after the program they started has ended (briar-systems/mach-std#1361).
 - The `mach.wasm` compiler links again. Since 8.24.0 each build that links failed with `fs.write` and "not supported", since WASI has no way to flush a directory and mach took that for a failed write (#5511).
 
 ## [8.24.2] - 2026-12-23
