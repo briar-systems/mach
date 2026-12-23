@@ -14,7 +14,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | Functions | |
 | :--- | :--- |
 | [`artifact_set`](#artifact_set) | every key `--set` writes over an artifact that the table `sub` holds, decoded over `d` with where it was written; a key `sub` does not hold leaves `d` as it is |
-| [`subsystem_named`](#subsystem_named) | the PE subsystem mink spells `name`, or why it names none: the spelling a previous major took for the graphical subsystem is refused naming mink's, and any other unknown name is refused listing mink's |
+| [`subsystem_named`](#subsystem_named) | the PE subsystem mink spells `name`, or why it names none: an unknown name is refused listing mink's |
 | [`parse_artifacts`](#parse_artifacts) | decode every `[artifact.<name>]` table of `t` into `m.artifacts`, nothing when there is none |
 | [`artifact_decode`](#artifact_decode) | |
 | [`export_validate`](#export_validate) | more than one `export = true` artifact is refused, pointing at each `export` value |
@@ -55,9 +55,8 @@ where it was written; a key `sub` does not hold leaves `d` as it is
 pub fun subsystem_named(a: *std.allocator.Allocator, name: str) res[*mink.catalog.subsystem.Subsystem, str]
 ```
 
-the PE subsystem mink spells `name`, or why it names none: the spelling a previous major took
-for the graphical subsystem is refused naming mink's, and any other unknown name is refused
-listing mink's
+the PE subsystem mink spells `name`, or why it names none: an unknown name is refused listing
+mink's
 
 | Parameter | |
 | :--- | :--- |

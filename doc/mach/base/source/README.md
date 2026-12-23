@@ -13,6 +13,7 @@ The directory's root module is [`mach.base.source`](../source.md).
 | Module | |
 | :--- | :--- |
 | [`provider`](provider.md) | the contract a module load reads source through: which names are modules and their text |
+| [`text`](text.md) | the text of a source file, read whole and held as the nul-terminated string the front end walks |
 
 | Directory | |
 | :--- | :--- |

@@ -79,10 +79,17 @@ where a module's text is read from
 pub rec Text {
     data:  str;
     owned: bool;
+    cut:   bool;
 }
 ```
 
 a module's text: borrowed from the provider, or owned by the reader when `owned`
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `data` | `str` | the text |
+| `owned` | `bool` | the reader frees `data` |
+| `cut` | `bool` | the file holds a nul byte, at the end of `data`, so the module is refused there |
 
 ### Provider
 

@@ -12,7 +12,7 @@ no feature signature carries a `*sess.Session`.
 
 Source: [`src/lsp/types.mach`](../../../src/lsp/types.mach)
 
-Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.lsp.positions`](positions.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md).
+Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.resolve`](../front/resolve.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.type`](../type.md), [`mach.type.kind`](../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -24,7 +24,7 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | [`decl_type_of`](#decl_type_of) | the declared (or inferred) type of decl `did` in `sr`, or TYPE_NIL when `sr` is nil or `did` is out of range |
 | [`type_ref_of`](#type_ref_of) | the semantic type an Ast type node denotes, or TYPE_NIL when `sr` is nil or `tid` is out of range |
 | [`nominal_of`](#nominal_of) | the declaration site a record / union TypeId nominally refers to, or none when `tid` is not a nominal type (a primitive, pointer, array, function, generic parameter, or a sentinel) |
-| [`nominal_decl`](#nominal_decl) | the module-scope declaration in `a` that `n` names, or none when the Ast declares no rec / uni / tag of that name |
+| [`nominal_decl`](#nominal_decl) | the declaration `n` names in the module `rr` resolves, or none when the module defines no such type |
 
 ---
 
@@ -43,8 +43,8 @@ pub rec Nominal {
 the declaration site a record / union / tag TypeId nominally refers to -
 the back-link a field feature follows from a value's type to the declaration
 whose fields it must walk. the type table names a nominal by its declaring
-file and its interned name; `nominal_decl` turns that into a DeclId against
-the file's Ast. a generic instance resolves to its template
+file and its interned name. `nominal_decl` turns that into a DeclId through
+the module's resolution. a generic instance resolves to its template
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -126,19 +126,18 @@ declaration. this is the nominal back-link a field go-to-def / rename follows
 ### nominal_decl
 
 ```mach
-pub fun nominal_decl(a: *mach.front.ast.Ast, text: mach.lsp.positions.Text, itn: *mach.base.intern.Interner, n: Nominal) opt[mach.front.ast.id.DeclId]
+pub fun nominal_decl(rr: *mach.front.resolve.ResolveResult, n: Nominal) opt[mach.front.ast.id.DeclId]
 ```
 
-the module-scope declaration in `a` that `n` names, or none when the Ast
-declares no rec / uni / tag of that name. `a` and `text` must be the Ast and
-text of `n.file`; the caller chooses them, since only it knows whether the
-file is a loaded project module or the live buffer
+the declaration `n` names in the module `rr` resolves, or none when the module
+defines no such type. resolution, unlike the tree, says which arm of a `$if`
+the build took, so a type each arm declares is the taken arm's. `rr` must be
+that of the module `n.file` holds. the caller chooses it, since only it knows
+whether the file is a loaded project module or the live buffer
 
 | Parameter | |
 | :--- | :--- |
-| `a` | the declaring file's Ast |
-| `text` | the declaring file's text |
-| `itn` | the interner `n.name` was interned in |
+| `rr` | the declaring module's resolution, or nil |
 | `n` | the nominal to find |
 | **returns** | the DeclId, or none |
 

@@ -18,6 +18,8 @@ base string is all the input there is.
 
 Source: [`src/lsp/textedit.mach`](../../../src/lsp/textedit.mach)
 
+Uses types from [`mach.lsp.positions`](positions.md).
+
 | Functions | |
 | :--- | :--- |
 | [`apply_changes`](#apply_changes) | `base` with every change in `changes` applied, as owned text |
@@ -30,7 +32,7 @@ Source: [`src/lsp/textedit.mach`](../../../src/lsp/textedit.mach)
 ### apply_changes
 
 ```mach
-pub fun apply_changes(alloc: *Allocator, base: str, changes: *json.value.Value, n: usize) str
+pub fun apply_changes(alloc: *Allocator, base: str, encoding: mach.lsp.positions.Encoding, changes: *json.value.Value, n: usize) str
 ```
 
 `base` with every change in `changes` applied, as owned text
@@ -49,6 +51,7 @@ confidently wrong answers everywhere downstream.
 | :--- | :--- |
 | `alloc` | allocator for the returned text and its intermediates |
 | `base` | the document's text before these changes |
+| `encoding` | the units the ranges' columns count |
 | `changes` | the `contentChanges` array |
 | `n` | its length |
 | **returns** | owned new text, or nil when a change could not be applied |
@@ -56,7 +59,7 @@ confidently wrong answers everywhere downstream.
 ### splice
 
 ```mach
-pub fun splice(alloc: *Allocator, from: str, range: *json.value.Value, piece: str) str
+pub fun splice(alloc: *Allocator, from: str, encoding: mach.lsp.positions.Encoding, range: *json.value.Value, piece: str) str
 ```
 
 `from` with the bytes covered by `range` replaced by `piece`, as owned text
@@ -65,6 +68,7 @@ pub fun splice(alloc: *Allocator, from: str, range: *json.value.Value, piece: st
 | :--- | :--- |
 | `alloc` | allocator for the returned text |
 | `from` | the text being patched |
+| `encoding` | the units the range's columns count |
 | `range` | an LSP Range object |
 | `piece` | the replacement text |
 | **returns** | owned patched text, or nil when the range does not resolve |

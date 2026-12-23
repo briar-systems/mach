@@ -10,7 +10,7 @@ parsed `ast.Ast` and resolved `rslv.ResolveResult`, pivots on a byte offset
 through `ast.offset_to_{expr,type}`, and reads the parallel side tables
 (`expr_resolved` / `type_resolved` / `decl_symbol`) to recover the
 `rslv.Symbol` a position references. this module owns that pivot and the
-symbol-shaped helpers the per-feature renderers build on; the JSON shaping
+symbol-shaped helpers the per-feature renderers build on. the JSON shaping
 lives in `server`.
 
 scope: resolution is single-file (the editor resolves a buffer in isolation
@@ -28,27 +28,32 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | Type | | |
 | :--- | :--- | :--- |
 | [`SymbolRef`](#symbolref) | `rec` | a symbol a position references, joined with the location of the name token that referenced it |
+| [`Slots`](#slots) | `rec` | a run of entries in one of a tree's tables |
 | [`FieldRef`](#fieldref) | `rec` | a record / union field a cursor position references, before the field is typed |
 | [`FieldKey`](#fieldkey) | `rec` | the cross-module identity of a record / union field - the nominal declaration site of its record (`origin`, `decl`) paired with the field name as bytes in the declaring module's source |
+| [`Host`](#host) | `def` | what the type of an expression a field is read from says about a keyed record |
 
 | Functions | |
 | :--- | :--- |
+| [`expr_symbol`](#expr_symbol) | the symbol expression `eid` names under the build target |
+| [`type_symbol`](#type_symbol) | the symbol type node `tid` names under the build target, as `expr_symbol` answers for an expression |
 | [`ref_at`](#ref_at) | the symbol referenced at a byte offset, or none when no resolved expression or type name covers it |
 | [`param_type_at`](#param_type_at) | the written type of the function parameter whose binding name holds `offset` in decl `did`, or TYPE_NIL |
+| [`generics_of`](#generics_of) | the generic parameters of a declaration in its tree's generic name table, none for a declaration that takes none |
 | [`binding_name_span`](#binding_name_span) | the binding name span of a SYM_PARAM / SYM_GENERIC symbol (looked up by its (decl, slot) in the owning decl), or none |
 | [`symbol_is_local`](#symbol_is_local) | whether `sid`'s decl is owned by `own` (this buffer's module) and so addressable in this Ast |
-| [`symbol_by_decl`](#symbol_by_decl) | the SymbolId in `rr` whose declaration is the module-scoped pair (origin, decl) - the identity the same logical symbol shares across every module's resolve result, since an imported reference copies its referent's origin ModuleId and DeclId |
 | [`definition_kind_of`](#definition_kind_of) | the kind a symbol was declared as |
-| [`symbol_denotes`](#symbol_denotes) | whether symbol `sid` in `rr` names the declaration (`origin`, `decl`) declared as `canon` / `kind` |
-| [`top_level_count`](#top_level_count) | the number of declarations at the buffer's module scope - the count documentSymbol enumerates |
-| [`top_level_decl`](#top_level_decl) | the DeclId of the `i`-th module-scope declaration, or DECL_NIL when out of range |
+| [`symbol_denotes_fun`](#symbol_denotes_fun) | whether symbol `sid` in `rr` names the function declared at (`origin`, `decl`) as `canon` |
+| [`module_scope`](#module_scope) | every declaration at the buffer's module scope in source order, those in every arm of a module-level `$if` among them, whichever arm the build takes, and the `$if` itself before its arms (`ast.module_scope`) |
+| [`scope_decl_at`](#scope_decl_at) | the declaration of `scope` whose span holds `offset`, or DECL_NIL |
 | [`symbol`](#symbol) | the Symbol for a SymbolId, or none when out of range |
 | [`decl_span_of`](#decl_span_of) | the full declaration span of a local symbol's decl, or none when the decl id is absent / out of range |
 | [`decl_name_span_of`](#decl_name_span_of) | the span of a local symbol's declared name identifier (the selection range for go-to-definition / documentSymbol), or none |
 | [`definition_name_span`](#definition_name_span) | the span go-to-definition should land on for a local symbol - the binding name |
 | [`decl_name_span`](#decl_name_span) | the name identifier span of a decl node, or none for a decl without a single name (use / fwd / comptime / error) |
+| [`decl_name_of`](#decl_name_of) | the name token of a declaration, empty for one with no name of its own |
 | [`signature_span`](#signature_span) | the byte span of a local symbol's declaration header - the text to render on hover |
-| [`doc_span_of`](#doc_span_of) | the first-class doc-block span the parser attached to a local symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the decl, or the comment trailing a one-line decl, with its `#[...]` attribute lines excluded, or none |
+| [`doc_span_of`](#doc_span_of) | the first-class doc-block span the parser attached to a local symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the decl, or the comment trailing a decl, with its `#[...]` attribute lines excluded, or none |
 | [`field_doc_desc`](#field_doc_desc) | the description span of the component in the record / union doc block `doc` whose component name matches the field name `field_name` - scanned through `front/doc.mach`'s component cursor, comparing each component's `name_span` bytes against the field-name bytes |
 | [`component_desc_named`](#component_desc_named) | the description a doc block gives for one of a declaration's named parts |
 | [`kind_label`](#kind_label) | a human-readable label for a symbol kind, for hover rendering |
@@ -69,11 +74,20 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | [`field_decl_span`](#field_decl_span) | the name span of the field declared in `decl_a` (its rec / uni field range `[fields_start, fields_start + fields_len)` in `decl_a.typed_names`) whose name bytes equal the referencing token `query` in `query_file`, or none when no field matches |
 | [`field_decl_self_at`](#field_decl_self_at) | the name span of the rec / uni field whose own declaration name covers `offset`, or none |
 | [`field_ref_span_at`](#field_ref_span_at) | the field-name span of expr `eid` in module (`a`, `sr`) when it references the keyed field, or none |
-| [`collect_field_sites`](#collect_field_sites) | write into `out` (up to `cap` spans) every site naming the keyed field in module (`a`, `sr`) and return the count |
+| [`host_of`](#host_of) | what expression `eid`'s type is to the keyed record |
+| [`collect_field_sites`](#collect_field_sites) | list every use of the keyed field in module (`a`, `sr`): each member access or struct literal init whose host type peels to the keyed record |
 | [`doc_component_name_span`](#doc_component_name_span) | the byte span to rewrite when a doc component's name is renamed - the component in doc block `doc` (within `source`) whose name matches the binding `query` (in `qf`), narrowed to the exact identifier token a rename replaces |
 | [`span_bytes_equal`](#span_bytes_equal) | true when the bytes of `sa` in `fa` exactly equal the bytes of `sb` in `fb` |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `HOST_UNKNOWN` | `Host` | `0` | it says nothing: the expression has no type here, or one only an instance gives it |
+| `HOST_KEYED` | `Host` | `1` | it is the keyed record, by value or through a pointer |
+| `HOST_OTHER` | `Host` | `2` | it is something else |
 
 ## Types
 
@@ -95,6 +109,22 @@ name token that referenced it
 | `sym_id` | `mach.front.resolve.SymbolId` | SymbolId into the ResolveResult symbol table |
 | `name_span` | `mach.base.source.Span` | byte span of the referencing name token (the IDENT / type name) |
 | `local` | `bool` | true when the symbol's decl lives in this buffer's Ast (origin is this module), false for a cross-module `use`d / imported symbol |
+
+### Slots
+
+```mach
+pub rec Slots {
+    start: u32;
+    len:   u32;
+}
+```
+
+a run of entries in one of a tree's tables
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `start` | `u32` | index of the first |
+| `len` | `u32` | how many |
 
 ### FieldRef
 
@@ -148,22 +178,56 @@ span (not interned) because a field has no Symbol and so no StrId
 | `decl_file` | `*mach.base.source.SourceFile` | SourceFile backing the declaring module (the field-name bytes) |
 | `field_name` | `mach.base.source.Span` | byte span of the field's declared name in `decl_file` |
 
+### Host
+
+```mach
+pub def Host: u8
+```
+
+what the type of an expression a field is read from says about a keyed record
+
 ## Functions
+
+### expr_symbol
+
+```mach
+pub fun expr_symbol(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult, eid: mach.front.ast.id.ExprId) mach.front.resolve.SymbolId
+```
+
+the symbol expression `eid` names under the build target
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the module's Ast |
+| `rr` | its resolution |
+| `sr` | its typing, nil when it did not run |
+| `eid` | the expression |
+| **returns** | the symbol, SYMBOL_NIL when resolution bound none in the table |
+
+### type_symbol
+
+```mach
+pub fun type_symbol(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult, tid: mach.front.ast.id.TypeId) mach.front.resolve.SymbolId
+```
+
+the symbol type node `tid` names under the build target, as `expr_symbol` answers for an
+expression
 
 ### ref_at
 
 ```mach
-pub fun ref_at(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, own: mach.session.module.StableModuleId, file: *mach.base.source.SourceFile, offset: usize) opt[SymbolRef]
+pub fun ref_at(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, sr: *mach.front.sema.product.SemaResult, own: mach.session.module.StableModuleId, file: *mach.base.source.SourceFile, offset: usize) opt[SymbolRef]
 ```
 
 the symbol referenced at a byte offset, or none when no resolved
-expression or type name covers it. prefers the tightest expression; falls
+expression or type name covers it. prefers the tightest expression. falls
 back to a type-name position (a type annotation, return type, field type)
 
 | Parameter | |
 | :--- | :--- |
 | `a` | the buffer's parsed Ast |
 | `rr` | the buffer's ResolveResult side tables |
+| `sr` | the buffer's typing, nil when it did not run |
 | `own` | this buffer's module id (Symbol.origin equals it for local symbols) |
 | `offset` | byte offset into the buffer |
 | **returns** | some(SymbolRef) for a resolved position, or none |
@@ -178,6 +242,15 @@ the written type of the function parameter whose binding name holds `offset`
 in decl `did`, or TYPE_NIL. a parameter carries no Decl node, so neither the
 decl nor the expr side tables can answer for a cursor on its name
 
+### generics_of
+
+```mach
+pub fun generics_of(d: *mach.front.ast.decl.Decl) Slots
+```
+
+the generic parameters of a declaration in its tree's generic name table, none for a
+declaration that takes none
+
 ### binding_name_span
 
 ```mach
@@ -188,7 +261,7 @@ the binding name span of a SYM_PARAM / SYM_GENERIC symbol
 (looked up by its (decl, slot) in the owning decl), or none. lets the
 references / rename walk include a param / generic's binding site, which the
 expr / type / decl side tables never record. value parameters belong to a
-function; generics may belong to a function, record, or union
+function. generics may belong to a function, record, or union
 
 | Parameter | |
 | :--- | :--- |
@@ -206,28 +279,6 @@ whether `sid`'s decl is owned by `own` (this buffer's
 module) and so addressable in this Ast. primitives and imported / used
 symbols originate elsewhere
 
-### symbol_by_decl
-
-```mach
-pub fun symbol_by_decl(rr: *mach.front.resolve.ResolveResult, origin: mach.session.module.StableModuleId, decl: mach.front.ast.id.DeclId) mach.front.resolve.SymbolId
-```
-
-the SymbolId in `rr` whose declaration is the module-scoped
-pair (origin, decl) - the identity the same logical symbol shares across every
-module's resolve result, since an imported reference copies its referent's
-origin ModuleId and DeclId. lets the workspace-wide references / rename walk
-find a module's own id for a symbol declared elsewhere. param / generic
-bindings (whose decl is their owning function) are skipped so a module-scope
-decl resolves to its declaration, not one of its parameters. SYMBOL_NIL when
-no symbol in `rr` resolves to that declaration
-
-| Parameter | |
-| :--- | :--- |
-| `rr` | the module's resolve side tables |
-| `origin` | ModuleId owning the declaration |
-| `decl` | DeclId of the declaration in `origin`'s Ast |
-| **returns** | the local SymbolId, or SYMBOL_NIL |
-
 ### definition_kind_of
 
 ```mach
@@ -236,7 +287,7 @@ pub fun definition_kind_of(sym: *mach.front.resolve.Symbol) mach.front.resolve.S
 
 the kind a symbol was declared as
 
-A `use` binding's own kind is only SYM_IMPORTED; what it was imported as rides
+A `use` binding's own kind is only SYM_IMPORTED. What it was imported as rides
 `definition_kind`. Every discriminator on "what is this really" has to ask here.
 
 | Parameter | |
@@ -244,20 +295,18 @@ A `use` binding's own kind is only SYM_IMPORTED; what it was imported as rides
 | `sym` | the symbol |
 | **returns** | the declaring kind |
 
-### symbol_denotes
+### symbol_denotes_fun
 
 ```mach
-pub fun symbol_denotes(rr: *mach.front.resolve.ResolveResult, sid: mach.front.resolve.SymbolId, origin: mach.session.module.StableModuleId,
-    decl: mach.front.ast.id.DeclId, canon: mach.base.intern.StrId, kind: mach.front.resolve.SymKind) bool
+pub fun symbol_denotes_fun(rr: *mach.front.resolve.ResolveResult, sid: mach.front.resolve.SymbolId, origin: mach.session.module.StableModuleId,
+    decl: mach.front.ast.id.DeclId, canon: mach.base.intern.StrId) bool
 ```
 
-whether symbol `sid` in `rr` names the declaration (`origin`,
-`decl`) declared as `canon` / `kind`
+whether symbol `sid` in `rr` names the function declared at (`origin`, `decl`) as `canon`
 
-`symbol_by_decl` answers the same question by DeclId alone, which is enough only
-for a module that can see the declaration. A `use`d symbol carries its referent's
-origin but no DeclId of its own, so a decl-keyed test reports that no module
-importing a function calls it - which is every caller outside its own file. The
+a DeclId alone is enough only for a module that can see the declaration. A `use`d symbol
+carries its referent's origin but no DeclId of its own, so a decl-keyed test reports that
+no module importing a function calls it, which is every caller outside its own file. The
 interned canonical name is the identity those bindings do carry, and it is
 comparable across a project because every module in a root shares one interner.
 
@@ -271,39 +320,41 @@ record and a function can share one.
 | `origin` | ModuleId declaring the target |
 | `decl` | DeclId of the target in `origin`'s Ast |
 | `canon` | the target's interned canonical name |
-| `kind` | the kind the target was declared as |
 | **returns** | true when `sid` names that declaration |
 
-### top_level_count
+### module_scope
 
 ```mach
-pub fun top_level_count(a: *mach.front.ast.Ast) u32
+pub fun module_scope(a: *mach.front.ast.Ast, alloc: *Allocator) res[Vector[mach.front.ast.id.DeclId], std.allocator.Error]
 ```
 
-the number of declarations at the buffer's module scope -
-the count documentSymbol enumerates. zero when the Ast has no root module
+every declaration at the buffer's module scope in source order, those in every
+arm of a module-level `$if` among them, whichever arm the build takes, and the
+`$if` itself before its arms (`ast.module_scope`). a declaration in a body is
+not one
 
 | Parameter | |
 | :--- | :--- |
 | `a` | the buffer's parsed Ast |
-| **returns** | the module-scope decl count |
+| `alloc` | the allocator the list grows in |
+| **returns** | the declarations, released with the list's own `dnit`, or the allocator's refusal |
 
-### top_level_decl
+### scope_decl_at
 
 ```mach
-pub fun top_level_decl(a: *mach.front.ast.Ast, i: u32) mach.front.ast.id.DeclId
+pub fun scope_decl_at(a: *mach.front.ast.Ast, scope: *Vector[mach.front.ast.id.DeclId], offset: usize) mach.front.ast.id.DeclId
 ```
 
-the DeclId of the `i`-th module-scope declaration, or DECL_NIL
-when out of range. resolves through the module's decl-id list rather than the
-flat `Ast.decls` array, so nested declarations (a `val` inside a function
-body) are excluded
+the declaration of `scope` whose span holds `offset`, or DECL_NIL. module-scope
+declarations do not nest but in a `$if`, which declares nothing of its own and
+is never the answer
 
 | Parameter | |
 | :--- | :--- |
 | `a` | the buffer's parsed Ast |
-| `i` | index into the module's top-level decl list |
-| **returns** | the DeclId, or DECL_NIL |
+| `scope` | its module-scope declarations, from `module_scope` |
+| `offset` | a byte offset in the buffer's analyzed text |
+| **returns** | the DeclId, or DECL_NIL when no declaration covers the offset |
 
 ### symbol
 
@@ -359,7 +410,7 @@ pub fun definition_name_span(a: *mach.front.ast.Ast, sym: *mach.front.resolve.Sy
 
 the span go-to-definition should land on for a local
 symbol - the binding name. for a param / generic this is its binding site in
-the function signature; for every other symbol it is the decl's name. none
+the function signature. for every other symbol it is the decl's name. none
 when the symbol has no addressable binding in this Ast
 
 | Parameter | |
@@ -376,6 +427,14 @@ pub fun decl_name_span(d: *mach.front.ast.decl.Decl) opt[mach.base.source.Span]
 
 the name identifier span of a decl node, or none for a decl
 without a single name (use / fwd / comptime / error)
+
+### decl_name_of
+
+```mach
+pub fun decl_name_of(d: *mach.front.ast.decl.Decl) mach.base.source.Span
+```
+
+the name token of a declaration, empty for one with no name of its own
 
 ### signature_span
 
@@ -403,7 +462,7 @@ pub fun doc_span_of(a: *mach.front.ast.Ast, sym: *mach.front.resolve.Symbol) opt
 
 the first-class doc-block span the parser attached to a local
 symbol's declaration (`Decl.doc`) - the `#`-comment run directly above the
-decl, or the comment trailing a one-line decl, with its `#[...]` attribute lines excluded, or none. the attribute-aware
+decl, or the comment trailing a decl, with its `#[...]` attribute lines excluded, or none. the attribute-aware
 replacement for the old source line-scan: it carries no `#[attr]` bytes, so the
 rendered doc never folds in attribute syntax. none for a param / generic (which
 carry no Decl node), a decl with no docstring (empty `doc` span), or an absent /
@@ -519,12 +578,12 @@ the server walks all expr ids and collects the spans this returns
 | `rr` | the ResolveResult side tables |
 | `eid` | expr id to test |
 | `target` | the symbol every reference must resolve to |
-| **returns** | some(name span) when eid references target, or none |
+| **returns** | some(name span) when eid references target in some build of the code, or none |
 
 ### type_ref_span
 
 ```mach
-pub fun type_ref_span(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, tid: mach.front.ast.id.TypeId, target: mach.front.resolve.SymbolId) opt[mach.base.source.Span]
+pub fun type_ref_span(a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, tid: mach.front.ast.id.TypeId, target: mach.front.resolve.SymbolId, file: *mach.base.source.SourceFile) opt[mach.base.source.Span]
 ```
 
 the name span of type `tid` when it resolves to `target`, or
@@ -536,7 +595,8 @@ none. the type-position analogue of expr_ref_span
 | `rr` | the ResolveResult side tables |
 | `tid` | type id to test |
 | `target` | the symbol every reference must resolve to |
-| **returns** | some(name span) when tid references target, or none |
+| `file` | the source file backing the type's path |
+| **returns** | some(name span) when tid references target in some build of the code, or none |
 
 ### completion_candidate
 
@@ -622,9 +682,7 @@ pub fun span_text_equals(file: *mach.base.source.SourceFile, span: mach.base.sou
 ```
 
 true when the bytes of `span` in `file` exactly equal the
-identifier `name`. the rename walk guards body references with it so a symbol
-bound under an alias - whose references are spelled with the alias, not the
-declared name - is not rewritten when the declaration is renamed
+identifier `name`
 
 | Parameter | |
 | :--- | :--- |
@@ -772,7 +830,7 @@ by typing the host expression and peeling it to its record's nominal site rather
 than reading a Symbol. two expression shapes name a field:
   - a member access `obj.field`: types the receiver `member.object` and, when
     that peels to the keyed record and the member name bytes equal the field
-    name, yields the member name span;
+    name, yields the member name span.
   - a struct literal `T{ field: ... }`: types the literal itself and, when that
     peels to the keyed record, yields the matching init-name span.
 the host type is read from `sr` (the module's SemaResult) and peeled through the
@@ -790,22 +848,23 @@ walks `[0, a.exprs.len)` feeding the spans this returns to a sink
 | `key` | the field identity to match |
 | **returns** | some(name span) when `eid` references the keyed field, or none |
 
+### host_of
+
+```mach
+pub fun host_of(sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, eid: mach.front.ast.id.ExprId, key: FieldKey) Host
+```
+
+what expression `eid`'s type is to the keyed record. an instance of a generic record is that
+record, and a pointer is read through once (`nominal_of`)
+
 ### collect_field_sites
 
 ```mach
-pub fun collect_field_sites(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, qf: *mach.base.source.SourceFile, key: FieldKey, declaring: bool, want_doc: bool, decl_src: str, doc: mach.base.source.Span, out: *mach.base.source.Span, cap: usize) usize
+pub fun collect_field_sites(a: *mach.front.ast.Ast, sr: *mach.front.sema.product.SemaResult, ti: *mach.type.TypeInterner, qf: *mach.base.source.SourceFile, key: FieldKey, out: *Vector[mach.base.source.Span]) bool
 ```
 
-write into `out` (up to `cap` spans) every site naming the
-keyed field in module (`a`, `sr`) and return the count. the spans are, in walk
-order: every member-access / struct-literal init whose host type peels to the
-keyed record (`field_ref_span_at` over `[0, a.exprs.len)`), and - when `declaring`
-(this module declares the record) - the field declaration's own name span, then
-(when `want_doc` and the record's `doc` block carries a matching component) that
-component's name token. this is the complete edit set a field rename applies to
-one module and the location set references reports; it is pulled out of the JSON
-emission so it can be asserted directly. the doc block is read from the declaring
-module's source (`decl_src`), the same file `key.field_name` indexes into
+list every use of the keyed field in module (`a`, `sr`): each member access or struct literal
+init whose host type peels to the keyed record. the field's own declaration is not one
 
 | Parameter | |
 | :--- | :--- |
@@ -814,13 +873,8 @@ module's source (`decl_src`), the same file `key.field_name` indexes into
 | `ti` | the session type interner |
 | `qf` | the SourceFile backing `a` |
 | `key` | the field identity |
-| `declaring` | true when this module declares the record |
-| `want_doc` | true to include the doc component (rename); false for references |
-| `decl_src` | the declaring module's source text (for the doc block) |
-| `doc` | the record decl's `Decl.doc` span (empty when none) |
-| `out` | array of at least `cap` Span slots |
-| `cap` | capacity of `out` |
-| **returns** | number of spans written |
+| `out` | receives the name tokens |
+| **returns** | false when memory ran out |
 
 ### doc_component_name_span
 

@@ -22,7 +22,7 @@ Uses types from [`mach.base.fail`](fail.md), [`mach.base.intern`](intern.md).
 | [`unsupported_member`](#unsupported_member) | a declared member that `by` (a target, format or phase) does not honor |
 | [`unknown_member`](#unknown_member) | a member the compiler produced that its own catalog does not declare |
 | [`unknown_member_in`](#unknown_member_in) | the same, named with the site that produced it |
-| [`catalog_text`](#catalog_text) | the message, owned by the caller's allocator (extent str_len + 1, released with str_free); the only failure a literal format can meet is the allocator's |
+| [`catalog_text`](#catalog_text) | the message, owned by the caller's allocator (extent str_len + 1, released with str_free) |
 | [`catalog_interned`](#catalog_interned) | the message, owned by the interner so it outlives temporary phase storage, with `a` as scratch |
 | [`catalog`](#catalog-1) | the closed-catalog policy as a failure: a capability fault is the user's, a compiler-produced member is internal |
 | [`unknown_catalog`](#unknown_catalog) | the internal failure for a member tag `catalog_name` does not declare |
@@ -80,7 +80,7 @@ pub fun catalog_text(a: *std.allocator.Allocator, c: Catalog) res[str, std.forma
 ```
 
 the message, owned by the caller's allocator (extent str_len + 1, released
-with str_free); the only failure a literal format can meet is the allocator's
+with str_free). the only failure a literal format can meet is the allocator's
 
 ### catalog_interned
 

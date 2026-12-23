@@ -4,8 +4,10 @@
 
 what the loaded modules declare for the phases after the load: each
 declaration's export and import link names, the strings its attributes
-evaluate to, and the files it embeds, recorded once the load walk has bound
-every constant a live declaration can name
+evaluate to, the files it embeds, the functions other modules may name
+(compile/named) and the build facts its templates read (compile/facts),
+recorded once the load walk has bound every constant a live declaration can
+name
 
 Source: [`src/compile/declared.mach`](../../../src/compile/declared.mach)
 
@@ -17,11 +19,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 
 | Functions | |
 | :--- | :--- |
-| [`register_export_names`](#register_export_names) | record the link name of every live ext declaration and every `#[symbol]`, `#[weak]` and `#[library]` string of each module |
+| [`gather`](#gather) | record what every loaded module declares for the phases after the load, in the order each reads the one before: the strings its attributes evaluate to, the link names its declarations take, the files it embeds, the functions other modules may name and the build facts its templates read |
 | [`register_import_libraries`](#register_import_libraries) | bind each `#[library]` attributed ext import of the emitted modules to its library |
-| [`attribute_strings_register`](#attribute_strings_register) | the string every attribute argument that takes one evaluates to, recorded for each later phase to read |
-| [`register_embed_inputs`](#register_embed_inputs) | refresh the embed input of every file a live `#[embed]` of any loaded module reads |
-| [`module_embeds`](#module_embeds) | the files module mid embeds, each path owned by the caller in p.s.alloc |
+| [`module_embeds`](#module_embeds) | the files the live declarations of module mid embed, each path owned by the caller in p.s.alloc |
 
 ---
 
@@ -45,18 +45,20 @@ one file a module embeds
 
 ## Functions
 
-### register_export_names
+### gather
 
 ```mach
-pub fun register_export_names(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
+pub fun gather(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
-record the link name of every live ext declaration and every `#[symbol]`, `#[weak]` and `#[library]` string of each module
+record what every loaded module declares for the phases after the load, in the order each reads the one before: the
+strings its attributes evaluate to, the link names its declarations take, the files it embeds, the functions other
+modules may name and the build facts its templates read
 
 | Parameter | |
 | :--- | :--- |
-| `p` | project whose loaded modules are scanned |
-| **returns** | ok, or the failure of interning or registering a name, or a nesting refusal already reported |
+| `p` | project whose load walk is finished and whose modules are registered |
+| **returns** | ok, or the first failure |
 
 ### register_import_libraries
 
@@ -69,31 +71,7 @@ bind each `#[library]` attributed ext import of the emitted modules to its libra
 | Parameter | |
 | :--- | :--- |
 | `p` | project whose emitted modules are walked in emit order |
-| **returns** | ok, or a failure naming both declarations when two attribute one import to different libraries, a nesting refusal already reported, an attributed import with no link name, or the failure of interning or registering a name |
-
-### attribute_strings_register
-
-```mach
-pub fun attribute_strings_register(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
-```
-
-the string every attribute argument that takes one evaluates to, recorded for
-each later phase to read. it runs once the load walk has bound every constant
-a live declaration can name; an argument that is not a constant string is
-left out, and type checking reports it where it stands
-
-### register_embed_inputs
-
-```mach
-pub fun register_embed_inputs(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
-```
-
-refresh the embed input of every file a live `#[embed]` of any loaded module reads
-
-| Parameter | |
-| :--- | :--- |
-| `p` | project whose loaded modules are scanned |
-| **returns** | ok, or the failure of collecting a path or refreshing its input |
+| **returns** | ok, or a failure naming both declarations when two attribute one import to different libraries, an attributed import with no link name, or the failure of interning or registering a name |
 
 ### module_embeds
 
@@ -101,5 +79,12 @@ refresh the embed input of every file a live `#[embed]` of any loaded module rea
 pub fun module_embeds(p: *mach.compile.project.Project, mid: mach.session.module.ModuleId, paths: *std.collections.vector.Vector[Embedded]) err[mach.base.fail.Fail]
 ```
 
-the files module mid embeds, each path owned by the caller in p.s.alloc
+the files the live declarations of module mid embed, each path owned by the caller in p.s.alloc
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `mid` | the module |
+| `paths` | the list the files are appended to |
+| **returns** | ok, or the failure |
 

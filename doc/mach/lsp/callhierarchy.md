@@ -29,12 +29,12 @@ calls report every call expression in the body, in one of three shapes:
   - the callee resolves to a binding of function type - a `val` / `var` / a
     parameter, possibly imported: an item for that binding's declaration,
     SymbolKind.Variable, carrying `detail` that says the target is not
-    statically known. The call is reported; what it reaches is not claimed.
+    statically known. The call is reported. What it reaches is not claimed.
   - the callee resolves to no symbol at all - a `fun` held in a record field, an
     entry in a table of handlers, an immediately-called expression: an item
     anchored on the callee expression itself, in the caller's own file, with the
     same `detail`. Navigating it lands on the call, which is the only site that
-    exists; drilling further finds nothing, which is the true answer.
+    exists. Drilling further finds nothing, which is the true answer.
 
 What the callee is and where it is declared are decided separately. A buffer
 analyzed outside a project resolves an imported name to a symbol whose module
@@ -51,7 +51,7 @@ answers that question.
 
 Source: [`src/lsp/callhierarchy.mach`](../../../src/lsp/callhierarchy.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.project`](project.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -66,7 +66,7 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### prepare
 
 ```mach
-pub fun prepare(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator, docs: *mach.lsp.documents.Store, req: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun prepare(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/prepareCallHierarchy with the function under the cursor
@@ -79,7 +79,7 @@ minting an item that cannot be honoured.
 ### incoming
 
 ```mach
-pub fun incoming(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator, docs: *mach.lsp.documents.Store, req: *json.value.Value, params: *json.value.Value)
+pub fun incoming(r: *mach.lsp.request.Request)
 ```
 
 answer callHierarchy/incomingCalls with every call site naming the item's
@@ -87,12 +87,14 @@ function, across every loaded module
 
 The module walk is the one `references` makes, for the same reason: a caller in
 another module resolves the callee to its own SymbolId, and only the canonical
-(origin, decl) pair is shared across modules.
+(origin, decl) pair is shared across modules. Like that list it is wrong when
+incomplete, so it never answers from a root behind its buffers: the server
+holds the request while a rebuild is on its way.
 
 ### outgoing
 
 ```mach
-pub fun outgoing(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator, docs: *mach.lsp.documents.Store, req: *json.value.Value, params: *json.value.Value)
+pub fun outgoing(r: *mach.lsp.request.Request)
 ```
 
 answer callHierarchy/outgoingCalls with every call the item's function makes

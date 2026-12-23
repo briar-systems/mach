@@ -21,18 +21,21 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`refusal_of`](#refusal_of) | the machine's refusal `e` of `op`, which names the child as its caller knows it |
 | [`reason`](#reason) | what refused in `e`, static, for a line that names the child itself |
 | [`unable`](#unable) | the refusal every spawn here meets, named by `identity`, so a command that would start a process can say so before it does the work that leads up to one |
-| [`resolve`](#resolve) | refuse the search: no program found on PATH could be started |
-| [`init`](#init) | |
+| [`init`](#init) | make `p` a fresh owner with nothing spawned |
 | [`bound`](#bound) | record the bound a child would have run under |
 | [`expired`](#expired) | false: no child ran to outlive its bound |
-| [`dnit`](#dnit) | |
+| [`dnit`](#dnit) | nothing to release: an owner here holds only borrowed text |
 | [`spawn`](#spawn) | refuse the spawn: the host starts no process |
 | [`spawn_shell`](#spawn_shell) | refuse the spawn: the host starts no process |
 | [`spawn_native`](#spawn_native) | refuse the spawn: the host starts no process |
 | [`running`](#running) | false: no owner here ever holds a child |
-| [`wait`](#wait), [`wait_any`](#wait_any), [`finish_capture`](#finish_capture), [`abandon_capture`](#abandon_capture) | |
-| [`capture_bytes`](#capture_bytes) | nil and no bytes: no child wrote a capture |
-| [`capture_dnit`](#capture_dnit), [`timeout`](#timeout), [`cancel`](#cancel) | |
+| [`wait`](#wait) | refuse the wait: no child is ever running |
+| [`wait_any`](#wait_any) | refuse the wait: no owner holds a running child |
+| [`finish_capture`](#finish_capture) | refuse the read back: no child wrote a capture |
+| [`abandon_capture`](#abandon_capture) | nothing to close: no capture was opened |
+| [`capture_take`](#capture_take) | empty: no child wrote a capture |
+| [`timeout`](#timeout) | refuse the termination: no child is ever running |
+| [`cancel`](#cancel) | refuse the termination: no child is ever running |
 
 ---
 
@@ -106,19 +109,13 @@ pub fun unable(identity: str) opt[Error]
 the refusal every spawn here meets, named by `identity`, so a command that would start a
 process can say so before it does the work that leads up to one
 
-### resolve
-
-```mach
-pub fun resolve(a: *std.allocator.Allocator, name: str) res[str, Error]
-```
-
-refuse the search: no program found on PATH could be started
-
 ### init
 
 ```mach
 pub fun init(p: *OwnedSubprocess)
 ```
+
+make `p` a fresh owner with nothing spawned
 
 ### bound
 
@@ -141,6 +138,8 @@ false: no child ran to outlive its bound
 ```mach
 pub fun dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess)
 ```
+
+nothing to release: an owner here holds only borrowed text
 
 ### spawn
 
@@ -182,11 +181,15 @@ false: no owner here ever holds a child
 pub fun wait(a: *std.allocator.Allocator, p: *OwnedSubprocess) res[SubprocessTerminal, Error]
 ```
 
+refuse the wait: no child is ever running
+
 ### wait_any
 
 ```mach
 pub fun wait_any(a: *std.allocator.Allocator, owners: *OwnedSubprocess, count: u32, interruptible: bool) res[*OwnedSubprocess, Error]
 ```
+
+refuse the wait: no owner holds a running child
 
 ### finish_capture
 
@@ -194,25 +197,23 @@ pub fun wait_any(a: *std.allocator.Allocator, owners: *OwnedSubprocess, count: u
 pub fun finish_capture(a: *std.allocator.Allocator, p: *OwnedSubprocess, retain: bool) res[CaptureIoResult, Error]
 ```
 
+refuse the read back: no child wrote a capture
+
 ### abandon_capture
 
 ```mach
 pub fun abandon_capture(p: *OwnedSubprocess)
 ```
 
-### capture_bytes
+nothing to close: no capture was opened
+
+### capture_take
 
 ```mach
-pub fun capture_bytes(p: *OwnedSubprocess, len: *usize) *u8
+pub fun capture_take(p: *OwnedSubprocess) Vector[u8]
 ```
 
-nil and no bytes: no child wrote a capture
-
-### capture_dnit
-
-```mach
-pub fun capture_dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess) err[Error]
-```
+empty: no child wrote a capture
 
 ### timeout
 
@@ -220,9 +221,13 @@ pub fun capture_dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess) err[Error
 pub fun timeout(a: *std.allocator.Allocator, p: *OwnedSubprocess, grace: std.chrono.duration.Duration) res[SubprocessTerminal, Error]
 ```
 
+refuse the termination: no child is ever running
+
 ### cancel
 
 ```mach
 pub fun cancel(a: *std.allocator.Allocator, p: *OwnedSubprocess, grace: std.chrono.duration.Duration) res[SubprocessTerminal, Error]
 ```
+
+refuse the termination: no child is ever running
 

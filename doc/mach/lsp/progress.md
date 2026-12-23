@@ -25,7 +25,6 @@ Source: [`src/lsp/progress.mach`](../../../src/lsp/progress.mach)
 | Functions | |
 | :--- | :--- |
 | [`configure`](#configure) | record what the client advertised at `initialize` |
-| [`active`](#active) | whether reports will be sent |
 | [`start`](#start) | open a progress report, returning its owned token, or nil when none was sent |
 | [`finish`](#finish) | close a progress report and release its token |
 
@@ -45,14 +44,6 @@ record what the client advertised at `initialize`
 | :--- | :--- |
 | `supported` | the value of `capabilities.window.workDoneProgress` |
 
-### active
-
-```mach
-pub fun active() bool
-```
-
-whether reports will be sent
-
 ### start
 
 ```mach
@@ -61,7 +52,7 @@ pub fun start(alloc: *Allocator, title: str) str
 
 open a progress report, returning its owned token, or nil when none was sent
 
-The caller owns the token and must pass it back to `finish`; a nil token is a
+The caller owns the token and must pass it back to `finish`. a nil token is a
 report that was never opened and `finish` accepts it, so a caller does not
 have to test whether progress is on.
 
@@ -74,7 +65,7 @@ have to test whether progress is on.
 ### finish
 
 ```mach
-pub fun finish(alloc: *Allocator, token: str, note: str)
+pub fun finish(alloc: *Allocator, token: str)
 ```
 
 close a progress report and release its token
@@ -86,5 +77,4 @@ the client does not support progress.
 | :--- | :--- |
 | `alloc` | allocator the token came from |
 | `token` | the token from `start`, consumed |
-| `note` | a closing message, or nil |
 

@@ -11,7 +11,7 @@ report placed nowhere goes out at the module's first call site leading there
 
 Source: [`src/compile/demand.mach`](../../../src/compile/demand.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session`](../session.md), [`mach.session.module`](../session/module.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.stores`](../session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -138,7 +138,7 @@ free everything the registry holds
 ### registered
 
 ```mach
-pub fun registered(r: *Registry, s: *mach.session.Session, item: *mach.front.sema.instance.Instance) res[mach.base.intern.StrId, mach.base.fail.Fail]
+pub fun registered(r: *Registry, s: *mach.session.stores.Stores, item: *mach.front.sema.instance.Instance) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
 the symbol of the instance `item` describes, named in `s`'s interner, which a typing registered before: a
@@ -149,14 +149,14 @@ registered is a failure of the lowering
 | Parameter | |
 | :--- | :--- |
 | `r` | registry the typings filled, read only |
-| `s` | session as the lowering sees it, whose interner names the symbol |
+| `s` | the stores the lowering works, whose interner names the symbol |
 | `item` | instance the lowering reached |
 | **returns** | the instance's symbol, or a failure when no typing registered it |
 
 ### names_from
 
 ```mach
-pub fun names_from(r: *Registry, s: *mach.session.Session, origin: mach.session.module.ModuleId, out: *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail]
+pub fun names_from(r: *Registry, s: *mach.session.stores.Stores, origin: mach.session.module.ModuleId, out: *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail]
 ```
 
 the symbol of every instance the registry describes of a template module `origin` declares
@@ -164,7 +164,7 @@ the symbol of every instance the registry describes of a template module `origin
 | Parameter | |
 | :--- | :--- |
 | `r` | registry the typings filled, read only |
-| `s` | session whose interner names the symbols |
+| `s` | the stores whose interner names the symbols |
 | `origin` | the declaring module |
 | `out` | receives the symbols |
 | **returns** | ok, or the failure to name one |
@@ -205,7 +205,7 @@ free the demand's own storage, never the typings its entries point to
 ### offer_module
 
 ```mach
-pub fun offer_module(d: *Demand, r: *Registry, s: *mach.session.Session, set: *mach.front.sema.instance.Set, watch: GrowthWatch) err[mach.base.fail.Fail]
+pub fun offer_module(d: *Demand, r: *Registry, s: *mach.session.stores.Stores, set: *mach.front.sema.instance.Set, watch: GrowthWatch) err[mach.base.fail.Fail]
 ```
 
 every instance the module's `set` asks for, where its code asks for it
@@ -213,7 +213,7 @@ every instance the module's `set` asks for, where its code asks for it
 ### close
 
 ```mach
-pub fun close(d: *Demand, r: *Registry, s: *mach.session.Session, t: Typer, watch: GrowthWatch) err[mach.base.fail.Fail]
+pub fun close(d: *Demand, r: *Registry, s: *mach.session.stores.Stores, t: Typer, watch: GrowthWatch) err[mach.base.fail.Fail]
 ```
 
 the closure: every entry met, in the order met, typed, and every instance its body asks for met
@@ -223,7 +223,7 @@ typed, its declaring module rejected, asks for nothing more
 ### report
 
 ```mach
-pub fun report(d: *Demand, s: *mach.session.Session, into: *mach.base.diagnostic.DiagnosticStore) err[mach.base.fail.Fail]
+pub fun report(d: *Demand, s: *mach.session.stores.Stores, into: *mach.base.diagnostic.DiagnosticStore) err[mach.base.fail.Fail]
 ```
 
 each instance's reports, from its typing. a report its body places itself goes out once, in the

@@ -11,13 +11,12 @@ by name with what replaced it.
 
 Source: [`src/cli/args.mach`](../../../src/cli/args.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.diagnostic`](diagnostic.md), [`mach.compile.entry`](../compile/entry.md), [`mach.compile.request`](../compile/request.md), [`mach.manifest.select`](../manifest/select.md), [`mach.manifest.setting`](../manifest/setting.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../base/source.md), [`mach.cli.report`](report.md), [`mach.compile.entry`](../compile/entry.md), [`mach.compile.request`](../compile/request.md), [`mach.manifest.select`](../manifest/select.md), [`mach.manifest.setting`](../manifest/setting.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`CliArgs`](#cliargs) | `rec` | the typed options of a build-shaped command: what it reports and selects, and what it sets over the profile it builds |
 | [`EntryArgs`](#entryargs) | `rec` | what an entry build's command line states: its entry, source roots, artifact kind, target narrowing and the levers its profile takes |
-| [`Removed`](#removed) | `rec` | a spelling an earlier version took, refused by name with what replaced it |
 | [`Conflict`](#conflict) | `rec` | two flags a command refuses together |
 | [`Policy`](#policy) | `rec` | what mach holds a command's line to beyond what std.args parses |
 | [`Call`](#call) | `rec` | what dispatch hands a command's handler; dispatch owns every member and outlives the call |
@@ -25,10 +24,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | Functions | |
 | :--- | :--- |
 | [`entry_stated`](#entry_stated) | whether the command line states anything only an entry build takes |
-| [`removed_in`](#removed_in) | whether the removed spelling `row` stands in an invocation whose leading words after `mach` are `path`, as `dep add . regex`: a row for every command does, and a row for one command only within that command |
 | [`operand`](#operand) | the operand at a position among a line's operands |
 | [`value`](#value) | the value a flag was last given |
-| [`project_path_value`](#project_path_value) | the value of a flag naming a path inside the project, in the spelling a project path takes (manifest_schema.project_spelling), nil when the flag is not given |
+| [`project_path_value`](#project_path_value) | the value of a flag naming a path inside the project, in the spelling a project path takes (manifest_schema.project_spelling) |
 | [`values`](#values) | every value a flag was given, in argument order |
 | [`flag_name`](#flag_name) | how a flag is spelled in a refusal: its long spelling, else its short one |
 | [`refusal`](#refusal) | a parsed line's refusal as a failure, in mach's words where mach knows more of the option than the parser and the parser's words otherwise |
@@ -37,7 +35,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`serve`](#serve) | run a handler over a parsed line whatever it is refused for, reporting through one report in the format `--report` selects, as `--help` does in place of the command it follows |
 | [`collect_selectors`](#collect_selectors) | the `-a`, `-t` and `-p` patterns and `--all` an invocation was given |
 | [`selection_hint`](#selection_hint) | a selection refusal whose unknown value names a path in the working directory, restated as the shell's expansion of an unquoted wildcard it almost always is; any other failure is returned as given |
-| [`verbosity`](#verbosity) | the readout level `-v` and `-vv` ask for: 0 without them, 1 for one, 2 for more, and 0 for a command that takes no `-v` |
+| [`verbosity`](#verbosity) | the readout level `-v` and `-vv` ask for |
 | [`build_cli_invocation`](#build_cli_invocation) | the typed CliArgs of a build-shaped command: verbosity, quiet, the selectors, and the overrides, each typed as the request reads it: `-o` and `-w` as raw argument pointers or nil, the LEVERS as given, `--threads` as a count or 0 when absent |
 | [`collect_link_inputs`](#collect_link_inputs) | fill c.overrides.link_tokens, c.overrides.lib_dirs and c.overrides.framework_dirs in command-line order: every `-l` value and every operand after the first, the project, go to link_tokens, every `-L` value to lib_dirs and every `-F` value to framework_dirs |
 
@@ -87,8 +85,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | `TIMEOUT` | `std.args.Flag` | `std_args.Flag{...}` | `--timeout <duration>` |
 | `ALLOW_UNRUNNABLE` | `std.args.Flag` | `std_args.Flag{...}` | `--allow-unrunnable` |
 | `OFFLINE` | `std.args.Flag` | `std_args.Flag{...}` | `--offline` |
-| `REMOVED_N` | `usize` | `20` | row count of REMOVED |
-| `REMOVED` | `[REMOVED_N]Removed` | `[REMOVED_N]Removed{...}` | the options a previous major took, each refused by name with what to write instead |
 | `NO_WORDS` | `Slice[str]` | `Slice[str]{...}` | no words, for a command with no aliases |
 | `NO_COMMANDS` | `Slice[*std.args.Command]` | `Slice[*std_args.Command]{...}` | no commands, for a command nothing is nested under |
 | `NO_FLAGS` | `Slice[*std.args.Flag]` | `Slice[*std_args.Flag]{...}` | no flags |
@@ -148,29 +144,13 @@ narrowing and the levers its profile takes
 | `file` | `str` | the entry operand, nil for a project build |
 | `sources` | `Vector[str]` | every `--source` value, `name=dir` as written |
 | `kind` | `str` | the `--kind` value, nil when absent |
+| `linkage` | `str` | the `--linkage` value, nil when absent |
 | `target` | `str` | the `-t` value, the target as `<sys>-<arch>`, nil when absent |
 | `narrowing` | `mach.compile.entry.Narrowing` | the narrowing flags, each as written |
 | `exts` | `Vector[str]` | every `--ext` value, in argv order |
 | `optimize` | `bool` | the profile an entry build states optimizes |
 | `debug` | `bool` | the profile an entry build states emits debug information |
-
-### Removed
-
-```mach
-pub rec Removed {
-    command: str;
-    name:    str;
-    use:     str;
-}
-```
-
-a spelling an earlier version took, refused by name with what replaced it
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `command` | `str` | the command it was removed from, its words after `mach` as `dep add`, "" for every command |
-| `name` | `str` | the spelling, `--name` or `-c` |
-| `use` | `str` | what to write instead |
+| `checks` | `opt[bool]` | `--checks` or `--no-checks` for that profile, none when neither is given |
 
 ### Conflict
 
@@ -182,6 +162,11 @@ pub rec Conflict {
 ```
 
 two flags a command refuses together
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `flag` | `*std.args.Flag` | one flag |
+| `other` | `*std.args.Flag` | the flag it is refused with |
 
 ### Policy
 
@@ -209,9 +194,8 @@ pub rec Call {
     backing: *std.allocator.Allocator;
     spans:   *std.allocator.heap.Pool;
     inv:     *std.args.Parsed;
-    report:  *mach.cli.diagnostic.Report;
+    report:  *mach.cli.report.Report;
     environ: std.system.os.Environment;
-    # the texts the command's sessions read, which the failure it returns is located in
     sources: *mach.base.source.SourceMap;
 }
 ```
@@ -224,8 +208,9 @@ what dispatch hands a command's handler; dispatch owns every member and outlives
 | `backing` | `*std.allocator.Allocator` | the heap under a, for what the command frees itself before it returns |
 | `spans` | `*std.allocator.heap.Pool` | the spans every heap of the command draws from and gives back to |
 | `inv` | `*std.args.Parsed` | the parsed command line |
-| `report` | `*mach.cli.diagnostic.Report` | where the command reports a failure it goes on past or that carries an origin, in the format `--report` selected |
+| `report` | `*mach.cli.report.Report` | where the command reports a failure it goes on past or that carries an origin, in the format `--report` selected |
 | `environ` | `std.system.os.Environment` | the environment the command runs in, which the processes it starts inherit |
+| `sources` | `*mach.base.source.SourceMap` | the texts the command's sessions read, which the failure it returns is located in |
 
 ## Functions
 
@@ -241,16 +226,6 @@ whether the command line states anything only an entry build takes
 | :--- | :--- |
 | `e` | the entry arguments |
 | **returns** | true when a source root, a kind, a linkage or a narrowing flag is given |
-
-### removed_in
-
-```mach
-pub fun removed_in(row: *Removed, path: str) bool
-```
-
-whether the removed spelling `row` stands in an invocation whose leading words after `mach` are
-`path`, as `dep add . regex`: a row for every command does, and a row for one command only
-within that command
 
 ### operand
 
@@ -287,7 +262,14 @@ pub fun project_path_value(a: *std.allocator.Allocator, inv: *std.args.Parsed, f
 ```
 
 the value of a flag naming a path inside the project, in the spelling a project path takes
-(manifest_schema.project_spelling), nil when the flag is not given
+(manifest_schema.project_spelling)
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the spelling is built in |
+| `inv` | the parsed line |
+| `flag` | the flag |
+| **returns** | the path, nil when the flag is not given, or the refusal met while spelling it |
 
 ### values
 
@@ -311,6 +293,12 @@ pub fun flag_name(a: *std.allocator.Allocator, f: *std.args.Flag) str
 ```
 
 how a flag is spelled in a refusal: its long spelling, else its short one
+
+| Parameter | |
+| :--- | :--- |
+| `a` | what the spelling is built in |
+| `f` | the flag |
+| **returns** | the spelling with its dashes |
 
 ### refusal
 
@@ -407,6 +395,7 @@ any other failure is returned as given
 | `a` | owns the restated message |
 | `selectors` | the patterns the command was given |
 | `f` | the failure resolving them |
+| **returns** | the restated failure, or `f` |
 
 ### verbosity
 
@@ -414,8 +403,12 @@ any other failure is returned as given
 pub fun verbosity(inv: *std.args.Parsed) u8
 ```
 
-the readout level `-v` and `-vv` ask for: 0 without them, 1 for one, 2 for more, and 0 for a
-command that takes no `-v`
+the readout level `-v` and `-vv` ask for
+
+| Parameter | |
+| :--- | :--- |
+| `inv` | the parsed line |
+| **returns** | 1 for one `-v`, 2 for more, and 0 without them or for a command that takes no `-v` |
 
 ### build_cli_invocation
 

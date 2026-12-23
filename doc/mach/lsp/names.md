@@ -26,7 +26,8 @@ Uses types from [`mach.base.source`](../base/source.md).
 
 | Functions | |
 | :--- | :--- |
-| [`spans_init`](#spans_init), [`spans_dnit`](#spans_dnit) | |
+| [`spans_init`](#spans_init) | an empty list of spans |
+| [`spans_dnit`](#spans_dnit) | release the list |
 | [`spans_clear`](#spans_clear) | forget the spans, keeping the storage |
 | [`spans_push`](#spans_push) | ret: false when memory ran out |
 | [`identifier`](#identifier) | whether `name` is exactly one identifier token |
@@ -67,11 +68,24 @@ the spans one file's rename rewrites, in the order they were found
 pub fun spans_init(alloc: *Allocator) Spans
 ```
 
+an empty list of spans
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | what the list allocates from |
+| **returns** | the list, released with `spans_dnit` |
+
 ### spans_dnit
 
 ```mach
 pub fun spans_dnit(s: *Spans)
 ```
+
+release the list
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the list, not usable after |
 
 ### spans_clear
 

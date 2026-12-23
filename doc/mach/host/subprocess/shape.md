@@ -69,7 +69,6 @@ pub rec CaptureIoResult {
     write_failed: bool;
     close_failed: bool;
     closed:       bool;
-    owned:        bool;
 }
 ```
 
@@ -77,14 +76,13 @@ what happened to a capture file
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `bytes` | `usize` | captured bytes read back, kept only when owned |
+| `bytes` | `usize` | how many captured bytes were read back |
 | `truncated` | `bool` | the child wrote more than the capture limit |
 | `short_read` | `bool` | the read back ended before the bytes the file held |
 | `read_failed` | `bool` | the read back failed, or the capture was abandoned |
 | `write_failed` | `bool` | the capture file could not be opened |
 | `close_failed` | `bool` | closing the capture file failed |
 | `closed` | `bool` | the capture file is closed |
-| `owned` | `bool` | the owner still holds the captured bytes |
 
 ### SpawnOptions
 
@@ -93,6 +91,7 @@ pub rec SpawnOptions {
     cwd:            str;
     stdin:          usize;
     grouped:        bool;
+    foreground:     bool;
     capture:        str;
     capture_stderr: bool;
     capture_limit:  usize;
@@ -106,6 +105,7 @@ how spawn starts a child, spawn_options giving the defaults
 | `cwd` | `str` | directory the child starts in, or empty to inherit this process's |
 | `stdin` | `usize` | handle for the child's stdin, or system_os.INVALID_HANDLE to inherit |
 | `grouped` | `bool` | place the child as the leader of its own process group, so a termination reaches every descendant that stays in it |
+| `foreground` | `bool` | place the child in its own group, as grouped, and give that group the terminal, so it can read it and its Ctrl-C reaches it and not this process |
 | `capture` | `str` | path of a file, created or truncated, that receives the child's stdout, or empty to inherit stdout |
 | `capture_stderr` | `bool` | send the child's stderr to the capture file too |
 | `capture_limit` | `usize` | the most captured bytes finish_capture keeps, and wait_any cancels a child whose capture grows past it |

@@ -26,7 +26,7 @@ interned strings and handles, source locations, and plain utilities
 | [`textbuild`](textbuild.md) | a text builder that keeps its first failure |
 | [`user_dir`](user_dir.md) | user_dir: the directories mach keeps for the user who runs it, outside any project |
 | [`version`](version.md) | the compiler's version |
-| [`wide`](wide.md) | 128-bit integer carrier over two u64 limbs |
+| [`wide`](wide.md) | the 128-bit integer helpers the language does not give |
 | [`wire`](wire.md) | the compiler's one binary codec |
 
 | Directory | |

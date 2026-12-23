@@ -29,13 +29,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`lsp_severity`](#lsp_severity) | the diagnostic's level, its kind's, on the LSP scale |
 | [`lsp_tag`](#lsp_tag) | the LSP tag a diagnostic kind carries, or 0 for none |
 | [`push_kind`](#push_kind) | append `,"code":"<key>"` and the kind's tags for a diagnostic of kind `k`, nothing for a diagnostic that names no kind |
-| [`empty`](#empty) | |
+| [`empty`](#empty) | no notes, owning nothing |
 | [`file_start`](#file_start) | the empty range at the start of a file |
 | [`capture`](#capture) | what a snapshot says about the project rather than one of its modules: each diagnostic held against no file, on the root's manifest, and in a loaded project each one placed in a file no loaded module reads, such as a manifest, where it points |
 | [`refusal`](#refusal) | one error: the reason a load was refused, with the failure's code and notes, at the place the failure points when it points at one and on the root's manifest otherwise |
 | [`push_children`](#push_children) | append a `note` or `help` line for each child of a diagnostic or failure, in its order, as the terminal shows them under the message |
 | [`push_tagged`](#push_tagged) | one trailing line: the tag, a space, the text |
-| [`equal`](#equal), [`dnit`](#dnit) | |
+| [`equal`](#equal) | whether two note lists say the same thing in the same order |
+| [`dnit`](#dnit) | release what the notes own |
 | [`publish`](#publish) | publish `now` over `was`: every file `now` names gets its list, and a file only `was` named gets an empty one, which is what takes its complaint away |
 
 ---
@@ -118,6 +119,8 @@ profile's `allow` and a declaration's `#[expect]` select the kind by
 pub fun empty() Notes
 ```
 
+no notes, owning nothing
+
 ### file_start
 
 ```mach
@@ -183,11 +186,20 @@ one trailing line: the tag, a space, the text
 pub fun equal(a: *Notes, b: *Notes) bool
 ```
 
+whether two note lists say the same thing in the same order
+
 ### dnit
 
 ```mach
 pub fun dnit(alloc: *Allocator, n: *Notes)
 ```
+
+release what the notes own
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | what they were allocated from |
+| `n` | the notes, left empty |
 
 ### publish
 

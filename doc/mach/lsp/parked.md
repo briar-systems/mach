@@ -22,11 +22,13 @@ Source: [`src/lsp/parked.mach`](../../../src/lsp/parked.mach)
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init), [`dnit`](#dnit) | |
+| [`init`](#init) | an empty queue whose copies `alloc` owns |
+| [`dnit`](#dnit) | release every held request and the queue's storage |
 | [`push`](#push) | hold a request, copying everything it needs |
 | [`take`](#take) | move every held request out, leaving `q` empty |
 | [`entry_free`](#entry_free) | release one entry's owned strings |
 | [`names`](#names) | whether `e` names `uri` |
+| [`holds`](#holds) | whether a request with this id token is held |
 
 ---
 
@@ -73,11 +75,15 @@ the held requests, oldest first
 pub fun init(alloc: *Allocator) Queue
 ```
 
+an empty queue whose copies `alloc` owns
+
 ### dnit
 
 ```mach
 pub fun dnit(q: *Queue)
 ```
+
+release every held request and the queue's storage
 
 ### push
 
@@ -94,7 +100,7 @@ hold a request, copying everything it needs
 | `len` | its byte length |
 | `uri` | the document it names, or nil |
 | `id` | its id token |
-| **returns** | false when the copy could not be made; the caller answers it instead |
+| **returns** | false when the copy could not be made, and the caller answers it instead |
 
 ### take
 
@@ -119,4 +125,12 @@ pub fun names(e: *Entry, uri: str) bool
 ```
 
 whether `e` names `uri`
+
+### holds
+
+```mach
+pub fun holds(q: *Queue, id: str) bool
+```
+
+whether a request with this id token is held
 

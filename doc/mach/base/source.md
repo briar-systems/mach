@@ -54,6 +54,7 @@ Uses types from [`mach.base.handle`](handle.md), [`mach.base.intern`](intern.md)
 | [`get`](#get) | the file behind an id; none for FILE_NIL or an id the map never issued |
 | [`copy_file`](#copy_file) | a copy of `file` owning its path and, when present, its text and line index through `a` |
 | [`dnit_file`](#dnit_file) | release a file's path, text and line index through `a` and leave it blank |
+| [`is_marked`](#is_marked) | whether a file's text begins with a UTF-8 byte order mark |
 | [`position`](#position-1) | the line and column of `offset` in the file; an offset past the end is placed at the end |
 | [`line_start`](#line_start) | the offset line `line` (from 1) starts at |
 | [`offset_of`](#offset_of) | the offset of `at` in the file, none for a line it does not hold; a column past the line stays where it falls |
@@ -71,6 +72,8 @@ Uses types from [`mach.base.handle`](handle.md), [`mach.base.intern`](intern.md)
 | :--- | :--- | :--- | :--- |
 | `FILE_NIL` | `FileId` | `0` | no source: an unlocated diagnostic, or a node the build synthesized |
 | `FILE_PENDING` | `FileId` | `0xFFFFFFFF` | a span whose file is not known yet: a reader that meets its spans before it knows the file they are in places them once it does |
+| `BYTE_ORDER_MARK_LEN` | `usize` | `3` |  |
+| `BYTE_ORDER_MARK_MSG` | `str` | `"the file begins with a UTF-8 byte order mark. save it as UTF-8 without one"` |  |
 
 ## Types
 
@@ -468,10 +471,23 @@ a copy of `file` owning its path and, when present, its text and line index thro
 ### dnit_file
 
 ```mach
-pub fun dnit_file(file: *SourceFile, a: *std.allocator.Allocator)
+pub fun dnit_file(a: *std.allocator.Allocator, file: *SourceFile)
 ```
 
 release a file's path, text and line index through `a` and leave it blank
+
+### is_marked
+
+```mach
+pub fun is_marked(text: View) bool
+```
+
+whether a file's text begins with a UTF-8 byte order mark
+
+| Parameter | |
+| :--- | :--- |
+| `text` | the whole text of the file |
+| **returns** | true when its first BYTE_ORDER_MARK_LEN bytes are the mark |
 
 ### position
 

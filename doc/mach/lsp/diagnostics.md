@@ -4,9 +4,9 @@
 
 run the editor diagnostics slice and publish LSP diagnostics
 
-the diagnostics vertical slice end-to-end: feed a document's buffer to the
-editor surface (`editor.analyze`), translate every reported
-`diagnostic.Diagnostic` into an LSP `Diagnostic` - mapping its byte `span`
+the diagnostics vertical slice end-to-end: read a document's analysis from its
+project's snapshot, or from `editor.analyze` for the buffer alone, translate every
+reported `diagnostic.Diagnostic` into an LSP `Diagnostic` - mapping its byte `span`
 through `positions.range_of` to a 0-based UTF-16 range and its severity
 to the LSP scale - and emit a `textDocument/publishDiagnostics` notification.
 clearing is the same notification with an empty array.
@@ -17,7 +17,7 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 
 | Functions | |
 | :--- | :--- |
-| [`publish`](#publish) | publish compiler-owned diagnostics for a document's exact snapshot, falling back to isolated editor diagnostics outside a project; a document under a manifest that failed to load shows the refusal and its own parse, never a fallback analysis that knows nothing of the project |
+| [`publish`](#publish) | publish compiler-owned diagnostics for a document's exact snapshot, falling back to the editor's analysis of the file alone outside a project; a document under a manifest that failed to load shows the refusal and its own parse, never a fallback analysis that knows nothing of the project |
 | [`clear`](#clear) | publish an unversioned empty diagnostics array for `uri` on close; omitting a version prevents the client from rejecting the final clear as an older snapshot |
 
 ---
@@ -31,7 +31,7 @@ pub fun publish(w: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, 
 ```
 
 publish compiler-owned diagnostics for a document's exact snapshot, falling
-back to isolated editor diagnostics outside a project; a document under a
+back to the editor's analysis of the file alone outside a project; a document under a
 manifest that failed to load shows the refusal and its own parse, never a
 fallback analysis that knows nothing of the project
 

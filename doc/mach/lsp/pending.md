@@ -23,7 +23,8 @@ Source: [`src/lsp/pending.mach`](../../../src/lsp/pending.mach)
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init), [`dnit`](#dnit) | |
+| [`init`](#init) | an empty ledger taking its entries from `alloc`, released with `dnit` |
+| [`dnit`](#dnit) | release every request the ledger holds, leaving it empty |
 | [`open`](#open) | record a request the client sent |
 | [`close`](#close) | forget a request the worker answered |
 | [`hold`](#hold) | mark a request held for a build, or resumed from one |
@@ -71,11 +72,15 @@ the outstanding requests, oldest first
 pub fun init(alloc: *Allocator) Ledger
 ```
 
+an empty ledger taking its entries from `alloc`, released with `dnit`
+
 ### dnit
 
 ```mach
 pub fun dnit(l: *Ledger)
 ```
+
+release every request the ledger holds, leaving it empty
 
 ### open
 

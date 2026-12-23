@@ -44,23 +44,23 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`is_physical`](#is_physical) | whether `ty` is a physical pointer |
 | [`int_type`](#int_type) | the integer type of `bits`, a failure kept as the builder's |
 | [`index_type`](#index_type) | the integer as wide as a pointer, which addresses are compared and stepped in |
-| [`size_of`](#size_of) | the byte size of `ty` under the target's layout, a failure kept as the builder's |
+| [`space_at`](#space_at) | the address space of the storage address `v` points into, which an aggregate's value holds as the space of its own |
+| [`size_of`](#size_of) | the byte size of `ty` where the program asks of it (`shape.host_space`) |
 | [`unheld`](#unheld) | whether `ty` is a pointer the target's layout gives no representation in memory, as a logical pointer into a storage class, where a physical one is an address the layout sizes and aligns as any scalar |
 | [`align_of`](#align_of) | the alignment in bytes an access of `ty` states, a failure kept as the builder's |
-| [`offset_of`](#offset_of) | the byte offset of member `member` of `ty`, a failure kept as the builder's |
 | [`enter`](#enter) | build in function `f`, whose entry block takes `params`, each secret as `secrets` says |
 | [`seal`](#seal) | end every block left open with unreachable: a block nothing branches to, such as the one after a return |
 | [`leave`](#leave) | leave the function: nothing is built until the next is entered |
-| [`in_function`](#in_function) | whether a function is being built |
-| [`function`](#function) | the function being built |
 | [`block_make`](#block_make) | a new block of no parameters in the function being built |
 | [`block_make_with`](#block_make_with) | a block whose parameters are `params`, which every edge into it passes |
-| [`block_param`](#block_param) | parameter `i` of block `k`, typed `ty` |
+| [`block_param`](#block_param) | parameter `i` of block `k`, typed `ty`: an aggregate one is the value itself, held whole |
 | [`set_block`](#set_block) | move the cursor to the end of block `k` |
 | [`block_terminated`](#block_terminated) | whether block `k` already ends |
 | [`terminated`](#terminated) | whether the block being built already ends |
 | [`set_loc`](#set_loc) | the source location of what is built next, recorded where the build keeps locations |
 | [`current_loc`](#current_loc) | the source location of what is being built |
+| [`set_scope`](#set_scope) | the debug scope what is built next stands in |
+| [`current_scope`](#current_scope) | the debug scope of what is being built |
 | [`location_of`](#location_of) | the debug table's location of a source location, none when it has no file |
 | [`set_secret`](#set_secret) | whether the next instructions are marked secret: a load, call or atomic read of a secret |
 | [`set_access`](#set_access) | the next accesses through an address state the memory they read or write as the source type says: secret, which marks them so, or public |
@@ -69,6 +69,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`either`](#either) | the marks of either access, as a copy from one place into another takes them |
 | [`set_marks`](#set_marks) | the marks of the next memory accesses |
 | [`set_kept`](#set_kept) | whether the next writes are kept: a wipe of memory that held a secret |
+| [`const_int`](#const_int) | the integer constant `bits` of `ty`, cut to the type's width |
+| [`const_folded`](#const_folded) | the integer comptime holds as `bits`, as a constant of `ty` |
+| [`words_of`](#words_of) | the words of the integer constant `v`, whose type takes `size` bytes, written into `out`, which holds WORDS_MAX |
 | [`spec_constant`](#spec_constant) | the specialization constant `spec_id`, whose default is the integer or float constant `default` |
 | [`constant_of`](#constant_of) | the module constant a constant value stands for |
 | [`use`](#use) | the mirl value `v` stands for in the function being built |
@@ -96,10 +99,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_cmp_lt_u`](#emit_cmp_lt_u) | whether `x` is less than `y` as unsigned integers, as a bool byte: pointers compare their addresses, floats compared ordered |
 | [`emit_cmp_le_s`](#emit_cmp_le_s) | whether `x` is at most `y` as signed integers, as a bool byte: pointers compare their addresses, floats compared ordered |
 | [`emit_cmp_le_u`](#emit_cmp_le_u) | whether `x` is at most `y` as unsigned integers, as a bool byte: pointers compare their addresses, floats compared ordered |
-| [`emit_cmp_gt_s`](#emit_cmp_gt_s) | whether `x` is greater than `y` as signed integers, as a bool byte: pointers compare their addresses, floats compared ordered |
-| [`emit_cmp_gt_u`](#emit_cmp_gt_u) | whether `x` is greater than `y` as unsigned integers, as a bool byte: pointers compare their addresses, floats compared ordered |
-| [`emit_cmp_ge_s`](#emit_cmp_ge_s) | whether `x` is at least `y` as signed integers, as a bool byte: pointers compare their addresses, floats compared ordered |
-| [`emit_cmp_ge_u`](#emit_cmp_ge_u) | whether `x` is at least `y` as unsigned integers, as a bool byte: pointers compare their addresses, floats compared ordered |
 | [`emit_vcompare`](#emit_vcompare) | a lanewise comparison of two vectors as a mask of `result_ty`, every bit of a lane set where it holds |
 | [`truth`](#truth) | an i1 that holds where a bool byte, or any integer, is not zero |
 | [`resize_int`](#resize_int) | an integer of `to`'s width from `x`: kept, truncated or extended by `signed` |
@@ -138,7 +137,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_memzero`](#emit_memzero) | zero the bytes of a `ty` at `addr`, a place whose type holds a secret where `secret` holds, which the fill states of the memory it writes |
 | [`emit_wipe`](#emit_wipe) | zero the bytes of `count` of `ty` at `addr`, a place whose type holds a secret where `secret` holds, through a kept fill: no pass removes or narrows it, and its length is the size of its target alone |
 | [`emit_offset`](#emit_offset) | the address `bytes` past `addr` |
-| [`emit_member`](#emit_member) | the address of member `k` of the aggregate `agg` at `addr`: a structure's member, an array's or vector's element, and a union's every member, which all start where it does |
+| [`emit_member`](#emit_member) | the address of member `k` of the aggregate `agg` at `addr`: a structure's member, a payload of a tag, whose union states its cases and may place each apart, an array's or vector's element, and any other union's every member, which all start where it does |
 | [`emit_element`](#emit_element) | the address of element `ix` of the array or vector `agg` at `addr` |
 | [`emit_step`](#emit_step) | the address `ix` elements of `elem` past `addr`, as a pointer steps |
 | [`emit_splat`](#emit_splat) | a vector of `ty` with `scalar` in every lane, a build of it in each, mirl's splat form |
@@ -155,7 +154,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`emit_fence`](#emit_fence) | a memory fence of `order` |
 | [`emit_call`](#emit_call) | a call of `callee` through the signature `sig`, every argument named |
 | [`emit_call_named`](#emit_call_named) | a call of `callee` through the signature `sig`, of which `named` states how many arguments are named, the rest being a C-variadic call's unnamed ones |
-| [`call_states`](#call_states) | the declaration the next call, one through a value of a function type marked constant time, states its callee keeps (`lower_context.stated_callee`) |
+| [`call_states`](#call_states) | the declaration the next call, one through a value of a function type marked constant time, states its callee keeps (`mach.lower.object.stated_callee`) |
 | [`result_whole`](#result_whole) | hold the next call's aggregate result whole, with no slot, unless it lands in a destination |
 | [`result_into`](#result_into) | land the next call's aggregate result in `slot`, storage of the result's type nothing reads yet |
 | [`param`](#param) | parameter `i` of the function being built, of `ty`: an aggregate held `whole` is the parameter itself, and any other lands in a slot of its own, whose address is the value |
@@ -172,22 +171,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`add`](#add) | emit_add with a failure kept as the builder's |
 | [`sub`](#sub) | emit_sub with a failure kept as the builder's |
 | [`mul`](#mul) | emit_mul with a failure kept as the builder's |
-| [`band`](#band) | emit_and with a failure kept as the builder's |
-| [`bor`](#bor) | emit_or with a failure kept as the builder's |
-| [`bxor`](#bxor) | emit_xor with a failure kept as the builder's |
-| [`shl`](#shl) | emit_shl with a failure kept as the builder's |
-| [`shr_u`](#shr_u) | emit_shr_u with a failure kept as the builder's |
-| [`shr_s`](#shr_s) | emit_shr_s with a failure kept as the builder's |
 | [`eq`](#eq) | emit_cmp_eq with a failure kept as the builder's |
-| [`ne`](#ne) | emit_cmp_ne with a failure kept as the builder's |
 | [`lt_s`](#lt_s) | emit_cmp_lt_s with a failure kept as the builder's |
 | [`lt_u`](#lt_u) | emit_cmp_lt_u with a failure kept as the builder's |
-| [`le_u`](#le_u) | emit_cmp_le_u with a failure kept as the builder's |
-| [`trunc`](#trunc) | emit_trunc with a failure kept as the builder's |
 | [`zext`](#zext) | emit_zext with a failure kept as the builder's |
 | [`sext`](#sext) | emit_sext with a failure kept as the builder's |
-| [`bitcast`](#bitcast) | emit_bitcast with a failure kept as the builder's |
-| [`br`](#br) | emit_br with a failure kept as the builder's |
 | [`cbr`](#cbr) | emit_cbr with a failure kept as the builder's |
 
 ---
@@ -196,7 +184,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `UNMARKED` | `Marks` | `Marks{...}` |  |
+| `UNMARKED` | `Marks` | `Marks{...}` | the marks of a plain access |
+| `WORDS_MAX` | `usize` | `8` | the most words a scalar constant takes: a 512-bit integer's |
 
 ## Types
 
@@ -221,20 +210,19 @@ pub rec Builder {
     # the next call's aggregate result is held whole, with no slot
     whole: bool;
     # the declaration the next call, one through a value, states its callee keeps
-    callee:  opt[mirl.ir.id.Stated];
-    ended:   std.collections.vector.Vector[bool];
-    secret:  bool;
-    stated:  bool;
-    marks:   Marks;
-    loc:     mach.base.source.Location;
-    debug:   bool;
-    sources: *mach.base.source.SourceMap;
-    files:   std.collections.vector.Vector[u32];
-    failure: opt[mach.base.fail.Fail];
-    # where the scope of the statement or condition being lowered opened, none outside one (`temps_begin`)
+    callee:    opt[mirl.ir.id.Stated];
+    ended:     std.collections.vector.Vector[bool];
+    secret:    bool;
+    stated:    bool;
+    marks:     Marks;
+    loc:       mach.base.source.Location;
+    scope:     opt[mirl.ir.debug.record.Scope];
+    debug:     bool;
+    sources:   *mach.base.source.SourceMap;
+    files:     std.collections.vector.Vector[u32];
+    failure:   opt[mach.base.fail.Fail];
     temp_open: opt[Opening];
-    # the temporaries whose storage has begun and not ended, the innermost scope's last
-    temps: std.collections.vector.Vector[mach.lower.value.Value];
+    temps:     std.collections.vector.Vector[mach.lower.value.Value];
 }
 ```
 
@@ -261,10 +249,13 @@ the state lowering emits a module's code through
 | `stated` | `bool` | whether the next accesses state the memory they reach |
 | `marks` | `Marks` | the marks the next memory accesses take from the place they reach |
 | `loc` | `mach.base.source.Location` | the source location of what is being built |
+| `scope` | `opt[mirl.ir.debug.record.Scope]` | the debug scope of what is being built, none in the function's own body |
 | `debug` | `bool` | whether locations are recorded, for debug information or for remarks |
 | `sources` | `*mach.base.source.SourceMap` | the source files locations are read against |
 | `files` | `std.collections.vector.Vector[u32]` | per source file, its debug table file, NO_FILE before one is made |
 | `failure` | `opt[mach.base.fail.Fail]` | lowering's first failure, kept until done |
+| `temp_open` | `opt[Opening]` | where the scope of the statement or condition being lowered opened, none outside one (`temps_begin`) |
+| `temps` | `std.collections.vector.Vector[mach.lower.value.Value]` | the temporaries whose storage has begun and not ended, the innermost scope's last |
 
 ### Opening
 
@@ -560,19 +551,21 @@ the integer as wide as a pointer, which addresses are compared and stepped in. a
 logical pointer is no address and has no width, so an index into what it points to
 is a 32-bit word, as spir-v writes a constant index
 
+### space_at
+
+```mach
+pub fun space_at(b: *Builder, v: mach.lower.value.Value) u32
+```
+
+the address space of the storage address `v` points into, which an aggregate's value holds as the space of its own
+
 ### size_of
 
 ```mach
 pub fun size_of(b: *Builder, ty: Type) u64
 ```
 
-the byte size of `ty` under the target's layout, a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `ty` | the type |
-| **returns** | the size, or 0 on failure |
+the byte size of `ty` where the program asks of it (`shape.host_space`)
 
 ### unheld
 
@@ -596,21 +589,6 @@ the alignment in bytes an access of `ty` states, a failure kept as the builder's
 | `b` | the builder |
 | `ty` | the type |
 | **returns** | the alignment, 1 for a pointer with no representation in memory, for a handle, or on failure |
-
-### offset_of
-
-```mach
-pub fun offset_of(b: *Builder, ty: Type, member: u32) u64
-```
-
-the byte offset of member `member` of `ty`, a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `ty` | the aggregate type |
-| `member` | the member's index |
-| **returns** | the offset, or 0 on failure |
 
 ### enter
 
@@ -636,32 +614,6 @@ pub fun leave(b: *Builder)
 ```
 
 leave the function: nothing is built until the next is entered
-
-### in_function
-
-```mach
-pub fun in_function(b: *Builder) bool
-```
-
-whether a function is being built
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| **returns** | true between enter and leave |
-
-### function
-
-```mach
-pub fun function(b: *Builder) mirl.ir.id.Function
-```
-
-the function being built
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| **returns** | its id, or 0xFFFFFFFF outside a function |
 
 ### block_make
 
@@ -690,7 +642,7 @@ a block whose parameters are `params`, which every edge into it passes
 pub fun block_param(b: *Builder, k: mirl.ir.id.Block, i: u32, ty: Type) mach.lower.value.Value
 ```
 
-parameter `i` of block `k`, typed `ty`
+parameter `i` of block `k`, typed `ty`: an aggregate one is the value itself, held whole
 
 ### set_block
 
@@ -752,6 +704,32 @@ the source location of what is being built
 | :--- | :--- |
 | `b` | the builder |
 | **returns** | the location set_loc last set |
+
+### set_scope
+
+```mach
+pub fun set_scope(b: *Builder, s: opt[mirl.ir.debug.record.Scope])
+```
+
+the debug scope what is built next stands in
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `s` | the scope, or none in the function's own body |
+
+### current_scope
+
+```mach
+pub fun current_scope(b: *Builder) opt[mirl.ir.debug.record.Scope]
+```
+
+the debug scope of what is being built
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| **returns** | the scope set_scope last set since the function was entered |
 
 ### location_of
 
@@ -818,6 +796,55 @@ pub fun set_kept(b: *Builder, k: bool)
 ```
 
 whether the next writes are kept: a wipe of memory that held a secret
+
+### const_int
+
+```mach
+pub fun const_int(b: *Builder, bits: u128, filled: bool, ty: Type) mach.lower.value.Value
+```
+
+the integer constant `bits` of `ty`, cut to the type's width. an address keeps its bits, since
+its width is its space's
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `bits` | the constant's low 128 bits |
+| `filled` | whether every bit past those is one, as a negative constant's are |
+| `ty` | its mirl type |
+| **returns** | a value of kind VAL_INT |
+
+### const_folded
+
+```mach
+pub fun const_folded(b: *Builder, bits: u128, ty: Type) mach.lower.value.Value
+```
+
+the integer comptime holds as `bits`, as a constant of `ty`. comptime keeps an integer of a type
+wider than the 128 bits it carries by a value whose top bit stands for every one past them
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `bits` | the value as comptime holds it |
+| `ty` | its mirl type |
+| **returns** | a value of kind VAL_INT |
+
+### words_of
+
+```mach
+pub fun words_of(v: mach.lower.value.Value, size: u64, out: *u64) usize
+```
+
+the words of the integer constant `v`, whose type takes `size` bytes, written into `out`,
+which holds WORDS_MAX. the constant is exact at its type's width, so nothing is cut here
+
+| Parameter | |
+| :--- | :--- |
+| `v` | a value of kind VAL_INT |
+| `size` | the bytes of its type, at most 8 for each of WORDS_MAX words |
+| `out` | receives the words, the low one first |
+| **returns** | how many words were written |
 
 ### spec_constant
 
@@ -1034,7 +1061,7 @@ the bitwise exclusive or of `x` and `y`
 ### emit_shl
 
 ```mach
-pub fun emit_shl(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_shl(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value, signed: bool) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
 `x` shifted left by `n`, the count resized or splat to `x`'s type
@@ -1044,12 +1071,13 @@ pub fun emit_shl(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Val
 | `b` | the builder |
 | `x` | the value shifted |
 | `n` | the shift count |
+| `signed` | whether the count's type is signed |
 | **returns** | the result, or the failure mirl's builder kept |
 
 ### emit_shr_s
 
 ```mach
-pub fun emit_shr_s(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_shr_s(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value, signed: bool) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
 `x` shifted right, filling with its sign bit by `n`, the count resized or splat to `x`'s type
@@ -1059,12 +1087,13 @@ pub fun emit_shr_s(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.V
 | `b` | the builder |
 | `x` | the value shifted |
 | `n` | the shift count |
+| `signed` | whether the count's type is signed |
 | **returns** | the result, or the failure mirl's builder kept |
 
 ### emit_shr_u
 
 ```mach
-pub fun emit_shr_u(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
+pub fun emit_shr_u(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.Value, signed: bool) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
 `x` shifted right, filling with zeros by `n`, the count resized or splat to `x`'s type
@@ -1074,6 +1103,7 @@ pub fun emit_shr_u(b: *Builder, x: mach.lower.value.Value, n: mach.lower.value.V
 | `b` | the builder |
 | `x` | the value shifted |
 | `n` | the shift count |
+| `signed` | whether the count's type is signed |
 | **returns** | the result, or the failure mirl's builder kept |
 
 ### emit_neg
@@ -1200,70 +1230,6 @@ floats compared ordered
 | `y` | the right operand |
 | **returns** | the bool byte, or the refusal of a logical pointer's address or mirl's failure |
 
-### emit_cmp_gt_s
-
-```mach
-pub fun emit_cmp_gt_s(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-whether `x` is greater than `y` as signed integers, as a bool byte: pointers compare their addresses,
-floats compared ordered
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the bool byte, or the refusal of a logical pointer's address or mirl's failure |
-
-### emit_cmp_gt_u
-
-```mach
-pub fun emit_cmp_gt_u(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-whether `x` is greater than `y` as unsigned integers, as a bool byte: pointers compare their addresses,
-floats compared ordered
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the bool byte, or the refusal of a logical pointer's address or mirl's failure |
-
-### emit_cmp_ge_s
-
-```mach
-pub fun emit_cmp_ge_s(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-whether `x` is at least `y` as signed integers, as a bool byte: pointers compare their addresses,
-floats compared ordered
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the bool byte, or the refusal of a logical pointer's address or mirl's failure |
-
-### emit_cmp_ge_u
-
-```mach
-pub fun emit_cmp_ge_u(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
-```
-
-whether `x` is at least `y` as unsigned integers, as a bool byte: pointers compare their addresses,
-floats compared ordered
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the bool byte, or the refusal of a logical pointer's address or mirl's failure |
-
 ### emit_vcompare
 
 ```mach
@@ -1286,7 +1252,9 @@ an i1 that holds where a bool byte, or any integer, is not zero
 pub fun resize_int(b: *Builder, x: mach.lower.value.Value, to: Type, signed: bool) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-an integer of `to`'s width from `x`: kept, truncated or extended by `signed`
+an integer of `to`'s width from `x`: kept, truncated or extended by `signed`. a constant
+stays one, but for the widening of one with ones past the bits it carries and zeros past its
+type's width, which no constant holds
 
 ### emit_trunc
 
@@ -1702,8 +1670,9 @@ the address `bytes` past `addr`
 pub fun emit_member(b: *Builder, addr: mach.lower.value.Value, agg: Type, k: u32) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-the address of member `k` of the aggregate `agg` at `addr`: a structure's member, an
-array's or vector's element, and a union's every member, which all start where it does
+the address of member `k` of the aggregate `agg` at `addr`: a structure's member, a payload of a tag, whose union
+states its cases and may place each apart, an array's or vector's element, and any other union's every member, which
+all start where it does
 
 ### emit_element
 
@@ -1719,7 +1688,16 @@ the address of element `ix` of the array or vector `agg` at `addr`
 pub fun emit_step(b: *Builder, addr: mach.lower.value.Value, elem: Type, ix: mach.lower.value.Value) res[mach.lower.value.Value, mach.base.fail.Fail]
 ```
 
-the address `ix` elements of `elem` past `addr`, as a pointer steps
+the address `ix` elements of `elem` past `addr`, as a pointer steps. no step at all is the
+address itself, which a logical pointer has too where nothing past it can be reached
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `addr` | the address stepped |
+| `elem` | the type of what it points to |
+| `ix` | how many elements to step, at the index width |
+| **returns** | the address reached, or the failure mirl's builder kept |
 
 ### emit_splat
 
@@ -1875,7 +1853,7 @@ pub fun call_states(b: *Builder, callee: opt[mirl.ir.id.Stated])
 ```
 
 the declaration the next call, one through a value of a function type marked constant time, states its callee
-keeps (`lower_context.stated_callee`)
+keeps (`mach.lower.object.stated_callee`)
 
 ### result_whole
 
@@ -2057,96 +2035,6 @@ emit_mul with a failure kept as the builder's
 | `y` | the right operand |
 | **returns** | the result, or none with the failure kept as the builder's |
 
-### band
-
-```mach
-pub fun band(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_and with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### bor
-
-```mach
-pub fun bor(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_or with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### bxor
-
-```mach
-pub fun bxor(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_xor with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### shl
-
-```mach
-pub fun shl(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_shl with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the value shifted |
-| `y` | the shift count |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### shr_u
-
-```mach
-pub fun shr_u(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_shr_u with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the value shifted |
-| `y` | the shift count |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### shr_s
-
-```mach
-pub fun shr_s(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_shr_s with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the value shifted |
-| `y` | the shift count |
-| **returns** | the result, or none with the failure kept as the builder's |
-
 ### eq
 
 ```mach
@@ -2154,21 +2042,6 @@ pub fun eq(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) ma
 ```
 
 emit_cmp_eq with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### ne
-
-```mach
-pub fun ne(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_cmp_ne with a failure kept as the builder's
 
 | Parameter | |
 | :--- | :--- |
@@ -2207,36 +2080,6 @@ emit_cmp_lt_u with a failure kept as the builder's
 | `y` | the right operand |
 | **returns** | the result, or none with the failure kept as the builder's |
 
-### le_u
-
-```mach
-pub fun le_u(b: *Builder, x: mach.lower.value.Value, y: mach.lower.value.Value) mach.lower.value.Value
-```
-
-emit_cmp_le_u with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the left operand |
-| `y` | the right operand |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### trunc
-
-```mach
-pub fun trunc(b: *Builder, x: mach.lower.value.Value, to: Type) mach.lower.value.Value
-```
-
-emit_trunc with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the value converted |
-| `to` | the type converted to |
-| **returns** | the result, or none with the failure kept as the builder's |
-
 ### zext
 
 ```mach
@@ -2266,34 +2109,6 @@ emit_sext with a failure kept as the builder's
 | `x` | the value converted |
 | `to` | the type converted to |
 | **returns** | the result, or none with the failure kept as the builder's |
-
-### bitcast
-
-```mach
-pub fun bitcast(b: *Builder, x: mach.lower.value.Value, to: Type) mach.lower.value.Value
-```
-
-emit_bitcast with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `x` | the value converted |
-| `to` | the type converted to |
-| **returns** | the result, or none with the failure kept as the builder's |
-
-### br
-
-```mach
-pub fun br(b: *Builder, target: mirl.ir.id.Block)
-```
-
-emit_br with a failure kept as the builder's
-
-| Parameter | |
-| :--- | :--- |
-| `b` | the builder |
-| `target` | the block branched to |
 
 ### cbr
 

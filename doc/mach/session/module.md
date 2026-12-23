@@ -5,9 +5,7 @@
 module ids: a module's index in the session and the stable identity of its name
 
 the registry holds each loaded module's fully qualified name, whether it belongs to the root
-project, and the stable identity of its name, which outlives the loads that reuse it. a
-standalone editor buffer's module id lies past BUFFER_BASE, so a table keyed by module serves
-both.
+project, and the stable identity of its name, which outlives the loads that reuse it.
 
 Source: [`src/session/module.mach`](../../../src/session/module.mach)
 
@@ -21,8 +19,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Functions | |
 | :--- | :--- |
-| [`buffer_id`](#buffer_id) | the module of the standalone buffer over the file with index `file`, none past the last id the buffer range holds |
-| [`buffer_file`](#buffer_file) | the index of the file whose standalone buffer is the module `m`, none when `m` is a project's module or nil |
 | [`id`](#id) | the module id with the given index |
 | [`index`](#index) | the index a module id names |
 | [`same`](#same) | whether two module ids name the same module |
@@ -35,15 +31,18 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`registry_init`](#registry_init) | an empty registry |
 | [`registry_dnit`](#registry_dnit) | release the registry's maps |
 | [`reset_module_registry`](#reset_module_registry) | forget every project module identity, keeping the stable identities, which outlive a load |
-| [`module_count`](#module_count) | one past the highest project module id the registry holds an identity for |
 | [`register_module_warned`](#register_module_warned) | the build shows the warnings of the module `mid`, as its package's `warned` declares |
-| [`module_warned`](#module_warned) | whether the build shows the warnings of the module `mid` |
+| [`module_warned`](#module_warned) | whether the build shows the warnings of the module `mid`, false for one the loader never declared, whose warning-only passes do not run |
+| [`facts_clear`](#facts_clear) | forget the build facts of every module, before a load gathers them again |
+| [`register_facts`](#register_facts) | record `digest`, never zero, as the build facts the templates of the module `mid` read |
+| [`facts_held`](#facts_held) | whether any module's templates read a build fact |
+| [`facts`](#facts) | the digest of the build facts the templates of the module `mid` read, its own and those of every module it imports, zero when they read none |
 | [`module_fqn`](#module_fqn) | the fully qualified name of a module |
 | [`stable_module_id`](#stable_module_id) | the stable identity of a name, issuing the next one when the name has none yet |
 | [`stable_module_id_lookup`](#stable_module_id_lookup) | the stable identity already issued for a name, without issuing one |
 | [`register_stable_mid`](#register_stable_mid) | record the module a stable identity is loaded as |
 | [`module_id_for_stable`](#module_id_for_stable) | the module a stable identity is loaded as |
-| [`register_module_identity`](#register_module_identity) | give the module `mid` its name and stable identity; a project's module also counts toward module_count, a standalone buffer's does not |
+| [`register_module_identity`](#register_module_identity) | give the module `mid` its name and stable identity, and count it toward module_count |
 | [`unregister_module_identity`](#unregister_module_identity) | forget a module's name, warning flag and the load of its stable identity the stable identity itself stays issued, and module_count is left as it was |
 
 ---
@@ -52,9 +51,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `MODULE_NIL` | `ModuleId` | `0xFFFFFFFF` |  |
-| `STABLE_MODULE_NIL` | `StableModuleId` | `0xFFFFFFFF` |  |
-| `BUFFER_BASE` | `u32` | `0x80000000` | a project numbers its modules from 0 below BUFFER_BASE, and a standalone editor buffer's module is BUFFER_BASE past its file's index, so no project module takes a buffer's id and a table keyed by module serves both |
+| `MODULE_NIL` | `ModuleId` | `0xFFFFFFFF` | no module |
+| `STABLE_MODULE_NIL` | `StableModuleId` | `0xFFFFFFFF` | the stable identity of no module |
 
 ## Types
 
@@ -81,6 +79,7 @@ pub rec Registry {
     count:         u32;
     fqns:          std.collections.map.Map[ModuleId, mach.base.intern.StrId];
     warned:        std.collections.map.Map[ModuleId, bool];
+    facts:         std.collections.map.Map[ModuleId, u64];
     stable_ids:    std.collections.map.Map[mach.base.intern.StrId, StableModuleId];
     stable_next:   StableModuleId;
     stable_to_mid: std.collections.map.Map[StableModuleId, ModuleId];
@@ -93,32 +92,15 @@ outlives the loads that reuse it
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `count` | `u32` | one past the highest project module id held; below BUFFER_BASE, so it never wraps |
+| `count` | `u32` | one past the highest module id held. at most MODULE_NIL, so it never wraps |
 | `fqns` | `std.collections.map.Map[ModuleId, mach.base.intern.StrId]` | each module's fully qualified name |
 | `warned` | `std.collections.map.Map[ModuleId, bool]` | the modules whose warnings the build shows, declared by the loader as it gives the module its id, from its package (`mach.compile.request.shows_warnings`). the store and every pass whose only product is a warning read it here |
+| `facts` | `std.collections.map.Map[ModuleId, u64]` | the digest of the build facts each module's templates read, of the modules that read any (`mach.compile.facts`), which an instance's name carries |
 | `stable_ids` | `std.collections.map.Map[mach.base.intern.StrId, StableModuleId]` | the stable identity of each name |
 | `stable_next` | `StableModuleId` | the next stable identity to issue |
 | `stable_to_mid` | `std.collections.map.Map[StableModuleId, ModuleId]` | the module each stable identity is loaded as |
 
 ## Functions
-
-### buffer_id
-
-```mach
-pub fun buffer_id(file: u32) opt[ModuleId]
-```
-
-the module of the standalone buffer over the file with index `file`, none
-past the last id the buffer range holds
-
-### buffer_file
-
-```mach
-pub fun buffer_file(m: ModuleId) opt[u32]
-```
-
-the index of the file whose standalone buffer is the module `m`, none when
-`m` is a project's module or nil
 
 ### id
 
@@ -236,14 +218,6 @@ pub fun reset_module_registry(r: *Registry)
 
 forget every project module identity, keeping the stable identities, which outlive a load
 
-### module_count
-
-```mach
-pub fun module_count(r: *Registry) u32
-```
-
-one past the highest project module id the registry holds an identity for
-
 ### register_module_warned
 
 ```mach
@@ -258,8 +232,41 @@ the build shows the warnings of the module `mid`, as its package's `warned` decl
 pub fun module_warned(r: *Registry, mid: ModuleId) bool
 ```
 
-whether the build shows the warnings of the module `mid`. a module the loader never declared,
-as a standalone editor buffer's, belongs to no project, and its warning-only passes do not run
+whether the build shows the warnings of the module `mid`, false for one the loader never declared,
+whose warning-only passes do not run
+
+### facts_clear
+
+```mach
+pub fun facts_clear(r: *Registry)
+```
+
+forget the build facts of every module, before a load gathers them again
+
+### register_facts
+
+```mach
+pub fun register_facts(r: *Registry, mid: ModuleId, digest: u64) err[mach.base.fail.Fail]
+```
+
+record `digest`, never zero, as the build facts the templates of the module `mid` read
+
+### facts_held
+
+```mach
+pub fun facts_held(r: *Registry) bool
+```
+
+whether any module's templates read a build fact
+
+### facts
+
+```mach
+pub fun facts(r: *Registry, mid: ModuleId) u64
+```
+
+the digest of the build facts the templates of the module `mid` read, its own and those of every
+module it imports, zero when they read none
 
 ### module_fqn
 
@@ -338,8 +345,7 @@ the module a stable identity is loaded as
 pub fun register_module_identity(r: *Registry, mid: ModuleId, fqn: mach.base.intern.StrId, stable: StableModuleId) err[mach.base.fail.Fail]
 ```
 
-give the module `mid` its name and stable identity; a project's module also
-counts toward module_count, a standalone buffer's does not
+give the module `mid` its name and stable identity, and count it toward module_count
 
 ### unregister_module_identity
 

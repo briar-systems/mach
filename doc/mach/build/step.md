@@ -53,6 +53,12 @@ run the declaring project's prerequisite steps for the configured cell, in its
 own directory. a dependency's cell runs them as a dependency step runs, homed
 in the root's output tree through an absolute `{project.work}`
 
+| Parameter | |
+| :--- | :--- |
+| `a` | allocates the text of a refusal and the step's working state |
+| `p` | the configured project |
+| **returns** | ok, or the failure of the first step that failed |
+
 ### dependency_plan
 
 ```mach
@@ -65,8 +71,11 @@ order. shared by `dependency_run` and the build plan display
 
 | Parameter | |
 | :--- | :--- |
-| `p` | the configured project isa, os, abi: the cell target tuple |
-| **returns** | the ordered steps, owned by the caller; err from the export plan |
+| `p` | the configured project |
+| `isa` | the instruction set of the cell's target |
+| `os` | its operating system |
+| `abi` | its calling convention |
+| **returns** | the ordered steps, owned by the caller, or the refusal of an export plan |
 
 ### dependency_run
 

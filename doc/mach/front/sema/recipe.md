@@ -12,7 +12,7 @@ as its name.
 
 Source: [`src/front/sema/recipe.mach`](../../../../src/front/sema/recipe.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.session`](../../session.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.session.stores`](../../session/stores.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md).
 
 | Functions | |
 | :--- | :--- |
@@ -26,7 +26,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 ### anonymous
 
 ```mach
-pub fun anonymous(s: *mach.session.Session, kind: mach.type.kind.TypeKind,
+pub fun anonymous(s: *mach.session.stores.Stores, kind: mach.type.kind.TypeKind,
     fields: *mach.type.field.Entry, count: u32) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
@@ -35,7 +35,7 @@ each field, interned
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session whose type table and interner are read |
+| `s` | the stores whose type table and interner are read |
 | `kind` | the aggregate's type kind |
 | `fields` | the aggregate's fields, `count` of them |
 | `count` | how many fields it has |
@@ -44,7 +44,7 @@ each field, interned
 ### identity
 
 ```mach
-pub fun identity(s: *mach.session.Session, tid: mach.type.kind.TypeId) res[u64, mach.base.fail.Fail]
+pub fun identity(s: *mach.session.stores.Stores, tid: mach.type.kind.TypeId) res[u64, mach.base.fail.Fail]
 ```
 
 the first 64 bits of sha-256 over a domain tag and the type's canonical recipe; the recipe

@@ -5,12 +5,12 @@
 the query database: every product is of one kind, a `Kind` row its owner
 declares beside the computation. a row says how its bytes are owned (an input
 the host sets, derived bytes the database owns, or an owned handle released by
-its finalizer), what its keys name and how a derived product is computed; the
+its finalizer), what its keys name and how a derived product is computed. the
 database takes a row on its first use and knows no kind of its own. a product
 records its dependencies by reading them inside its compute (`get`, `depend`),
 and owns the diagnostic store its compute wrote into. validation is transitive
-and depth first; equal bytes on recomputation keep the previous revision and
-stop propagation; a failed dependency fails the product and the previous value
+and depth first. equal bytes on recomputation keep the previous revision and
+stop propagation. a failed dependency fails the product and the previous value
 is never served. all reads happen inside one operation
 
 a product may be prepared: computed now and finished later outside its computation (a worker
@@ -41,7 +41,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | Type | | |
 | :--- | :--- | :--- |
 | [`KeyOwner`](#keyowner) | `def` | what a kind's keys name, so a session can release every product a module or file left behind |
-| [`Revision`](#revision) | `def` |  |
+| [`Revision`](#revision) | `def` | the count of changes to the database, which dates a product |
 | [`Role`](#role) | `def` | how a kind's products come to be: set by the host or computed reached through Kind.role |
 | [`FinalizeFn`](#finalizefn) | `def` | releases what an owned product's bytes hold reached through Kind.finalize |
 | [`EqualFn`](#equalfn) | `def` | whether two owned products are the same reached through Kind.equal |
@@ -66,22 +66,21 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init) | a database over a caller-owned allocator, holding no kind until a row is first used; torn down with dnit, which runs every owned product's finalizer |
+| [`init`](#init) | a database over a caller-owned allocator, holding no kind until a row is first used |
 | [`failure_dnit`](#failure_dnit) | release the text and the places of the last failure the database holds |
-| [`adopt_failure`](#adopt_failure) | hold the failure an operation handed back, its text and places owned through the query database, as the held failure, replacing what the slot held; the database owns it from here |
+| [`adopt_failure`](#adopt_failure) | hold the failure an operation handed back, its text and places owned through the query database, as the held failure, replacing what the slot held |
 | [`hold_failure`](#hold_failure) | hold a failure where the database presents it: its text and the places it points at are copied into the database's slot, replacing what the slot held, and the failure returned reads the held copies |
 | [`origin_of`](#origin_of) | the origin of the product that raised `f`: the operation's, the held failure's or the last presentation's when `f` reads that failure's text, ORIGIN_NONE for any other failure and for one raised outside every computation |
 | [`presented_dnit`](#presented_dnit) | release the last operation's presentation and the failure held beside it |
 | [`dnit`](#dnit) | tear the database down: every owned product's finalizer runs on its bytes, every shard and the operation state are released |
-| [`runtime`](#runtime) | the runtime an operation's computations read the database through |
 | [`begin`](#begin) | open an operation |
 | [`end`](#end) | close an operation: no computation may be on the stack and no prepared product may be unfinished |
 | [`discard`](#discard) | release a pending presentation without collecting it: the attempts, the failure and its message are dropped and the db accepts the next begin |
 | [`take_failure`](#take_failure) | take ownership of the ended operation's failure before discarding it: its text and places are owned through the db's allocator and the caller frees them, and what borrowed them stays valid |
 | [`collect`](#collect) | collect the ended operation's presentation: the diagnostics of every product reachable from the roots through recorded dependencies, each once, plus the operation's failure, then discard the pending state |
-| [`presentation_dnit`](#presentation_dnit) | release a presentation, its store and its failure text; nil is a no-op |
+| [`presentation_dnit`](#presentation_dnit) | release a presentation, its store and its failure text |
 | [`set_input`](#set_input) | set an input product's bytes, copied into the database |
-| [`discard_retirement`](#discard_retirement) | release a retirement that was prepared and not committed; one already committed or discarded owns nothing |
+| [`discard_retirement`](#discard_retirement) | release a retirement that was prepared and not committed |
 | [`prepare_retirement`](#prepare_retirement) | a retirement rooted at the given products and every product that depends on them |
 | [`prepare_owned_retirement`](#prepare_owned_retirement) | a retirement rooted at every product whose key a released module or file owns, with its dependents |
 | [`validate_retirement`](#validate_retirement) | whether a prepared retirement still matches its database |
@@ -100,7 +99,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`revision`](#revision-1) | the revision a product last changed at, read as `get` reads it |
 | [`depend`](#depend) | record a dependency on a product without reading its bytes, validating or computing it as `get` does |
 | [`walk_products`](#walk_products) | visit a product and every product it was computed from that the filter enters, each once and its dependencies first, as presentation walks them |
-| [`peek_revision`](#peek_revision) | the revision a product last changed at, without validating it; 0 when it has none |
+| [`peek_revision`](#peek_revision) | the revision a product last changed at, without validating it |
 | [`published`](#published) | a product as its last successful computation published it, read between operations by the host that ran them |
 | [`value_dnit`](#value_dnit) | give back the value of a derived product no reader of the build reads again: its finalizer runs and its bytes go, while the entry stays current, so a product computed from it still validates against its revision |
 | [`log_init`](#log_init) | an empty read log |
@@ -141,6 +140,8 @@ higher bits add (a test build), and a kind keyed by a file is keyed by its file 
 ```mach
 pub def Revision: u64
 ```
+
+the count of changes to the database, which dates a product
 
 ### Role
 
@@ -195,7 +196,7 @@ pub rec Kind {
 ```
 
 one kind of product, declared once beside the computation that owns it. the database takes
-the row on its first use; a row's address is its identity, so two rows never share a shard
+the row on its first use. a row's address is its identity, so two rows never share a shard
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -203,9 +204,9 @@ the row on its first use; a row's address is its identity, so two rows never sha
 | `role` | `Role` | INPUT or DERIVED |
 | `owner` | `KeyOwner` | what the kind's keys name |
 | `origin` | `mach.base.diagnostic.Origin` | the phase a derived product's diagnostics belong to |
-| `compute` | `ComputeFn` | a derived product's computation; an input has none |
-| `finalize` | `FinalizeFn` | releases what an owned derived product's bytes hold, called only on bytes its own computation published; nil when the bytes own nothing |
-| `equal` | `EqualFn` | whether two owned products are the same, so an equal recomputation keeps the revision; requires finalize |
+| `compute` | `ComputeFn` | a derived product's computation. an input has none |
+| `finalize` | `FinalizeFn` | releases what an owned derived product's bytes hold, called only on bytes its own computation published. nil when the bytes own nothing |
+| `equal` | `EqualFn` | whether two owned products are the same, so an equal recomputation keeps the revision. requires finalize |
 | `replay` | `bool` | the product lowers or generates a module's object, so a restored object replays its warnings even when the module's front end ran again and reported its own |
 
 ### QueryKey
@@ -230,7 +231,7 @@ pub rec Operation {
 
 a handle on one query operation: the span between begin and end in which products are
 computed and validated. it is stale once end ran and collect or discard released the
-presentation; every entry point that takes one refuses a stale or foreign handle
+presentation. every entry point that takes one refuses a stale or foreign handle
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -273,7 +274,7 @@ operation's failure if it had one. released with presentation_dnit, exactly once
 | :--- | :--- | :--- |
 | `alloc` | `*std.allocator.Allocator` | owns the presentation and its store |
 | `diags` | `mach.base.diagnostic.DiagnosticStore` | the collected diagnostics, in dependency order, each product once |
-| `failure` | `opt[mach.base.fail.Fail]` | the operation's failure, owning its text and places through `failure_alloc`; absent when every product computed |
+| `failure` | `opt[mach.base.fail.Fail]` | the operation's failure, owning its text and places through `failure_alloc`. absent when every product computed |
 | `origin` | `mach.base.diagnostic.Origin` | the origin of the product whose computation raised the failure, ORIGIN_NONE for one the operation raised outside every computation |
 
 ### QueryOutput
@@ -303,7 +304,7 @@ pub rec QueryView {
 ```
 
 a borrowed view of a published product's bytes. valid only inside the operation that
-produced it and until the next set_input, invalidate, retirement or teardown of the db;
+produced it and until the next set_input, invalidate, retirement or teardown of the db.
 the caller never frees it
 
 | Field | Type | |
@@ -502,7 +503,7 @@ set may sit over a `base` set, which it is read through after its own
 pub fun init(a: *std.allocator.Allocator) res[QueryDb, mach.base.fail.Fail]
 ```
 
-a database over a caller-owned allocator, holding no kind until a row is first used;
+a database over a caller-owned allocator, holding no kind until a row is first used.
 torn down with dnit, which runs every owned product's finalizer
 
 | Parameter | |
@@ -524,7 +525,7 @@ pub fun adopt_failure(db: *QueryDb, failure: mach.base.fail.Fail)
 ```
 
 hold the failure an operation handed back, its text and places owned through the query
-database, as the held failure, replacing what the slot held; the database owns it from here
+database, as the held failure, replacing what the slot held. the database owns it from here
 
 ### hold_failure
 
@@ -540,7 +541,7 @@ refused leaves the failure without that part and sets `lost`
 | Parameter | |
 | :--- | :--- |
 | `db` | the database |
-| `failure` | the failure to hold; one with no text or places empties the slot |
+| `failure` | the failure to hold. one with no text or places empties the slot |
 | `lost` | set when part of the failure could not be held |
 | **returns** | the failure as the database holds it |
 
@@ -571,19 +572,6 @@ pub fun dnit(db: *QueryDb)
 tear the database down: every owned product's finalizer runs on its bytes, every shard
 and the operation state are released. nil is a no-op
 
-### runtime
-
-```mach
-pub fun runtime[T](db: *QueryDb) res[QueryRuntime[T], mach.base.fail.Fail]
-```
-
-the runtime an operation's computations read the database through
-
-| Parameter | |
-| :--- | :--- |
-| `db` | the database |
-| **returns** | the runtime, or a failure when `db` is nil |
-
 ### begin
 
 ```mach
@@ -591,7 +579,7 @@ pub fun begin(db: *QueryDb) res[Operation, mach.base.fail.Fail]
 ```
 
 open an operation. one is open at a time, and the previous one's presentation must
-have been collected or discarded first; the validated set of the last operation is
+have been collected or discarded first. the validated set of the last operation is
 cleared
 
 | Parameter | |
@@ -607,7 +595,7 @@ pub fun end(db: *QueryDb, operation: Operation) err[mach.base.fail.Fail]
 
 close an operation: no computation may be on the stack and no prepared product may be
 unfinished. the operation's presentation becomes pending and must be collected or
-discarded before the next begin. err carries the failure the operation recorded; the
+discarded before the next begin. err carries the failure the operation recorded. the
 presentation is pending either way
 
 | Parameter | |
@@ -653,14 +641,14 @@ pub fun collect(db: *QueryDb, operation: Operation, roots: *QueryKey, count: usi
 
 collect the ended operation's presentation: the diagnostics of every product reachable
 from the roots through recorded dependencies, each once, plus the operation's failure,
-then discard the pending state. on success the operation is over; on a
+then discard the pending state. on success the operation is over. on a
 failure nothing was released and the presentation is still pending
 
 | Parameter | |
 | :--- | :--- |
 | `db` | the database |
 | `operation` | the ended operation's handle |
-| `roots` | the products to walk from; nil only with count 0 |
+| `roots` | the products to walk from. nil only with count 0 |
 | `count` | how many roots |
 | `a` | owns the returned presentation |
 | **returns** | the presentation, released with presentation_dnit, or the copy failure |
@@ -671,7 +659,7 @@ failure nothing was released and the presentation is still pending
 pub fun presentation_dnit(p: *Presentation)
 ```
 
-release a presentation, its store and its failure text; nil is a no-op
+release a presentation, its store and its failure text. nil is a no-op
 
 ### set_input
 
@@ -681,7 +669,7 @@ pub fun set_input(db: *QueryDb, kind: *Kind, key: u64, value: *u8, value_len: u3
 
 set an input product's bytes, copied into the database. equal bytes keep the revision. an open
 operation takes an input no computation in it has read, since nothing it holds observed the old
-value; one it has read is refused
+value. one it has read is refused
 
 | Parameter | |
 | :--- | :--- |
@@ -693,7 +681,7 @@ value; one it has read is refused
 pub fun discard_retirement(prepared: *PreparedRetirement)
 ```
 
-release a retirement that was prepared and not committed; one already committed or
+release a retirement that was prepared and not committed. one already committed or
 discarded owns nothing
 
 ### prepare_retirement
@@ -707,8 +695,8 @@ whose kind was never used has nothing to retire
 
 | Parameter | |
 | :--- | :--- |
-| `db` | the database; no operation may be active |
-| `roots` | the products to retire; nil only with count 0 |
+| `db` | the database. no operation may be active |
+| `roots` | the products to retire. nil only with count 0 |
 | `count` | how many roots |
 | **returns** | the prepared retirement, committed or discarded by the caller |
 
@@ -722,7 +710,7 @@ a retirement rooted at every product whose key a released module or file owns, w
 
 | Parameter | |
 | :--- | :--- |
-| `db` | the database; no operation may be active |
+| `db` | the database. no operation may be active |
 | `owned` | whether a key's owner is released |
 | `ctx` | owned's context |
 | **returns** | the prepared retirement, committed or discarded by the caller |
@@ -950,7 +938,7 @@ with no current value, ends its branch, so a walk costs what it enters, not the 
 pub fun peek_revision(db: *QueryDb, kind: *Kind, key: u64) Revision
 ```
 
-the revision a product last changed at, without validating it; 0 when it has none
+the revision a product last changed at, without validating it. 0 when it has none
 
 ### published
 
@@ -965,10 +953,10 @@ served and a product the host's operations never reached is not taken for one th
 
 | Parameter | |
 | :--- | :--- |
-| `db` | the database; no operation may be active |
+| `db` | the database. no operation may be active |
 | `kind` | the product's row |
 | `key` | the product's key |
-| `since` | the first operation the host's reads count; an input is current whenever it was set |
+| `since` | the first operation the host's reads count. an input is current whenever it was set |
 | **returns** | a borrowed view, valid until the next operation, input change or retirement |
 
 ### value_dnit
@@ -984,7 +972,7 @@ what it read moves, serves a new value
 
 | Parameter | |
 | :--- | :--- |
-| `db` | the database; the product is the owner thread's |
+| `db` | the database. the product is the owner thread's |
 | `kind` | the product's row, a derived one |
 | `key` | the product's key within the kind |
 | **returns** | ok, also when the product was never computed or is released already |

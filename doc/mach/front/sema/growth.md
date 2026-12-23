@@ -10,7 +10,7 @@ flows into an argument of a template a call in the body names. an edge grows whe
 argument derives from the parameter without being it: `f[*T]` from `T`, `f(n + 1)` from
 `n`, a pack forwarded with more elements than it had, or an element derived from one of
 the pack's. a cycle with a growing edge mints a fresh instance at every trip around it, so
-only a comptime gate on it can stop it. a call inside a comptime arm or an `$each` is gated;
+only a comptime gate on it can stop it. a call inside a comptime arm or an `$each` is gated.
 one outside both is reached by every instance of its caller. a cycle all of whose edges are
 ungated and one of which grows never stops, and is refused before any of it is expanded.
 every other instantiation is finite: outside a growing cycle by construction, and inside
@@ -20,7 +20,7 @@ cycle
 
 Source: [`src/front/sema/growth.mach`](../../../../src/front/sema/growth.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.resolve`](../resolve.md), [`mach.session`](../../session.md), [`mach.session.module`](../../session/module.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.resolve`](../resolve.md), [`mach.session.module`](../../session/module.md), [`mach.session.stores`](../../session/stores.md), [`mach.type.kind`](../../type/kind.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -30,11 +30,11 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty analysis, with no cycles |
-| [`dnit`](#dnit) | release an analysis; a nil one, or one never made, holds nothing |
+| [`dnit`](#dnit) | release an analysis |
 | [`cycle_of`](#cycle_of) | the growing cycle declaration `decl` lies on, if any |
 | [`cycle_at`](#cycle_at) | the growing cycle `id`, as `cycle_of` names it |
 | [`fun_is_template`](#fun_is_template) | a generic, a function with a comptime value parameter, or one with a pack: emitted only as its instances |
-| [`analyze`](#analyze) | the growing cycles of module `own`, parsed as `a` and resolved as `rr` |
+| [`analyze`](#analyze) | the growing cycles of a module's templates |
 
 ---
 
@@ -42,7 +42,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `NONE` | `u32` | `0xFFFFFFFF` |  |
+| `NONE` | `u32` | `0xFFFFFFFF` | no node, no parameter slot and no cycle |
 
 ## Types
 
@@ -98,7 +98,7 @@ an empty analysis, with no cycles
 pub fun dnit(an: *Analysis)
 ```
 
-release an analysis; a nil one, or one never made, holds nothing
+release an analysis. a nil one, or one never made, holds nothing
 
 ### cycle_of
 
@@ -134,9 +134,20 @@ as its instances
 ### analyze
 
 ```mach
-pub fun analyze(s: *mach.session.Session, a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, source: str, own: mach.session.module.ModuleId,
+pub fun analyze(s: *mach.session.stores.Stores, a: *mach.front.ast.Ast, rr: *mach.front.resolve.ResolveResult, source: str, typed: *mach.type.kind.TypeId, own: mach.session.module.ModuleId,
     alloc: *std.allocator.Allocator) res[Analysis, mach.base.fail.Fail]
 ```
 
-the growing cycles of module `own`, parsed as `a` and resolved as `rr`
+the growing cycles of a module's templates
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the stores |
+| `a` | the module's syntax |
+| `rr` | its resolution |
+| `source` | its text |
+| `typed` | the type each of its type nodes has in its template, an error type for one that only an instance or an iteration gives |
+| `own` | the module |
+| `alloc` | the allocator the analysis is held in |
+| **returns** | the analysis, empty without syntax or a resolution, or the internal failure |
 

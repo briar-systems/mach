@@ -16,8 +16,8 @@ Source: [`src/target/ct.mach`](../../../src/target/ct.mach)
 | [`CtOp`](#ctop) | `def` |  |
 | [`CtCap`](#ctcap) | `def` |  |
 | [`CtMulOp`](#ctmulop) | `def` | a multiply `$mach.build.ct_mul` asks about: the low half of a same-width product, the high half by operand signedness, or the full double-width product |
-| [`CtMulCell`](#ctmulcell) | `rec` | a multiply at an operand width in bits, `vector` for a lane multiply |
-| [`CtMulMask`](#ctmulmask) | `rec` | the cells mirl runs in constant time, one bit per (op, width) in a scalar and a vector plane |
+| [`CtMulCell`](#ctmulcell) | `rec` | a multiply at an operand width in bits |
+| [`CtMulMask`](#ctmulmask) | `rec` | the cells mirl runs in constant time, one bit per (op, width) |
 
 | Functions | |
 | :--- | :--- |
@@ -27,7 +27,7 @@ Source: [`src/target/ct.mach`](../../../src/target/ct.mach)
 | [`mul_mask_none`](#mul_mask_none) | a mask holding no cell |
 | [`mul_cell_width_valid`](#mul_cell_width_valid) | the operand widths a cell may have |
 | [`mul_op_name`](#mul_op_name) | the spelling `$mach.build.ct_mul` reads, absent for NONE or an unknown tag |
-| [`mul_mask_add`](#mul_mask_add) | add a cell to a mask, in its vector plane for a lane multiply |
+| [`mul_mask_add`](#mul_mask_add) | add a cell to a mask |
 | [`mul_mask_has`](#mul_mask_has) | whether the cells cover this multiply, never for an unknown cell |
 
 ---
@@ -82,24 +82,22 @@ product
 
 ```mach
 pub rec CtMulCell {
-    op:     CtMulOp;
-    width:  u8;
-    vector: bool;
+    op:    CtMulOp;
+    width: u8;
 }
 ```
 
-a multiply at an operand width in bits, `vector` for a lane multiply
+a multiply at an operand width in bits
 
 ### CtMulMask
 
 ```mach
 pub rec CtMulMask {
-    scalar: u64;
-    vector: u64;
+    cells: u64;
 }
 ```
 
-the cells mirl runs in constant time, one bit per (op, width) in a scalar and a vector plane
+the cells mirl runs in constant time, one bit per (op, width)
 
 ## Functions
 
@@ -129,7 +127,7 @@ whether type checking reports an operation needing `cap` itself, since no target
 ### mul_cell
 
 ```mach
-pub fun mul_cell(op: CtMulOp, width: u8, vector: bool) CtMulCell
+pub fun mul_cell(op: CtMulOp, width: u8) CtMulCell
 ```
 
 the cell of a multiply
@@ -138,7 +136,6 @@ the cell of a multiply
 | :--- | :--- |
 | `op` | the multiply |
 | `width` | the operand width in bits |
-| `vector` | whether it is a lane multiply |
 | **returns** | the cell |
 
 ### mul_mask_none
@@ -171,7 +168,7 @@ the spelling `$mach.build.ct_mul` reads, absent for NONE or an unknown tag
 pub fun mul_mask_add(mask: *CtMulMask, cell: CtMulCell)
 ```
 
-add a cell to a mask, in its vector plane for a lane multiply. an unknown cell adds nothing
+add a cell to a mask. an unknown cell adds nothing
 
 | Parameter | |
 | :--- | :--- |

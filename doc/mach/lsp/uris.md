@@ -15,7 +15,7 @@ Source: [`src/lsp/uris.mach`](../../../src/lsp/uris.mach)
 | [`path_of`](#path_of) | the decoded, lexically normalized filesystem path of a `file://` URI |
 | [`normalize`](#normalize) | a lexically normalized owned copy of an absolute `path`, collapsing `.` segments and `seg/..` pairs (clamped at the root) |
 | [`of_path`](#of_path) | a `file://` URI for a SourceFile's `path`, owned by the caller, or nil on allocation failure |
-| [`of_norm`](#of_norm) | |
+| [`of_norm`](#of_norm) | the `file://` URI of a normalized path |
 | [`is_under`](#is_under) | whether `file` equals `dir` or is a path beneath it |
 
 ---
@@ -51,7 +51,7 @@ pub fun normalize(alloc: *Allocator, path: str) str
 
 a lexically normalized owned copy of an absolute `path`,
 collapsing `.` segments and `seg/..` pairs (clamped at the root). dependency
-file paths carry literal `..` from the manifest's dir_dep joins; clients
+file paths carry literal `..` from the manifest's dir_dep joins. clients
 cannot correlate such locations with open buffers, so every emitted URI is
 normalized here on the LSP side (the vendored driver is not ours to change)
 
@@ -75,6 +75,14 @@ nil on allocation failure.
 ```mach
 pub fun of_norm(alloc: *Allocator, norm: str) str
 ```
+
+the `file://` URI of a normalized path
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the returned text |
+| `norm` | the path, as `normalize` leaves it |
+| **returns** | the URI, nil for a nil path or a refused allocation |
 
 ### is_under
 

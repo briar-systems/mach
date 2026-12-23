@@ -20,7 +20,7 @@ Source: [`src/compile/workers/pooled.mach`](../../../../src/compile/workers/pool
 | [`finished`](#finished) | the index of the next task to finish, waiting for one; none once the channel is closed |
 | [`finished_now`](#finished_now) | the index of a task that finished and was not yet taken, none when there is none now |
 | [`close`](#close) | no task starts after this: those still queued are dropped unrun, and it returns once every task a thread took has finished and every thread has joined |
-| [`dnit`](#dnit) | give back a closed crew once every finished index was taken |
+| [`dnit`](#dnit) | give back a crew once every finished index was taken, closing one still open first, since its threads read the storage given back here |
 
 ---
 
@@ -42,6 +42,7 @@ pub rec Crew {
     finished:  std.sync.channel.Channel[u32];
     indices:   *u32;
     started:   u32;
+    running:   bool;
 }
 ```
 
@@ -51,6 +52,7 @@ the pool, its storage and the channel of finished indices, all drawn from `a`
 | :--- | :--- | :--- |
 | `units` | `usize` | the most tasks it is handed, one per index below it |
 | `started` | `u32` | the threads the pool runs, which a readout summed over them names |
+| `running` | `bool` | whether the pool's threads may still run, from open until close |
 
 ## Functions
 
@@ -104,5 +106,6 @@ taken with finished_now
 pub fun dnit(c: *Crew)
 ```
 
-give back a closed crew once every finished index was taken
+give back a crew once every finished index was taken, closing one still open first, since its
+threads read the storage given back here
 

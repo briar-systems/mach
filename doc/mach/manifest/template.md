@@ -5,7 +5,7 @@
 the one template engine: every path and value template of a manifest, and
 every `#[embed]` path, expands through it. a template is text in which a
 `{name}` group names a variable. which variables a template may name is
-decided by where it is written, its context; the variables are rows of one
+decided by where it is written, its context. the variables are rows of one
 table, each naming the contexts that admit it. the engine walks a template
 twice, once to size the result and refuse what the context does not admit,
 once to write it, and the load-time check is the first walk without values
@@ -30,8 +30,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`expand`](#expand) | expand `tmpl`, written in `ctx` |
 | [`path_expand`](#path_expand) | `expand`, then require the result to be a canonical strict descendant of the project root |
 | [`check`](#check) | refuse what `expand` would refuse in `ctx` before any value is known: an unterminated group, and a variable that does not exist or that the context does not admit |
-| [`artifact_id`](#artifact_id) | the id the first `{artifact.<id>.out}` group in `tmpl` names, owned by `alloc`; none when the template holds no such group |
+| [`artifact_id`](#artifact_id) | the id the first `{artifact.<id>.out}` group in `tmpl` names, owned by `alloc` |
 | [`homed`](#homed) | whether `tmpl` names a variable whose value is a path relative to the root project's directory, so its expansion is too |
+| [`artifact_renamed`](#artifact_renamed) | `tmpl` with its `{artifact.<id>.out}` groups naming `old` renamed to `new`, as a rename of an artifact or a family rewrites it |
 
 ---
 
@@ -94,7 +95,7 @@ the artifacts the modules of one project may name as `{artifact.<id>.out}`
 | :--- | :--- | :--- |
 | `owner` | `mach.base.intern.StrId` | the id of the project whose modules resolve in this scope |
 | `dependency` | `bool` | the requirements are those of a dependency's export library (`export = true`), not of the artifact being built |
-| `reqs` | `*Requirement` | the requirements; nil when none |
+| `reqs` | `*Requirement` | the requirements. nil when none |
 | `req_count` | `u32` | length of `reqs` |
 
 ### Values
@@ -131,7 +132,7 @@ the values a template expands with
 | `artifact_suffix` | `str` | `{artifact.suffix}`, set for the artifact whose output is named |
 | `run_out` | `str` | `{artifact.out}`, set for the program a runner launches |
 | `member` | `str` | `{member}`, set for the family member whose output is named |
-| `reqs` | `*Requirement` | the artifacts `{artifact.<id>.out}` may name; nil when none |
+| `reqs` | `*Requirement` | the artifacts `{artifact.<id>.out}` may name. nil when none |
 | `req_count` | `u32` | length of `reqs` |
 | `dependency` | `str` | the id of the dependency whose export library (`export = true`) requirements `reqs` are, "" for the artifact being built |
 
@@ -196,7 +197,7 @@ expand `tmpl`, written in `ctx`
 | `ctx` | where it is written |
 | `project_work` | the value of `{project.work}` |
 | `v` | the other values |
-| **returns** | the expansion; err for an unterminated group, a variable the context does not admit or that does not exist, an artifact outside `v.reqs` or one whose output is ambiguous |
+| **returns** | the expansion. err for an unterminated group, a variable the context does not admit or that does not exist, an artifact outside `v.reqs` or one whose output is ambiguous |
 
 ### path_expand
 
@@ -228,7 +229,7 @@ pub fun artifact_id(alloc: *std.allocator.Allocator, tmpl: str) res[opt[str], ma
 ```
 
 the id the first `{artifact.<id>.out}` group in `tmpl` names, owned by
-`alloc`; none when the template holds no such group
+`alloc`. none when the template holds no such group
 
 ### homed
 
@@ -238,4 +239,22 @@ pub fun homed(tmpl: str) bool
 
 whether `tmpl` names a variable whose value is a path relative to the root
 project's directory, so its expansion is too
+
+### artifact_renamed
+
+```mach
+pub fun artifact_renamed(alloc: *std.allocator.Allocator, tmpl: str, old: str, new: str, members: bool) res[opt[str], mach.base.fail.Fail]
+```
+
+`tmpl` with its `{artifact.<id>.out}` groups naming `old` renamed to `new`, as a rename of an
+artifact or a family rewrites it
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | owns the result and a refusal's text |
+| `tmpl` | the template |
+| `old` | the artifact or family renamed |
+| `new` | the name it takes |
+| `members` | `old` is a family, so the groups renamed are those naming a member, `<old>.<path>` |
+| **returns** | the rewritten template, none when no group names `old` |
 

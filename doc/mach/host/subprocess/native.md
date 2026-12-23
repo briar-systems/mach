@@ -26,15 +26,14 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | Functions | |
 | :--- | :--- |
 | [`failure`](#failure) | the refusal `cause`, named by `identity` |
-| [`refusal`](#refusal) | the machine's refusal `e` to `verb` the child, an environment failure under `k` naming the child and, when `cwd` is given, the directory it runs in; an allocation refusal is internal |
-| [`refusal_of`](#refusal_of) | the machine's refusal `e` of `op`, which names the child as its caller knows it (a runner, a build step); an allocation refusal is internal |
-| [`reason`](#reason) | what refused in `e`, static, for a line that names the child itself (a test that could not be launched); a failure goes through `refusal` |
+| [`refusal`](#refusal) | the machine's refusal `e` to `verb` the child, an environment failure under `k` naming the child and, when `cwd` is given, the directory it runs in |
+| [`refusal_of`](#refusal_of) | the machine's refusal `e` of `op`, which names the child as its caller knows it (a runner, a build step) |
+| [`reason`](#reason) | what refused in `e`, static, for a line that names the child itself (a test that could not be launched) |
 | [`unable`](#unable) | none: this host starts processes, so nothing is refused before a spawn is tried |
-| [`resolve`](#resolve) | the program `name` names on PATH, as a path a spawn takes |
 | [`init`](#init) | make `p` a fresh owner with nothing spawned |
 | [`bound`](#bound) | give `p` a deadline `timeout` from now, which wait_any enforces |
 | [`expired`](#expired) | whether the child was terminated for outliving its deadline |
-| [`dnit`](#dnit) | release what `p` owns: its pathname, and its capture file and identity |
+| [`dnit`](#dnit) | release what `p` still owns: its pathname, and its capture file, path and retained bytes |
 | [`spawn`](#spawn) | start a child under `p`, which must be fresh from init: an owner spawns at most once, even when the spawn fails |
 | [`spawn_shell`](#spawn_shell) | start the host shell under `p`, which must be fresh from init, on `command`, shell text, with each of `operands` appended as one literal word quoted in that shell's grammar: `/bin/sh -c` on posix and `%ComSpec% /s /c` on windows, the interpreter std's shell spawn names |
 | [`spawn_native`](#spawn_native) | spawn with the child's environment in native units, so an inherited variable with no UTF-8 spelling reaches it unit for unit |
@@ -43,8 +42,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`wait_any`](#wait_any) | supervise `count` owners until one of them reaches its terminal, and return that one reaped |
 | [`finish_capture`](#finish_capture) | read the capture of a finished child back and close it, once |
 | [`abandon_capture`](#abandon_capture) | close the capture without reading it back, marking it failed |
-| [`capture_bytes`](#capture_bytes) | the captured bytes retained by finish_capture, borrowed from `p` |
-| [`capture_dnit`](#capture_dnit) | free the captured bytes and the capture identity of a finished capture, once |
+| [`capture_take`](#capture_take) | move the bytes finish_capture retained out of `p` |
 | [`timeout`](#timeout) | terminate the running child for outliving its deadline and reap it |
 | [`cancel`](#cancel) | terminate the running child as cancelled and reap it, as timeout does |
 
@@ -131,7 +129,7 @@ pub fun refusal(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kind, 
 ```
 
 the machine's refusal `e` to `verb` the child, an environment failure under `k`
-naming the child and, when `cwd` is given, the directory it runs in; an
+naming the child and, when `cwd` is given, the directory it runs in. an
 allocation refusal is internal
 
 ### refusal_of
@@ -141,7 +139,7 @@ pub fun refusal_of(a: *std.allocator.Allocator, k: mach.base.diagnostic.kind.Kin
 ```
 
 the machine's refusal `e` of `op`, which names the child as its caller knows it
-(a runner, a build step); an allocation refusal is internal
+(a runner, a build step). an allocation refusal is internal
 
 ### reason
 
@@ -150,7 +148,7 @@ pub fun reason(e: Error) str
 ```
 
 what refused in `e`, static, for a line that names the child itself (a test that could not be
-launched); a failure goes through `refusal`
+launched). a failure goes through `refusal`
 
 ### unable
 
@@ -159,18 +157,6 @@ pub fun unable(identity: str) opt[Error]
 ```
 
 none: this host starts processes, so nothing is refused before a spawn is tried
-
-### resolve
-
-```mach
-pub fun resolve(a: *std.allocator.Allocator, name: str) res[str, Error]
-```
-
-the program `name` names on PATH, as a path a spawn takes. the current directory is never searched
-
-| Parameter | |
-| :--- | :--- |
-| **returns** | the owned path, released with str_free, or the refusal naming `name` |
 
 ### init
 
@@ -206,8 +192,8 @@ whether the child was terminated for outliving its deadline
 pub fun dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess)
 ```
 
-release what `p` owns: its pathname, and its capture file and identity. a
-second call releases nothing. it does not reap a running child
+release what `p` still owns: its pathname, and its capture file, path and
+retained bytes. a second call releases nothing. it does not reap a running child
 
 ### spawn
 
@@ -264,7 +250,7 @@ pub fun spawn_native(a: *std.allocator.Allocator, p: *OwnedSubprocess, pathname:
 
 spawn with the child's environment in native units, so an inherited variable
 with no UTF-8 spelling reaches it unit for unit. the pathname, argv and
-working directory are UTF-8 as spawn takes them, converted once; the
+working directory are UTF-8 as spawn takes them, converted once. the
 environment is read only during the call. everything else is as spawn
 
 | Parameter | |
@@ -324,8 +310,8 @@ read the capture of a finished child back and close it, once
 
 | Parameter | |
 | :--- | :--- |
-| `retain` | keep the captured bytes for capture_bytes, else only count them |
-| **returns** | what happened to the capture, or the refusal while the child runs or after capture_dnit |
+| `retain` | keep the captured bytes for capture_take, else only count them |
+| **returns** | what happened to the capture, or the refusal while the child runs |
 
 ### abandon_capture
 
@@ -335,26 +321,17 @@ pub fun abandon_capture(p: *OwnedSubprocess)
 
 close the capture without reading it back, marking it failed
 
-### capture_bytes
+### capture_take
 
 ```mach
-pub fun capture_bytes(p: *OwnedSubprocess, len: *usize) *u8
+pub fun capture_take(p: *OwnedSubprocess) Vector[u8]
 ```
 
-the captured bytes retained by finish_capture, borrowed from `p`
+move the bytes finish_capture retained out of `p`
 
 | Parameter | |
 | :--- | :--- |
-| `len` | receives the byte count, 0 when nothing is retained |
-| **returns** | the bytes, or nil when nothing is retained |
-
-### capture_dnit
-
-```mach
-pub fun capture_dnit(a: *std.allocator.Allocator, p: *OwnedSubprocess) err[Error]
-```
-
-free the captured bytes and the capture identity of a finished capture, once
+| **returns** | the bytes, now the caller's to release with the vector's dnit, empty when none were retained or they were already taken |
 
 ### timeout
 
@@ -364,10 +341,9 @@ pub fun timeout(a: *std.allocator.Allocator, p: *OwnedSubprocess, grace: std.chr
 
 terminate the running child for outliving its deadline and reap it
 
-the child is asked to stop, its whole group when it has one, and given
-`grace` to end before it is killed. a grouped child's group gets the whole
-grace even when the child ends sooner, and what is left of it then is
-killed as a group.
+a grouped child's group is asked to stop and given `grace` to end before it is
+killed. it gets the whole grace even when the child ends sooner, and what is
+left of it then is killed as a group. a child with no group is killed at once.
 
 | Parameter | |
 | :--- | :--- |

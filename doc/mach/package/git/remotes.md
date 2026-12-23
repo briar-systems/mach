@@ -19,7 +19,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session`](../../s
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init), [`dnit`](#dnit) | |
+| [`init`](#init) | a pool with no remote opened and no release asked for, over the session `s` |
+| [`dnit`](#dnit) | release the pool and every remote it opened |
 | [`refused`](#refused) | the refusal of what mach-git reported reaching `url`, as `doing` words it |
 | [`reach`](#reach) | the source at `url`, opened at its first use and kept for the table's life |
 | [`object_id_valid`](#object_id_valid) | whether `id` is a full object id in one of git's formats, sha-1 or sha-256, lowercase hex |
@@ -58,11 +59,15 @@ pub rec Pool {
 pub fun init(s: *mach.session.Session) Pool
 ```
 
+a pool with no remote opened and no release asked for, over the session `s`
+
 ### dnit
 
 ```mach
 pub fun dnit(p: *Pool)
 ```
+
+release the pool and every remote it opened
 
 ### refused
 

@@ -3,15 +3,15 @@
 # mach.front.sema.module
 
 typing one module: its declarations and bodies, the instances they ask for, and the result it
-publishes; and typing one instance on its own (instance_sema)
+publishes, and typing one instance on its own (instance_sema)
 
 Source: [`src/front/sema/module.mach`](../../../../src/front/sema/module.mach)
 
-Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.instance`](instance.md), [`mach.front.sema.product`](product.md), [`mach.session`](../../session.md), [`mach.session.module`](../../session/module.md).
+Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.instance`](instance.md), [`mach.front.sema.product`](product.md), [`mach.session.module`](../../session/module.md), [`mach.session.stores`](../../session/stores.md).
 
 | Functions | |
 | :--- | :--- |
-| [`sema`](#sema) | type a module in a scope over the load's, `load`, and resolve's bindings in `rr`, which sema reads and never writes; what sema binds is its result's |
+| [`sema`](#sema) | type a module in a scope over the load's, `load`, and resolve's bindings in `rr`, which sema reads and never writes |
 | [`instance_sema`](#instance_sema) | types the instance `item` on its own: a generic under its type arguments, a function with comptime value parameters with them bound, a function with a pack over its element types |
 
 ---
@@ -22,7 +22,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 
 ```mach
 pub fun sema(
-    s: *mach.session.Session,
+    s: *mach.session.stores.Stores,
     a: *mach.front.ast.Ast,
     rr: *mach.front.resolve.ResolveResult,
     deps: *mach.front.sema.product.SemaDeps,
@@ -32,12 +32,12 @@ pub fun sema(
 ```
 
 type a module in a scope over the load's, `load`, and resolve's bindings in `rr`, which sema
-reads and never writes; what sema binds is its result's
+reads and never writes. what sema binds is its result's
 
 ### instance_sema
 
 ```mach
-pub fun instance_sema(s: *mach.session.Session, item: *mach.front.sema.instance.Instance, deps: *mach.front.sema.product.SemaDeps) res[mach.front.sema.product.InstanceResult, mach.base.fail.Fail]
+pub fun instance_sema(s: *mach.session.stores.Stores, item: *mach.front.sema.instance.Instance, deps: *mach.front.sema.product.SemaDeps) res[mach.front.sema.product.InstanceResult, mach.base.fail.Fail]
 ```
 
 types the instance `item` on its own: a generic under its type arguments, a function with

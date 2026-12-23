@@ -19,7 +19,7 @@ Source: [`src/base/handle.mach`](../../../src/base/handle.mach)
 | :--- | :--- |
 | [`text`](#text) | the text of a store's refusal |
 | [`chunk_init`](#chunk_init) | an empty store, released with chunk_dnit |
-| [`chunk_borrow`](#chunk_borrow) | a store that reads every element of `from` as its own and adds its own past them: it borrows `from`'s chunks, which take nothing new while it lives, and at its first edit copies the list of them and the last one when `from` left it part full |
+| [`chunk_borrow`](#chunk_borrow) | a store that reads every element of `from` as its own and adds its own past them: it borrows the chunks of `from` that hold elements, which take nothing new while it lives, and at its first edit copies the list of them and the last one when `from` left it part full |
 | [`chunk_dnit`](#chunk_dnit) | release a store and its chunks; a nil store holds nothing |
 | [`chunk_count`](#chunk_count) | how many elements the store holds, none for a nil store |
 | [`chunk_at`](#chunk_at) | the element at `index`, absent past the end or on a nil store |
@@ -111,8 +111,14 @@ pub fun chunk_borrow[T](a: *std.allocator.Allocator, from: *StableChunks[T]) Sta
 ```
 
 a store that reads every element of `from` as its own and adds its own past them: it borrows
-`from`'s chunks, which take nothing new while it lives, and at its first edit copies the list of
-them and the last one when `from` left it part full
+the chunks of `from` that hold elements, which take nothing new while it lives, and at its first
+edit copies the list of them and the last one when `from` left it part full
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns what the borrowing store adds |
+| `from` | the lender, which outlives the store |
+| **returns** | the borrowing store, released with chunk_dnit |
 
 ### chunk_dnit
 

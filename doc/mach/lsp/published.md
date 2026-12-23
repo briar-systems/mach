@@ -22,7 +22,8 @@ Source: [`src/lsp/published.mach`](../../../src/lsp/published.mach)
 
 | Functions | |
 | :--- | :--- |
-| [`init`](#init), [`dnit`](#dnit) | |
+| [`init`](#init) | an empty set taking its entries from `alloc`, released with `dnit` |
+| [`dnit`](#dnit) | release every URI the set holds, leaving it empty |
 | [`note`](#note) | record a publish on `uri`: shown when it carried diagnostics, cleared when not |
 | [`take_at`](#take_at) | forget the URI at `i`, returning it to the caller to own |
 
@@ -51,11 +52,15 @@ the URIs whose last publish carried at least one diagnostic, each owned
 pub fun init(alloc: *Allocator) Published
 ```
 
+an empty set taking its entries from `alloc`, released with `dnit`
+
 ### dnit
 
 ```mach
 pub fun dnit(p: *Published)
 ```
+
+release every URI the set holds, leaving it empty
 
 ### note
 

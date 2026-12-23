@@ -33,8 +33,9 @@ Uses types from [`mach.report.phase`](../report/phase.md), [`mach.type`](../type
 | `EDGE_ARGUMENT` | `Edges` | `16` | an instance's arguments |
 | `EDGE_DECLARATION` | `Edges` | `32` | the generic declaration an instance instantiates |
 | `EDGE_FIELD` | `Edges` | `64` | a record's, union's or tag's declared fields |
+| `EDGE_LENGTH` | `Edges` | `256` | the length of an open array, whose arguments are the types it measures |
 | `EDGES_VALUE` | `Edges` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_FIELD \| EDGE_INSTANCE_FIELD` | what a value holds in its own storage |
-| `EDGES_SPELLING` | `Edges` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_POINTEE \| EDGE_SIGNATURE \| EDGE_ARGUMENT` | every type a type is spelled from, through pointers and signatures included |
+| `EDGES_SPELLING` | `Edges` | `EDGE_BASE \| EDGE_ELEMENT \| EDGE_POINTEE \| EDGE_SIGNATURE \| EDGE_ARGUMENT` | every type a value of a type is spelled from, through pointers and signatures included |
 | `DESCEND` | `Verdict` | `0` | the property may lie below: follow the edges |
 | `PRUNE` | `Verdict` | `1` | the property is not here and not below |
 | `FOUND` | `Verdict` | `2` | the property is here, which ends the walk |
@@ -44,7 +45,7 @@ Uses types from [`mach.report.phase`](../report/phase.md), [`mach.type`](../type
 ### Edges
 
 ```mach
-pub def Edges: u8
+pub def Edges: u16
 ```
 
 ### Verdict

@@ -27,6 +27,7 @@ Uses types from [`mach.base.float`](../base/float.md), [`mach.type`](../type.md)
 | :--- | :--- |
 | [`physical_space`](#physical_space) | the address space whose pointers the target models as addresses where its pointers name a storage class each, as spir-v's PhysicalStorageBuffer, none on a target whose pointers are all addresses or that models none |
 | [`pointer_space`](#pointer_space) | the address space a source pointer is held in, which lowering builds and sema lays out alike: the physical one where the target's pointers name a storage class each, since memory holds no logical pointer, and the default space elsewhere (types.md, "pointers on spir-v") |
+| [`host_space`](#host_space) | the address space whose layout a program's own questions of a type are answered by, `$size_of` and its kin and the bytes of a constant: a storage buffer's where the target's pointers name a storage class each, which lays a type out as the host that shares it does, and the default space elsewhere |
 | [`integer`](#integer) | a signless integer of `bits`, rounded up to a width mirl holds |
 | [`format`](#format) | mirl's format of a float format, binary64 where none is stated |
 | [`format_from`](#format_from) | the float format mirl's format is |
@@ -148,6 +149,17 @@ pub fun pointer_space(target: *mirl.target.record.Target) u32
 the address space a source pointer is held in, which lowering builds and sema lays out alike: the physical one
 where the target's pointers name a storage class each, since memory holds no logical pointer, and the default
 space elsewhere (types.md, "pointers on spir-v")
+
+### host_space
+
+```mach
+pub fun host_space(target: *mirl.target.record.Target) u32
+```
+
+the address space whose layout a program's own questions of a type are answered by, `$size_of` and its kin and the
+bytes of a constant: a storage buffer's where the target's pointers name a storage class each, which lays a type out
+as the host that shares it does, and the default space elsewhere. a tag's payloads share their bytes in it, where a
+shader's own storage places them one after another (mirl.target.capability.Rules)
 
 ### integer
 

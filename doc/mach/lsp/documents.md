@@ -6,7 +6,7 @@ the open-document registry bridging LSP URIs to editor buffers
 
 the LSP identifies documents by URI while compiler overlays are keyed by
 canonical filesystem paths. this module owns the live document text, path,
-and revision; the editor FileId is only the single-file fallback.
+and revision. the editor FileId is only the single-file fallback.
 
 the editor session is borrowed from the server and reused across documents -
 it owns the per-buffer analysis and the underlying session owns the source
@@ -34,7 +34,8 @@ Uses types from [`mach.base.source`](../base/source.md), [`mach.editor`](../edit
 | [`open`](#open) | register a document's text as an editor buffer, returning its entry |
 | [`change`](#change) | replace the text of an already-open document |
 | [`live_file`](#live_file) | the source file holding `d`'s current text, with its line index |
-| [`close`](#close) | retire a tracked document, freeing its URI |
+| [`close`](#close) | retire a tracked document, freeing what it owns and closing its editor buffer unless another document of the same file still reads it |
+| [`stamp`](#stamp) | the next input revision |
 | [`closing`](#closing) | stamp a close in the store's monotonic mutation domain while the document's path is still available for compiler-overlay removal |
 | [`slot_count`](#slot_count) | the number of Document slots in the store |
 | [`at`](#at) | the Document in slot `idx`, or nil when out of range |
@@ -105,6 +106,7 @@ the registry of tracked documents over a borrowed editor session
 | `alloc` | `*Allocator` | allocator for the entry array and owned URIs |
 | `docs` | `*Document` | contiguous array of Document slots |
 | `len` | `usize` | number of slots in `docs` |
+| `revision` | `u64` | the newest input revision handed out, by `stamp` |
 
 ## Functions
 
@@ -153,7 +155,7 @@ session is left untouched
 
 | Parameter | |
 | :--- | :--- |
-| `st` | the store to tear down; all owned fields are zeroed |
+| `st` | the store to tear down. all owned fields are zeroed |
 
 ### open
 
@@ -168,8 +170,10 @@ a re-open of an already-tracked URI replaces the buffer text in place
 | :--- | :--- |
 | `st` | the store |
 | `uri` | document URI |
+| `path` | canonical filesystem path |
 | `text` | full document text |
-| **returns** | the tracked Document on success, or an error string |
+| `version` | client document version, or -1 |
+| **returns** | the tracked Document, or an error string |
 
 ### change
 
@@ -182,9 +186,10 @@ replace the text of an already-open document
 | Parameter | |
 | :--- | :--- |
 | `st` | the store |
-| `uri` | document URI; must already be open |
+| `uri` | document URI. must already be open |
 | `text` | replacement text |
-| **returns** | the tracked Document on success, or an error string |
+| `version` | client document version, or -1 |
+| **returns** | the tracked Document, or an error string |
 
 ### live_file
 
@@ -206,17 +211,33 @@ the text the client's positions index. nil when the buffer is missing.
 ### close
 
 ```mach
-pub fun close(st: *Store, uri: str)
+pub fun close(st: *Store, uri: str) err[str]
 ```
 
-retire a tracked document, freeing its URI. the editor buffer's
-cached analysis is dropped on the next reuse of its FileId. a no-op for an
+retire a tracked document, freeing what it owns and closing its editor buffer
+unless another document of the same file still reads it. a no-op for an
 untracked URI
 
 | Parameter | |
 | :--- | :--- |
 | `st` | the store |
 | `uri` | document URI to close |
+| **returns** | ok, or why the editor kept the buffer, the document being retired either way |
+
+### stamp
+
+```mach
+pub fun stamp(st: *Store) u64
+```
+
+the next input revision. every change to what a project build would read, an
+open buffer's or a file's on disk, is numbered from this one counter, so a
+build knows which changes it covered
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| **returns** | a revision newer than every one handed out before |
 
 ### closing
 

@@ -22,7 +22,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | :--- | :--- |
 | [`state`](#state) | add to `o` the claims of every link requirement of `p`'s unit, nothing for none |
 | [`described`](#described) | whether the link takes the library or framework the requirement `req` names from its claim alone, on a target whose link makes one from its claim: a shared system library, which no file is looked for for, and a framework that states no directory, which the link makes from its claim unless a framework directory the command line gives holds it |
-| [`pin_listed`](#pin_listed) | pin each symbol a link entry of `p`'s unit lists to the entry's library, under the name the target's objects spell it with |
+| [`references`](#references) | the hash of every name `o` refers to undefined, ascending and each once, which the pins its claims are stated from are found by |
+| [`pins_digest`](#pins_digest) | the digest of every pin the claims of an object are stated from, in the order they were first pinned: a declaration may pin a name in a module the object's own does not import, so no key of the module covers them, and an object stands only while the pins of the names it refers to are those it was built under |
+| [`pin`](#pin) | pin every import of `p`'s unit to its library, which each object's claims and the link read: those the declarations of the emitted modules name, then those the link entries list |
 
 ---
 
@@ -36,6 +38,12 @@ pub fun state(p: *mach.compile.project.Project, o: *Object) err[mach.base.fail.F
 
 add to `o` the claims of every link requirement of `p`'s unit, nothing for none
 
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `o` | the object |
+| **returns** | ok, or the failure |
+
 ### described
 
 ```mach
@@ -47,14 +55,63 @@ alone, on a target whose link makes one from its claim: a shared system library,
 is looked for for, and a framework that states no directory, which the link makes from its
 claim unless a framework directory the command line gives holds it
 
-### pin_listed
+| Parameter | |
+| :--- | :--- |
+| `req` | the requirement |
+| `describes` | the target's link makes a library or framework from its claim |
+| **returns** | true when it does |
+
+### references
 
 ```mach
-pub fun pin_listed(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
+pub fun references(p: *mach.compile.project.Project, o: *Object, a: *std.allocator.Allocator, refs: **u64, count: *u32) err[mach.base.fail.Fail]
 ```
 
-pin each symbol a link entry of `p`'s unit lists to the entry's library, under the name the
-target's objects spell it with. the names are made here, before any pass, since a pass on a
-crew names strings only by merging units, and every claim and the link read them from the pins.
-a symbol two libraries claim is refused
+the hash of every name `o` refers to undefined, ascending and each once, which the pins its claims are stated from are
+found by. a pin whose name's hash another name shares counts as referred to, both when the object is made and when its
+record is read, which costs a rebuild and never keeps a stale object. none when `p`'s unit has no link entry, whose
+objects claim nothing
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `o` | the object |
+| `a` | the allocator the hashes are held in |
+| `refs` | receives them, nil for none |
+| `count` | receives how many |
+| **returns** | ok, or the allocator's refusal |
+
+### pins_digest
+
+```mach
+pub fun pins_digest(p: *mach.compile.project.Project, refs: *u64, count: u32, out: *[32]u8) err[mach.base.fail.Fail]
+```
+
+the digest of every pin the claims of an object are stated from, in the order they were first pinned: a
+declaration may pin a name in a module the object's own does not import, so no key of the module covers
+them, and an object stands only while the pins of the names it refers to are those it was built
+under. all zero when `p`'s unit has no link entry, whose objects claim nothing
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project, its imports pinned |
+| `refs` | the names the object refers to (references) |
+| `count` | how many |
+| `out` | receives the digest |
+| **returns** | ok, or the key's refusal |
+
+### pin
+
+```mach
+pub fun pin(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
+```
+
+pin every import of `p`'s unit to its library, which each object's claims and the link read: those
+the declarations of the emitted modules name, then those the link entries list. pinning again
+changes nothing
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project, its declarations' link names registered (declared.gather) |
+| **returns** | ok, or the refusal of an import two declarations or two entries give to different libraries |
 

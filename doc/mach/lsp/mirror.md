@@ -30,6 +30,8 @@ that produced it.
 
 Source: [`src/lsp/mirror.mach`](../../../src/lsp/mirror.mach)
 
+Uses types from [`mach.lsp.positions`](positions.md).
+
 | Type | | |
 | :--- | :--- | :--- |
 | [`Mirror`](#mirror) | `rec` | the replayable half of a session |
@@ -55,6 +57,7 @@ pub rec Mirror {
     alloc:      *Allocator;
     init_body:  str;
     init_id:    str;
+    encoding:   mach.lsp.positions.Encoding;
     ready_body: str;
     trace_body: str;
     docs:       *Doc;
@@ -69,6 +72,7 @@ the replayable half of a session
 | `alloc` | `*Allocator` | allocator owning every string here |
 | `init_body` | `str` | owned verbatim `initialize` request frame |
 | `init_id` | `str` | owned id token of that request |
+| `encoding` | `mach.lsp.positions.Encoding` | the position encoding that request settles on, which every later change's columns are counted in |
 | `ready_body` | `str` | owned verbatim `initialized` notification frame, nil until seen |
 | `trace_body` | `str` | owned verbatim last `$/setTrace` frame, nil until seen |
 | `docs` | `*Doc` | open-document slots |
@@ -84,6 +88,11 @@ pub fun init(m: *Mirror, alloc: *Allocator)
 
 an empty mirror
 
+| Parameter | |
+| :--- | :--- |
+| `m` | the mirror to fill in |
+| `alloc` | allocator owning everything the mirror keeps |
+
 ### dnit
 
 ```mach
@@ -91,6 +100,10 @@ pub fun dnit(m: *Mirror)
 ```
 
 release every owned string and the slot array
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the mirror |
 
 ### replay_id
 
@@ -119,6 +132,11 @@ pub fun has_session(m: *Mirror) bool
 
 whether there is anything to replay
 
+| Parameter | |
+| :--- | :--- |
+| `m` | the mirror |
+| **returns** | true once an `initialize` has been recorded |
+
 ### is_open
 
 ```mach
@@ -126,6 +144,12 @@ pub fun is_open(m: *Mirror, uri: str) bool
 ```
 
 whether the client holds `uri` open
+
+| Parameter | |
+| :--- | :--- |
+| `m` | the mirror |
+| `uri` | a document URI |
+| **returns** | true while the client holds it open |
 
 ### record
 

@@ -163,8 +163,16 @@ set the text standing in for `path`; true when it changed the texts
 ### get
 
 ```mach
-pub fun get(s: *Store, path: str) opt[str]
+pub fun get(s: *Store, a: *std.allocator.Allocator, path: str) res[opt[str], mach.base.fail.Fail]
 ```
 
-the text standing in for `path`, none when no buffer does
+the text standing in for `path`, none when no buffer does. it only reads the store, so
+threads holding their own allocators may call it together
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the buffers |
+| `a` | lends the storage the path is cleaned in, for the call |
+| `path` | the file, however it is spelled |
+| **returns** | the buffer's text, borrowed from the store, none when no buffer stands for the file, or the refusal to clean the path |
 

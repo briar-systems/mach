@@ -30,6 +30,11 @@ one warning per source site after every body and instantiation has been inferred
 declaration uses through their resolved symbol, and tag case uses (construction, `sel`,
 payload place) through the case table of the place's tag
 
+| Parameter | |
+| :--- | :--- |
+| `sc` | the module's checking state |
+| **returns** | ok, or the failure |
+
 ### check_testing_uses
 
 ```mach
@@ -39,4 +44,9 @@ pub fun check_testing_uses(sc: *mach.front.sema.context.SemaContext) err[mach.ba
 a reference to a `#[testing]` declaration is legal only inside a test body or another
 `#[testing]` declaration: every resolved name and type use is checked against the source
 ranges of those declarations, and an unmarked `fwd` may not re-export one
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the module's checking state |
+| **returns** | ok, or the failure |
 

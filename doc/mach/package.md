@@ -19,7 +19,7 @@ new source is a new member and not a new engine:
 - source.mach: where a dependency's releases and files come from
 - report.mach: where results, notes, fetches and failures go while it works
 
-git, under package/git, is the member of the first, reaching its sources through mach-git;
+git, under package/git, is the member of the first, reaching its sources through mach-git.
 path.mach realizes a dependency declared by a local path. this module holds what every part
 shares: the slot layout under dep/, the realization record and the identity rule
 
@@ -115,7 +115,7 @@ range, with every chain that reaches it
 | `dep_full` | the dependency's root directory |
 | `id` | the identity it is realized under, its directory name under dep/ |
 | `chain` | the projects from the root that require it, the root first and `id` last |
-| **returns** | ok when the declared id matches, err when the manifest cannot be read, declares another id or fails the schema, which refuses one declaring none; a manifest that cannot be read or fails the schema is refused as the dependency's, naming `chain` |
+| **returns** | ok when the declared id matches, err when the manifest cannot be read, declares another id or fails the schema, which refuses one declaring none. a manifest that cannot be read or fails the schema is refused as the dependency's, naming `chain` |
 
 ### dep_rel_of
 

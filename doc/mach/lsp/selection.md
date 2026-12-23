@@ -21,7 +21,7 @@ inclusive of a span's end, where the cursor sits after the last character.
 
 Source: [`src/lsp/selection.mach`](../../../src/lsp/selection.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -34,7 +34,7 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### selection_range
 
 ```mach
-pub fun selection_range(es: *mach.editor.EditorSession, alloc: *Allocator, docs: *mach.lsp.documents.Store, id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun selection_range(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/selectionRange: one chain per requested position, in
@@ -42,10 +42,5 @@ the order the positions were given
 
 | Parameter | |
 | :--- | :--- |
-| `es` | the standalone editor session |
-| `alloc` | request allocator |
-| `docs` | the open-document registry |
-| `id` | the request id |
-| `params` | the request params, holding `textDocument` and `positions` |
-| `uri` | the requested document |
+| `r` | the request |
 

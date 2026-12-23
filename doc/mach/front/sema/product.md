@@ -14,7 +14,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`InstanceResult`](#instanceresult) | `rec` | one instance typed on its own, which every user of it reads |
 | [`TypeExport`](#typeexport) | `rec` | a constant an array, record or case literal gives is a value naming a node of the store its module's interface publishes |
 | [`ModuleSema`](#modulesema) | `rec` | exports are append-only, and `index` maps (origin, canon) to the first export with that key over the first `indexed` of them |
-| [`DefinitionPhase`](#definitionphase) | `def` |  |
+| [`DefinitionPhase`](#definitionphase) | `def` | how far the frontend took a module when a definition was acquired |
 | [`Definition`](#definition) | `rec` | a module's definition as far as a phase acquired it |
 | [`DefinitionReader`](#definitionreader) | `rec` | reads the definitions of other modules, keeping the one acquired for each origin |
 | [`DefinedSymbol`](#definedsymbol) | `rec` | a symbol and the definition of the module that declares it |
@@ -42,8 +42,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` |  |
-| `INFERRED_LEN_FAILED` | `u64` | `0xFFFFFFFFFFFFFFFE` |  |
+| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` | a binding whose annotation is not `[_]T`, so no length is inferred for it |
+| `INFERRED_LEN_FAILED` | `u64` | `0xFFFFFFFFFFFFFFFE` | a `[_]T` annotation whose initializer was refused, already reported |
 | `INFERRED_LEN_NEEDS_LITERAL` | `u64` | `0xFFFFFFFFFFFFFFFD` | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
 | `DEFINITION_PARSED` | `DefinitionPhase` | `0` |  |
 | `DEFINITION_RESOLVED` | `DefinitionPhase` | `1` |  |
@@ -167,6 +167,8 @@ that key over the first `indexed` of them. `stable` names the module whose surfa
 ```mach
 pub def DefinitionPhase: u8
 ```
+
+how far the frontend took a module when a definition was acquired
 
 ### Definition
 
@@ -348,7 +350,7 @@ hand `deps` the surfaces `entries` holds, an array of `count` allocated from `a`
 ### surfaces_dnit
 
 ```mach
-pub fun surfaces_dnit(deps: *SemaDeps, a: *std.allocator.Allocator)
+pub fun surfaces_dnit(a: *std.allocator.Allocator, deps: *SemaDeps)
 ```
 
 release what surfaces_set handed `deps`: the array, from `a`, and the index; the surfaces are borrowed

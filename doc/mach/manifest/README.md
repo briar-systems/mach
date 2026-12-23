@@ -11,6 +11,7 @@ artifacts, templates, steps, and edits
 | [`dep`](dep.md) | the decoding of the `[dep.<name>]` tables |
 | [`domain`](domain.md) | the values a manifest key admits where it is edited, read from what states them |
 | [`edit`](edit.md) | editing a manifest's text in place: setting and removing keys, adding, copying, renaming and removing tables, and adding and removing the elements of arrays, leaving every byte an edit does not concern as it was written |
+| [`expansion`](expansion.md) | what a `[step.<name>]`'s templates expand to for one cell: the paths it reads and writes, its arguments, its prerequisites and its environment values |
 | [`family`](family.md) | the `[family.<name>]` tables: a set of artifacts that differ only in their entry |
 | [`link`](link.md) | the `[link.<name>]` tables: their decoding, and their resolution for one target |
 | [`load`](load.md) | reading a manifest: its TOML held to the schema, decoded into the model and checked |
@@ -22,7 +23,7 @@ artifacts, templates, steps, and edits
 | [`project`](project.md) | the decoding of the `[project]` table, and the expansion of its `work` directory |
 | [`refusal`](refusal.md) | how the manifest refuses: the text of a refusal, made through the caller's allocator, where in the file it points, and the other places it names |
 | [`runner`](runner.md) | the command a target's programs are launched through, and the executable `mach run` launches |
-| [`schema`](schema.md) | the manifest's schema: every key's row with its shape, rule and rewrite, and the check |
+| [`schema`](schema.md) | the manifest's schema: every key's row with its shape and rule, and the check |
 | [`select`](select.md) | the one selection model: the selection a command's `-a`, `-t` and `-p` options and `--all` describe, resolved against a manifest into the (artifact, target, profile) cells it covers, which the build plan takes |
 | [`setting`](setting.md) | `--set`: a manifest key written over every table of its section for one invocation |
 | [`step`](step.md) | the decoding of the `[step.<name>]` tables |

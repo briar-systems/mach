@@ -26,13 +26,20 @@ type checking, lowering and the link all read one value
 
 Source: [`src/front/attribute.mach`](../../../src/front/attribute.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.textbuild`](../base/textbuild.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.scope`](comptime/scope.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.source`](../base/source.md), [`mach.base.textbuild`](../base/textbuild.md), [`mach.front.ast`](ast.md), [`mach.front.ast.decl`](ast/decl.md), [`mach.front.ast.id`](ast/id.md), [`mach.front.comptime.capability`](comptime/capability.md), [`mach.front.comptime.scope`](comptime/scope.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Id`](#id) | `def` |  |
+| [`Id`](#id) | `def` | an attribute mach knows, NONE for a name that is none, and the index of its row past it |
 | [`Places`](#places) | `def` | where an attribute may stand: one bit per declaration kind, one for an `ext` import, one for a tag case, and one for every declaration no attribute names |
 | [`Flags`](#flags) | `def` | what a row asks of its attribute beyond its arguments and places |
+| [`Spellings`](#spellings) | `def` | the spellings of the modes an attribute's first argument names, by ordinal, nil past the last |
+| [`ConstantTimeMode`](#constanttimemode) | `tag` | `#[constant_time]`: how a function's running time is held independent of its secrets |
+| [`InlineMode`](#inlinemode) | `tag` | `#[inline]`: whether a call of the function may be expanded in place |
+| [`VectorizeMode`](#vectorizemode) | `tag` | `#[vectorize]`: whether the function's loops may be vectorised |
+| [`IfconvertMode`](#ifconvertmode) | `tag` | `#[ifconvert]`: whether the function's branches may become selects |
+| [`StageMode`](#stagemode) | `tag` | `#[gpu.stage]`: the pipeline stage the function is the entry point of |
+| [`DepthMode`](#depthmode) | `tag` | `#[gpu.depth]`: how the depth a fragment stage writes stands to the rasterized one |
 | [`Row`](#row) | `rec` | one attribute |
 | [`Facts`](#facts) | `def` | the facts a `#[result]` promises of the pointer its function's result holds, one bit each |
 | [`ParamFact`](#paramfact) | `def` | the fact a `#[param]` promises of a pointer parameter, PARAM_NONE where it promises none |
@@ -42,30 +49,32 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`param_fact_named`](#param_fact_named) | the fact a `#[param]` argument names, PARAM_NONE for any other |
 | [`row`](#row-1) | the row of `id`; nil for NONE and any id no row declares |
 | [`id_of`](#id_of) | the attribute the name at `name` in `source` spells, NONE when it spells none |
-| [`refusal_of`](#refusal_of) | the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when it is none |
-| [`constant_time_mode`](#constant_time_mode) | the constant-time mode `d` declares, "soft" or "hard", none when it declares none |
-| [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none |
+| [`constant_time_mode`](#constant_time_mode) | the mode `d`'s `#[constant_time]` declares, or none |
+| [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, or none |
+| [`vectorize_mode`](#vectorize_mode) | the mode `d`'s `#[vectorize]` names, or none |
+| [`ifconvert_mode`](#ifconvert_mode) | the mode `d`'s `#[ifconvert]` names, or none |
+| [`stage_mode`](#stage_mode) | the stage `d`'s `#[gpu.stage]` names, or none |
+| [`depth_mode`](#depth_mode) | the mode `d`'s `#[gpu.depth]` names, or none |
+| [`convention_mode`](#convention_mode) | the calling convention `d`'s `#[convention]` names, one of the type table's `CONVENTION_` values, or none |
 | [`result_facts`](#result_facts) | the facts `d`'s `#[result]` promises, none when it has none |
 | [`param_fact`](#param_fact) | the fact a `#[param]` of `d` promises of its parameter `ord`, PARAM_NONE where none does |
 | [`relaxations_of`](#relaxations_of) | the relaxations `d`'s `#[relax]` attributes permit its own body, one each, exact where it states none |
-| [`vectorize_mode`](#vectorize_mode) | the mode `d`'s `#[vectorize]` names, "never" or "require", or none |
-| [`inline_mode`](#inline_mode) | the mode `d`'s `#[inline]` names, "always" or "never", or none |
 | [`name_of`](#name_of) | the name of `id`; nil for NONE |
 | [`places_of`](#places_of) | where the declaration `d` stands, for a row's `places` |
 | [`admits`](#admits) | whether `id` may stand on the declaration `d` |
 | [`flagged`](#flagged) | whether `id`'s row carries every one of `flags` |
-| [`mode_admits`](#mode_admits) | whether `value` is one of the `\|`-separated `modes` |
+| [`row_admits`](#row_admits) | whether `value` may be the first argument of the attribute of `r`: any string may where the row lists no modes |
 | [`list_get`](#list_get) | the first attribute `id` among the `len` attributes from `start` |
 | [`list_has`](#list_has) | whether the attribute `id` is among the `len` attributes from `start` |
 | [`get`](#get) | the declaration's attribute `id`, the first when it repeats |
 | [`has`](#has) | whether the declaration carries the attribute `id` |
-| [`named_outside`](#named_outside) | whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object (`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`) |
+| [`named_outside`](#named_outside) | whether code mach does not compile may name the declaration `d`: one of its attributes says so (FLAG_NAMED_OUTSIDE) |
 | [`count_flagged`](#count_flagged) | how many distinct attributes the declaration carries that carry every one of `flags`; a repeat is refused as a duplicate, so it is not counted again |
 | [`names_append`](#names_append) | appends the names of the rows that carry every one of `flags` and stand somewhere in `places`, `, `-separated in row order |
 | [`takes_string`](#takes_string) | whether argument `ord` of `attr` is a string, which the load records where it can |
 | [`string_id`](#string_id) | the string argument `ord` of `attr` evaluated to in the scope `c`, as the load or type checking recorded it; STR_NIL when it is not a constant string |
 | [`string_of`](#string_of) | the text of `string_id` |
-| [`strings_record`](#strings_record) | records into `into` the string every string argument of a module's attributes evaluates to, with the phase's own evaluator over the scope `c` |
+| [`strings_record`](#strings_record) | records into `into` the string every string argument of the attributes of `decls`, and of the cases of a tag among them, evaluates to, with the phase's own evaluator over the scope `c` |
 
 ---
 
@@ -127,6 +136,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `FLAG_DEFINES` | `Flags` | `0x40` |  |
 | `FLAG_LOAD_STRINGS` | `Flags` | `0x80` |  |
 | `FLAG_REPEATS` | `Flags` | `0x100` |  |
+| `FLAG_NAMED_OUTSIDE` | `Flags` | `0x200` |  |
 | `FACT_FRESH` | `Facts` | `1` |  |
 | `PARAM_NONE` | `ParamFact` | `0` |  |
 | `PARAM_APART` | `ParamFact` | `1` |  |
@@ -140,6 +150,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 ```mach
 pub def Id: u8
 ```
+
+an attribute mach knows, NONE for a name that is none, and the index of its row past it
 
 ### Places
 
@@ -168,6 +180,113 @@ what a row asks of its attribute beyond its arguments and places
 | `FLAG_DEFINES` |  | it supplies the type of a `def` that states none |
 | `FLAG_LOAD_STRINGS` |  | its strings are read before type checking, or by another module's, so each must be one the load evaluates; any other may be one only type checking evaluates |
 | `FLAG_REPEATS` |  | it may stand more than once, each naming its own subject, which the row's own rule holds apart |
+| `FLAG_NAMED_OUTSIDE` |  | code mach does not compile may name what it stands on: a foreign object by a fixed name, a definition elsewhere that replaces it, a link by its section or offset, or a shader's host by its stage, location, set and binding or built-in |
+
+### Spellings
+
+```mach
+pub def Spellings: fun(u32) str
+```
+
+the spellings of the modes an attribute's first argument names, by ordinal, nil past the last
+
+### ConstantTimeMode
+
+```mach
+pub tag ConstantTimeMode: u8 {
+    soft;
+    hard;
+}
+```
+
+`#[constant_time]`: how a function's running time is held independent of its secrets
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `soft` |  | under every timing mode the processor offers, and without one it lacks |
+| `hard` |  | only where the target guarantees every timing mode the code needs, else the build is refused |
+
+### InlineMode
+
+```mach
+pub tag InlineMode: u8 {
+    always;
+    never;
+}
+```
+
+`#[inline]`: whether a call of the function may be expanded in place
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `always` |  | every call the inliner may expand is, whatever its size |
+| `never` |  | no call is |
+
+### VectorizeMode
+
+```mach
+pub tag VectorizeMode: u8 {
+    never;
+    require;
+}
+```
+
+`#[vectorize]`: whether the function's loops may be vectorised
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `never` |  | no loop is |
+| `require` |  | every innermost loop is, or the build is refused |
+
+### IfconvertMode
+
+```mach
+pub tag IfconvertMode: u8 {
+    never;
+}
+```
+
+`#[ifconvert]`: whether the function's branches may become selects
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `never` |  | no branch does |
+
+### StageMode
+
+```mach
+pub tag StageMode: u8 {
+    vertex;
+    fragment;
+    compute;
+}
+```
+
+`#[gpu.stage]`: the pipeline stage the function is the entry point of
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `vertex` |  | a vertex stage |
+| `fragment` |  | a fragment stage |
+| `compute` |  | a compute stage |
+
+### DepthMode
+
+```mach
+pub tag DepthMode: u8 {
+    greater;
+    less;
+    unchanged;
+}
+```
+
+`#[gpu.depth]`: how the depth a fragment stage writes stands to the rasterized one
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `greater` |  | never less |
+| `less` |  | never greater |
+| `unchanged` |  | the same |
 
 ### Row
 
@@ -182,7 +301,7 @@ pub rec Row {
     strings_count: u32;
     integers:      u32;
     words:         u32;
-    modes:         str;
+    modes:         Spellings;
     flags:         Flags;
     arity:         str;
     argument:      str;
@@ -198,7 +317,7 @@ one attribute
 | `places` | `Places` | where it stands, `misplaced` the refusal of anywhere else args_min, args_max:           the argument count it takes, `arity` the refusal of any other strings_first, strings_count: the arguments that are strings the load records, none when the count is 0 |
 | `integers` | `u32` | one bit per argument the row checks as an integer constant, `argument` the refusal of a string or integer argument of the wrong kind |
 | `words` | `u32` | one bit per integer argument the row holds to an unsigned 32-bit value, the one literal word its target states it in |
-| `modes` | `str` | the values its first argument may take, `\|`-separated, nil when any string is its own; `argument` is the refusal of any other value too |
+| `modes` | `Spellings` | the values its first argument may take, nil when any string is its own; `argument` is the refusal of any other value too, and names each of them |
 | `duplicate` | `str` | the refusal of a second one, since every attribute stands at most once, or of one naming a subject another names where it repeats |
 
 ### Facts
@@ -255,32 +374,61 @@ pub fun id_of(source: str, name: mach.base.source.Span) Id
 
 the attribute the name at `name` in `source` spells, NONE when it spells none
 
-### refusal_of
-
-```mach
-pub fun refusal_of(source: str, name: mach.base.source.Span, args: u32) str
-```
-
-the refusal of the previous spelling at `name` in `source` with `args` arguments, nil when
-it is none
-
 ### constant_time_mode
 
 ```mach
-pub fun constant_time_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+pub fun constant_time_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[ConstantTimeMode]
 ```
 
-the constant-time mode `d` declares, "soft" or "hard", none when it declares none. every
-reader of the mode asks here, so none disagree
+the mode `d`'s `#[constant_time]` declares, or none
+
+### inline_mode
+
+```mach
+pub fun inline_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[InlineMode]
+```
+
+the mode `d`'s `#[inline]` names, or none
+
+### vectorize_mode
+
+```mach
+pub fun vectorize_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[VectorizeMode]
+```
+
+the mode `d`'s `#[vectorize]` names, or none
+
+### ifconvert_mode
+
+```mach
+pub fun ifconvert_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[IfconvertMode]
+```
+
+the mode `d`'s `#[ifconvert]` names, or none
+
+### stage_mode
+
+```mach
+pub fun stage_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[StageMode]
+```
+
+the stage `d`'s `#[gpu.stage]` names, or none
+
+### depth_mode
+
+```mach
+pub fun depth_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[DepthMode]
+```
+
+the mode `d`'s `#[gpu.depth]` names, or none
 
 ### convention_mode
 
 ```mach
-pub fun convention_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
+pub fun convention_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[u8]
 ```
 
-the calling convention `d`'s `#[convention]` names, "mach" or "platform", none when it names none. every reader
-of the convention asks here, so none disagree
+the calling convention `d`'s `#[convention]` names, one of the type table's `CONVENTION_` values, or none
 
 ### result_facts
 
@@ -299,6 +447,16 @@ pub fun param_fact(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scop
 the fact a `#[param]` of `d` promises of its parameter `ord`, PARAM_NONE where none does. every reader of the promise
 asks here, so none disagree. `source` is the text of the module `a` reads
 
+| Parameter | |
+| :--- | :--- |
+| `itn` | where the arguments' text is interned |
+| `c` | the scope their strings are recorded in |
+| `a` | the module's syntax |
+| `source` | the module's text |
+| `d` | the function |
+| `ord` | the parameter's place |
+| **returns** | the fact |
+
 ### relaxations_of
 
 ```mach
@@ -307,22 +465,6 @@ pub fun relaxations_of(itn: *mach.base.intern.Interner, c: *mach.front.comptime.
 
 the relaxations `d`'s `#[relax]` attributes permit its own body, one each, exact where it states none. every reader
 of the set asks here, so none disagree. a name no relaxation spells permits nothing, which validation refuses
-
-### vectorize_mode
-
-```mach
-pub fun vectorize_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
-```
-
-the mode `d`'s `#[vectorize]` names, "never" or "require", or none
-
-### inline_mode
-
-```mach
-pub fun inline_mode(itn: *mach.base.intern.Interner, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) opt[str]
-```
-
-the mode `d`'s `#[inline]` names, "always" or "never", or none
 
 ### name_of
 
@@ -356,13 +498,13 @@ pub fun flagged(id: Id, flags: Flags) bool
 
 whether `id`'s row carries every one of `flags`
 
-### mode_admits
+### row_admits
 
 ```mach
-pub fun mode_admits(modes: str, value: str) bool
+pub fun row_admits(r: *Row, value: str) bool
 ```
 
-whether `value` is one of the `|`-separated `modes`
+whether `value` may be the first argument of the attribute of `r`: any string may where the row lists no modes
 
 ### list_get
 
@@ -402,10 +544,8 @@ whether the declaration carries the attribute `id`
 pub fun named_outside(a: *mach.front.ast.Ast, d: *mach.front.ast.decl.Decl) bool
 ```
 
-whether code mach does not compile may name the declaration `d`: its name is fixed for a foreign object
-(`#[symbol]`, `#[export]`), a definition elsewhere may replace it (`#[weak]`), a link places it by its section or
-offset (`#[section]`, `#[at]`), or a shader's consumer enters it (`#[gpu.stage]`). an `ext` declaration is
-foreign too, which its flag states
+whether code mach does not compile may name the declaration `d`: one of its attributes says so
+(FLAG_NAMED_OUTSIDE). an `ext` declaration is foreign too, which its flag states
 
 ### count_flagged
 
@@ -425,6 +565,14 @@ pub fun names_append(b: *mach.base.textbuild.TextBuilder, flags: Flags, places: 
 appends the names of the rows that carry every one of `flags` and stand somewhere
 in `places`, `, `-separated in row order. with a `conjunction` each name is quoted
 in backticks and the conjunction precedes the last, as in "`a`, `b`, and `c`"
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the text to append to |
+| `flags` | what each row must carry |
+| `places` | where the attribute may stand, any one of them |
+| `conjunction` | the word before the last name, nil for a plain list |
+| **returns** | ok, or the failure of the text |
 
 ### takes_string
 
@@ -455,10 +603,24 @@ the text of `string_id`
 
 ```mach
 pub fun strings_record[T](itn: *mach.base.intern.Interner, into: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str,
-    c: *mach.front.comptime.scope.ComptimeCtx, cap_ctx: *T, caps: mach.front.comptime.capability.PhaseCapabilities[T], reached: *bool) err[mach.base.fail.Fail]
+    c: *mach.front.comptime.scope.ComptimeCtx, cap_ctx: *T, caps: mach.front.comptime.capability.PhaseCapabilities[T],
+    decls: *std.collections.vector.Vector[mach.front.ast.id.DeclId]) err[mach.base.fail.Fail]
 ```
 
-records into `into` the string every string argument of a module's attributes evaluates to, with
-the phase's own evaluator over the scope `c`. an argument that is not a constant string is left
-out, and so is a declaration `reached` does not mark, where it marks any
+records into `into` the string every string argument of the attributes of `decls`, and of the cases
+of a tag among them, evaluates to, with the phase's own evaluator over the scope `c`. an argument
+that is not a constant string is left out
+
+| Parameter | |
+| :--- | :--- |
+| `[T]` | the state the phase's evaluator reads |
+| `itn` | where the strings are interned |
+| `into` | the scope that takes them |
+| `a` | the module's syntax |
+| `source` | the module's text |
+| `c` | the scope the arguments are evaluated in |
+| `cap_ctx` | the evaluator's state |
+| `caps` | what the phase can evaluate |
+| `decls` | the declarations whose attributes are read |
+| **returns** | ok, or the failure |
 

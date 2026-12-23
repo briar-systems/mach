@@ -5,7 +5,7 @@
 the one selection model: the selection a command's `-a`, `-t` and `-p` options
 and `--all` describe, resolved against a manifest into the (artifact, target,
 profile) cells it covers, which the build plan takes. each axis takes exact
-names and globs (`*` any run, `?` any one byte); an axis given no pattern is
+names and globs (`*` any run, `?` any one byte). an axis given no pattern is
 `*` under `--all` and otherwise the manifest's default, which the
 `ArtifactDefault` modes, `resolve_target` and `resolve_profile` decide. no cell
 is chosen by table order
@@ -28,7 +28,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`resolve_target`](#resolve_target) | the target a selector names: a declared name, `native` for the declared target matching the host, or "" for the artifact's pinned target and otherwise `native` |
 | [`resolve_profile`](#resolve_profile) | choose the profile a selection names |
 | [`selectors_init`](#selectors_init) | empty selectors: every axis takes the manifest's default |
-| [`selectors_dnit`](#selectors_dnit) | release the pattern vectors of selectors; the patterns themselves are borrowed |
+| [`selectors_dnit`](#selectors_dnit) | release the pattern vectors of selectors |
 | [`selectors_of`](#selectors_of) | selectors naming at most one pattern per axis: each non-empty value is its axis's one pattern, and an empty value leaves the axis to the manifest's default |
 | [`single_selection_fail`](#single_selection_fail) | the refusal of an option or command that needs one (artifact, target, profile) when the selection resolved to several, naming each and the selectors of the axes that hold more than one value, the only ones narrowing can help |
 | [`resolve_cells`](#resolve_cells) | resolve selectors against a manifest into the cells they cover, profiles outermost, then targets, then artifacts, each in declaration order |
@@ -109,7 +109,7 @@ the outcome of target resolution for a selection
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `target` | `*TargetDef` | the chosen target; points into the manifest, or for a manifest with no `[target.*]` at its synthesized host target, which the manifest owns and `dnit` frees target borrows its manifest-owned declaration until manifest destruction |
+| `target` | `*TargetDef` | the chosen target. points into the manifest, or for a manifest with no `[target.*]` at its synthesized host target, which the manifest owns and `dnit` frees target borrows its manifest-owned declaration until manifest destruction |
 
 ### ResolvedProfile
 
@@ -202,7 +202,7 @@ default are refused: no profile is ever selected by table order
 | `itn` | resolves the names |
 | `m` | the manifest |
 | `pick` | the profile name, or "" for the default |
-| **returns** | the profile; err "mach.toml: no profile named '\<pick>'" or, with an empty name, an error when several profiles are declared and none is the default |
+| **returns** | the profile. err "mach.toml: no profile named '\<pick>'" or, with an empty name, an error when several profiles are declared and none is the default |
 
 ### selectors_init
 
@@ -222,7 +222,7 @@ empty selectors: every axis takes the manifest's default
 pub fun selectors_dnit(s: *Selectors)
 ```
 
-release the pattern vectors of selectors; the patterns themselves are borrowed
+release the pattern vectors of selectors. the patterns themselves are borrowed
 
 ### selectors_of
 
@@ -239,7 +239,7 @@ axis's one pattern, and an empty value leaves the axis to the manifest's default
 | `artifact` | the `-a` pattern, or empty |
 | `target` | the `-t` pattern, or empty |
 | `profile` | the `-p` pattern, or empty |
-| **returns** | the selectors; err when a vector cannot grow |
+| **returns** | the selectors. err when a vector cannot grow |
 
 ### single_selection_fail
 
@@ -278,7 +278,7 @@ other unsupported pair is left out. an empty selection is refused
 | `m` | the root manifest |
 | `s` | the selectors |
 | `mode` | how an artifact axis given no pattern is filled without `--all` |
-| **returns** | the cells, never empty; err for an unknown name, a glob matching nothing, an unsupported exact pair, an ambiguous default or an empty selection |
+| **returns** | the cells, never empty. err for an unknown name, a glob matching nothing, an unsupported exact pair, an ambiguous default or an empty selection |
 
 ### resolve_cell
 
@@ -293,5 +293,5 @@ resolve selectors a command needs one cell of: `resolve_cells`, refused as
 | Parameter | |
 | :--- | :--- |
 | `what` | what needs one cell, such as "mach doc renders one artifact" |
-| **returns** | the cell; the `resolve_cells` errors, or the refusal of several cells |
+| **returns** | the cell. the `resolve_cells` errors, or the refusal of several cells |
 

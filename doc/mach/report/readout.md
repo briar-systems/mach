@@ -71,22 +71,20 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`counter_label`](#counter_label) | the label of counter c |
 | [`counter_head`](#counter_head) | the head of counter c's column in the module table |
 | [`counter_bytes`](#counter_bytes) | whether counter c counts bytes |
-| [`live_of`](#live_of) | the live slot of sink, nil for a nil sink or one that draws none |
-| [`failure`](#failure-1) | a failure reached no store; a nil sink is a no-op |
-| [`growth`](#growth-1) | a growing cycle expanded to `instances` instances, sent under the phase readout; a nil sink is a no-op |
-| [`run_start`](#run_start) | a test run starts; a nil sink is a no-op |
-| [`test_end`](#test_end) | the test at position at finished, its result filled and marked done; a nil sink is a no-op |
-| [`run_end`](#run_end) | a test run ended; a nil sink is a no-op |
+| [`failure`](#failure-1) | a failure reached no store |
+| [`growth`](#growth-1) | a growing cycle expanded to `instances` instances, sent under the phase readout |
+| [`run_start`](#run_start) | a test run starts |
+| [`test_end`](#test_end) | the test at position at finished, its result filled and marked done |
+| [`run_end`](#run_end) | a test run ended |
 | [`sample`](#sample) | the instant now, or none when the clock refused |
 | [`elapsed`](#elapsed) | the time since start, zero when either sample is absent |
-| [`span`](#span) | the wall span of the tests from `first` to `last`, from the earliest launch to the latest finish, zero when none of them was launched at a sampled instant |
 | [`live_init`](#live_init) | an empty live slot in place |
 | [`live_stage`](#live_stage) | the stage `label` runs now, opened at `started`: its count and name start over |
 | [`live_reach`](#live_reach) | the running stage has done `done` of `total` and reached `name`, cut to LIVE_NAME |
 | [`live_close`](#live_close) | nothing runs now |
 | [`live_view`](#live_view) | the live slot as it stands now, into v |
 | [`start`](#start) | start a unit's progress over sink, timed from now, and send its unit event |
-| [`phase_begin`](#phase_begin) | phase ph's row opens now; its time runs to phase_end, less what is carved out of it |
+| [`phase_begin`](#phase_begin) | phase ph's row opens now |
 | [`phase_carved`](#phase_carved) | phase ph runs inside another phase and is timed by the spans moved into it |
 | [`phase_summed`](#phase_summed) | phase ph runs on up to `threads` threads beside its host, timed by the sum of what each spent (summed_into): its row is part of no other and says how many threads it sums |
 | [`summed_into`](#summed_into) | the time d one thread spent in the summed phase ph |
@@ -98,7 +96,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`item_begin`](#item_begin) | the start of an item, sampled only when the sink takes items |
 | [`items`](#items) | whether the sink takes items, which a caller asks before it spends on naming one |
 | [`rows`](#rows) | whether a progress keeps phase rows, which every span and item call asks |
-| [`reached`](#reached) | the running phase has done `done` of its `total`, the last of them `name`, shown on the live slot; a total of 0 counts nothing and shows the name alone |
+| [`reached`](#reached) | the running phase has done `done` of its `total`, the last of them `name`, shown on the live slot |
 | [`item`](#item-1) | name finished phase ph, measured from start |
 | [`item_spent`](#item_spent) | name spent d in phase ph, measured by its caller |
 | [`fact`](#fact-1) | one fact the running phase settled, sent under LEVEL_ITEMS |
@@ -106,8 +104,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`counts_end`](#counts_end) | send the unit's total of every counter posted since the last close, then start them over |
 | [`phase_end`](#phase_end) | close phase ph's row: count is what it processed, counted by noun |
 | [`phase_end_sized`](#phase_end_sized) | close phase ph's row over the one file it wrote, `bytes` long |
-| [`settle`](#settle) | deliver each report of `store` the unit has not delivered before, counting its errors and warnings; a report whose key cannot be kept is delivered and may be again |
-| [`errors_of`](#errors_of) | the errors and warnings the unit has reported so far |
+| [`settle`](#settle) | deliver each report of `store` the unit has not delivered before, counting its errors and warnings |
 | [`summary`](#summary-1) | the unit finished: its wall time is measured here, and the time no row accounts for, which floors at zero, is set when the progress kept rows |
 
 ---
@@ -359,8 +356,7 @@ pub rec TestResult {
     start:     Instant;
     elapsed:   std.chrono.duration.Duration;
     bound:     std.chrono.duration.Duration;
-    out:       *u8;
-    out_len:   usize;
+    out:       Vector[u8];
     truncated: bool;
     log:       str;
     launch:    str;
@@ -369,7 +365,8 @@ pub rec TestResult {
 
 one test's result, filled in place when the test finishes. start is the instant it
 was launched, none for a test that never ran or when the clock refused, and elapsed
-its wall time from then. log is the file its captured output is kept in, nil when
+its wall time from then. out is the captured output kept for the renderer, empty when none
+was. log is the file its captured output is kept in, nil when
 none could be named. launch is the command the test was launched through, its
 runner's words and the program before the test's index, nil when the program ran
 itself
@@ -523,6 +520,7 @@ pub rec Progress {
     errors:     u32;
     warnings:   u32;
     said:       std.collections.vector.Vector[u64];
+    a:          *std.allocator.Allocator;
 }
 ```
 
@@ -613,21 +611,13 @@ pub fun counter_bytes(c: Counter) bool
 
 whether counter c counts bytes
 
-### live_of
-
-```mach
-pub fun live_of(sink: *Sink) *Live
-```
-
-the live slot of sink, nil for a nil sink or one that draws none
-
 ### failure
 
 ```mach
 pub fun failure(sink: *Sink, f: *mach.base.fail.Fail, origin: mach.base.diagnostic.Origin)
 ```
 
-a failure reached no store; a nil sink is a no-op
+a failure reached no store. a nil sink is a no-op
 
 ### growth
 
@@ -635,7 +625,7 @@ a failure reached no store; a nil sink is a no-op
 pub fun growth(sink: *Sink, module: str, members: str, instances: u32)
 ```
 
-a growing cycle expanded to `instances` instances, sent under the phase readout; a nil
+a growing cycle expanded to `instances` instances, sent under the phase readout. a nil
 sink is a no-op
 
 ### run_start
@@ -644,7 +634,7 @@ sink is a no-op
 pub fun run_start(sink: *Sink, tests: *TestResult, count: u32)
 ```
 
-a test run starts; a nil sink is a no-op
+a test run starts. a nil sink is a no-op
 
 ### test_end
 
@@ -652,7 +642,7 @@ a test run starts; a nil sink is a no-op
 pub fun test_end(sink: *Sink, tests: *TestResult, at: u32)
 ```
 
-the test at position at finished, its result filled and marked done; a nil
+the test at position at finished, its result filled and marked done. a nil
 sink is a no-op
 
 ### run_end
@@ -661,7 +651,7 @@ sink is a no-op
 pub fun run_end(sink: *Sink, end: RunEnd)
 ```
 
-a test run ended; a nil sink is a no-op
+a test run ended. a nil sink is a no-op
 
 ### sample
 
@@ -678,22 +668,6 @@ pub fun elapsed(start: Instant) std.chrono.duration.Duration
 ```
 
 the time since start, zero when either sample is absent
-
-### span
-
-```mach
-pub fun span(tests: *TestResult, first: u32, last: u32) std.chrono.duration.Duration
-```
-
-the wall span of the tests from `first` to `last`, from the earliest launch to the latest
-finish, zero when none of them was launched at a sampled instant
-
-| Parameter | |
-| :--- | :--- |
-| `tests` | the results, indexed by test |
-| `first` | the index of the first test of the span |
-| `last` | the index of the last test of the span, inclusive |
-| **returns** | the time from the earliest launch to the latest finish |
 
 ### live_init
 
@@ -753,7 +727,7 @@ start a unit's progress over sink, timed from now, and send its unit event
 | :--- | :--- |
 | `pr` | the storage, which must outlive every use of the returned pointer |
 | `sink` | the command's sink, or nil |
-| `a` | holds the keys of the reports the unit delivers, until its summary |
+| `a` | holds the slowest names and the keys of the reports the unit delivers, until its summary |
 | `u` | the unit |
 | **returns** | pr, or nil when there is no sink |
 
@@ -763,7 +737,7 @@ start a unit's progress over sink, timed from now, and send its unit event
 pub fun phase_begin(pr: *Progress, ph: Phase)
 ```
 
-phase ph's row opens now; its time runs to phase_end, less what is carved out of it. a
+phase ph's row opens now. its time runs to phase_end, less what is carved out of it. a
 phase with no parent is what the live slot shows from now
 
 ### phase_carved
@@ -863,7 +837,7 @@ pub fun reached(pr: *Progress, done: u32, total: u32, name: str)
 ```
 
 the running phase has done `done` of its `total`, the last of them `name`, shown on the live
-slot; a total of 0 counts nothing and shows the name alone
+slot. a total of 0 counts nothing and shows the name alone
 
 ### item
 
@@ -916,7 +890,7 @@ close phase ph's row: count is what it processed, counted by noun
 ### phase_end_sized
 
 ```mach
-pub fun phase_end_sized(pr: *Progress, ph: Phase, count: u32, noun: Noun, bytes: u64)
+pub fun phase_end_sized(pr: *Progress, ph: Phase, noun: Noun, bytes: u64)
 ```
 
 close phase ph's row over the one file it wrote, `bytes` long
@@ -928,7 +902,7 @@ pub fun settle(pr: *Progress, sources: *mach.base.source.SourceMap, store: *mach
 ```
 
 deliver each report of `store` the unit has not delivered before, counting its errors and
-warnings; a report whose key cannot be kept is delivered and may be again. a nil progress is
+warnings. a report whose key cannot be kept is delivered and may be again. a nil progress is
 a no-op
 
 | Parameter | |
@@ -936,14 +910,6 @@ a no-op
 | `pr` | the unit's progress |
 | `sources` | the source map the reports point into |
 | `store` | the unit's store, as it stands now |
-
-### errors_of
-
-```mach
-pub fun errors_of(pr: *Progress) u32
-```
-
-the errors and warnings the unit has reported so far
 
 ### summary
 

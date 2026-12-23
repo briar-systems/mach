@@ -9,7 +9,7 @@ compiler-owned analysis of the document the request names, and the byte offset
 its (line, character) position denotes. Both are shared here so a new feature
 binds to one contract rather than reaching into another feature's internals.
 
-A document inside a project resolves through its root's retained snapshot; one
+A document inside a project resolves through its root's retained snapshot, and one
 outside any project falls back to the single-buffer editor API, where cross
 module references are unresolved by construction. Callers that need project
 scope test `root` for nil rather than assuming it.
@@ -21,6 +21,7 @@ Uses types from [`mach.base.intern`](../base/intern.md), [`mach.base.source`](..
 | Type | | |
 | :--- | :--- | :--- |
 | [`Analyzed`](#analyzed) | `rec` | one document's analysis, as a request sees it |
+| [`Cursor`](#cursor) | `tag` | what a request that needs a current snapshot found at its cursor |
 
 | Functions | |
 | :--- | :--- |
@@ -67,8 +68,26 @@ one document's analysis, as a request sees it
 | `own` | `mach.session.module.StableModuleId` | the identity the document's own symbols carry as their origin |
 | `own_fid` | `mach.base.source.FileId` | the document's own source file id |
 | `root` | `*mach.lsp.project.Root` | the project root that governs it, or nil for a standalone buffer |
-| `stale` | `bool` | the snapshot predates this document's text; `text` maps between them |
+| `stale` | `bool` | the snapshot predates this document's text, and `text` maps between them |
 | `current` | `bool` | the root's snapshot covers every buffer it mirrors, or there is no root |
+
+### Cursor
+
+```mach
+pub tag Cursor: u8 {
+    nothing;
+    refused: str;
+    at:      usize;
+}
+```
+
+what a request that needs a current snapshot found at its cursor
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `nothing` |  | no place in an analyzed document, so its answer is the empty one |
+| `refused` | `str` | there is no current snapshot to answer from and none is on its way. the payload says why, borrowed from the workspace until the next message |
+| `at` | `usize` | the cursor's byte offset |
 
 ## Functions
 
@@ -81,10 +100,10 @@ pub fun analyze(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession,
 resolve `uri` to its current analysis
 
 Prefers the project snapshot, which is what makes cross-module references
-resolvable; falls back to the isolated editor analysis only for a document
+resolvable, and falls back to the isolated editor analysis only for a document
 that belongs to no project, never as a way to paper over a failed load. A
 snapshot behind the document's text is still the answer, read through the
-mapping `project.document_view` attaches; a caller that cannot answer
+mapping `project.document_view` attaches. A caller that cannot answer
 from earlier semantics uses `locate_current`.
 
 | Parameter | |
@@ -113,7 +132,7 @@ common case one step out from the cursor.
 
 An open document still wins, because its buffer carries unsaved edits that the
 project's module snapshot does not. A uri outside any loaded root has no
-analysis here; there is no standalone fallback, because an item is only ever
+analysis here. There is no standalone fallback, because an item is only ever
 minted from a project in the first place.
 
 | Parameter | |
@@ -134,7 +153,7 @@ pub fun standalone(es: *mach.editor.EditorSession, fid: mach.base.source.FileId,
 run the standalone frontend on one open buffer up to `phase`
 
 The envelope `editor.analyze` returns owns copies of the diagnostics and
-sources; the raw products it exposes are the buffer's own and stay valid until
+sources. The raw products it exposes are the buffer's own and stay valid until
 the next editor operation. A request never interleaves one, so the envelope is
 released here and the products are borrowed for the rest of the request.
 
@@ -143,8 +162,8 @@ released here and the products are borrowed for the rest of the request.
 | `es` | the standalone editor session |
 | `fid` | the open buffer |
 | `phase` | compile.FRONTEND_PARSE, compile.FRONTEND_RESOLVE or compile.FRONTEND_SEMA |
-| `out` | receives `a`, `rr` and `sr`; a product the phase did not reach is nil |
-| **returns** | true when the frontend ran; the products may still be nil on a rejected phase |
+| `out` | receives `a`, `rr` and `sr`, a product the phase did not reach nil, and `own`, nil for a parse |
+| **returns** | true when the frontend ran, though the products may still be nil on a rejected phase |
 
 ### syntax_tree
 
@@ -206,13 +225,14 @@ falls outside it
 
 ```mach
 pub fun locate_current(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, docs: *mach.lsp.documents.Store,
-    params: *json.value.Value, uri: str, out: *Analyzed) opt[usize]
+    params: *json.value.Value, uri: str, out: *Analyzed) Cursor
 ```
 
 as `locate`, for a request that must not answer from a root that is behind
 its buffers: a reference list or a rename is wrong, not merely approximate,
 when built from earlier text. the server holds such a request while a rebuild
-is on its way, so reaching here behind means no rebuild will arrive
+is on its way, so reaching here behind means no rebuild will arrive, and an
+empty answer would read as one that found nothing
 
 ### offset_of
 

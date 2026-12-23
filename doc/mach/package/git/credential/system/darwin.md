@@ -11,7 +11,8 @@ Uses types from [`mach.base.fail`](../../../../base/fail.md).
 
 | Functions | |
 | :--- | :--- |
-| [`find`](#find), [`where`](#where) | |
+| [`find`](#find) | the keychain's internet password for the host, `out` left empty when it holds none |
+| [`where`](#where) | the keychain item, as a refusal names it |
 
 ---
 
@@ -23,9 +24,13 @@ Uses types from [`mach.base.fail`](../../../../base/fail.md).
 pub fun find(a: *std.allocator.Allocator, t: *Target, out: *Credential) err[mach.base.fail.Fail]
 ```
 
+the keychain's internet password for the host, `out` left empty when it holds none
+
 ### where
 
 ```mach
 pub fun where(a: *std.allocator.Allocator, t: *Target, w: *std.io.writer.Writer)
 ```
+
+the keychain item, as a refusal names it
 

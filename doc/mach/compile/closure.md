@@ -25,6 +25,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- |
 | [`root_dependency`](#root_dependency) | the root manifest's own declaration of a dependency |
 | [`unrealized_at`](#unrealized_at) | whether nothing is realized at `dep_dir`: it is absent, or a directory holding no manifest, as a fresh clone leaves for a former gitlink or a branch switch leaves for files git removed |
+| [`cycle_refused`](#cycle_refused) | the refusal of a dependency that is reached again while what it reaches is still being resolved |
 | [`compiler_admits`](#compiler_admits) | whether the running compiler satisfies the range `r` |
 | [`compiler_admitted`](#compiler_admitted) | whether the running compiler satisfies `text`, a range read raw from a manifest no check has passed; a range that does not parse counts as unmet |
 | [`range_outside`](#range_outside) | `text`, a compiler range read raw from a manifest before its schema, parsed, when the running compiler is outside it; none when it is not, or when it does not parse, which is the schema's to refuse |
@@ -61,7 +62,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | `DEP_ROOT_REFUSED` | `str` | `"dependency root 'dep' must be a physical directory, not a symlink or another kind of entry"` | `dep` is the project's reserved dependency root: absent, or a physical directory |
 | `UNREALIZED_REFUSED` | `Unrealized` | `0` | a build needs every dependency, so it is refused, naming `mach dep pull` |
 | `UNREALIZED_UNBUILT` | `Unrealized` | `1` | a dependency never realized was never built: it is left out with what it would reach, and an edge to it names no project |
-| `DEP_DIR` | `str` | `"dep"` |  |
+| `DEP_DIR` | `str` | `"dep"` | the directory of a project its dependencies are realized under, one directory for each id |
 
 ## Types
 
@@ -139,6 +140,21 @@ whether nothing is realized at `dep_dir`: it is absent, or a directory holding n
 as a fresh clone leaves for a former gitlink or a branch switch leaves for files git removed.
 a symlink, a checkout's .git or a directory holding a manifest is something, which locating
 it then judges
+
+### cycle_refused
+
+```mach
+pub fun cycle_refused(alloc: *std.allocator.Allocator, chain: str, id: str) mach.base.fail.Fail
+```
+
+the refusal of a dependency that is reached again while what it reaches is still being resolved
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | allocates the refusal's text |
+| `chain` | the chain of projects from the root to the edge that closes the cycle |
+| `id` | the project the edge reaches again, the root among them |
+| **returns** | the refusal, naming the chain |
 
 ### compiler_admits
 

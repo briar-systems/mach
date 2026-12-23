@@ -7,22 +7,21 @@ fields and layout, published as one record per phase
 
 Source: [`src/front/comptime/capability.mach`](../../../../src/front/comptime/capability.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.ast.type`](../ast/type.md), [`mach.front.comptime.deep`](deep.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.value`](value.md), [`mach.type`](../../type.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.ast.type`](../ast/type.md), [`mach.front.comptime.deep`](deep.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.intrinsic`](intrinsic.md), [`mach.front.comptime.value`](value.md), [`mach.type`](../../type.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`NameKind`](#namekind) | `def` | what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime parameter or `$each` loop variable, which a frame binds, a declaration, or a variadic pack, whose elements are run-time values and whose `.len` each instance binds |
-| [`NoCapabilityContext`](#nocapabilitycontext) | `rec` | the context of an evaluation that holds no phase capability |
 | [`PhaseCapabilities`](#phasecapabilities) | `rec` | the questions one phase answers for a comptime evaluation, each a function over the phase's context `T`, nil for a question the phase cannot answer |
 
 | Functions | |
 | :--- | :--- |
+| [`type_query_of`](#type_query_of) | the question about a type that intrinsic `id` asks, none for one that asks none |
 | [`capabilities_make`](#capabilities_make) | a capability set of phase `kind` that answers only from the parsed tree, every other question nil |
 | [`parsed_expression`](#parsed_expression) | an expression node as the parse made it |
 | [`parsed_head`](#parsed_head) | a type node as the parse made it |
 | [`read_head`](#read_head) | a type node as the active phase reads it |
 | [`read_expression`](#read_expression) | an expression node as the active phase reads it |
-| [`no_capabilities`](#no_capabilities) | no phase capability: an expression reads literals and the constants its context binds |
 | [`loading_capabilities`](#loading_capabilities) | the capabilities of the load: module members, casts to the integer a def chain names, and type heads |
 | [`resolution_capabilities`](#resolution_capabilities) | the capabilities of name resolution: what each name an evaluation reads resolved to, and expressions and type heads as resolution reads them |
 | [`semantic_name_capabilities`](#semantic_name_capabilities) | the capabilities of sema before types are known: members, module constants, published stores, what each name resolved to, secret places, and expressions and type heads |
@@ -35,7 +34,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | [`capabilities_have_types`](#capabilities_have_types) | whether the phase answers types and layout |
 | [`capabilities_lowering`](#capabilities_lowering) | whether the phase is lowering, which materializes only values an earlier phase asked for |
 | [`capabilities_cast`](#capabilities_cast) | whether the phase converts cast operands |
-| [`field_of`](#field_of) | what a field descriptor answers about field `index` of `owner`, `pick` naming the member asked; every answer but the offset reads the type store, and the offset is the phase's |
+| [`field_of`](#field_of) | what a field descriptor answers about field `index` of `owner`, `pick` naming the member asked |
 
 ---
 
@@ -64,7 +63,6 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | `NAME_LOCAL` | `NameKind` | `2` |  |
 | `NAME_DECLARED` | `NameKind` | `3` |  |
 | `NAME_PACK` | `NameKind` | `4` |  |
-| `PHASE_CAP_NONE` | `PhaseCapabilityKind` | `0` |  |
 | `PHASE_CAP_LOADING` | `PhaseCapabilityKind` | `1` |  |
 | `PHASE_CAP_RESOLUTION` | `PhaseCapabilityKind` | `2` |  |
 
@@ -79,14 +77,6 @@ pub def NameKind: u8
 what an identifier an evaluation reads resolved to: no symbol, a run-time binding, a comptime
 parameter or `$each` loop variable, which a frame binds, a declaration, or a variadic pack,
 whose elements are run-time values and whose `.len` each instance binds
-
-### NoCapabilityContext
-
-```mach
-pub rec NoCapabilityContext {}
-```
-
-the context of an evaluation that holds no phase capability
 
 ### PhaseCapabilities
 
@@ -145,6 +135,14 @@ only the set each kind publishes is complete
 
 ## Functions
 
+### type_query_of
+
+```mach
+pub fun type_query_of(id: mach.front.comptime.intrinsic.Id) opt[u8]
+```
+
+the question about a type that intrinsic `id` asks, none for one that asks none
+
 ### capabilities_make
 
 ```mach
@@ -198,7 +196,7 @@ a type node as the active phase reads it
 
 | Parameter | |
 | :--- | :--- |
-| `ctx` | the phase context, nil only for a set of no phase |
+| `ctx` | the phase context |
 | `caps` | the phase's capabilities |
 | `a` | the tree |
 | `tid` | the type node |
@@ -214,19 +212,11 @@ an expression node as the active phase reads it
 
 | Parameter | |
 | :--- | :--- |
-| `ctx` | the phase context, nil only for a set of no phase |
+| `ctx` | the phase context |
 | `caps` | the phase's capabilities |
 | `a` | the tree |
 | `eid` | the expression |
 | **returns** | the node, or an internal failure when the set is incomplete or its context missing |
-
-### no_capabilities
-
-```mach
-pub fun no_capabilities() PhaseCapabilities[NoCapabilityContext]
-```
-
-no phase capability: an expression reads literals and the constants its context binds
 
 ### loading_capabilities
 
@@ -425,5 +415,5 @@ pub fun field_of[T](ctx: *T, caps: PhaseCapabilities[T], owner: u32, index: u32,
 ```
 
 what a field descriptor answers about field `index` of `owner`, `pick` naming the member
-asked; every answer but the offset reads the type store, and the offset is the phase's
+asked. every answer but the offset reads the type store, and the offset is the phase's
 

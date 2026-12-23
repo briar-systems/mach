@@ -10,7 +10,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`TypeKind`](#typekind) | `def` |  |
+| [`TypeKind`](#typekind) | `def` | what a type node spells, which selects the member of its `data` |
 | [`TypeNamed`](#typenamed) | `rec` | a named type, with its generic arguments |
 | [`TypePtr`](#typeptr) | `rec` | a pointer type `*T` |
 | [`TypeSecret`](#typesecret) | `rec` | a secret type `^T` |
@@ -30,19 +30,19 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `TYPE_KIND_NAMED` | `TypeKind` | `0` |  |
-| `TYPE_KIND_PTR` | `TypeKind` | `1` |  |
-| `TYPE_KIND_ARRAY` | `TypeKind` | `2` |  |
-| `TYPE_KIND_FUN` | `TypeKind` | `3` |  |
-| `TYPE_KIND_REC` | `TypeKind` | `4` |  |
-| `TYPE_KIND_UNI` | `TypeKind` | `5` |  |
-| `TYPE_KIND_PACK` | `TypeKind` | `6` |  |
-| `TYPE_KIND_SECRET` | `TypeKind` | `7` |  |
-| `TYPE_KIND_FIELD_TYPE` | `TypeKind` | `8` |  |
-| `TYPE_KIND_POINTEE_OF` | `TypeKind` | `9` |  |
-| `TYPE_KIND_DISCRIMINANT_OF` | `TypeKind` | `10` |  |
-| `TYPE_KIND_RUNTIME_ARRAY` | `TypeKind` | `11` |  |
-| `TYPE_KIND_ERROR` | `TypeKind` | `255` |  |
+| `TYPE_KIND_NAMED` | `TypeKind` | `0` | a name or a path, with any generic arguments |
+| `TYPE_KIND_PTR` | `TypeKind` | `1` | `*T` |
+| `TYPE_KIND_ARRAY` | `TypeKind` | `2` | `[N]T` or `[_]T` |
+| `TYPE_KIND_FUN` | `TypeKind` | `3` | `fun(...) R` |
+| `TYPE_KIND_REC` | `TypeKind` | `4` | an anonymous `rec { ... }` |
+| `TYPE_KIND_UNI` | `TypeKind` | `5` | an anonymous `uni { ... }` |
+| `TYPE_KIND_PACK` | `TypeKind` | `6` | `...`, the type of a pack parameter |
+| `TYPE_KIND_SECRET` | `TypeKind` | `7` | `^T` |
+| `TYPE_KIND_FIELD_TYPE` | `TypeKind` | `8` | `f.type`, a descriptor's type |
+| `TYPE_KIND_POINTEE_OF` | `TypeKind` | `9` | `$pointee_of(T)` |
+| `TYPE_KIND_DISCRIMINANT_OF` | `TypeKind` | `10` | `$discriminant_of(T)` |
+| `TYPE_KIND_RUNTIME_ARRAY` | `TypeKind` | `11` | `[]T`, whose length the program sets at run time |
+| `TYPE_KIND_ERROR` | `TypeKind` | `255` | a type the parser refused |
 
 ## Types
 
@@ -52,6 +52,8 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`
 pub def TypeKind: u8
 ```
 
+what a type node spells, which selects the member of its `data`
+
 ### TypeNamed
 
 ```mach
@@ -60,11 +62,11 @@ pub rec TypeNamed {
     args_start: u32;
     args_len:   u32;
     operand:    bool;
-    # in a literal head after generic arguments, `T[A].c{...}`, the tag case written; length zero
+    # in a literal head after generic arguments, `T[A].c{...}`, the tag case written, length zero
     # otherwise. a bare `T.c` keeps its whole path in `name`, and name resolution's head
     # interpretation reads it as type and case
     case_name: mach.base.source.Span;
-    # in a literal head `T.[c]{...}`, the comptime case descriptor; EXPR_NIL otherwise
+    # in a literal head `T.[c]{...}`, the comptime case descriptor, EXPR_NIL otherwise
     case_desc: mach.front.ast.id.ExprId;
     # where the tree's path names hold the id of each segment of `name`, in order
     segments: u32;
@@ -153,7 +155,7 @@ a function type
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `params_start` | `u32` | first parameter in the typed name table |
+| `params_start` | `u32` | first parameter type in the type id table, since a function type names no parameter |
 | `params_len` | `u32` | how many parameters |
 | `ret_type` | `mach.front.ast.id.TypeId` | the return type syntax, TYPE_NIL when none is written |
 | `c_variadic` | `bool` | whether the parameter list ends in a C `...` |

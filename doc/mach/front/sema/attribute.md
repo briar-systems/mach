@@ -6,7 +6,7 @@ checking each attribute against its declaration: its places, arguments and rule
 
 Source: [`src/front/sema/attribute.mach`](../../../../src/front/sema/attribute.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.sema.context`](context.md), [`mach.session`](../../session.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.sema.context`](context.md), [`mach.session.stores`](../../session/stores.md).
 
 | Functions | |
 | :--- | :--- |
@@ -63,7 +63,7 @@ definition no template makes instances of
 ### stated_symbol
 
 ```mach
-pub fun stated_symbol(s: *mach.session.Session, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str, d: *mach.front.ast.decl.Decl) res[mach.base.intern.StrId, mach.base.fail.Fail]
+pub fun stated_symbol(s: *mach.session.stores.Stores, c: *mach.front.comptime.scope.ComptimeCtx, a: *mach.front.ast.Ast, source: str, d: *mach.front.ast.decl.Decl) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
 the symbol the function `d` of the syntax `a`, whose source is `source`, states: the name its
@@ -81,7 +81,7 @@ the label of the place the function `d` states its symbol
 ### signature_refusal
 
 ```mach
-pub fun signature_refusal(s: *mach.session.Session, symbol: mach.base.intern.StrId, fa: *mach.front.ast.Ast, first: *mach.front.ast.decl.Decl, sa: *mach.front.ast.Ast, second: *mach.front.ast.decl.Decl) res[str, mach.base.fail.Fail]
+pub fun signature_refusal(s: *mach.session.stores.Stores, symbol: mach.base.intern.StrId, fa: *mach.front.ast.Ast, first: *mach.front.ast.decl.Decl, sa: *mach.front.ast.Ast, second: *mach.front.ast.decl.Decl) res[str, mach.base.fail.Fail]
 ```
 
 the refusal of the function `second` of the syntax `sa` stating the symbol `symbol` with another

@@ -9,7 +9,7 @@ vectors the type table seeds, and the lanes a name such as `u32x4` spells, are r
 
 Source: [`src/type/prim.mach`](../../../src/type/prim.mach)
 
-Uses types from [`mach.base.float`](../base/float.md), [`mach.base.wide`](../base/wide.md).
+Uses types from [`mach.base.float`](../base/float.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -105,8 +105,8 @@ one vector the type table seeds
 ```mach
 pub rec IntRange {
     min_negated: bool;
-    min_mag:     mach.base.wide.Wide;
-    max_mag:     mach.base.wide.Wide;
+    min_mag:     u128;
+    max_mag:     u128;
 }
 ```
 
@@ -252,7 +252,7 @@ a kind wider than 128 bits answers what an i128 holds when signed, and 0 to the 
 ### int_fits
 
 ```mach
-pub fun int_fits(value: mach.base.wide.Wide, negated: bool, r: IntRange) bool
+pub fun int_fits(value: u128, negated: bool, r: IntRange) bool
 ```
 
 whether a signed magnitude lies in a range
@@ -267,7 +267,7 @@ whether a signed magnitude lies in a range
 ### int_fits_either_sign
 
 ```mach
-pub fun int_fits_either_sign(value: mach.base.wide.Wide, kind: TypeKind) bool
+pub fun int_fits_either_sign(value: u128, kind: TypeKind) bool
 ```
 
 whether a magnitude fits a kind as a positive or as a negative value

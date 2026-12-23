@@ -25,9 +25,10 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.handle`](../bas
 | [`init`](#init) | an empty cache with no root and no scopes bound, building artifacts |
 | [`set_path_env`](#set_path_env) | bind the build a path resolves in: the root embeds are contained in and templates expand against, and the requirement scope of each project whose modules the build compiles |
 | [`dnit`](#dnit) | release every entry's bytes and the entry store |
+| [`entry_at`](#entry_at) | the entry at position `i`, counted from 0 in the order the files were first read, none past `count` |
 | [`get`](#get) | the entry for a path the cache holds |
 | [`resolve_arg`](#resolve_arg) | resolve an `embed` argument: a literal path against the declaring file's directory, a template against the root in the declaring module's project scope |
-| [`escapes_root`](#escapes_root) | check lexical and existing-parent containment beneath the project root a missing parent is left to embed loading, while an incomplete check is err |
+| [`escapes_root`](#escapes_root) | check that a path stays beneath the project root: lexically, through no linked directory, and, when the file itself is a symlink, leading to something the root holds |
 | [`refresh`](#refresh) | read a file into its entry and publish its status and digest as a query input a file that is missing, a directory, unreadable or too large is recorded in the entry's status, not returned as a failure |
 | [`count`](#count) | the number of entries the cache holds |
 | [`insert`](#insert) | add an entry under a path the cache does not hold yet, into a chunk it never leaves; the entry's bytes belong to the cache from here and dnit frees them |
@@ -157,6 +158,14 @@ release every entry's bytes and the entry store
 | :--- | :--- |
 | `c` | the cache to release |
 
+### entry_at
+
+```mach
+pub fun entry_at(c: *EmbedCache, i: u32) opt[*EmbedFile]
+```
+
+the entry at position `i`, counted from 0 in the order the files were first read, none past `count`
+
 ### get
 
 ```mach
@@ -195,15 +204,16 @@ directory, a template against the root in the declaring module's project scope
 pub fun escapes_root(alloc: *std.allocator.Allocator, c: *EmbedCache, resolved: str) res[bool, mach.base.fail.Fail]
 ```
 
-check lexical and existing-parent containment beneath the project root
-a missing parent is left to embed loading, while an incomplete check is err
+check that a path stays beneath the project root: lexically, through no linked directory, and,
+when the file itself is a symlink, leading to something the root holds. a missing component
+is left to embed loading, while an incomplete check is err
 
 | Parameter | |
 | :--- | :--- |
 | `alloc` | the allocator the check's scratch paths come from |
 | `c` | the cache holding the project root |
 | `resolved` | the resolved `embed` path |
-| **returns** | true when the path lies outside the root or a component of its existing parent is a symlink, false when no root is bound, the root is missing or the path is contained. err when the working directory cannot be read, the root or a component cannot be inspected, the root is not a directory, the path crosses a non-directory, or an allocation is refused |
+| **returns** | true when the path lies outside the root, a directory on the way is a symlink or the file is a link that leads outside, false when no root is bound, the root is missing or the path is contained. err when the working directory cannot be read, the root or a component cannot be inspected, the root is not a directory, the path crosses a non-directory, or an allocation is refused |
 
 ### refresh
 

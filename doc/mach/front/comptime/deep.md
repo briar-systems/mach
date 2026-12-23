@@ -19,7 +19,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`NodeKind`](#nodekind) | `def` |  |
+| [`NodeKind`](#nodekind) | `def` | what a node of a constant's value is |
 | [`Refusal`](#refusal) | `rec` | what reading a leaf with no compile-time value gives, and where that leaf is |
 | [`Symbol`](#symbol) | `rec` | the module-level function, `val` or `var` an address points into: its declaration `decl` in the module with stable id `module`, which name it in every module that reads it, and the type `ty` it is declared with, which its declaration in a module that reads it states |
 | [`Node`](#node) | `rec` | a value of a store: its shape, and the offset of its payload in the store's bytes |
@@ -43,10 +43,12 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`refused_add`](#refused_add) | a leaf of type `ty` with no compile-time value, which gives `r` when read |
 | [`aggregate_add`](#aggregate_add) | an array or a record or case literal of type `ty` with the members `members[0 .. len]`, each a node of `s`: the case `head` selects, and an array's declared element count |
 | [`union_add`](#union_add) | a union literal of type `ty` writing the members `members[0 .. len]`, each a node of `s` |
+| [`image_add`](#image_add) | a union of type `ty` read from the bytes of another constant |
 | [`linked_add`](#linked_add) | the integer of type `ty` the link fixes: the address node `plus` with `addend` added, less the address node `minus` where there is one, each a node of `s` |
 | [`address_add`](#address_add) | the address of `symbol` of type `ty`, then of the place the steps `steps[0 .. len]` reach |
 | [`member`](#member-1) | member `ord` of the aggregate or address `n`, which holds more than `ord` members |
 | [`member_at`](#member_at) | member `ord` of an array or literal node, checked |
+| [`image`](#image) | the bytes of the image `n`, as many as its shape's `size`, valid until the store next grows |
 | [`scalar`](#scalar) | the value of the scalar `n` |
 | [`refusal_of`](#refusal_of) | the evaluation failure a refused leaf gives |
 | [`value`](#value) | the value a scalar node holds, or the refusal a refused one gives; an aggregate has no value of its own, and an address or an integer of addresses has none until the program is linked |
@@ -54,6 +56,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`project`](#project) | member `name` of a record, union or case literal: a record's or union's field, or a case literal's payload when `name` is the case it holds |
 | [`element`](#element-1) | element `index` of an array node |
 | [`refused_within`](#refused_within) | the first leaf under `node` that has no compile-time value, none when every leaf has one |
+| [`instances_within`](#instances_within) | the instances of generic functions whose addresses lie under `node`, added to `out` |
 | [`numbers_only`](#numbers_only) | whether every leaf under `node` is an integer or a float: no leaf without a compile-time value, no address or integer of addresses, and no string, which points at bytes of its own |
 | [`clone`](#clone) | node `node` of `from` with everything under it, added to `to`, which is another store: its shape and those under it, and its payload |
 | [`zero_defined`](#zero_defined) | whether `ty` has a zero: every type the type store holds does, an unresolved or error type does not |
@@ -71,13 +74,14 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | `NODE_REFUSED` | `NodeKind` | `3` | a leaf that has no compile-time value, with the refusal reading it gives |
 | `NODE_ADDRESS` | `NodeKind` | `4` | the address of `symbol`, then of the place its members step to: a field, named, or an element, unnamed, each a scalar holding its ordinal at the type it steps into |
 | `NODE_LINKED` | `NodeKind` | `5` | an integer the link fixes: its members the address added, a scalar holding the constant added as an i64's bits, and where it has a third the address taken away |
+| `NODE_IMAGE` | `NodeKind` | `6` | a union read from the bytes of another constant: its payload is every byte of it, which each of its members reads as its own type |
 | `NONE` | `Node` | `Node{...}` | the node of no value |
 | `NO_SHAPE` | `u32` | `0xFFFFFFFF` | no shape a builder expects of a value |
 | `PROJECT_MEMBER` | `ProjectionKind` | `1` |  |
 | `PROJECT_UNSELECTED` | `ProjectionKind` | `2` | a case literal holding another case, `head` |
 | `PROJECT_NO_PAYLOAD` | `ProjectionKind` | `3` | a case literal holding the case but no payload for it |
 | `PROJECT_OMITTED` | `ProjectionKind` | `4` | a record literal that leaves the field out, which holds its zero |
-| `PROJECT_OVERLAID` | `ProjectionKind` | `5` | a union literal that writes another member, whose bytes the member read reinterprets |
+| `PROJECT_OVERLAID` | `ProjectionKind` | `5` | a union literal that writes another member, or a union read from bytes, whose bytes the member read reinterprets |
 | `OVERLAID_MSG` | `str` | `"this union member reads bytes that hold an address or no value of its type, which have no compile-time value"` |  |
 | `ELEMENT_MEMBER` | `ElementKind` | `1` |  |
 | `ELEMENT_OMITTED` | `ElementKind` | `2` | an index the array declares but its literal leaves out, which holds its zero |
@@ -94,6 +98,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 ```mach
 pub def NodeKind: u8
 ```
+
+what a node of a constant's value is
 
 ### Refusal
 
@@ -117,12 +123,15 @@ pub rec Symbol {
     canon:    mach.base.intern.StrId;
     function: bool;
     ty:       mach.type.kind.TypeId;
+    instance: mach.type.kind.TypeId;
 }
 ```
 
 the module-level function, `val` or `var` an address points into: its declaration `decl` in
 the module with stable id `module`, which name it in every module that reads it, and the type
-`ty` it is declared with, which its declaration in a module that reads it states
+`ty` it is declared with, which its declaration in a module that reads it states. `instance` is the
+instance of a generic function it names, its signature and type arguments as one type instance, nil
+where the declaration is named as it stands
 
 ### Node
 
@@ -139,22 +148,23 @@ a value of a store: its shape, and the offset of its payload in the store's byte
 
 ```mach
 pub rec Shape {
-    kind:     NodeKind;
-    width:    u8;
-    signed:   bool;
-    refuses:  bool;
-    overlaid: bool;
-    uniform:  bool;
-    ty:       mach.type.kind.TypeId;
-    head:     mach.base.intern.StrId;
-    first:    u32;
-    len:      u32;
-    declared: u32;
-    size:     u32;
-    hash:     u64;
-    value:    mach.front.comptime.value.CTValue;
-    refusal:  Refusal;
-    symbol:   Symbol;
+    kind:      NodeKind;
+    width:     u8;
+    signed:    bool;
+    refuses:   bool;
+    instances: bool;
+    overlaid:  bool;
+    uniform:   bool;
+    ty:        mach.type.kind.TypeId;
+    head:      mach.base.intern.StrId;
+    first:     u32;
+    len:       u32;
+    declared:  u32;
+    size:      u32;
+    hash:      u64;
+    value:     mach.front.comptime.value.CTValue;
+    refusal:   Refusal;
+    symbol:    Symbol;
 }
 ```
 
@@ -164,6 +174,7 @@ the form of a value apart from its scalar data
 | :--- | :--- | :--- |
 | `width` | `u8` | a scalar's payload is the low `width` bytes of its value's data, the bytes above them filled from its top bit when `signed` and with zero when not |
 | `refuses` | `bool` | a refused leaf lies within it |
+| `instances` | `bool` | an address of an instance of a generic function lies within it, so code that lowers the value asks for that instance |
 | `overlaid` | `bool` | a union literal, whose members share its bytes, so a member it does not write reads the bytes of the one it does |
 | `uniform` | `bool` | an array whose members all have the shape `first`, member `i` at `i` times its size; any other aggregate's members are the slots `first .. first + len` |
 | `declared` | `u32` | an array's declared element count, of which `len` are held and the rest are zero |
@@ -363,6 +374,22 @@ pub fun union_add(s: *Store, ty: mach.type.kind.TypeId, members: *Member, len: u
 
 a union literal of type `ty` writing the members `members[0 .. len]`, each a node of `s`
 
+### image_add
+
+```mach
+pub fun image_add(s: *Store, ty: mach.type.kind.TypeId, data: *u8, len: u32) res[Node, mach.base.fail.Fail]
+```
+
+a union of type `ty` read from the bytes of another constant
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the store it is added to |
+| `ty` | the union's type |
+| `data` | its bytes, padding included, which are copied |
+| `len` | how many bytes the union holds |
+| **returns** | the image node, or the failure of growing the store |
+
 ### linked_add
 
 ```mach
@@ -402,6 +429,14 @@ member `ord` of an array or literal node, checked
 | `n` | the node |
 | `ord` | the member's ordinal |
 | **returns** | the member, or none when the node is no array or literal or holds no member `ord` |
+
+### image
+
+```mach
+pub fun image(s: *Store, n: Node) *u8
+```
+
+the bytes of the image `n`, as many as its shape's `size`, valid until the store next grows
 
 ### scalar
 
@@ -468,6 +503,22 @@ pub fun refused_within(s: *Store, node: Node) opt[Node]
 
 the first leaf under `node` that has no compile-time value, none when every leaf has one
 
+### instances_within
+
+```mach
+pub fun instances_within(s: *Store, node: Node, out: *std.collections.vector.Vector[Symbol]) err[mach.base.fail.Fail]
+```
+
+the instances of generic functions whose addresses lie under `node`, added to `out`. it reads
+shapes alone, so a uniform array asks its first element, and one instance may be added twice
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the store that holds the node |
+| `node` | the node |
+| `out` | what each instance's symbol is appended to |
+| **returns** | the failure of growing `out`, if any |
+
 ### numbers_only
 
 ```mach
@@ -476,7 +527,7 @@ pub fun numbers_only(s: *Store, node: Node) bool
 
 whether every leaf under `node` is an integer or a float: no leaf without a compile-time value,
 no address or integer of addresses, and no string, which points at bytes of its own. it reads
-shapes alone, so a uniform array asks its first element
+shapes alone, so a uniform array asks its first element. an image's bytes hold no address either
 
 ### clone
 

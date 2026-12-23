@@ -10,7 +10,7 @@ exits 2. a test's name and symbol is `<module path>#<identifier>`.
 
 Source: [`src/lower/testrunner.mach`](../../../src/lower/testrunner.mach)
 
-Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](../front/ast.md), [`mach.lower.context`](context.md), [`mach.session`](../session.md).
+Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast`](../front/ast.md), [`mach.lower.context`](context.md), [`mach.session.stores`](../session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -21,7 +21,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | :--- | :--- |
 | [`collected_init`](#collected_init) | an empty collection that allocates nothing until its first push |
 | [`collect_module`](#collect_module) | the test declarations of one lowered module, in function order |
-| [`collected_dnit`](#collected_dnit) | release a collection; a nil collection holds nothing |
+| [`collected_dnit`](#collected_dnit) | release a collection |
 | [`declares_tests`](#declares_tests) | the module has a test object: its source declares a test or a `#[testing]` declaration, in any comptime branch |
 | [`synthesize_dispatcher`](#synthesize_dispatcher) | synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1] as a decimal test index, calls that test, and exits with its result folded to the status protocol |
 | [`push`](#push) | append the test `t` to `c`, growing it from the session's allocator |
@@ -83,7 +83,7 @@ an empty collection that allocates nothing until its first push
 ### collect_module
 
 ```mach
-pub fun collect_module(s: *mach.session.Session, c: *Collected, unit: *mach.lower.context.Unit, mod_idx: u32) err[mach.base.fail.Fail]
+pub fun collect_module(s: *mach.session.stores.Stores, c: *Collected, unit: *mach.lower.context.Unit, mod_idx: u32) err[mach.base.fail.Fail]
 ```
 
 the test declarations of one lowered module, in function order
@@ -91,10 +91,10 @@ the test declarations of one lowered module, in function order
 ### collected_dnit
 
 ```mach
-pub fun collected_dnit(s: *mach.session.Session, c: *Collected)
+pub fun collected_dnit(s: *mach.session.stores.Stores, c: *Collected)
 ```
 
-release a collection; a nil collection holds nothing
+release a collection. a nil collection holds nothing
 
 ### declares_tests
 
@@ -110,18 +110,18 @@ so one pass over the pool reads every branch at any depth without descending
 ### synthesize_dispatcher
 
 ```mach
-pub fun synthesize_dispatcher(s: *mach.session.Session, machine: *mach.lower.context.Machine, main: mach.base.intern.StrId, tests: *Test, count: u32) res[mirl.ir.module.Module, mach.base.fail.Fail]
+pub fun synthesize_dispatcher(s: *mach.session.stores.Stores, machine: *mach.lower.context.Machine, main: mach.base.intern.StrId, tests: *Test, count: u32) res[mirl.ir.module.Module, mach.base.fail.Fail]
 ```
 
 synthesize the test dispatcher module: a `main(argc, argv)` that parses argv[1]
 as a decimal test index, calls that test, and exits with its result folded to the
-status protocol. a result in 0..255 is the exit code as is; any other result
-exits `TEST_STATUS_WIDE`; a missing or malformed index, or one past `count`,
+status protocol. a result in 0..255 is the exit code as is. any other result
+exits `TEST_STATUS_WIDE`. a missing or malformed index, or one past `count`,
 exits 2
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session whose interner names the dispatcher |
+| `s` | the stores whose interner names the dispatcher |
 | `machine` | the target the dispatcher is built for |
 | `main` | the entry's name in the target's objects, MAIN_LINKAGE with its prefix |
 | `tests` | the collected tests in dispatch order, indexed by argv[1] |
@@ -131,14 +131,14 @@ exits 2
 ### push
 
 ```mach
-pub fun push(s: *mach.session.Session, c: *Collected, t: Test) err[mach.base.fail.Fail]
+pub fun push(s: *mach.session.stores.Stores, c: *Collected, t: Test) err[mach.base.fail.Fail]
 ```
 
 append the test `t` to `c`, growing it from the session's allocator
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session whose allocator the collection grows from |
+| `s` | the stores whose allocator the collection grows from |
 | `c` | the collection |
 | `t` | the test to append |
 | **returns** | ok, or the allocator's refusal with `c` left as it was |

@@ -15,10 +15,9 @@ Source: [`src/base/role.mach`](../../../src/base/role.mach)
 | :--- | :--- |
 | [`enter`](#enter) | the calling thread starts working on the worker side |
 | [`leave`](#leave) | the calling thread stops working on the worker side |
-| [`worker`](#worker) | whether the calling thread works on the worker side |
 | [`permit`](#permit) | the calling worker owns the `count` stores at `stores` until it names others, none for nil |
 | [`freeze`](#freeze) | the `count` stores at `stores` frozen until others are named, none for nil |
-| [`touched`](#touched) | the store `store` at `at` was touched; counted when the calling thread works on the worker side and does not own it, and counted apart when it is frozen |
+| [`touched`](#touched) | the store `store` at `at` was touched |
 | [`report`](#report) | every store a worker touched and how often, on stderr |
 
 ---
@@ -62,14 +61,6 @@ pub fun leave()
 
 the calling thread stops working on the worker side
 
-### worker
-
-```mach
-pub fun worker() bool
-```
-
-whether the calling thread works on the worker side
-
 ### permit
 
 ```mach
@@ -93,7 +84,7 @@ while no worker runs
 pub fun touched(store: usize, at: ptr)
 ```
 
-the store `store` at `at` was touched; counted when the calling thread works on the worker side
+the store `store` at `at` was touched. counted when the calling thread works on the worker side
 and does not own it, and counted apart when it is frozen. `at` is nil for a store only ever shared
 
 ### report

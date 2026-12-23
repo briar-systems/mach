@@ -22,7 +22,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.offer.storag
 | [`handover_dnit`](#handover_dnit) | the hand-over given back, once no run reads it |
 | [`hand`](#hand) | module `mid`'s offer `o` handed over, views of bytes that stay put until the pass ends, its waiters woken |
 | [`handover_cancel`](#handover_cancel) | the pass ended: a run still waiting stops waiting and compiles nothing |
-| [`chosen`](#chosen) | the offers module `m` of a unit binds and the pieces of each, chosen on `m` as lowered before any is bound: the offers of the modules `from` names, those its lowered code refers to and its own for a test object, and of every module an offer with a chosen piece refers to in turn, since the functions a chosen body declares are those modules' (mirl.opt.offer, `choose`) |
+| [`chosen`](#chosen) | the offers module `m` of a unit binds and the pieces of each, chosen on `m` as lowered before any is bound: the offers of the modules `from` names, those its lowered code refers to and its own for a test object, and of every module an offer with a chosen piece refers to in turn, since the functions a chosen body declares are those modules' (mirl.opt.offer, `choose`), up to STEPS_MOST steps on, and past them where the offer holds an `inline("always")` function |
 | [`attach`](#attach) | bind into module `m` the pieces `b` chose of each offer (mirl.opt.offer, `bind`), the offers taken by ascending module so the order is fixed, each piece bound where it fits the module as it stands with those bound before it |
 
 ---
@@ -36,6 +36,7 @@ pub rec Candidate {
     text:     View;
     names:    View;
     referred: Slice[u32];
+    always:   bool;
 }
 ```
 
@@ -47,6 +48,7 @@ held on a module's entry, which outlive the unit's compile
 | `text` | `View` | the offered bodies |
 | `names` | `View` | the offer's names list (mirl.opt.offer) |
 | `referred` | `Slice[u32]` | the modules whose declarations its bodies name, whose offers hold the bodies of those functions |
+| `always` | `bool` | it holds a function that states `inline("always")` |
 
 ### Bound
 
@@ -54,6 +56,7 @@ held on a module's entry, which outlive the unit's compile
 pub rec Bound {
     choice: *mirl.opt.offer.Choice;
     offers: std.collections.vector.Vector[Binding];
+    read:   std.collections.vector.Vector[u32];
 }
 ```
 
@@ -63,6 +66,7 @@ owned selection and its borrowed inputs
 | :--- | :--- | :--- |
 | `choice` | `*mirl.opt.offer.Choice` | selected pieces before any body is bound |
 | `offers` | `std.collections.vector.Vector[Binding]` | selected offers in module order |
+| `read` | `std.collections.vector.Vector[u32]` | every module whose offer the choice read, ascending, those with nothing chosen among them: the choice follows from these offers and the unit alone. it is the caller's, held apart from the choice |
 
 ### Handover
 
@@ -104,6 +108,11 @@ pub fun made(p: *mach.compile.project.Project) bool
 
 whether the build makes offers: its inliner runs and the target's family compiles one module per unit
 
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| **returns** | true when it does |
+
 ### make
 
 ```mach
@@ -131,6 +140,15 @@ the hand-over of a pass over the modules of `p` in `h`, drawn from `a`, every mo
 its offer but the `count` modules at `pending`, whose units hand theirs over as they run or begin. read on the owner
 before any unit, and `h` must not move while a run reads it
 
+| Parameter | |
+| :--- | :--- |
+| `h` | receives the hand-over |
+| `p` | the project |
+| `a` | holds its tables |
+| `pending` | the modules whose units hand theirs over |
+| `count` | how many |
+| **returns** | ok, or the allocator's refusal |
+
 ### handover_dnit
 
 ```mach
@@ -138,6 +156,10 @@ pub fun handover_dnit(h: *Handover)
 ```
 
 the hand-over given back, once no run reads it
+
+| Parameter | |
+| :--- | :--- |
+| `h` | the hand-over, left holding nothing |
 
 ### hand
 
@@ -148,6 +170,12 @@ pub fun hand(h: *Handover, mid: u32, o: *mach.compile.offer.storage.Offer)
 module `mid`'s offer `o` handed over, views of bytes that stay put until the pass ends, its waiters woken. a module
 is handed over once, by its unit's run or its unit's begin, never both
 
+| Parameter | |
+| :--- | :--- |
+| `h` | the pass's hand-over |
+| `mid` | the module |
+| `o` | its offer, which outlives the pass |
+
 ### handover_cancel
 
 ```mach
@@ -156,19 +184,24 @@ pub fun handover_cancel(h: *Handover)
 
 the pass ended: a run still waiting stops waiting and compiles nothing
 
+| Parameter | |
+| :--- | :--- |
+| `h` | the pass's hand-over |
+
 ### chosen
 
 ```mach
-pub fun chosen(h: *Handover, m: *Module, from: Slice[u32], a: *std.allocator.Allocator, words: *std.allocator.Allocator) res[opt[Bound], mach.base.fail.Fail]
+pub fun chosen(h: *Handover, m: *Module, from: Slice[u32], a: *std.allocator.Allocator, out: *std.allocator.Allocator) res[opt[Bound], mach.base.fail.Fail]
 ```
 
 the offers module `m` of a unit binds and the pieces of each, chosen on `m` as lowered before any is bound: the
 offers of the modules `from` names, those its lowered code refers to and its own for a test object, and of every
 module an offer with a chosen piece refers to in turn, since the functions a chosen body declares are those modules'
-(mirl.opt.offer, `choose`). each is read once it is handed over. which pieces are chosen depends on the modules
-alone, never on the order their offers are added in or handed over, so the binary does not depend on timing. every
-module so reached is one the unit imports, directly or not, so its unit runs first. storage from `a`, the unit's,
-and the words of a failure from `words`
+(mirl.opt.offer, `choose`), up to STEPS_MOST steps on, and past them where the offer holds an `inline("always")`
+function. each is read once it is handed over. which pieces are chosen depends on the modules alone, never on the
+order their offers are added in or handed over, so the binary does not depend on timing. every module so reached is
+one the unit imports, directly or not, so its unit runs first. storage from `a`, the unit's, and what outlives it
+from `out`
 
 | Parameter | |
 | :--- | :--- |
@@ -176,7 +209,7 @@ and the words of a failure from `words`
 | `m` | the unit's module, as lowered |
 | `from` | the modules the choice starts from |
 | `a` | the unit's storage |
-| `words` | where a failure's words are drawn from |
+| `out` | holds the modules read and a failure's words, which outlive the unit's storage |
 | **returns** | the offers and their pieces, or none when the pass ended first |
 
 ### attach

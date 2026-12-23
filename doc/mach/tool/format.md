@@ -33,7 +33,15 @@ pub fun format_source(a: *std.allocator.Allocator, text: str, file_id: mach.base
 
 format one source file. success transfers one nul-terminated string to the
 caller's allocator. a file that does not parse is rejected through `diags`
-with a reported failure and produces no output; the output is verified to
+with a reported failure and produces no output. the output is verified to
 mean what the input means before it is returned, so a formatter defect
 surfaces as an internal failure and never as a rewritten file
+
+| Parameter | |
+| :--- | :--- |
+| `a` | owns the text returned |
+| `text` | the source |
+| `file_id` | the file `diags` names it by |
+| `diags` | receives the diagnostics of a source that does not parse |
+| **returns** | the canonical text, a reported failure for a source that does not parse, or an internal one, which for a formatter defect points into `text` at the first place the output would change, a span the caller places in its file |
 

@@ -5,7 +5,7 @@
 quick fixes, from the compiler's own fixes rather than its prose
 
 A mach diagnostic carries two forms of the same advice. `help` is the sentence
-a person reads in a terminal; `fixes` is that advice as spans and replacement
+a person reads in a terminal. `fixes` is that advice as spans and replacement
 text. This binds to the second.
 
 The distinction matters. Building quick fixes
@@ -22,7 +22,7 @@ separate actions, because those are a choice a person makes.
 
 Source: [`src/lsp/actions.mach`](../../../src/lsp/actions.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.project`](project.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -35,13 +35,12 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### code_actions
 
 ```mach
-pub fun code_actions(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator,
-    docs: *mach.lsp.documents.Store, req_id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun code_actions(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/codeAction for the requested range
 
-Reads the retained snapshot's diagnostics; requesting actions analyses nothing
+Reads the retained snapshot's diagnostics. requesting actions analyses nothing
 and publishes nothing, which is an invariant of this
 server - what the editor shows must not depend on what was asked for.
 

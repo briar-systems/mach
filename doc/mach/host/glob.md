@@ -15,7 +15,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 
 | Functions | |
 | :--- | :--- |
-| [`shape_ok`](#shape_ok) | whether a pattern has an allowed shape: wildcards only in the last segment, no two adjacent there, and at most one `**` directory segment before it |
+| [`shape_ok`](#shape_ok) | whether a pattern has an allowed shape: wildcards only in the last segment, which is not empty, no two adjacent there, and at most one `**` directory segment, right before it |
 | [`expand`](#expand) | the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them |
 
 ---
@@ -50,8 +50,8 @@ what a pattern is to the site expanding it, as its refusals name it
 pub fun shape_ok(pattern: str) bool
 ```
 
-whether a pattern has an allowed shape: wildcards only in the last segment, no
-two adjacent there, and at most one `**` directory segment before it
+whether a pattern has an allowed shape: wildcards only in the last segment, which is not
+empty, no two adjacent there, and at most one `**` directory segment, right before it
 
 | Parameter | |
 | :--- | :--- |
@@ -64,9 +64,9 @@ two adjacent there, and at most one `**` directory segment before it
 pub fun expand(alloc: *std.allocator.Allocator, role: *Role, project_root: str, pattern: str, out: *std.collections.vector.Vector[str]) err[mach.base.fail.Fail]
 ```
 
-the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them. a pattern with `**` walks every
-directory beneath the part before it, skipping dot directories, and one without walks
-only the directory its last segment is in
+the files a pattern matches, appended to `out` as paths relative to `project_root`, in the order the directories list them.
+a pattern with `**` walks every directory beneath the part before it, skipping dot directories,
+and one without walks only the directory its last segment is in
 
 | Parameter | |
 | :--- | :--- |

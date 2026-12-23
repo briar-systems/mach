@@ -19,7 +19,7 @@ Uses types from [`mach.base.source`](../../base/source.md), [`mach.front.ast.dec
 | :--- | :--- |
 | [`validate`](#validate) | `#[convention]` on a function, or on an alias of a function type, which a C-variadic one holds only as the platform's |
 | [`check_decl`](#check_decl) | a function or an alias of a function type called by the platform's convention names in its signature only function types the platform's convention calls, as code other than mach's calls or hands them on |
-| [`addressed`](#addressed) | note a cast between a function type mach's convention calls and an address or an integer, either way, where MACH_CONVENTION_REPORT is set: one from the function type gives the address of mach-convention code, and one to it calls whatever the address holds by mach's convention |
+| [`addressed`](#addressed) | note a cast between a function type mach's convention calls and an address or an integer, either way: one from the function type gives the address of mach-convention code, and one to it calls whatever the address holds by mach's convention |
 
 ---
 
@@ -49,8 +49,9 @@ types the platform's convention calls, as code other than mach's calls or hands 
 pub fun addressed(sc: *mach.front.sema.context.SemaContext, from: mach.type.kind.TypeId, to: mach.type.kind.TypeId, span: mach.base.source.Span)
 ```
 
-note a cast between a function type mach's convention calls and an address or an integer, either way, where
-MACH_CONVENTION_REPORT is set: one from the function type gives the address of mach-convention code, and one to it
-calls whatever the address holds by mach's convention. either is wrong wherever the other side is the platform's,
-which nothing checks, so the note lists every place it might be
+note a cast between a function type mach's convention calls and an address or an integer, either way: one from the
+function type gives the address of mach-convention code, and one to it calls whatever the address holds by mach's
+convention. either is wrong wherever the other side is the platform's, which nothing checks, so the note lists every
+place it might be. every build raises it and keeps it with the module, and the store drops it unless the request
+asks for the audit (BuildRequest.convention_audit)
 

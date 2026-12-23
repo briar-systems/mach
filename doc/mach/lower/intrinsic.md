@@ -13,7 +13,9 @@ each slot further: the number its type is a scalar or vector of, its shape and w
 it relates to another slot's type, a pointer slot's being the type it points to, the
 members of a record it is, and the types a typed row's data operand or result may be. a row
 masc states no typing of is held to its operand kinds alone, and its types are the author's
-to get right. each break is refused with `op.signature`, naming the parameter. a call holds
+to get right. what the declaration states secret is held to where the row puts it
+(`mach.lower.secrecy`), and a chained pointer keeps the secrecy of what its indexes reach.
+each break is refused with `op.signature`, naming the parameter. a call holds
 what depends on its arguments: an instruction the catalog does not hold or holds as no
 `intrinsic`, the constants an index chain reads, the member a literal indexes, and in mirl the constants, enumerant
 values, image operands, storage classes and capabilities of the call
@@ -111,6 +113,13 @@ pub fun named(ctx: *mach.lower.context.LowerContext, set: str, name: str) Named
 
 what the selected target's catalog holds of instruction `name` of set `set`
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `set` | the set's name |
+| `name` | the instruction's name |
+| **returns** | what the catalog holds |
+
 ### declared
 
 ```mach
@@ -121,6 +130,14 @@ the `#[intrinsic]` declaration `op` of the selected target, of function type `fn
 its row where it is declared, at `span`. one whose instruction the catalog does not hold, or
 holds as no `intrinsic`, is refused at each call instead, where the program uses it
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `span` | where a refusal is reported |
+| `op` | what the declaration names |
+| `fn` | its function type |
+| **returns** | nothing, or the refusal |
+
 ### withdrawn
 
 ```mach
@@ -129,6 +146,14 @@ pub fun withdrawn(ctx: *mach.lower.context.LowerContext, span: mach.base.source.
 
 a call of row `r`, named `name` at `span`, refused where masc's typing states that no
 environment admits the row, as GLSL.std.450 removed IMix. a declaration of it builds
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `span` | where a refusal is reported |
+| `name` | the instruction, as the source names it |
+| `r` | its row |
+| **returns** | nothing, or the refusal |
 
 ### admitted
 
@@ -143,6 +168,14 @@ verifier holds every target op to this rule, so the call is refused here, at the
 naming the atom the back end would name. a function whose extensions the target cannot
 widen by is refused where its extensions are checked, so it is held to the build's alone
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `span` | where a refusal is reported |
+| `name` | the instruction, as the source names it |
+| `r` | its row |
+| **returns** | nothing, or the refusal |
+
 ### ends
 
 ```mach
@@ -150,6 +183,11 @@ pub fun ends(r: *masc.core.row.Row) bool
 ```
 
 whether row `r` ends its block, nothing falling through after it, as OpKill and OpTerminateInvocation
+
+| Parameter | |
+| :--- | :--- |
+| `r` | its row |
+| **returns** | true where it ends its block |
 
 ### result_class
 
@@ -162,6 +200,12 @@ relates the result to the texel of an image, as OpImageTexelPointer's result poi
 OpImageTexelPointer), PhysicalStorageBuffer where the result is a physical pointer, as OpConvertUToPtr makes. none for
 any other row, whose pointer result keeps the default space or takes its base's (`chain_base`)
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `r` | its row |
+| **returns** | the storage class |
+
 ### chain_base
 
 ```mach
@@ -172,6 +216,12 @@ the row operand a call's pointer result is chained from where its row's typing r
 as OpInBoundsAccessChain's to its Base, the result pointing into the storage class that operand points into. none for
 any other row
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `r` | its row |
+| **returns** | the row operand |
+
 ### last_of
 
 ```mach
@@ -180,6 +230,12 @@ pub fun last_of(ctx: *mach.lower.context.LowerContext, r: *masc.core.row.Row) op
 
 the literal a call's row indexes the last member of a record with, as OpArrayLength's Array member indexes the run-time
 array that ends the record its Structure points to. none for any other row
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `r` | its row |
+| **returns** | the literal and its record |
 
 ### last_held
 
@@ -190,6 +246,17 @@ pub fun last_held(ctx: *mach.lower.context.LowerContext, span: mach.base.source.
 a call's literal held to the record it indexes the last member of, the literal's argument folding to `value`. the
 declaration holds the record's shape, so a declaration refused there or one whose operand is no record is left to it
 
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `span` | where a refusal is reported |
+| `name` | the instruction, as the source names it |
+| `fn` | the declaration's function type |
+| `lead` | the row operands its result, result type or set's import take |
+| `at` | the literal and its record |
+| `value` | what the argument folds to |
+| **returns** | nothing, or the refusal |
+
 ### chained
 
 ```mach
@@ -199,5 +266,18 @@ pub fun chained(ctx: *mach.lower.context.LowerContext, span: mach.base.source.Sp
 the pointer result of a chained row held to what its indexes reach: from what parameter `base` points to, each
 parameter after it steps into an array's element, a vector's component, or the member of a record its constant names,
 and the return type points to what the last step reaches. `indexes` holds the constant each index parameter's argument
-folds to, none for one known only at run time
+folds to, none for one known only at run time. what lies in a secret whole is secret, so the return type points to a
+`^` type exactly where a step reaches one or passes through one
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `span` | where a refusal is reported |
+| `name` | the instruction, as the source names it |
+| `fn` | the declaration's function type |
+| `lead` | the row operands its result, result type or set's import take |
+| `base` | the row operand the pointer chains from |
+| `indexes` | the constant each index argument folds to |
+| `n` | how many there are |
+| **returns** | nothing, or the refusal |
 

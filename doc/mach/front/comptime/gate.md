@@ -11,17 +11,16 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`GateOutcome`](#gateoutcome) | `def` |  |
-| [`GateProbe`](#gateprobe) | `def` |  |
-| [`GateNodeVerdict`](#gatenodeverdict) | `def` |  |
+| [`GateOutcome`](#gateoutcome) | `def` | how a `$if` gate was decided, or what it still waits on |
+| [`GateProbe`](#gateprobe) | `def` | a question asked of a gate condition about what it depends on |
+| [`GateNodeVerdict`](#gatenodeverdict) | `def` | what a probe says of one node: no, yes, or neither with its children left unwalked |
 | [`GateProbes`](#gateprobes) | `rec` | the observers a dependency probe asks of the phase walking a gate, each over the observer `T` |
-| [`GateScope`](#gatescope) | `def` |  |
+| [`GateScope`](#gatescope) | `def` | whether a gate is a declaration's or an instance's |
 | [`GateVerdict`](#gateverdict) | `rec` | what deciding one gate gave |
 
 | Functions | |
 | :--- | :--- |
-| [`comptime_if_declares_nothing`](#comptime_if_declares_nothing) | whether every arm of a chain, at any depth, declares nothing but directives and chains; a chain nested deeper than the stack lets the walk descend is refused (`nesting`) |
-| [`nesting`](#nesting) | the refusal of a walk over nesting deeper than the stack lets it descend, which the phase that asked reports against the node it asked about |
+| [`comptime_if_declares_nothing`](#comptime_if_declares_nothing) | whether every arm of a chain, at any depth, declares nothing but directives and chains |
 | [`gate_probes`](#gate_probes) | the observers of the dependency probes, with no node action |
 | [`gate_walk`](#gate_walk) | walk the condition `eid` with `action` deciding each node: a node it says yes to ends the walk, one it prunes is not descended |
 | [`gate_chain_depends_on`](#gate_chain_depends_on) | whether any arm condition of a `$if` chain depends on what `probe` looks for |
@@ -30,7 +29,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`gate_chain_defers`](#gate_chain_defers) | whether any arm condition of a `$if` chain depends on something only a later phase knows: a `$` parameter, a layout intrinsic, a type comparison, a field descriptor or a `$each` variable |
 | [`gate_depends_on`](#gate_depends_on) | whether the expression `eid` or any expression under it depends on what `probe` looks for |
 | [`type_question`](#type_question) | the first call in an expression that asks a type question, EXPR_NIL when none does |
-| [`type_question_message`](#type_question_message) | a declaring gate may not ask a type question; `through` names the constants it asks it through, as ` through `T` -> `S``, or is empty when the gate asks it itself |
+| [`type_question_message`](#type_question_message) | a declaring gate may not ask a type question |
 
 ---
 
@@ -47,6 +46,7 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | `GATE_PROBE_COMPTIME_PARAM` | `GateProbe` | `0` |  |
 | `GATE_PROBE_TYPE_COMPARISON` | `GateProbe` | `2` |  |
 | `GATE_NODE_NO` | `GateNodeVerdict` | `0` |  |
+| `GATE_NODE_YES` | `GateNodeVerdict` | `1` |  |
 | `GATE_NODE_PRUNE` | `GateNodeVerdict` | `2` |  |
 | `GATE_SCOPE_DECL` | `GateScope` | `0` |  |
 | `GATE_SCOPE_INSTANCE` | `GateScope` | `1` |  |
@@ -59,17 +59,23 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 pub def GateOutcome: u8
 ```
 
+how a `$if` gate was decided, or what it still waits on
+
 ### GateProbe
 
 ```mach
 pub def GateProbe: u8
 ```
 
+a question asked of a gate condition about what it depends on
+
 ### GateNodeVerdict
 
 ```mach
 pub def GateNodeVerdict: u8
 ```
+
+what a probe says of one node: no, yes, or neither with its children left unwalked
 
 ### GateProbes
 
@@ -100,6 +106,8 @@ the observers a dependency probe asks of the phase walking a gate, each over the
 ```mach
 pub def GateScope: u8
 ```
+
+whether a gate is a declaration's or an instance's
 
 ### GateVerdict
 
@@ -135,17 +143,8 @@ what deciding one gate gave
 pub fun comptime_if_declares_nothing(a: *mach.front.ast.Ast, branches_start: u32, branches_len: u32) res[bool, mach.base.fail.Fail]
 ```
 
-whether every arm of a chain, at any depth, declares nothing but directives and chains; a
+whether every arm of a chain, at any depth, declares nothing but directives and chains. a
 chain nested deeper than the stack lets the walk descend is refused (`nesting`)
-
-### nesting
-
-```mach
-pub fun nesting() mach.base.fail.Fail
-```
-
-the refusal of a walk over nesting deeper than the stack lets it descend, which the phase
-that asked reports against the node it asked about
 
 ### gate_probes
 
@@ -302,6 +301,6 @@ the first call in an expression that asks a type question, EXPR_NIL when none do
 pub fun type_question_message(interner: *mach.base.intern.Interner, a: *mach.front.ast.Ast, source: str, call: mach.front.ast.id.ExprId, through: str) res[mach.base.intern.StrId, mach.base.fail.Fail]
 ```
 
-a declaring gate may not ask a type question; `through` names the constants it asks it through,
+a declaring gate may not ask a type question. `through` names the constants it asks it through,
 as ` through `T` -> `S``, or is empty when the gate asks it itself
 

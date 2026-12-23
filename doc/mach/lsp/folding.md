@@ -19,7 +19,7 @@ A range that would hide no line is not reported.
 
 Source: [`src/lsp/folding.mach`](../../../src/lsp/folding.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -32,17 +32,12 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### folding_range
 
 ```mach
-pub fun folding_range(es: *mach.editor.EditorSession, alloc: *Allocator, docs: *mach.lsp.documents.Store, id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun folding_range(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/foldingRange for an open document
 
 | Parameter | |
 | :--- | :--- |
-| `es` | the standalone editor session |
-| `alloc` | request allocator |
-| `docs` | the open-document registry |
-| `id` | the request id |
-| `params` | the request params, holding `textDocument` |
-| `uri` | the requested document |
+| `r` | the request |
 

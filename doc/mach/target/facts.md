@@ -82,7 +82,7 @@ the build meets, in bits
 
 ```mach
 pub rec Nans {
-    formats: [FORMATS]mirl.target.capability.Nans;
+    formats: [FORMATS]mirl.ir.type.format.Nans;
 }
 ```
 
@@ -145,7 +145,7 @@ no format's rule stated, as where no target is selected
 ### nans_at
 
 ```mach
-pub fun nans_at(n: *Nans, fmt: mach.base.float.Format) mirl.target.capability.Nans
+pub fun nans_at(n: *Nans, fmt: mach.base.float.Format) mirl.ir.type.format.Nans
 ```
 
 the rule of a float format, unstated for one mirl has no row for

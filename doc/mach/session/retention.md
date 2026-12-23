@@ -122,17 +122,19 @@ the rejected flag of the open round, for a load that ended before it reached any
 ### end_round
 
 ```mach
-pub fun end_round(t: *Retention, id: RetainerId, finished: bool) err[mach.base.fail.Fail]
+pub fun end_round(t: *Retention, id: RetainerId) err[mach.base.fail.Fail]
 ```
 
-close the open round. an accepted round keeps exactly what it loaded. a rejected or unfinished one
-keeps the last accepted round's modules and its own, and nothing older. invariant: the held set after
-any run of rejected rounds is the one the last of them alone leaves, so typing an import one character
-at a time cannot pile modules up
+close the open round. an accepted round keeps exactly what it loaded. a rejected one keeps the
+last accepted round's modules and its own, and nothing older. invariant: the held set after any
+run of rejected rounds is the one the last of them alone leaves, so typing an import one
+character at a time cannot pile modules up
 
 | Parameter | |
 | :--- | :--- |
-| `finished` | every build of the round ran to its end |
+| `t` | the retention |
+| `id` | the retainer whose round ends |
+| **returns** | ok, or a released retainer or an allocation failure |
 
 ### release
 

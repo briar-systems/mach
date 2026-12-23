@@ -12,8 +12,8 @@ keeps serving the snapshot it already has until the new one is ready.
 
 The ownership rule is the entire safety argument, so it is stated rather than
 implied: `submit` transfers its input to this worker and the submitter must
-not touch it again; `run` may read nothing but that input and must return a
-freshly owned result; `take` transfers that result back. Nothing else is
+not touch it again. `run` may read nothing but that input and must return a
+freshly owned result, and `take` transfers that result back. Nothing else is
 shared, so the worker needs no access to the workspace, the document store,
 or the transport, and nothing it does can be observed half-finished.
 
@@ -35,6 +35,7 @@ Source: [`src/lsp/build.mach`](../../../src/lsp/build.mach)
 | [`start`](#start) | spawn the worker thread |
 | [`submit`](#submit) | hand `input` to the worker, transferring ownership |
 | [`take`](#take) | collect a finished result, transferring ownership back |
+| [`wait`](#wait) | collect the result of the build in flight, waiting for it to finish |
 | [`busy`](#busy) | whether a build is submitted, running, or finished but uncollected |
 | [`close`](#close) | refuse further submissions and wake the worker so it exits |
 | [`join`](#join) | close the builder and wait for a build already running to finish |
@@ -75,7 +76,8 @@ pub rec Builder {
     pending:  ptr;
     result:   ptr;
     busy:     bool;
-    seq:      i64;
+    seq:      u32;
+    runs:     u32;
     closed:   bool;
     f:        RunFn;
     wake:     WakeFn;
@@ -97,8 +99,9 @@ waiter can compare against a value sampled before locking.
 | `pending` | `ptr` | submitted input awaiting the worker, or nil |
 | `result` | `ptr` | finished result awaiting collection, or nil |
 | `busy` | `bool` | input is submitted or running and not yet collected |
-| `seq` | `i64` | futex word, advanced on submit and on close |
-| `closed` | `bool` | no further submissions; the worker should exit |
+| `seq` | `u32` | futex word, advanced on submit and on close |
+| `runs` | `u32` | futex word, advanced when a run ends, which `wait` sleeps on |
+| `closed` | `bool` | no further submissions, and the worker should exit |
 | `f` | `RunFn` | the work |
 | `wake` | `WakeFn` | called once per finished result |
 | `wake_ctx` | `ptr` | opaque context handed to `wake` |
@@ -150,7 +153,7 @@ newer input than the one running, which it re-submits after collecting.
 | Parameter | |
 | :--- | :--- |
 | `b` | the builder |
-| `input` | owned input for `f`; untouched by the caller once accepted |
+| `input` | owned input for `f`, untouched by the caller once accepted |
 | **returns** | true when accepted |
 
 ### take
@@ -162,6 +165,19 @@ pub fun take(b: *Builder) ptr
 collect a finished result, transferring ownership back
 
 Never blocks. nil means no result is ready, whether or not a build is running.
+
+### wait
+
+```mach
+pub fun wait(b: *Builder) ptr
+```
+
+collect the result of the build in flight, waiting for it to finish
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| **returns** | the result, owned by the caller as `take` returns it, or nil when no build is in flight or the one that was produced nothing |
 
 ### busy
 
@@ -200,6 +216,6 @@ pub fun dnit(b: *Builder) ptr
 
 join the worker and report any uncollected result so the caller can free it
 
-The result is the caller's type, so releasing it is the caller's job; this
+The result is the caller's type, so releasing it is the caller's job. this
 only guarantees the worker has stopped first.
 

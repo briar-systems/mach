@@ -10,7 +10,7 @@ be a type C has: an integer of up to 64 bits, or 128 where the convention states
 union of those. a tag has no C meaning, nor has an integer wider than the convention states or a
 16-bit float where C has none, and C passes no array by value, so each is refused at the
 declaration. an array is a C member of a record, so it is refused only as the parameter or result
-itself
+itself. a `^` around any of these changes nothing C sees, so a secret type is judged as its base is
 
 Source: [`src/front/sema/exttype.mach`](../../../../src/front/sema/exttype.mach)
 

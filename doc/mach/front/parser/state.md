@@ -14,7 +14,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`ParseFailKind`](#parsefailkind) | `def` |  |
+| [`ParseFailKind`](#parsefailkind) | `def` | what ended a parse without a tree: a refused allocation, a defect of the parser, a report that could not be stored, or nesting past the depth the parser walks |
 | [`ParseFail`](#parsefail) | `rec` | why a parse ended without a tree |
 | [`Parser`](#parser) | `rec` | names: the interner every name the tree holds an id of is interned in |
 
@@ -24,7 +24,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`current`](#current) | the token at the cursor |
 | [`peek`](#peek) | the token `offset` places past the cursor, the end of file token when that is past the end |
 | [`advance`](#advance) | step the cursor past the current token, never past the end of file token |
-| [`name_id`](#name_id) | the id of the name `span` covers; a refused intern is fatal, and its name is STR_NIL |
+| [`name_id`](#name_id) | the id of the name `span` covers |
 | [`at`](#at) | whether the current token is of `kind` |
 | [`at_kw`](#at_kw) | whether the current token is the identifier spelled `kw` |
 | [`at_eof`](#at_eof) | whether the cursor is at the end of file token |
@@ -54,8 +54,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`ascend`](#ascend) | leave a level of nesting `descend` entered |
 | [`ast_mark`](#ast_mark) | a mark in the tree, for rolling back a reading that loses |
 | [`ast_rollback`](#ast_rollback) | drop every node pushed since the mark, ending the parse as an internal error when the mark is invalid |
-| [`sync_to`](#sync_to) | skip tokens up to one of the three kinds or the end of input, and leave panic |
-| [`sync_to_body`](#sync_to_body) | skip tokens up to one of the three kinds outside any bracket opened on the way, or the end of input, and leave panic |
+| [`sync_to`](#sync_to) | skip tokens up to one of the two kinds or the end of input, and leave panic |
+| [`sync_to_body`](#sync_to_body) | skip tokens up to a `;` or `}` outside any bracket opened on the way, or the end of input, and leave panic |
 | [`sync_to_decl`](#sync_to_decl) | skip at least one token, then up to the next token that can open a declaration or the end of input, and leave panic |
 | [`span_of`](#span_of) | the span from the start of one span to the end of another |
 | [`push_expr`](#push_expr) | add an expression to the tree |
@@ -74,10 +74,10 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `PARSE_FAIL_OOM` | `ParseFailKind` | `0` |  |
-| `PARSE_FAIL_ICE` | `ParseFailKind` | `1` |  |
-| `PARSE_FAIL_DIAG` | `ParseFailKind` | `2` |  |
-| `PARSE_FAIL_DEPTH` | `ParseFailKind` | `3` |  |
+| `PARSE_FAIL_OOM` | `ParseFailKind` | `0` | an allocation was refused |
+| `PARSE_FAIL_ICE` | `ParseFailKind` | `1` | the parser broke an invariant of its own |
+| `PARSE_FAIL_DIAG` | `ParseFailKind` | `2` | a report could not be stored |
+| `PARSE_FAIL_DEPTH` | `ParseFailKind` | `3` | the source nests past the depth the parser walks |
 | `MAX_NEST_DEPTH` | `usize` | `2048` | the deepest nesting the parser will descend into, a sanity limit |
 
 ## Types
@@ -87,6 +87,9 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 ```mach
 pub def ParseFailKind: u8
 ```
+
+what ended a parse without a tree: a refused allocation, a defect of the parser, a report that
+could not be stored, or nesting past the depth the parser walks
 
 ### ParseFail
 
@@ -198,7 +201,7 @@ step the cursor past the current token, never past the end of file token
 pub fun name_id(p: *Parser, span: mach.base.source.Span) mach.base.intern.StrId
 ```
 
-the id of the name `span` covers; a refused intern is fatal, and its name is STR_NIL
+the id of the name `span` covers. a refused intern is fatal, and its name is STR_NIL
 
 ### at
 
@@ -372,20 +375,20 @@ pub fun diag_flush(p: *Parser, m: usize)
 
 the reading that recorded these is the parse, so they are real. inside an
 enclosing deciding walk they stay in the buffer, because that walk may yet
-lose and take them with it; at the top they go to the sink, in order.
+lose and take them with it. at the top they go to the sink, in order.
 
 ### diag_dnit
 
 ```mach
-pub fun diag_dnit(p: *Parser, alloc: *std.allocator.Allocator)
+pub fun diag_dnit(alloc: *std.allocator.Allocator, p: *Parser)
 ```
 
 free the buffer of pending diagnostics
 
 | Parameter | |
 | :--- | :--- |
-| `p` | the parser |
 | `alloc` | the allocator the buffer grew from, the tree's |
+| `p` | the parser |
 
 ### error_at_current
 
@@ -438,8 +441,7 @@ pub fun error_naming(p: *Parser, k: mach.base.diagnostic.kind.Kind, span: mach.b
 
 an error at `span` whose text fills the one `{}` of `fmt` with the source
 text of `name`. it leaves panic alone, so the reading goes on where it
-stands. the text is released once the store holds its own copy, so it is
-never buffered: a caller reads outside every deciding walk
+stands
 
 ### fatal_oom_at
 
@@ -492,15 +494,15 @@ every level and doubles with depth.
 ### probed_dnit
 
 ```mach
-pub fun probed_dnit(p: *Parser, alloc: *std.allocator.Allocator)
+pub fun probed_dnit(alloc: *std.allocator.Allocator, p: *Parser)
 ```
 
 free the table of positions where the index reading failed
 
 | Parameter | |
 | :--- | :--- |
-| `p` | the parser |
 | `alloc` | the allocator `probed_init` took it from |
+| `p` | the parser |
 
 ### index_reading_failed_here
 
@@ -583,32 +585,28 @@ drop every node pushed since the mark, ending the parse as an internal error whe
 ### sync_to
 
 ```mach
-pub fun sync_to(p: *Parser, k0: mach.front.token.Kind, k1: mach.front.token.Kind, k2: mach.front.token.Kind)
+pub fun sync_to(p: *Parser, k0: mach.front.token.Kind, k1: mach.front.token.Kind)
 ```
 
-skip tokens up to one of the three kinds or the end of input, and leave panic
+skip tokens up to one of the two kinds or the end of input, and leave panic
 
 | Parameter | |
 | :--- | :--- |
 | `p` | the parser |
 | `k0` | a kind to stop at |
 | `k1` | a kind to stop at |
-| `k2` | a kind to stop at |
 
 ### sync_to_body
 
 ```mach
-pub fun sync_to_body(p: *Parser, k0: mach.front.token.Kind, k1: mach.front.token.Kind, k2: mach.front.token.Kind)
+pub fun sync_to_body(p: *Parser)
 ```
 
-skip tokens up to one of the three kinds outside any bracket opened on the way, or the end of input, and leave panic
+skip tokens up to a `;` or `}` outside any bracket opened on the way, or the end of input, and leave panic
 
 | Parameter | |
 | :--- | :--- |
 | `p` | the parser |
-| `k0` | a kind to stop at |
-| `k1` | a kind to stop at |
-| `k2` | a kind to stop at |
 
 ### sync_to_decl
 

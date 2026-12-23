@@ -32,7 +32,7 @@ Uses types from [`mach.base.fail`](../base/fail.md).
 | [`append`](#append) | add an element after the last of an array, in its style: on the same line in a one-line array, and on a line of its own, indented as the last, in one that spans lines |
 | [`drop`](#drop) | remove every element of an array that is the string `value`, each with the separator that joins it to its neighbours, and its line where it stands alone on one |
 | [`replace`](#replace) | rewrite every element of an array that is the string `value` as `literal`, in place |
-| [`heading`](#heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a hunk that begins there; the text's length where none stands above it, and where the line at `at` is a header, which names its own hunk |
+| [`heading`](#heading) | the offset of the table header line above the byte `at` of a manifest's text, the line a diff names beside a hunk that begins there |
 
 ---
 
@@ -69,7 +69,7 @@ last key of its table, opening the table under a header of its own where nothing
 | `text` | the manifest text |
 | `path` | the key's segments, unquoted |
 | `literal` | the value as TOML writes it |
-| **returns** | the new text; a refusal when the text is not TOML, the key names a table a header or dotted keys open, a key it passes through holds no keys, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, the key names a table a header or dotted keys open, a key it passes through holds no keys, or the result would not parse |
 
 ### unset
 
@@ -85,7 +85,7 @@ comments directly above it
 | `a` | owns the returned text and what the edit allocates |
 | `text` | the manifest text |
 | `path` | the key's segments, unquoted |
-| **returns** | the new text; a refusal when the text is not TOML, does not write the key, writes it as an array of tables, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, does not write the key, writes it as an array of tables, or the result would not parse |
 
 ### add_table
 
@@ -100,7 +100,7 @@ open a table under a header of its own, empty, after the last table of its secti
 | `a` | owns the returned text and what the edit allocates |
 | `text` | the manifest text |
 | `path` | the table's segments, unquoted |
-| **returns** | the new text; a refusal when the text is not TOML, already writes the table, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, already writes the table, or the result would not parse |
 
 ### rename_table
 
@@ -116,7 +116,7 @@ rename a table a header opens: rewrite its header and that of every table under 
 | `text` | the manifest text |
 | `from` | the table's segments, unquoted |
 | `to` | the segments it takes |
-| **returns** | the new text; a refusal when the text is not TOML, does not write `from` under a header of its own, already writes `to`, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, does not write `from` under a header of its own, already writes `to`, or the result would not parse |
 
 ### copy_table
 
@@ -133,7 +133,7 @@ of its section. the comments above the blocks stay with the originals
 | `text` | the manifest text |
 | `from` | the table's segments, unquoted |
 | `to` | the segments the copy takes |
-| **returns** | the new text; a refusal as `rename_table` refuses |
+| **returns** | the new text. a refusal as `rename_table` refuses |
 
 ### append
 
@@ -150,7 +150,7 @@ array, and on a line of its own, indented as the last, in one that spans lines
 | `text` | the manifest text |
 | `path` | the array's segments, unquoted |
 | `literal` | the element as TOML writes it |
-| **returns** | the new text; a refusal when the text is not TOML, does not write the array, writes something else under its key, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, does not write the array, writes something else under its key, or the result would not parse |
 
 ### drop
 
@@ -167,7 +167,7 @@ joins it to its neighbours, and its line where it stands alone on one
 | `text` | the manifest text |
 | `path` | the array's segments, unquoted |
 | `value` | the string the elements removed hold |
-| **returns** | the new text; a refusal when the text is not TOML, does not write the array or the element, or the result would not parse |
+| **returns** | the new text. a refusal when the text is not TOML, does not write the array or the element, or the result would not parse |
 
 ### replace
 
@@ -184,7 +184,7 @@ rewrite every element of an array that is the string `value` as `literal`, in pl
 | `path` | the array's segments, unquoted |
 | `value` | the string the elements rewritten hold |
 | `literal` | what each is rewritten as, as TOML writes it |
-| **returns** | the new text, the text itself when no element holds `value`; a refusal when the text is not TOML, does not write the array, or the result would not parse |
+| **returns** | the new text, the text itself when no element holds `value`. a refusal when the text is not TOML, does not write the array, or the result would not parse |
 
 ### heading
 
@@ -193,6 +193,6 @@ pub fun heading(text: str, at: usize) usize
 ```
 
 the offset of the table header line above the byte `at` of a manifest's text, the line a
-diff names beside a hunk that begins there; the text's length where none stands above it, and
+diff names beside a hunk that begins there. the text's length where none stands above it, and
 where the line at `at` is a header, which names its own hunk
 

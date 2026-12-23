@@ -24,7 +24,7 @@ drives a rebuild.
 
 Source: [`src/lsp/hints.mach`](../../../src/lsp/hints.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.project`](project.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -37,8 +37,7 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### inlay_hints
 
 ```mach
-pub fun inlay_hints(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator,
-    docs: *mach.lsp.documents.Store, req_id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun inlay_hints(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/inlayHint for the requested range

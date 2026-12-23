@@ -4,7 +4,7 @@
 
 where dependency management reports while it works. a result (a verb from mach.report.layout's
 table, what it acted on and its fields), a note, a failure the operation goes on
-past, and each remote whose releases it fetches stream to the caller as they happen; `effects`
+past, and each remote whose releases it fetches stream to the caller as they happen. `effects`
 collects a note for each change an operation made before it failed, which the caller shows
 after the failure, so a failed command still names the state it left
 
@@ -24,12 +24,11 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.report.layout`](../r
 | [`said`](#said) | write a result to the sink: verb v, what it acted on, then the n fields at `fields`, each borrowed for the call |
 | [`note`](#note) | write a note to the sink |
 | [`fault`](#fault) | report a failure the operation goes on past |
-| [`stage`](#stage) | the caller opened a stage over the fetches from here, which it expects `n` of, 0 when it cannot count them; the sink counts them as they begin and shows each as an item of that stage |
+| [`stage`](#stage) | the caller opened a stage over the fetches from here, which it expects `n` of, 0 when it cannot count them |
 | [`fetching`](#fetching) | a fetch from the remote at `url` begins |
 | [`fetched`](#fetched) | the fetch from `url` ended after `d` |
-| [`effectf`](#effectf) | keep an effect note formatted as std.format formats it; a note that cannot be kept is dropped, since it only explains a failure already reported |
+| [`effectf`](#effectf) | keep an effect note formatted as std.format formats it |
 | [`notef`](#notef) | a note formatted as std.format formats it, through storage `a` lends for the call |
-| [`discard`](#discard) | a report that keeps nothing, for work that has nothing to say or a test that checks state rather than what is said |
 
 ---
 
@@ -148,7 +147,7 @@ pub fun stage(r: *Report, n: u32)
 ```
 
 the caller opened a stage over the fetches from here, which it expects `n` of, 0 when it cannot
-count them; the sink counts them as they begin and shows each as an item of that stage
+count them. the sink counts them as they begin and shows each as an item of that stage
 
 ### fetching
 
@@ -172,7 +171,7 @@ the fetch from `url` ended after `d`
 pub fun effectf(r: *Report, fmt: str, va: ...)
 ```
 
-keep an effect note formatted as std.format formats it; a note that cannot be kept is
+keep an effect note formatted as std.format formats it. a note that cannot be kept is
 dropped, since it only explains a failure already reported
 
 ### notef
@@ -182,13 +181,4 @@ pub fun notef(r: *Report, a: *std.allocator.Allocator, fmt: str, va: ...)
 ```
 
 a note formatted as std.format formats it, through storage `a` lends for the call
-
-### discard
-
-```mach
-pub fun discard(a: *std.allocator.Allocator) Report
-```
-
-a report that keeps nothing, for work that has nothing to say or a test that checks state
-rather than what is said
 

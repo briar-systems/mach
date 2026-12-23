@@ -8,7 +8,7 @@ the one directory the generator owns, `<dir>/<project id>/`
 every `.mach` file under the project's source root is parsed and nothing more is
 run: no target, no name resolution, no dependency. the document model is built from
 the syntax trees (`mach.tool.doc.build`) and rendered to pages
-(`mach.tool.doc.markdown`); this module reads the files, writes the pages and keeps
+(`mach.tool.doc.markdown`). this module reads the files, writes the pages and keeps
 the directory to them. a page whose text is unchanged is left as it is, and whatever
 the directory holds that this run did not write is removed, a directory left empty
 with it, so a file that is gone takes its page along. nothing outside the directory
@@ -82,5 +82,5 @@ parse every source file of the project at `root` and write its reference under
 | `root` | the project's directory |
 | `leaf` | the directory below `root` the reference's directory is made in, such as `doc` |
 | `out` | what the run did |
-| **returns** | ok; a reported failure when a file does not parse, its diagnostics on `diags`; or the first failure of allocation, or of a file or directory that cannot be read, made, written or removed |
+| **returns** | ok, the user's failure when that directory lies in the source directory or holds it, a reported failure when a file does not parse, its diagnostics on `diags`, or the first failure of allocation, or of a file or directory that cannot be read, made, written or removed |
 

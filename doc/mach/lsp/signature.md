@@ -9,15 +9,14 @@ parse. It fires the moment `(` is typed and again after every comma, when the
 argument list is by definition incomplete, so the enclosing call cannot be
 located by walking the Ast for a call node - there may not be one yet.
 
-The call is found by scanning the text backwards from the cursor for the
-innermost unclosed `(`, tracking nesting and skipping string and character
-literals so a paren inside `"f("` does not open a call. The identifier before
-that paren is the callee, and it resolves through the ordinary symbol pivot;
-commas at that same nesting depth give the active parameter.
+The call is found by walking the buffer's tokens back from the cursor to the
+innermost unclosed `(` that follows a callee, so the text of a comment or a
+literal never opens or closes anything. The callee resolves through the ordinary
+symbol pivot, and commas at that nesting depth give the active parameter.
 
 Source: [`src/lsp/signature.mach`](../../../src/lsp/signature.mach)
 
-Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.md), [`mach.lsp.project`](project.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -30,8 +29,7 @@ Uses types from [`mach.editor`](../editor.md), [`mach.lsp.documents`](documents.
 ### signature_help
 
 ```mach
-pub fun signature_help(ws: *mach.lsp.project.Workspace, es: *mach.editor.EditorSession, alloc: *Allocator,
-    docs: *mach.lsp.documents.Store, req_id: *json.value.Value, params: *json.value.Value, uri: str)
+pub fun signature_help(r: *mach.lsp.request.Request)
 ```
 
 answer textDocument/signatureHelp for the call surrounding the cursor

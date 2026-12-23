@@ -97,10 +97,15 @@ each other: a caller that runs them all checks they write disjoint outputs
 | Parameter | |
 | :--- | :--- |
 | `a` | allocator for the requests |
-| `ps` | the session the manifest was loaded in; owns the plans |
+| `ps` | the session the manifest was loaded in, which owns the plans |
 | `m` | the root manifest |
+| `root` | the project root directory |
+| `cli` | the parsed arguments |
+| `goal` | what to produce, objects or the finished artifact |
+| `mode` | how an artifact axis given no pattern is filled without `--all` |
+| `configure_deps` | also resolve every cell against the realized dependency closure |
 | `unrealized` | what a dependency nothing is realized for is |
-| **returns** | the plans; err from selection, a request, planning or dependency configuration |
+| **returns** | the plans, or the failure of selection, a request, planning or dependency configuration |
 
 ### run
 

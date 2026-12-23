@@ -19,12 +19,12 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.operation`]
 | Functions | |
 | :--- | :--- |
 | [`begin`](#begin) | open an edit: hold the project root open and check its dependency root |
-| [`finish`](#finish) | release the project root; err when closing it fails |
+| [`finish`](#finish) | release the project root, err when closing it fails |
 | [`update`](#update) | `mach dep update`: move one root-declared or transitive identity, or every one under `all`, and write every pin the closure needs into the manifest |
 | [`notes`](#notes) | a resolution's notes, as a command shows them unless --quiet |
 | [`release_range`](#release_range) | the caret range of the release resolution picks for the running compiler for the git dependency `spec` declares, added to the manifest `text` of the operation's project, which need not exist yet |
 | [`change`](#change) | add or remove the [dep] table `spec` describes and realize the closure it leaves |
-| [`apply`](#apply) | add or remove a declaration within an open edit |
+| [`apply`](#apply) | add or remove a declaration within an open edit, a git one added at its resolved range |
 
 ---
 
@@ -72,7 +72,7 @@ open an edit: hold the project root open and check its dependency root
 pub fun finish(edit: *Edit) err[mach.base.fail.Fail]
 ```
 
-release the project root; err when closing it fails
+release the project root, err when closing it fails
 
 ### update
 
@@ -85,7 +85,7 @@ and write every pin the closure needs into the manifest
 
 | Parameter | |
 | :--- | :--- |
-| `op` | the operation, on the project root; a failure may borrow from its session, so the caller shows it before ending either |
+| `op` | the operation, on the project root. a failure may borrow from its session, so the caller shows it before ending either |
 | `all` | move every identity |
 | `name` | the identity to move when not `all` |
 | `quiet` | report no results |
@@ -115,30 +115,29 @@ the update that checks the dependency out
 
 | Parameter | |
 | :--- | :--- |
-| `op` | the operation, on the project root; a failure may borrow from its session, so the caller shows it before ending either |
+| `op` | the operation, on the project root. a failure may borrow from its session, so the caller shows it before ending either |
 | `text` | the project's manifest, as it will be written |
 | `spec` | the dependency, a git source with no ref, and the range to choose in or none for any |
 | `quiet` | report no result |
-| **returns** | the range, `^X.Y.Z`; err naming the failure |
+| **returns** | the range, `^X.Y.Z`, err naming the failure |
 
 ### change
 
 ```mach
 pub fun change(op: *mach.package.closure.Operation, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
-    purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
+    purge: bool, quiet: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 
 add or remove the [dep] table `spec` describes and realize the closure it leaves
 
 | Parameter | |
 | :--- | :--- |
-| `op` | the operation, on the project root; a failure may borrow from its session, so the caller shows it before ending either |
+| `op` | the operation, on the project root. a failure may borrow from its session, so the caller shows it before ending either |
 | `spec` | the table to add, or the name to remove |
 | `name` | the dependency identity |
-| `adding` | add the table; false removes it |
-| `purge` | on remove, delete dep/\<name> as well |
+| `adding` | add the table, false removes it |
+| `purge` | on remove, delete dep/\<name> and the directory of every dependency that leaves the closure with it |
 | `quiet` | report no results |
-| `realize` | realize the closure; false only writes the table |
 | `offline` | fetch nothing |
 | **returns** | err naming the failure, whose effects the operation's report holds |
 
@@ -146,11 +145,10 @@ add or remove the [dep] table `spec` describes and realize the closure it leaves
 
 ```mach
 pub fun apply(edit: *Edit, op: *mach.package.closure.Operation, spec: *mach.manifest.operation.DepTableSpec, name: str, adding: bool,
-    purge: bool, quiet: bool, realize: bool, offline: bool) err[mach.base.fail.Fail]
+    purge: bool, quiet: bool, offline: bool) err[mach.base.fail.Fail]
 ```
 
-add or remove a declaration within an open edit. realize false only declares: the manifest
-gains the table (a git one at its resolved range) and nothing is pinned or realized. a
+add or remove a declaration within an open edit, a git one added at its resolved range. a
 dependency added is realized at its selection, moving one dep/\<id> already holds for a
 requirer, and one removed keeps the pin of an identity the closure still reaches
 

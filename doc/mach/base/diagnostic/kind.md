@@ -12,16 +12,16 @@ select by. a key's leading components name a family, so `vector` selects
 every key under `vector.`. the table is append-only: a row is never removed
 or reordered and its key never changes meaning, and a retired kind keeps its
 row so its key is never reused. only a warning row can be silenced or
-expected; a selection naming an error row is refused rather than read as
+expected. a selection naming an error row is refused rather than read as
 unknown
 
 Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.mach)
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Kind`](#kind) | `def` |  |
-| [`Level`](#level) | `def` |  |
-| [`Spec`](#spec) | `rec` | kind:    the row's own kind, which is its position in the table plus one key:     the dotted key the kind is printed and selected by level:   the severity every diagnostic of the kind is raised at source:  the kind is decided by the source alone, whatever the target, goal          or profile, so an `#[expect]` of it that nothing fulfils is reported retired: nothing raises the kind any more; the row stays so its key is          never given to another kind |
+| [`Kind`](#kind) | `def` | a kind of diagnostic, whose number is stable and whose key a manifest and `#[expect]` name |
+| [`Level`](#level) | `def` | how severe a kind is where nothing selects otherwise |
+| [`Spec`](#spec) | `rec` | kind:    the row's own kind, which is its position in the table plus one key:     the dotted key the kind is printed and selected by level:   the severity every diagnostic of the kind is raised at source:  the kind is decided by the source alone, whatever the target, goal          or profile, so an `#[expect]` of it that nothing fulfils is reported retired: nothing raises the kind any more |
 | [`KindSet`](#kindset) | `rec` | a set of kinds, one bit per kind the table declares |
 | [`Selection`](#selection) | `rec` | what one key or family selects from the table |
 
@@ -36,9 +36,10 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | [`key_of`](#key_of) | the key of `k`, nil for NONE or a kind no row declares |
 | [`named`](#named) | the kind whose key is exactly `key`, retired or not |
 | [`set_make`](#set_make) | an empty set |
+| [`set_add`](#set_add) | add `k` to `s` |
 | [`set_has`](#set_has) | whether `k` is in the set, which a kind no row declares never is |
 | [`set_union`](#set_union) | add every kind of `other` to `s` |
-| [`select`](#select) | the rows `selector` covers; nothing at all when it is unknown |
+| [`select`](#select) | the rows `selector` covers |
 | [`selection_unknown`](#selection_unknown) | the selection covers no live warning or error row |
 | [`selection_is_empty`](#selection_is_empty) | the selection covers no warning row |
 
@@ -554,12 +555,14 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `PROJECT_TERMINAL` | `Kind` | `566` | the terminal `mach project edit` draws on, lost while it ran |
 | `CONVENTION_BOUNDARY` | `Kind` | `567` | a function type in the signature of a platform-convention function or function type that is not platform convention itself |
 | `CONVENTION_WEAK` | `Kind` | `568` | a definition replacing a visible `#[weak]` default under another convention |
-| `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer |
+| `CONVENTION_ADDRESS` | `Kind` | `569` | a cast between a function type mach's convention calls and an address or an integer, a place such a value may meet code of the platform's convention |
 | `EXT_TYPE` | `Kind` | `570` | an `ext fun` parameter or result of a type with no C meaning: a tag, an integer wider than the target's C convention states, or an array by value |
 | `MIGRATE_NOTE` | `Kind` | `571` | what `mach migrate` found and left for the person: a dependency it did not migrate, or the `ext fun` declarations it read as written |
 | `VECTOR_REQUIRED` | `Kind` | `572` | a function that requires its loops vectorized holds one the optimizer left scalar |
 | `PURE_EFFECT` | `Kind` | `573` | a function given to a `#[pure]` function type whose body reads or writes memory past its frame, as mirl's effects inference finds it |
-| `COUNT` | `usize` | `573` |  |
+| `FIN_EACH` | `Kind` | `574` | a `fin` directly in a `$each` body, whose copies are no blocks and so have no exit for it to run at |
+| `COMPTIME_PARAMETER_TYPE` | `Kind` | `575` | an argument to a comptime parameter of a type no comptime parameter holds, as a record or an array |
+| `COUNT` | `usize` | `575` |  |
 
 ## Types
 
@@ -569,11 +572,15 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 pub def Kind: u16
 ```
 
+a kind of diagnostic, whose number is stable and whose key a manifest and `#[expect]` name
+
 ### Level
 
 ```mach
 pub def Level: u8
 ```
+
+how severe a kind is where nothing selects otherwise
 
 ### Spec
 
@@ -592,7 +599,7 @@ key:     the dotted key the kind is printed and selected by
 level:   the severity every diagnostic of the kind is raised at
 source:  the kind is decided by the source alone, whatever the target, goal
          or profile, so an `#[expect]` of it that nothing fulfils is reported
-retired: nothing raises the kind any more; the row stays so its key is
+retired: nothing raises the kind any more. the row stays so its key is
          never given to another kind
 
 ### KindSet
@@ -700,6 +707,14 @@ pub fun set_make() KindSet
 
 an empty set
 
+### set_add
+
+```mach
+pub fun set_add(s: *KindSet, k: Kind)
+```
+
+add `k` to `s`. a kind no row declares is never a member
+
 ### set_has
 
 ```mach
@@ -722,7 +737,7 @@ add every kind of `other` to `s`
 pub fun select(selector: str) Selection
 ```
 
-the rows `selector` covers; nothing at all when it is unknown
+the rows `selector` covers. nothing at all when it is unknown
 
 ### selection_unknown
 

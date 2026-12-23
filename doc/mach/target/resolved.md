@@ -37,7 +37,7 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | [`pie`](#pie) | whether the target's executable is position independent: the linkage the target resolved to |
 | [`summary`](#summary) | mink's failure `f` in mink's words on one line, as diag.summary sets it into another message, copied into `a` |
 | [`refusal`](#refusal) | mink's failure `f` as mach's: an allocation it was refused is the machine's, and anything else the compiler's, in mink's words |
-| [`refused`](#refused-1) | mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words; a failure that refuses no part is mink's own, as `refusal` words it |
+| [`refused`](#refused-1) | mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words |
 | [`spec_of`](#spec_of) | the system and the architecture named `sys` and `arch`, each a row's name, refused as mink refuses them, as a user failure of `kind` |
 | [`dnit`](#dnit) | give back the names a resolved target owns, leaving it with none |
 | [`names_copy`](#names_copy) | a copy of the `n` names at `names`, exactly `n` long, nil for none |
@@ -93,7 +93,7 @@ a target mink resolved and masc checked
 | Field | Type | |
 | :--- | :--- | :--- |
 | `target` | `mink.catalog.target.Target` | mink's resolution, its rows nil where no target is selected. its `ext` and `facts` are cleared, so masc checks the baseline alone, and the names are held in `added` and `facts`, given back where the target is assembled |
-| `added` | `*str` | the names of masc's catalog the target adds over its baseline, a copy of exactly `added_count` the target owns, given back by `dnit`; nil for none |
+| `added` | `*str` | the names of masc's catalog the target adds over its baseline, a copy of exactly `added_count` the target owns, given back by `dnit`. nil for none |
 | `added_count` | `u32` | how many |
 | `facts` | `*str` | the optional facts of its host the target declares its consumer holds, by name, owned as `added` is |
 | `fact_count` | `u32` | how many |
@@ -258,7 +258,7 @@ else the compiler's, in mink's words
 pub fun refused(a: *std.allocator.Allocator, kind: mach.base.diagnostic.kind.Kind, f: mink.base.fail.Fail) mach.base.fail.Fail
 ```
 
-mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words; a
+mink's refusal `f` of a part of a target as a user failure of `kind`, in mink's words. a
 failure that refuses no part is mink's own, as `refusal` words it
 
 ### spec_of

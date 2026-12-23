@@ -7,6 +7,7 @@ resolution, comptime evaluation, attributes, type checking, and doc comments
 
 | Module | |
 | :--- | :--- |
+| [`arms`](arms.md) | the arms of statement `$if` chains a name is bound in, where name resolution cannot tell which arm the build takes |
 | [`asm`](asm.md) | the lexis of an inline-asm body: the instruction set its head names, whose source dialect says where the body's comments and literals lie, and the `{name}` references outside them that bind a local |
 | [`ast`](ast.md) | the syntax tree of one parsed file |
 | [`attribute`](attribute.md) | the attribute registry: one row per attribute the language knows, which every phase reads by id |
@@ -24,12 +25,13 @@ resolution, comptime evaluation, attributes, type checking, and doc comments
 | [`refusal`](refusal.md) | a module refused by a module-scope `$error` |
 | [`resolve`](resolve.md) | name resolution: every name a module spells bound to the symbol it means |
 | [`token`](token.md) | the tokens of the language: their kinds, fixed punctuation spellings and infix precedence |
-| [`transition`](transition.md) | the forms of the previous major and the tables that carry a project across them |
+| [`transition`](transition.md) | the tables that carry a project from the previous major to this one: what `mach migrate` rewrites with |
 
 | Directory | |
 | :--- | :--- |
 | [`ast/`](ast/README.md) | the syntax tree of one parsed file |
 | [`comptime/`](comptime/README.md) | the comptime evaluator: an expression's value under the capabilities of the phase that asks, over the scope it runs in |
+| [`load/`](load/README.md) | module loading: every module a build reaches, its gates decided and its imports bound |
 | [`parser/`](parser/README.md) | the parser's entry: one token stream parsed into a syntax tree, handed back only when the parse completed |
 | [`sema/`](sema/README.md) |  |
 

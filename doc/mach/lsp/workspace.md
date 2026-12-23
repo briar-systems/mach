@@ -10,7 +10,7 @@ not, which makes it the only way to reach a declaration you have not opened.
 
 The search is over what is already loaded. Every root's retained snapshot
 holds each module's parsed Ast and resolve tables, so a query is a walk over
-memory rather than a build; a root that has never been analysed is skipped
+memory rather than a build. a root that has never been analysed is skipped
 rather than loaded, because indexing a workspace on the first keystroke costs
 more than a search is worth. That makes the result set depend on what has
 been opened, which is a real limitation and the case for a syntax-only
@@ -18,7 +18,7 @@ background index.
 
 Source: [`src/lsp/workspace.mach`](../../../src/lsp/workspace.mach)
 
-Uses types from [`mach.lsp.project`](project.md).
+Uses types from [`mach.lsp.request`](request.md).
 
 | Functions | |
 | :--- | :--- |
@@ -31,15 +31,12 @@ Uses types from [`mach.lsp.project`](project.md).
 ### symbols
 
 ```mach
-pub fun symbols(ws: *mach.lsp.project.Workspace, alloc: *Allocator, id_raw: str, query: str)
+pub fun symbols(r: *mach.lsp.request.Request)
 ```
 
 answer workspace/symbol over every loaded root
 
 | Parameter | |
 | :--- | :--- |
-| `ws` | the workspace |
-| `alloc` | request allocator |
-| `id_raw` | the raw JSON request id, consumed here |
-| `query` | the client's query string; empty matches nothing |
+| `r` | the request |
 

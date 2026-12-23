@@ -7,11 +7,10 @@ laying them out, and the occurs and secrecy checks over them
 
 Source: [`src/front/sema/declared.mach`](../../../../src/front/sema/declared.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](../comptime/failure.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.context`](context.md), [`mach.session`](../../session.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](../comptime/failure.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.context`](context.md), [`mach.session.stores`](../../session/stores.md), [`mach.type.kind`](../../type/kind.md).
 
 | Functions | |
 | :--- | :--- |
-| [`seed_builtins`](#seed_builtins) | seed the walk's built-in bindings, of which there are none: it does nothing |
 | [`timed_of`](#timed_of) | the constant-time mode `#[constant_time]` gives a declaration |
 | [`fun_value_type`](#fun_value_type) | the type of a function's value, its signature marked with the mode the function is declared constant time in, so it converts to a function type marked no stronger, and an `ext` function's marked `#[pure]` where it states that |
 | [`alias_type`](#alias_type) | the type an alias names for its written type: the function type marked with the mode its `#[constant_time]` states, its `#[convention]` and its `#[pure]`, the one alias that is not the type it is written as, else the written type itself |
@@ -22,7 +21,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`infer_nominal`](#infer_nominal) | the nominal type a record declaration declares, interned under this module and elaborated |
 | [`infer_nominal_uni`](#infer_nominal_uni) | the nominal type a union declaration declares, interned under this module and elaborated |
 | [`elaborate_nominal`](#elaborate_nominal) | build and publish the field table and decorations of nominal `ty` from its declaration, once |
-| [`ensure_layout_ready`](#ensure_layout_ready) | elaborates every nominal `tid` holds by value, each once; the name of a nominal whose layout is still being decided when it is reached again, nil otherwise |
+| [`ensure_layout_ready`](#ensure_layout_ready) | elaborates every nominal `tid` holds by value, each once |
+| [`ready`](#ready) | whether `tid` can be measured for an open array's length, elaborated here first (type_query.LengthRule) |
 | [`prepare_nominal_recipe`](#prepare_nominal_recipe) | make sure this module's nominal `ty` has a complete field table, elaborating it when it has none |
 | [`resolve_type_query`](#resolve_type_query) | answer the type query `which` about type `tid` for a comptime evaluation in this walk |
 | [`answer_type_query`](#answer_type_query) | answer the type query `which` about type `tid`: whether it is secret, holds a secret, is a record, union, tag, pointer, integer or float, or its spelling |
@@ -33,9 +33,10 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`check_uni_secrecy_all`](#check_uni_secrecy_all) | check the secrecy agreement of overlapping variants in every union this module declares, named or anonymous |
 | [`declared_align`](#declared_align) | the alignment `d` declares, zero when it declares none or a refused one, which is reported here for a type, a function and a global alike |
 | [`intrinsic_operand_type`](#intrinsic_operand_type) | the type a comptime intrinsic's type argument names: a `$fields` field's type or a type node |
-| [`resolve_type_ref`](#resolve_type_ref) | the type type node `tid` names, memoized per node except where it names a `$fields` field type |
+| [`resolve_type_ref`](#resolve_type_ref) | the type type node `tid` names, memoized per node except where it reads a comptime local, whose value each frame binds afresh, or a name a `$if` arm may bind, which the walk of its body settles |
 | [`type_for_symbol`](#type_for_symbol) | the type a symbol written bare in type position names: a primitive, a vector, a type parameter, a nominal, an alias, or an imported type |
 | [`def_underlying`](#def_underlying) | the type the alias `sym` stands for: its definition resolved, the target's layout for a bodyless `#[abi_type]`, a handle for any other bodyless `def`, or the type another module published |
+| [`instantiate_spelled`](#instantiate_spelled) | the instance of generic `sym` the type arguments written after its name spell |
 | [`resolve_type_anon`](#resolve_type_anon) | the anonymous record or union type a type node spells, keyed by its fields, with its field table |
 | [`ptr_to`](#ptr_to) | the pointer type to `base` |
 | [`prim_or_error`](#prim_or_error) | the primitive type of kind `kind`, TYPE_ERROR when there is none |
@@ -46,19 +47,6 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 ---
 
 ## Functions
-
-### seed_builtins
-
-```mach
-pub fun seed_builtins(sc: *mach.front.sema.context.SemaContext) err[mach.base.fail.Fail]
-```
-
-seed the walk's built-in bindings, of which there are none: it does nothing
-
-| Parameter | |
-| :--- | :--- |
-| `sc` | the walk |
-| **returns** | always ok |
 
 ### timed_of
 
@@ -164,7 +152,7 @@ parameter that holds a secret is reported
 ### infer_nominal
 
 ```mach
-pub fun infer_nominal(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, name_span: mach.base.source.Span, r: *mach.front.ast.decl.DeclRec, kind: mach.type.kind.TypeKind) mach.type.kind.TypeId
+pub fun infer_nominal(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, name_span: mach.base.source.Span, r: *mach.front.ast.decl.DeclRec) mach.type.kind.TypeId
 ```
 
 the nominal type a record declaration declares, interned under this module and elaborated
@@ -175,13 +163,12 @@ the nominal type a record declaration declares, interned under this module and e
 | `did` | the declaration |
 | `name_span` | the declared name |
 | `r` | the record's syntax |
-| `kind` | the nominal's type kind |
 | **returns** | the type, or TYPE_ERROR when interning fails, which fails the phase as internal |
 
 ### infer_nominal_uni
 
 ```mach
-pub fun infer_nominal_uni(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, name_span: mach.base.source.Span, u: *mach.front.ast.decl.DeclUni, kind: mach.type.kind.TypeKind) mach.type.kind.TypeId
+pub fun infer_nominal_uni(sc: *mach.front.sema.context.SemaContext, did: mach.front.ast.id.DeclId, name_span: mach.base.source.Span, u: *mach.front.ast.decl.DeclUni) mach.type.kind.TypeId
 ```
 
 the nominal type a union declaration declares, interned under this module and elaborated
@@ -192,7 +179,6 @@ the nominal type a union declaration declares, interned under this module and el
 | `did` | the declaration |
 | `name_span` | the declared name |
 | `u` | the union's syntax |
-| `kind` | the nominal's type kind |
 | **returns** | the type, or TYPE_ERROR when interning fails, which fails the phase as internal |
 
 ### elaborate_nominal
@@ -221,8 +207,17 @@ walk reached it
 pub fun ensure_layout_ready(sc: *mach.front.sema.context.SemaContext, tid: mach.type.kind.TypeId) mach.base.intern.StrId
 ```
 
-elaborates every nominal `tid` holds by value, each once; the name of a nominal whose
+elaborates every nominal `tid` holds by value, each once. the name of a nominal whose
 layout is still being decided when it is reached again, nil otherwise
+
+### ready
+
+```mach
+pub fun ready(reader: ptr, tid: mach.type.kind.TypeId) bool
+```
+
+whether `tid` can be measured for an open array's length, elaborated here first
+(type_query.LengthRule)
 
 ### prepare_nominal_recipe
 
@@ -256,7 +251,7 @@ answer the type query `which` about type `tid` for a comptime evaluation in this
 ### answer_type_query
 
 ```mach
-pub fun answer_type_query(s: *mach.session.Session, tid: u32, which: u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail]
+pub fun answer_type_query(s: *mach.session.stores.Stores, tid: u32, which: u8) res[opt[mach.front.comptime.value.CTValue], mach.front.comptime.failure.EvalFail]
 ```
 
 answer the type query `which` about type `tid`: whether it is secret, holds a secret, is a
@@ -265,7 +260,7 @@ every shape query
 
 | Parameter | |
 | :--- | :--- |
-| `s` | the session holding the types |
+| `s` | the stores holding the types |
 | `tid` | the type asked about |
 | `which` | the query, as `comptime_capability.TYPE_QUERY_*` |
 | **returns** | the answer, none for a nil or error type or one that waits on a type parameter, or the failure: a refused spelling under its own kind, anything else internal |
@@ -273,10 +268,18 @@ every shape query
 ### offset_of_member_index
 
 ```mach
-pub fun offset_of_member_index(sc: *mach.front.sema.context.SemaContext, c: *mach.front.ast.expr.ExprCall, owner: mach.type.kind.TypeId, span: mach.base.source.Span, silent: bool) res[opt[u32], mach.base.fail.Fail]
+pub fun offset_of_member_index(sc: *mach.front.sema.context.SemaContext, c: *mach.front.ast.expr.ExprCall, owner: mach.type.kind.TypeId, span: mach.base.source.Span) res[opt[u32], mach.base.fail.Fail]
 ```
 
 the member named by `$offset_of(T, m)`: a record field, or a tag case that owns a payload
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `c` | the call |
+| `owner` | the type `T` names |
+| `span` | where a refusal of the owner's fields is reported |
+| **returns** | the member's index, none with its refusal reported, or the failure reading the call |
 
 ### field_offset
 
@@ -303,7 +306,7 @@ the value of layout intrinsic call `eid` for a comptime evaluation in this walk
 ### check_occurs_all
 
 ```mach
-pub fun check_occurs_all(sc: *mach.front.sema.context.SemaContext) err[mach.base.fail.Fail]
+pub fun check_occurs_all(sc: *mach.front.sema.context.SemaContext)
 ```
 
 report every field or case of this module's records, unions and tags that holds its own type
@@ -312,12 +315,11 @@ by value
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| **returns** | the failure when the scratch table cannot be allocated, which also fails the phase |
 
 ### check_uni_secrecy_all
 
 ```mach
-pub fun check_uni_secrecy_all(sc: *mach.front.sema.context.SemaContext) err[mach.base.fail.Fail]
+pub fun check_uni_secrecy_all(sc: *mach.front.sema.context.SemaContext)
 ```
 
 check the secrecy agreement of overlapping variants in every union this module declares, named
@@ -326,7 +328,6 @@ or anonymous
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| **returns** | the failure when the scratch table cannot be allocated, which also fails the phase |
 
 ### declared_align
 
@@ -350,7 +351,7 @@ the type a comptime intrinsic's type argument names: a `$fields` field's type or
 | `sc` | the walk |
 | `eid` | the argument expression |
 | `span` | where a refusal is reported |
-| **returns** | the type, or TYPE_ERROR when it is refused or was not parsed as a type |
+| **returns** | the type, or TYPE_ERROR when it is refused or waits for the frame that binds what it reads |
 
 ### resolve_type_ref
 
@@ -358,7 +359,8 @@ the type a comptime intrinsic's type argument names: a `$fields` field's type or
 pub fun resolve_type_ref(sc: *mach.front.sema.context.SemaContext, tid: mach.front.ast.id.TypeId) mach.type.kind.TypeId
 ```
 
-the type type node `tid` names, memoized per node except where it names a `$fields` field type.
+the type type node `tid` names, memoized per node except where it reads a comptime local, whose
+value each frame binds afresh, or a name a `$if` arm may bind, which the walk of its body settles.
 what a memoized node reports it reports the first time, whatever walk reached it
 
 | Parameter | |
@@ -401,10 +403,27 @@ alias that reaches itself is reported
 | `span` | where a cycle is reported |
 | **returns** | the type, or TYPE_ERROR when it is refused |
 
+### instantiate_spelled
+
+```mach
+pub fun instantiate_spelled(sc: *mach.front.sema.context.SemaContext, sym: *mach.front.resolve.Symbol, args_start: u32, args_len: u32, span: mach.base.source.Span) mach.type.kind.TypeId
+```
+
+the instance of generic `sym` the type arguments written after its name spell
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `sym` | the generic record, union or tag |
+| `args_start` | the first argument in the type id table |
+| `args_len` | how many arguments |
+| `span` | where the use stands, for diagnostics |
+| **returns** | the instance, or TYPE_ERROR when an argument names a deferred name or waits for the frame that types it, or the instantiation fails |
+
 ### resolve_type_anon
 
 ```mach
-pub fun resolve_type_anon(sc: *mach.front.sema.context.SemaContext, tid: mach.front.ast.id.TypeId, fields_start: u32, fields_len: u32, kind: mach.type.kind.TypeKind) mach.type.kind.TypeId
+pub fun resolve_type_anon(sc: *mach.front.sema.context.SemaContext, fields_start: u32, fields_len: u32, kind: mach.type.kind.TypeKind) mach.type.kind.TypeId
 ```
 
 the anonymous record or union type a type node spells, keyed by its fields, with its field table
@@ -412,7 +431,6 @@ the anonymous record or union type a type node spells, keyed by its fields, with
 | Parameter | |
 | :--- | :--- |
 | `sc` | the walk |
-| `tid` | the type node |
 | `fields_start` | its first field |
 | `fields_len` | how many fields |
 | `kind` | TYPE_REC or TYPE_UNI |

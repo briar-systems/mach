@@ -18,12 +18,13 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.manifest.version`](.
 | [`Need`](#need) | `rec` | `who` names the requirer a diagnostic attributes a root need to: the root itself ("" reads as the problem's root) or the chain of a dependency that declared the range, since every requirer's range takes part in the root's problem |
 | [`ReleaseNeeds`](#releaseneeds) | `rec` | what a release asks for: the compiler range its manifest states ("" for none, and `mach_range` it parsed, none for none) and its dependencies selected by version range |
 | [`Lock`](#lock) | `rec` | a preferred version, kept while it still satisfies every requirement (`update <name>`) |
-| [`Problem`](#problem) | `rec` | fixed ids are identities the root, or a dependency it reaches by ref or path, selects by ref or path: that selection overrides them, so no requirement on them takes part in resolution |
+| [`Fixed`](#fixed) | `rec` | an identity the root, or a dependency it reaches by ref or path, selects by ref or path: that selection overrides it, so no requirement on it takes part in resolution |
+| [`Problem`](#problem) | `rec` | fixed identities take no part in resolution |
 | [`Choice`](#choice) | `rec` | the release resolution selected for one identity, its texts owned by the caller's allocator |
 
 | Functions | |
 | :--- | :--- |
-| [`resolve`](#resolve) | the selected release of every identity the root reaches, allocated in `a`; the solver's scratch arena grows from `a` and returns to it |
+| [`resolve`](#resolve) | the selected release of every identity the root reaches, allocated in `a` |
 
 ---
 
@@ -44,7 +45,8 @@ pub rec Need {
 `who` names the requirer a diagnostic attributes a root need to: the root itself
 ("" reads as the problem's root) or the chain of a dependency that declared the
 range, since every requirer's range takes part in the root's problem. `range` is the range
-as written and `admits` it parsed where it entered, borrowing from it
+as written, "" for an identity the root adds with no range, and `admits` it parsed where it
+entered, borrowing from it
 
 ### ReleaseNeeds
 
@@ -77,6 +79,28 @@ pub rec Lock {
 
 a preferred version, kept while it still satisfies every requirement (`update <name>`)
 
+### Fixed
+
+```mach
+pub rec Fixed {
+    id:  str;
+    by:  str;
+    who: str;
+    own: bool;
+}
+```
+
+an identity the root, or a dependency it reaches by ref or path, selects by ref or path: that
+selection overrides it, so no requirement on it takes part in resolution. the resolver reads
+the id alone
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `id` | `str` | the dependency identity |
+| `by` | `str` | the selection as written, `ref "..."` or `path "..."` |
+| `who` | `str` | the chain of the project that declares it, the root's id for the root |
+| `own` | `bool` | whether the root declares it |
+
 ### Problem
 
 ```mach
@@ -84,7 +108,7 @@ pub rec Problem {
     root:        str;
     needs:       *Need;
     need_count:  u32;
-    fixed:       *str;
+    fixed:       *Fixed;
     fixed_count: u32;
     compiler:    str;
     lowest:      bool;
@@ -95,8 +119,7 @@ pub rec Problem {
 }
 ```
 
-fixed ids are identities the root, or a dependency it reaches by ref or path, selects by ref
-or path: that selection overrides them, so no requirement on them takes part in resolution.
+fixed identities take no part in resolution.
 a floor is the release an identity is pinned at, `range` its version and `admits` the
 releases below it, none of which resolution picks
 
@@ -131,6 +154,6 @@ pub fun resolve(a: *std.allocator.Allocator, src: *mach.package.source.Releases,
     problem: *Problem) res[Vector[Choice], mach.base.fail.Fail]
 ```
 
-the selected release of every identity the root reaches, allocated in `a`;
+the selected release of every identity the root reaches, allocated in `a`.
 the solver's scratch arena grows from `a` and returns to it
 
