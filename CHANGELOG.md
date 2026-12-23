@@ -11,7 +11,7 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [8.24.0] - 2026-12-22
 
-mach takes mirl 0.35.0, masc 0.10.1, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
+mach takes mirl 0.35.1, masc 0.10.1, mink 0.11.0 and mach-std 11.0.0. This release is mostly fixes: wrong code, wrong results at compile time, builds and commands that could delete or overwrite files they did not make, constant-time checks that could be passed, and a language server that could edit or answer from stale or partial information. It also adds tags in shaders, unary minus on vectors, array lengths over type parameters and constants that name a generic instance.
 
 **Refused now, accepted before.**
 
@@ -104,6 +104,7 @@ Compile time and the front end:
 
 Code generation:
 
+- mirl 0.35.1: a program compiles to the same bytes on every host. Storing a large record or tag could leave it in memory, in slower code, on a host with 16 KiB memory pages, as a Mac with Apple silicon has, where every other host kept it in registers.
 - mirl 0.35.0: an optimized x86-64 or AArch64 build could sum the old value of an element that a vectorised loop had stored and then loaded in the same trip.
 - mirl 0.35.0: other wrong code, mostly in optimized builds. A loop bounded below its start could run billions of trips. A product reduced in a loop with two entries could be wrong. A pair of masked shifts joined by `^` or `+` became a rotate. Widening half a vector narrower than a register gave garbage, as did widening to lanes four or more times as wide on AArch64. A spill inside an x86-64 expansion could drop the upper bits of a float to unsigned conversion or a per-lane shift. A branch written on a tag's case could read an empty register. One value passed twice to a call could share one stack slot. A narrow index or copy length could be read with the wrong sign. An `i128` `atomic.nand` left the high word unchanged. Loads could be moved across a relaxed atomic or joined across a fence, and two volatile loads could become one.
 - mirl 0.35.0: on x86-64 and AArch64, a C `bool` parameter or result was read as the whole register, so a false one with junk above its byte, which the convention allows, could be taken as true.
