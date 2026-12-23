@@ -26,7 +26,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | Functions | |
 | :--- | :--- |
 | [`init`](#init) | an empty memo of a compiler |
-| [`dnit`](#dnit) | release a memo's entries and index |
+| [`dnit`](#dnit) | release a memo's entries |
 | [`lookup`](#lookup) | the surface digests remembered for a text |
 | [`record`](#record) | remember the digests of a text, under its digest |
 | [`load`](#load) | the memo stored at `file` |
@@ -66,8 +66,7 @@ what a source text digests to (compile/surface)
 pub rec Memo {
     alloc:    *std.allocator.Allocator;
     compiler: [32]u8;
-    entries:  Vector[Entry];
-    index:    std.collections.map.Map[u64, u32];
+    entries:  std.collections.ordered_map.OrderedMap[u64, Entry];
     dirty:    bool;
 }
 ```
@@ -76,10 +75,9 @@ the digest memo of one compiler identity
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `alloc` | `*std.allocator.Allocator` | the allocator holding the entries and the index |
+| `alloc` | `*std.allocator.Allocator` | the allocator holding the entries |
 | `compiler` | `[32]u8` | the digest of the compiler whose memo this is |
-| `entries` | `Vector[Entry]` | the remembered digests in the order they were added |
-| `index` | `std.collections.map.Map[u64, u32]` | each entry's index key to its position |
+| `entries` | `std.collections.ordered_map.OrderedMap[u64, Entry]` | the remembered digests by index key, in the order they were added |
 | `dirty` | `bool` | an entry was added since the memo was read or stored |
 
 ## Functions
@@ -104,7 +102,7 @@ an empty memo of a compiler
 pub fun dnit(m: *Memo)
 ```
 
-release a memo's entries and index
+release a memo's entries
 
 | Parameter | |
 | :--- | :--- |
