@@ -9,7 +9,17 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.2] - 2026-12-23
+
+mach takes mirl 0.35.3.
+
+### Fixed
+
+- A release build no longer fails with `compiler.internal`, "a pass failed on the module 'thread'" and a value "which still has uses". 8.24.0 refused some correct functions that hold a local array and test the same values more than once, among them one in mach-acme, which stopped hedge and graft from building.
+
 ## [8.24.1] - 2026-12-23
+
+Tagged and not published. 8.24.2 is the first release with this change.
 
 ### Fixed
 
