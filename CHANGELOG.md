@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.4] - 2026-12-23
+
+mach takes mirl 0.35.5, masc 0.10.3, mink 0.11.2 and mach-std 11.1.0.
+
+### Changed
+
+- The compiler finds its symbol names, template instances and cached results through std's `Index` and `OrderedMap`, in place of indexes it kept by hand. It gives the same code as before, in 0.4% fewer instructions when it builds itself (#5516).
+
+### Fixed
+
+- Using a module's `pub var` from another module no longer fails with `compiler.internal` and "current canonical definition is ambiguous" where one of that module's functions has a local `var` of the same name. A `pub val` beside a local `val` failed the same way (#5514).
+
 ## [8.24.3] - 2026-12-23
 
 mach takes mirl 0.35.4 and mach-std 11.0.2.
