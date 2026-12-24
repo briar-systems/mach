@@ -9,6 +9,18 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.6] - 2026-12-24
+
+mach takes mirl 0.35.6, masc 0.10.4, mink 0.11.3 and mach-std 11.6.0.
+
+### Changed
+
+- A loop that writes `:>` of a secret as it stores it is vectorised, as a cipher's `out[i] = (text[i] ^ key[i]):>u64` is, in and out of constant-time functions. Such loops stayed scalar. One that only copies becomes a copy outside constant-time functions. A constant-time loop that can leave early stays scalar where it holds a `:>`, since the elements past the exit would be made public (briar-systems/mirl#1507).
+
+### Fixed
+
+- A constant-time function with a call or a `:>` in a branch that a constant decides no longer fails with `secret.unverifiable` on riscv64 without optimisation (briar-systems/mirl#1509).
+
 ## [8.24.5] - 2026-12-23
 
 mach takes mach-git 0.8.0 and mach-fetch 0.3.0.
