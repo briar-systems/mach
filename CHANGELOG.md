@@ -9,6 +9,15 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.7] - 2026-12-25
+
+mach takes mirl 0.35.7, masc 0.10.5, mink 0.11.4 and mach-std 11.10.0, and for its downloads mach-git 0.9.0, mach-fetch 0.4.0, mach-tls 0.21.0 and mach-crypto 0.31.2.
+
+### Fixed
+
+- `mach dep pull` no longer fails with `this process could not open the network loop https sources run on` when nothing is wrong with the network. It depended on what the memory for the loop had held before, so a project could fail every time (#5525).
+- A generic function that indexes one module constant with a field read from another, as `LONG[GS[n].start]` does, builds when another module uses it. It was an internal error (#5522).
+
 ## [8.24.6] - 2026-12-24
 
 mach takes mirl 0.35.6, masc 0.10.4, mink 0.11.3 and mach-std 11.6.0.
