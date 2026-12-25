@@ -19,6 +19,9 @@ set -eu
 
 err() { echo "install.sh: $*" >&2; exit 1; }
 
+# curl, trying again up to five times after an answer that may pass, as a 503. a missing file fails at once
+fetch() { curl -fsSL --retry 5 "$@"; }
+
 # the newest release tag on stdin satisfying range $1, in mach's range grammar and
 # semver precedence (src/manifest/version.mach). exits 2 with a reason on a bad range
 newest_satisfying() {
@@ -115,9 +118,9 @@ release_tags() {
     page=1
     while :; do
         if [ -n "${GITHUB_TOKEN:-}" ]; then
-            body="$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$api&page=$page")" || return 1
+            body="$(fetch -H "Authorization: Bearer $GITHUB_TOKEN" "$api&page=$page")" || return 1
         else
-            body="$(curl -fsSL "$api&page=$page")" || return 1
+            body="$(fetch "$api&page=$page")" || return 1
         fi
         tags="$(printf '%s\n' "$body" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')"
         [ -n "$tags" ] || return 0
@@ -162,7 +165,7 @@ main() {
             *) tag="v$version" ;;
         esac
     else
-        tag="$(curl -fsSI "$base/latest" | tr -d '\r' | grep -i '^location:' | sed 's|.*/tag/||')"
+        tag="$(curl -fsSI --retry 5 "$base/latest" | tr -d '\r' | grep -i '^location:' | sed 's|.*/tag/||')"
         [ -n "$tag" ] || err "could not resolve the latest release tag"
     fi
     version="${tag#v}"
@@ -203,8 +206,8 @@ EOF
     trap 'rm -rf "$tmp"' EXIT
 
     printf '\ndownloading %s...\n' "$archive"
-    curl -fsSL -o "$tmp/$archive" "$base/download/$tag/$archive"
-    curl -fsSL -o "$tmp/SHA256SUMS" "$base/download/$tag/SHA256SUMS" || err "could not download SHA256SUMS for $tag"
+    fetch -o "$tmp/$archive" "$base/download/$tag/$archive"
+    fetch -o "$tmp/SHA256SUMS" "$base/download/$tag/SHA256SUMS" || err "could not download SHA256SUMS for $tag"
 
     printf 'verifying %s...\n' "$archive"
     want="$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")"
