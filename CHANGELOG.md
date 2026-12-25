@@ -9,6 +9,19 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.8] - 2026-12-25
+
+mach takes mirl 0.35.8.
+
+### Changed
+
+- A cast of `f32` lanes to `f64`, as `f32x4::f64x4`, is one instruction for each vector it gives on x86-64, AArch64 and RISC-V, where it was one scalar conversion a lane. A loop that widens `f32` to `f64` is vectorised (briar-systems/mirl#1472).
+- Taking the low half of a vector emits no shuffle or extract on AVX2, AVX-512, AArch64 and RISC-V (briar-systems/mirl#1472).
+
+### Fixed
+
+- The installers try a download again after an answer that may pass, as a 503 from GitHub, where one failed the install (#5527).
+
 ## [8.24.7] - 2026-12-25
 
 mach takes mirl 0.35.7, masc 0.10.5, mink 0.11.4 and mach-std 11.10.0, and for its downloads mach-git 0.9.0, mach-fetch 0.4.0, mach-tls 0.21.0 and mach-crypto 0.31.2.
