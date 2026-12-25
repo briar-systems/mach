@@ -23,6 +23,21 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 }
 
+# the output of a request, tried again up to five times after an answer that may pass, as a 503.
+# a missing file fails at once
+function Invoke-Retried([scriptblock]$request) {
+    for ($try = 0; ; $try++) {
+        try {
+            return & $request
+        } catch {
+            # a method's exception wraps the one that holds the response
+            $answer = $_.Exception.GetBaseException().Response
+            if ($try -ge 5 -or -not $answer -or [int]$answer.StatusCode -notin 408, 429, 500, 502, 503, 504) { throw }
+        }
+        Start-Sleep -Seconds ([math]::Pow(2, $try))
+    }
+}
+
 $base = if ($env:MACH_BASE_URL) { $env:MACH_BASE_URL } else { 'https://github.com/briar-systems/mach/releases' }
 $target = if ($env:MACH_TARGET) {
     $env:MACH_TARGET
@@ -135,7 +150,7 @@ function Resolve-Range([string]$text) {
     for ($page = 1; ; $page++) {
         try {
             # piping enumerates the array, which windows powershell 5.1 returns as one object
-            $releases = @(Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/briar-systems/mach/releases?per_page=100&page=$page" | ForEach-Object { $_ })
+            $releases = @(Invoke-Retried { Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/briar-systems/mach/releases?per_page=100&page=$page" } | ForEach-Object { $_ })
         } catch {
             $hint = if ($env:GITHUB_TOKEN) { 'check that GITHUB_TOKEN is valid' } else { 'set GITHUB_TOKEN if rate limited' }
             throw "install.ps1: could not list mach releases from the GitHub API to resolve $text; $hint"
@@ -164,10 +179,12 @@ if ($env:MACH_VERSION -and $env:MACH_VERSION -match '^[\^~<>=]') {
     # HttpClient it replaces needed System.Net.Http, absent by default on
     # windows powershell 5.1 (#3086). a redirect status is not an error to
     # GetResponse, so the Location header comes back without an exception.
-    $req = [System.Net.WebRequest]::CreateHttp("$base/latest")
-    $req.Method = 'HEAD'
-    $req.AllowAutoRedirect = $false
-    $resp = $req.GetResponse()
+    $resp = Invoke-Retried {
+        $req = [System.Net.WebRequest]::CreateHttp("$base/latest")
+        $req.Method = 'HEAD'
+        $req.AllowAutoRedirect = $false
+        $req.GetResponse()
+    }
     try {
         $loc = $resp.Headers['Location']
         if (-not $loc) { throw 'install.ps1: could not resolve the latest release tag' }
@@ -217,8 +234,8 @@ try {
     # scriptblock keeps the preference change out of the caller's session
     & {
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/download/$tag/$archive" -OutFile (Join-Path $tmp $archive)
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/download/$tag/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
+        Invoke-Retried { Invoke-WebRequest -UseBasicParsing -Uri "$base/download/$tag/$archive" -OutFile (Join-Path $tmp $archive) }
+        Invoke-Retried { Invoke-WebRequest -UseBasicParsing -Uri "$base/download/$tag/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS') }
     }
 
     Write-Host "verifying $archive..."
