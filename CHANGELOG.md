@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.9] - 2026-12-26
+
+mach takes mirl 0.35.9.
+
+### Fixed
+
+- Wrong code in optimised RISC-V builds: a constant moved out of a loop could land inside a call ahead of the loop, and the call went to a wrong address. std's `sleep` was compiled so on riscv32, where `--emit asm` refused it (#5531).
+- Wrong code: a loop entered by the default edge of a switch that became a jump table could read a constant before it was set (briar-systems/mirl#1516).
+- A `#[constant_time]` function that returns a large record with public fields after its secret ones builds on AArch64, where it was refused as `secret.unverifiable` (#5530).
+
 ## [8.24.8] - 2026-12-25
 
 mach takes mirl 0.35.8.
