@@ -259,7 +259,7 @@ Only `mach build` reports it, when the walk of the machine code finds what the s
 ## Memory
 
 - `x = 0` on a register-held `^` local is not a wipe. `$zeroize(p, count)` zeroes `count` values at `p` (`*T` of any secrecy, no cast), and no pass removes, narrows or merges it or makes it a `memset` call. A secret `count` is `secret.variable_latency`.
-- Any other store through a pointer that escapes the function survives too, marked or not.
+- No other store is a wipe. Release removes a loop of zeros into secret memory that nothing reads afterwards.
 - Stack slots, spills and registers are not wiped on return. Wipe long-lived buffers yourself.
 - A value of a type holding a secret has its padding zeroed when built, and copies move it whole. A public value's padding and a union's or tag's unused bytes may hold an old secret, so write and send records member by member.
 - The check types those bytes as declared: a constant-time function that reads a union member other than the last written builds, and may branch on a stale secret.

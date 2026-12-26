@@ -974,9 +974,9 @@ release when the target is dead afterwards. A kept fill never lowers to an exter
 preemptible `memset`, and its length and timing rest on the size of the target alone,
 so a secret `count` is refused.
 
-Wiping a secret is only useful if the wipe survives to run. That guarantee exists,
-but it is **not** provided by `#[constant_time]`, and it is scoped more broadly than the
-attribute is.
+Wiping a secret is only useful if the wipe survives to run, and `$zeroize` is the
+only write that promises to. The guarantee is on the write and needs no attribute: it
+is not provided by `#[constant_time]`, and it holds in a function that carries none.
 
 A store states the secrecy of the storage it writes from the place's type, never
 from its value: secret where the type holds a secret, public where it holds none.
@@ -987,14 +987,18 @@ into secret storage, the shape a wipe takes, writes a public value. A copy is ma
 the bytes it moves are secret, and the zeroing fill that clears a secret aggregate's
 padding writes zeros and is not marked. A constant-time function's copy or fill of a
 secret needs a length known at compile time, and one whose length is known only at run
-time is refused at the copy or fill on every target, a `$zeroize` excepted. What keeps a wipe in place is that no pass
-removes a store, and that a `$zeroize` is a kept fill, which no pass may remove even
-once one does, keyed on the write, not on any attribute, so:
+time is refused at the copy or fill on every target, a `$zeroize` excepted.
+
+**What it does not cover.** Any other store, whatever the secrecy of the storage it
+writes. An optimized build removes a store nothing reads again, and storing zeros
+through a `*^T` is no exception. A loop like this one keeps its stores only while
+something may still read the memory. Called on a local that is dead afterwards and
+expanded in place, it leaves the secret on the stack:
 
 ```mach
 use std.types.size.usize;
 
-# no attribute: the wipe is protected anyway
+# not a wipe: an optimized build may remove every store
 fun clear(p: *^u8, n: usize) {
     var i: usize = 0;
     for (i < n) {
@@ -1002,30 +1006,16 @@ fun clear(p: *^u8, n: usize) {
         i    = i + 1;
     }
 }
+
+# a wipe
+fun wipe(p: *^u8, n: usize) {
+    $zeroize(p, n);
+}
 ```
 
-**What it covers.** Memory, reached through a pointer that escapes the function, the
-shape `crypto.ct.zeroize` has. Such a store cannot be promoted out of memory.
-
-**What it does not cover.** A value the compiler keeps in a **register**. Writing to a
-promoted local is not a memory write, so wiping one is not preserved:
-
-```mach fragment
-var x: ^u8 = k;
-x = 0;          # NOT guaranteed: `x` may never have been in memory
-```
-
-Adding `#[constant_time]` does not change this: the wipe is outside the memory-address
-leakage model rather than an exception within it. To wipe reliably, write through a
-pointer whose target is memory the compiler cannot promote away, which is what the
-standard library's `zeroize` does. Settled: the wipe guarantee is memory-scoped; secret register lifetimes are outside
-it.
-
-**Today the guarantee holds trivially.** mach has no dead-store elimination, so
-nothing removes a store: an entirely dead fill of a *public* local also survives at
-release. The guarantee becomes load-bearing only if such a pass is added: a kept
-fill holds that pass to it, and a plain store into secret storage carries the
-secret statement of the place it writes, which such a pass would have to honour.
+A value the compiler keeps in a **register** is outside it too, as the guarantee is
+of memory. Assigning zero to a local wipes nothing, and `$zeroize` of one clears its
+memory and no register that held a copy.
 
 What a target offers is read at the `#[constant_time]` mark from masc's instruction
 set for the target's architecture, which says whether its rows classify their

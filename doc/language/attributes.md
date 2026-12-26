@@ -990,10 +990,10 @@ found or where the construct cannot be modelled. See
 what is refused.
 
 The **zeroizing-write** guarantee is *not* one of the attribute's obligations,
-and describing it as one understates it. It rests on the write, not on any
-attribute: no pass removes a store, and `$zeroize` is a kept fill no pass may
-remove, so a zeroizing wipe is protected in a function carrying no
-`#[constant_time]` at all. See [secrecy.md](secrecy.md#the-zeroizing-write-guarantee)
+and it needs no attribute. It is the guarantee of one operation: `$zeroize` is a kept
+fill that no pass may remove, in any function. No other store has it, and an
+optimized build may remove a loop that stores zeros into secret memory. See
+[secrecy.md](secrecy.md#the-zeroizing-write-guarantee)
 for what that covers and what it does not.
 
 ```mach fragment
