@@ -9,6 +9,16 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.24.10] - 2026-12-26
+
+mach takes mirl 0.35.10, masc 0.10.6 and mink 0.11.5.
+
+### Fixed
+
+- `--debug` no longer changes the generated code, at any profile (#5534). A release build with it could have longer, shorter or reordered functions, so a profile or a disassembly taken with debug information was not of the code that ships.
+- A record passed by value and only read, and a variable in `rbx`, or on Windows in `xmm6` and up, stay visible in a debugger of a release build, where they vanished (briar-systems/mirl#1521).
+- A variable whose location debug information cannot state shows as optimised out, where a debugger showed a wrong value (briar-systems/mirl#1521).
+
 ## [8.24.9] - 2026-12-26
 
 mach takes mirl 0.35.9.
