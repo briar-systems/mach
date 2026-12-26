@@ -627,6 +627,7 @@ pub rec LowerRequest {
     outside:         *std.collections.vector.Vector[bool];
     shared_artifact: bool;
     debug:           bool;
+    optimise:        bool;
     remarks:         bool;
     directory:       mach.base.intern.StrId;
     standalone:      bool;
@@ -653,6 +654,7 @@ what one lowering of a module is asked to do and what it reads, made by request
 | `outside` | `*std.collections.vector.Vector[bool]` | per declaration of the module, whether it is a `pub` function code outside the module may name (compile/named), nil where the build's objects are not linked into an image whole, an archive's members or objects for a later link, whose `pub` functions all stay program (mach.lower.naming) |
 | `shared_artifact` | `bool` | the artifact fed is a shared library, so a `fwd` that exports nothing is worth a warning |
 | `debug` | `bool` | whether debug information is kept |
+| `optimise` | `bool` | whether mirl optimises the unit, so a parameter its body only reads takes no slot (`param_home`) |
 | `remarks` | `bool` | whether the build asks mirl for remarks, so every instruction carries its source location and every parameter of a function its source name, which a remark names a parameter by |
 | `directory` | `mach.base.intern.StrId` | the directory the build runs in, which debug information names as the unit's compilation directory |
 | `standalone` | `bool` | the objects are an archive's members, which a link takes only some of, so each describes every type it names (see debug.debug_describe) |
@@ -822,6 +824,7 @@ pub rec LowerContext {
     caps:             mach.front.comptime.capability.PhaseCapabilities[LowerContext];
     shared_artifact:  bool;
     debug:            bool;
+    optimise:         bool;
     remarks:          bool;
     standalone:       bool;
     # whether the run-time checks are emitted, as the build request composes it
@@ -1076,6 +1079,7 @@ pub fun request(
     outside: *std.collections.vector.Vector[bool],
     shared_artifact: bool,
     debug: bool,
+    optimise: bool,
     remarks: bool,
     directory: mach.base.intern.StrId,
     standalone: bool,
@@ -1106,6 +1110,7 @@ a lowering request for one module, checked for every reader and table it needs
 | `outside` | which of its declarations code outside the module may name, or nil (`LowerRequest.outside`) |
 | `shared_artifact` | whether the artifact fed is a shared library |
 | `debug` | whether debug information is kept |
+| `optimise` | whether mirl optimises the unit |
 | `remarks` | whether the build asks mirl for remarks |
 | `directory` | the directory the build runs in, absolute |
 | `standalone` | whether the objects are an archive's members |

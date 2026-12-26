@@ -28,9 +28,9 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`done`](#done) | the first failure of the work: lowering's own, else the one mirl's builder kept |
 | [`module_refusal`](#module_refusal) | mirl's refusal of what `what` names, as lowering's failure: storage refused where it stands for that, else a defect of the lowering |
 | [`after_err_pub`](#after_err_pub) | mirl's refusal, once its builder has kept one, as lowering's failure |
-| [`bind_storage`](#bind_storage) | bind a variable to the stack slot `slot` holds it in: the slot's alloca names it |
+| [`bind_storage`](#bind_storage) | bind a variable to the stack slot `slot` holds it in: the slot's alloca names it, beside any variable that was the slot before it, as two locals that are the result in turn are |
 | [`state_publics`](#state_publics) | state the bytes of the stack slot `slot` that the source type of what it holds lays out as public, `ranges` as the module takes them: the public ranges of its alloca, which the walk of a constant-time function's code takes as typed frame extents, and every other byte of it as of a secret type |
-| [`bind_value`](#bind_value) | bind a variable to `v` from the cursor's point on |
+| [`bind_value`](#bind_value) | bind a variable to `v` from the cursor's point on, making no instruction for it, as debug information never changes the code |
 | [`take`](#take) | the value `r` holds, a failure kept as the builder's |
 | [`take_type`](#take_type) | the type `r` holds, a failure kept as the builder's |
 | [`take_err`](#take_err) | keep the failure `r` holds as the builder's |
@@ -393,7 +393,8 @@ mirl's refusal, once its builder has kept one, as lowering's failure
 pub fun bind_storage(b: *Builder, slot: mach.lower.value.Value, binding: mirl.ir.debug.record.Binding) err[mach.base.fail.Fail]
 ```
 
-bind a variable to the stack slot `slot` holds it in: the slot's alloca names it
+bind a variable to the stack slot `slot` holds it in: the slot's alloca names it, beside any variable that was the
+slot before it, as two locals that are the result in turn are
 
 ### state_publics
 
@@ -411,7 +412,9 @@ frame extents, and every other byte of it as of a secret type. none states every
 pub fun bind_value(b: *Builder, binding: mirl.ir.debug.record.Binding, v: mach.lower.value.Value)
 ```
 
-bind a variable to `v` from the cursor's point on
+bind a variable to `v` from the cursor's point on, making no instruction for it, as debug information never changes the
+code. a function's address, which code has only from an instruction, leaves the variable unavailable, and a fixed
+address is read as its integer
 
 ### take
 
