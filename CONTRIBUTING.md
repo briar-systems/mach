@@ -126,6 +126,18 @@ python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --write-digests out/d
 python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --wasi-mach mach.wasm --digests out/digests.json wasi/entry
 ```
 
+Debug information describes the code and never changes it. `--debug-parity`
+builds each file of the optimized targets with and without `--debug` and names
+every function whose code differs. It runs nothing else, and neither CI nor a
+release runs it, since every file compiles its part of `std` twice. Run it by
+hand after a change to the optimizer, the backend or debug information. A few
+files cover most of `std`, so a filter gives a quick answer:
+
+```bash
+python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --debug-parity --native run/flow/b
+python3 test/run.py --mach out/linux-x86_64/debug/bin/mach --debug-parity --native
+```
+
 Unit tests are `test` blocks beside the code they cover, and `mach test` runs
 them. The language server under `src/lsp/` also has a suite that drives
 `mach lsp` over stdio as an editor does. Run both after a change to `src/lsp/`
