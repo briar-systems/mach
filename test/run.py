@@ -9,7 +9,7 @@
 # only shrinks: a kind that gains a case leaves it. every target file has an -optimized one beside
 # it, or a line in target/unoptimized saying why not.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [--debug-parity] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -66,6 +66,11 @@
 # with it: one built for wasi-wasm32, as the release ships it, run under wasmtime. an object depends on
 # its source and target alone, so one that differs shows a fault of the compiler on this host, as one
 # reading static tables laid out for another. the wasi builds are skipped where wasmtime is absent.
+# --debug-parity does none of the above. it builds each file of the optimized targets with and without
+# --debug and fails where the two listings hold other code, naming each function that differs, since
+# debug information must describe the code and never change it. a target that writes no listing is
+# passed over, and its line says so. nothing runs it but a person whose change touches the optimizer,
+# the backend or debug information.
 # exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
 # failed and some run, step or wasi compiler build was skipped.
 import argparse, concurrent.futures, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys
@@ -342,6 +347,13 @@ def execute(argv, timeout, trap=None, code=None):
 BUILD_TIMEOUT = 300
 
 
+def command(cfg, path, target, work, *extra):
+    # the words that build a corpus file for a target into a work directory. an entry build names its
+    # entry by a relative path inside the directory it runs in
+    return [cfg.mach, 'build', os.path.relpath(path, HERE), '--source', 'std=' + cfg.std, *target.flags,
+            *header(path).get('flags', '').split(), '--threads', '1', '-w', work, *extra]
+
+
 def built_by(cfg, path, target, suffix, *extra):
     # one build of a corpus file: its process, None where it hung, and its artifact. files build side
     # by side, so each takes one thread and a work directory of its own, removed after it
@@ -350,9 +362,7 @@ def built_by(cfg, path, target, suffix, *extra):
     # the work directory and the artifact are named inside the directory the build runs in
     out, work = os.path.join('out', 'bin', target.name, name), os.path.join('out', 'work', target.name, name)
     os.makedirs(os.path.join(HERE, os.path.dirname(out)), exist_ok=True)
-    # an entry build names its entry by a relative path inside the directory it runs in
-    cmd = [cfg.mach, 'build', rel, '--source', 'std=' + cfg.std, *target.flags, *header(path).get('flags', '').split(),
-           '--threads', '1', '-w', work, '-o', out, *extra]
+    cmd = command(cfg, path, target, work, '-o', out, *extra)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -420,6 +430,98 @@ def reports(cfg, path, target, host):
     # a host names a file with its own separator
     got = {line.strip().replace(os.sep, '/') for line in p.stdout.splitlines()}
     return [fail(rel, target, f'its pass report lacks `{w}`') for w in want if w not in got]
+
+
+# a label the compiler numbers as it writes a listing, so its number says nothing
+LOCAL = re.compile(r'(?<![\w.$])\.?L[A-Za-z_]+\d+\b')
+
+
+def code_of(listing):
+    # what each symbol of a listing holds, apart from debug information: its lines without the
+    # directives that give a source place, and with the labels something refers to numbered in the
+    # order they are met, so a branch to another place still differs
+    lines = [line.strip() for line in listing.splitlines()]
+    lines = [line for line in lines if line and line.split()[0] not in ('.file', '.loc')]
+    used = {name for line in lines if not line.endswith(':') for name in LOCAL.findall(line)}
+    held, symbol, numbers = {}, '', {}
+    for line in lines:
+        if line.endswith(':'):
+            label = line[:-1]
+            if not LOCAL.fullmatch(label):
+                symbol, numbers = label, {}
+            elif label not in used:
+                continue
+        held.setdefault(symbol, []).append(LOCAL.sub(lambda m: 'L%d' % numbers.setdefault(m.group(), len(numbers)), line))
+    return held
+
+
+def listed(cfg, path, target, debug):
+    # what each symbol of each module of a file's build holds, by module and symbol, or None and why
+    # there is none, which is `` for a target that writes no listing
+    rel = os.path.relpath(path, HERE)
+    work = os.path.join('out', 'parity', target.name, rel[:-len('.mach')].replace(os.sep, '-') + debug)
+    try:
+        p = subprocess.run(command(cfg, path, target, work, '--emit', 'asm', debug, '--report', 'json'), capture_output=True, text=True,
+                           errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
+        errs = errors(p.stdout + p.stderr)
+        if errs and errs[0][0] == 'cli.flag_inapplicable':
+            return None, ''
+        if p.returncode != 0:
+            return None, f'does not build with {debug}: ' + (f'{errs[0][0]}: {errs[0][1]}' if errs else f'exit {p.returncode}')
+        top = os.path.join(HERE, work, 'asm')
+        held = {}
+        for f in sorted(pathlib.Path(top).rglob('*.masc')):
+            # under a directory of the artifact's name, which each file's build has its own of
+            module = pathlib.Path(*f.relative_to(top).parts[1:]).as_posix()
+            held.update({(module, symbol): code for symbol, code in code_of(f.read_text(encoding='utf-8', errors='replace')).items()})
+        return (held, None) if held else (None, f'writes no listing with {debug}')
+    except subprocess.TimeoutExpired:
+        return None, f'does not build with {debug} in {BUILD_TIMEOUT}s'
+    finally:
+        shutil.rmtree(os.path.join(HERE, work), ignore_errors=True)
+
+
+def parity(cfg, target, path):
+    # the symbols of a file's build that --debug changes, and why it could not be compared, or None
+    plain, why = listed(cfg, path, target, '--no-debug')
+    if plain is None:
+        return [], why
+    debug, why = listed(cfg, path, target, '--debug')
+    if debug is None:
+        return [], why
+    return sorted(s for s in plain.keys() | debug.keys() if plain.get(s) != debug.get(s)), None
+
+
+def debug_parity(cfg, work):
+    # compares every file of the work, and returns what failed. most files build the same std, so a
+    # symbol that differs is named once for each target, with the first file that shows it
+    fails, jobs = [], {}
+    with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
+        for t, p in work:
+            jobs.setdefault(t, []).append((p, pool.submit(parity, cfg, t, p)))
+        for t, files in jobs.items():
+            changed, broke, compared = {}, [], 0
+            for p, job in files:
+                symbols, why = job.result()
+                if why:
+                    broke.append(fail(os.path.relpath(p, HERE), t, why))
+                compared += why is None
+                for s in symbols:
+                    changed.setdefault(s, p)
+            broke += [fail(os.path.relpath(p, HERE), t, f'--debug changes the code of {symbol or "no symbol"} in {module}')
+                      for (module, symbol), p in changed.items()]
+            fails += broke
+            print(f'{t.name}: ' + (f'{compared} compared, {len(broke)} failed' if compared or broke else 'no listing'), flush=True)
+    return fails
+
+
+def ended(fails):
+    # prints the failures of a run, and exits 1 where there are any
+    for f in fails:
+        print('FAIL ' + f)
+    if fails:
+        print(f'{len(fails)} failed')
+        sys.exit(1)
 
 
 def native(target, host):
@@ -650,6 +752,7 @@ def main():
     ap.add_argument('--shard', type=shard, default=(1, 1), metavar='<i>/<n>', help='take every n-th file, project, manifest and digest from the i-th')
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
+    ap.add_argument('--debug-parity', action='store_true', help='only check that --debug changes no code of the optimized targets')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--kinds', action='store_true', help='list the error kinds no case names')
     ap.add_argument('filter', nargs='*')
@@ -700,11 +803,20 @@ def main():
         # this shard's part of a list of work
         return work[cfg.shard[0] - 1::cfg.shard[1]]
 
+    def files_of(t):
+        # the corpus files built for a target
+        return [p for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
+
+    if cfg.debug_parity:
+        ended(debug_parity(cfg, mine_of([(t, p) for t in tested if t.name.endswith('-optimized') for p in files_of(t)])))
+        print('ok')
+        sys.exit(0)
+
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
         # every file of every target, then this shard's
         work = []
         for t in tested:
-            work += [(t, p, None) for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
+            work += [(t, p, None) for p in files_of(t)]
             work += [(t, p, k) for p, k in refusals if p.endswith('.mach') and aimed(p, t.name, host) and (keep(p) or keep(t.name))]
         jobs = {}
         for t, p, kind in mine_of(work):
@@ -768,11 +880,7 @@ def main():
     fails += kinds_fails
     if cfg.kinds:
         print('\n'.join(uncovered))
-    for f in fails:
-        print('FAIL ' + f)
-    if fails:
-        print(f'{len(fails)} failed')
-        sys.exit(1)
+    ended(fails)
     if runs_skipped or skipped or wasi_skipped:
         print(f'0 failed, {runs_skipped} runs, {len(skipped)} steps and {wasi_skipped} wasi compiler builds skipped')
         sys.exit(77)
