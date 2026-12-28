@@ -562,7 +562,8 @@ Source: [`src/base/diagnostic/kind.mach`](../../../../src/base/diagnostic/kind.m
 | `PURE_EFFECT` | `Kind` | `573` | a function given to a `#[pure]` function type whose body reads or writes memory past its frame, as mirl's effects inference finds it |
 | `FIN_EACH` | `Kind` | `574` | a `fin` directly in a `$each` body, whose copies are no blocks and so have no exit for it to run at |
 | `COMPTIME_PARAMETER_TYPE` | `Kind` | `575` | an argument to a comptime parameter of a type no comptime parameter holds, as a record or an array |
-| `COUNT` | `usize` | `575` |  |
+| `INLINE_UNEXPANDED` | `Kind` | `576` | a call of an `inline("always")` function the inliner could not expand, which stays a call |
+| `COUNT` | `usize` | `576` |  |
 
 ## Types
 
