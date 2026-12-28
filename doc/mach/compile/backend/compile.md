@@ -76,7 +76,7 @@ a remark before the build maps its source locations
 | `cause` | `mirl.target.remark.Cause` | why, as mirl gives it |
 | `function` | `str` | the symbol of the function holding the instruction it is about |
 | `at` | `opt[Spot]` | where the source holds that instruction, none where mirl states no location |
-| `against` | `opt[Spot]` | where the source holds the instruction against a missing fact, none where there is none or mirl states no location |
+| `against` | `opt[Spot]` | where the source holds the instruction against a missing fact or the one a shape is refused for, none where there is none or mirl states no location |
 | `parameter` | `str` | the name of the function's parameter a promise of which gives the missing fact, or that holds the value it is about, nil where none does |
 
 ### Unplaced
