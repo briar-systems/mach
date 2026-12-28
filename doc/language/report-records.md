@@ -559,7 +559,7 @@ record, after the build's other records:
 | `function` | the symbol of the function holding what the remark is about |
 | `message` | what the remark says, with the shape or the compared costs for those causes |
 | `file`, `line`, `column`, `byte` | where what the remark is about is, a load, a loop's test or a division, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
-| `against` | where the code that stands against the missing fact is, the store a load's bytes may be written by, as `file`, `line`, `column` and `byte`, null where there is none or mirl states no place for it |
+| `against` | where the code that stands in the way is, the store a load's bytes may be written by or the operation a loop's shape is refused for, as `file`, `line`, `column` and `byte`, null where there is none or mirl states no place for it |
 | `parameter` | the parameter the fact is about: the one whose `#[param("<name>", "apart")]` would free the load, or the divisor, null where no parameter carries it, or the store writes through the same one |
 | `help` | a suggestion specific to this decision |
 

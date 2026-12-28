@@ -395,7 +395,9 @@ locations. Every remark names what was missed and one of three causes:
   keeps it scalar unless the profile permits regrouping it with
   `relax = ["float-reassoc"]`.
 - No pass handles the shape: the loop is not one any form the optimizer makes
-  fits, such as one not counted by an index stepping by one.
+  fits, such as one not counted by an index stepping by one. Where one operation
+  of the loop is what stops it, as a call or a load that does not step one
+  element a trip, a `stopped at` line gives its place.
 - The cost model declined, with the costs it compared, as for a short loop whose
   vector form costs more than the scalar one.
 
