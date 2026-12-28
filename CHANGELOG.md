@@ -9,6 +9,31 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.25.0] - 2026-12-28
+
+mach takes mirl 0.35.11, masc 0.10.7 and mink 0.11.6.
+
+### Added
+
+- The warning `inline.unexpanded`, at a call of an `inline("always")` function that stays a call, with the rule that kept it: recursion, an extension the caller does not state, a function that states how its loops or branches are compiled, or constant-time code calling an ordinary helper (briar-systems/mirl#1490). `#[expect("inline.unexpanded")]` acknowledges it.
+
+### Changed
+
+- An `inline("always")` function that names extensions is expanded into the function that names them too, through any helpers between the two that do not. It stayed a call in the helper (briar-systems/mirl#1490).
+- Code with no float operation is expanded into a function under `relax("float-contract")` or a profile's `relax`, where it stayed a call (briar-systems/mirl#1474).
+- Arithmetic, comparisons and conversions of `f16x4` and `f16x8` stay packed on x86-64 with F16C, and loops over `f16` are vectorised (briar-systems/mirl#1486). AArch64 and RISC-V convert halves by their own instructions, and RISC-V moves a `bf16` by the half moves under `zfbfmin` (briar-systems/mirl#1485, briar-systems/masc#823). WebAssembly converts `f32x2` in one instruction (briar-systems/mirl#1513).
+- Divides and square roots of separate loop trips are packed, and a vector load is no longer made over bytes narrower stores have just written, which made it wait for them (briar-systems/mirl#1497). Normalising an array of vectors takes about half the cycles.
+- Loops over small records that an inlined function returns or copies are vectorised, where the record stayed in memory (briar-systems/mirl#1473, briar-systems/mirl#1491).
+- A loop left with nothing to do is removed (briar-systems/mirl#1522), an interpreter's dispatch loop is no longer copied where each arm already jumps by itself (briar-systems/mirl#1466), a member and the padding beside it are one store (briar-systems/mirl#1501), and an extension nothing reads makes no code (briar-systems/mirl#1488).
+- Vulkan: conversions from an integer to a float and to a narrower float round to nearest even on every device (briar-systems/mirl#1482). Naming `RoundingModeRTE` in `ext` fixes the rounding of sums, differences and products too.
+- A debugger shows a `bf16` as `bf16`, where it showed `__bf16` (#5536).
+
+### Fixed
+
+- Wrong code: a write made just before a division that traps, or before a call that never returns, could be left out or moved after it in an optimised build (briar-systems/mirl#1501).
+- An array length that reads a constant naming a generic function of the module failed with an internal query cycle and no position (#5523). A generic body that measures a `[_]` array was refused, and a signature whose length depends on the function itself ended as an internal error.
+- Vulkan: a cooperative matrix load or store without a stride, or through a physical pointer, and arithmetic a `bf16` matrix does not have are refused at the call with their reason (briar-systems/mirl#1484, briar-systems/mirl#1489).
+
 ## [8.24.10] - 2026-12-26
 
 mach takes mirl 0.35.10, masc 0.10.6 and mink 0.11.5.
