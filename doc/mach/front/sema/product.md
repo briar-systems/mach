@@ -42,7 +42,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` | a binding whose annotation is not `[_]T`, so no length is inferred for it |
+| `INFERRED_LEN_NONE` | `u64` | `0xFFFFFFFFFFFFFFFF` | a type node no literal or `embed` gave a length |
 | `INFERRED_LEN_FAILED` | `u64` | `0xFFFFFFFFFFFFFFFE` | a `[_]T` annotation whose initializer was refused, already reported |
 | `INFERRED_LEN_NEEDS_LITERAL` | `u64` | `0xFFFFFFFFFFFFFFFD` | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
 | `DEFINITION_PARSED` | `DefinitionPhase` | `0` |  |
@@ -61,6 +61,7 @@ pub rec SemaResult {
     expr_type:        *mach.type.kind.TypeId;
     guard_case:       *u32;
     type_resolved_ty: *mach.type.kind.TypeId;
+    inferred_len:     std.collections.map.Map[u32, u64];
     decl_type:        *mach.type.kind.TypeId;
     expr_count:       u32;
     type_count:       u32;
@@ -99,6 +100,7 @@ what sema produced for one module, owned by the result and released with `result
 | `alloc` | `*std.allocator.Allocator` | the allocator the typing arrays and embed paths are held in |
 | `expr_type` | `*mach.type.kind.TypeId` | the type of each expression, `expr_count` of them |
 | `type_resolved_ty` | `*mach.type.kind.TypeId` | the type each type node resolved to, `type_count` of them |
+| `inferred_len` | `std.collections.map.Map[u32, u64]` | the length each `[_]` type node takes from its literal or `embed`, or an INFERRED_LEN_ value, by type index |
 | `decl_type` | `*mach.type.kind.TypeId` | the type of each declaration, `decl_count` of them |
 | `expr_count` | `u32` | how many expressions `expr_type` holds |
 | `type_count` | `u32` | how many type nodes `type_resolved_ty` holds |

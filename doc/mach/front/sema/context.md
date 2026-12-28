@@ -295,7 +295,8 @@ pub rec ModuleView {
     # built (see sema.constant). nil in a view of another module
     constant_state: *u8;
     constant_node:  *mach.front.comptime.deep.Node;
-    inferred_len:   *u64;
+    # the length of each `[_]` type node (see sema_product.SemaResult), written as the module is typed
+    inferred_len:   *std.collections.map.Map[u32, u64];
     embed_paths:    *mach.base.intern.StrId;
     embed_path_len: u32;
     embed_path_cap: u32;
@@ -307,7 +308,7 @@ declaring module of an instance. a walk over one construct, as a check is, may l
 it does without nil: with no `rr` no name is resolved and no deferred name is reported, and a
 typing table nil is not written and a read of it answers as unrecorded, with the error or nil
 type, no state or no operand type, except a type read through `resolved_type_of`, which also
-records the failure. `inferred_len`, `layout_state`, `type_resolved_memo` and the
+records the failure. `layout_state`, `type_resolved_memo` and the
 constant tables are the module's own and nil in a view of another module
 
 ### Instance
@@ -1192,7 +1193,7 @@ pub fun set_inferred_len(sc: *SemaContext, tid: mach.front.ast.id.TypeId, len: u
 ```
 
 record `len` as the length inferred for the `[_]` array of type node `tid`, nothing when the
-view keeps no lengths
+view keeps no lengths. running out of memory fails the phase as internal
 
 ### record_embed_path
 
