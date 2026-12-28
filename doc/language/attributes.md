@@ -530,7 +530,7 @@ importers, as it lowered it, before any optimization. A module offers each of
 its functions another module may call that the rules above may expand: one that
 is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
 `vectorize("require")`, `ifconvert("never")`, exported from a
-shared image, run by the loader or marked `#[extension]`, that holds no inline
+shared image or run by the loader, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
 promotion, and whose body names no string literal. A generic instance the body
 names is carried with it.

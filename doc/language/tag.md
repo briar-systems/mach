@@ -461,8 +461,8 @@ takes the room of all of them there. Assigning a tag between the two converts it
   more than four lanes and an array of no elements are not, and a tag that carries one is
   refused with `spirv.unsupported`. A type that needs a feature the target does not select
   is refused with `spirv.capability`: a pointer without `PhysicalStorageBufferAddresses`,
-  an integer of 64 bits or more without `Int64`, an `f64` without `Float64` and an `f16`
-  without `Float16`. Either message names the case and the type.
+  an integer of 64 bits or more without `Int64` and an `f64` without `Float64`. Either
+  message names the case and the type.
 - A payload in a block is refused where the rules of the block do not place it, as any
   member is (see [attributes.md](attributes.md)).
 

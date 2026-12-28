@@ -1025,9 +1025,8 @@ without `env` has all five. The bound below still holds them, and every Vulkan
 version admits all five, `Int8` and `Float16` through `VK_KHR_shader_float16_int8`
 before Vulkan 1.2 took them into its core.
 
-Under `Float16` an `f16` is the native `OpTypeFloat 16` wherever it lives, computed,
-negated and converted by the core float instructions, so an `f16` shader needs
-`Float16` alone. A local, a parameter or a result is that type, and so is an `f16` in
+Under `Float16` an `f16` is the native `OpTypeFloat 16` wherever it lives, computed
+by the core float instructions, so an `f16` shader needs `Float16` alone. A local, a parameter or a result is that type, and so is an `f16` in
 memory the host or the workgroup shares, a stage input or output, a storage buffer, a
 uniform or push block, a record a physical pointer reaches or a `#[gpu.shared]` variable,
 so an atomic can operate on it and a whole record moves between that memory and a
@@ -1064,7 +1063,7 @@ extended at their own width where the program can tell, a reinterpret with `:~`
 included. An 8- or 16-bit integer member of an aggregate, or a vector of them, is held in
 32 bits the same way in a local, in module memory and in `#[gpu.shared]` memory, since a
 shader reaches it as a member and never by its byte, so a module `[4]u8` needs no feature.
-An `f16` member needs `Float16`. A pointer stepped through a carried value as bytes, or a
+An `f16` member without `Float16` is held as its 16 bits the same way. A pointer stepped through a carried value as bytes, or a
 read or write of one as another type of its bits, is refused, naming the capability, since
 the carrier's bytes are not the integer's. Memory the host shares keeps the declared
 width, under the storage feature below rather than `Int8` or `Int16`, and a load from
