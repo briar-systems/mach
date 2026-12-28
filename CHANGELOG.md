@@ -9,6 +9,28 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.27.0] - 2026-12-28
+
+mach takes mirl 0.35.13, masc 0.10.9 and mink 0.11.10.
+
+### Added
+
+- A build with `--passes` shows which operation keeps a loop scalar, on a `stopped at` line under the remark. The `against` field of a `remark` record has the same place, which was null for such a remark, and the message names the reason where it said that no vector form fits the loop (briar-systems/mirl#1533).
+
+### Changed
+
+- Loops of square roots, roundings, minimums and maximums, `fma` and shifts are vectorized where the loop as a whole pays (briar-systems/mirl#1533).
+- A vector built from the lanes of one or two others, in any order, is shuffled in a register. It went through scalar registers a lane at a time. An `i16x16` in a mixed order took 96 instructions for x86-64-v3 and takes 10 (briar-systems/mirl#1534).
+- On x86-64, a checked unsigned sum or difference and a call that can fail are branched on in the carry flag at more places, without a copy to a register (briar-systems/mirl#1561).
+- A load of a constant table at an index known to be inside it moves out of a loop, and a field of a cleared record that nothing wrote since is taken as zero without a load (briar-systems/mirl#1533).
+
+### Fixed
+
+- Linking for macOS: once the link dropped an unused function, the call frame records after its own could name the wrong code, in objects whose assembler writes them as differences. clang's arm64 objects with an `__eh_frame` were refused for the same cause (briar-systems/mink#906).
+- Fetching packages over HTTPS left two file descriptors open on Linux for each client loop (#5546).
+- A byte swap of an 8-bit integer did not compile for AArch64 (briar-systems/mirl#1547).
+- A rotate of the lanes of a vector of 16 or 32 bytes did not compile for x86-64 with `avx512f` and without `avx512vl` (briar-systems/mirl#1533).
+
 ## [8.26.0] - 2026-12-28
 
 mach takes mirl 0.35.12, masc 0.10.8 and mink 0.11.8.
