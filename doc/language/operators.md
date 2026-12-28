@@ -563,8 +563,10 @@ same result:
 - riscv with `zfhmin`: `fcvt.s.h` and `fcvt.h.s`, and with `d` also `fcvt.d.h`
   and `fcvt.h.d`; with `zfh` the integer conversions (`fcvt.w.h`, `fcvt.h.w` and
   their unsigned and, on riscv64, 64-bit forms);
-- spirv with `Float16`: `OpFConvert` from `f16`. A cast to `f16` is integer code, since
-  Vulkan leaves the direction `OpFConvert` rounds in to the device.
+- spirv with `Float16`: `OpFConvert` from `f16`, with a subnormal made by integer code, since
+  a Vulkan device may read one as zero there. A cast to `f16` is integer code, since Vulkan
+  leaves the direction `OpFConvert` rounds in to the device. A target that names
+  `"DenormPreserve"` in its `ext` converts from `f16` by the instruction alone.
 
 Every other conversion is inline integer code on the binary16 encoding, joined to
 the target's binary64 conversion for an integer, never a call. Vectors convert lane by lane with the

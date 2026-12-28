@@ -1142,6 +1142,16 @@ round to nearest even for each float width a module computes in. The device has 
 report the matching `shaderRoundingModeRTEFloat16`, `Float32` or `Float64`, and may
 want one mode for all widths (`roundingModeIndependence`).
 
+Vulkan lets a device take a subnormal as zero in any float instruction. A load, a store, a
+copy, a widening conversion, `-` and the `fabs` and `fcopysign` operations
+([attributes.md](attributes.md)) keep one on every device, by integer code on the value's
+bits where the instruction may not. Arithmetic keeps one only
+where the target names `"DenormPreserve"` in its `ext`, which states it for each float width a
+module computes in and makes those conversions and sign operations single instructions. The
+device has to report the matching `shaderDenormPreserveFloat16`, `Float32` or `Float64`, and
+may want one mode for all widths (`denormBehaviorIndependence`). A 16-bit stage input or
+output without `Float16` is reached by a conversion that may lose a subnormal.
+
 A call that passes a pointer into a `#[gpu.storage]` binding, or into any part of
 one, needs the device feature `VariablePointersStorageBuffer`, Vulkan's
 `variablePointersStorageBuffer`, since logical addressing lets a call pass a
