@@ -9,6 +9,28 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.26.0] - 2026-12-28
+
+mach takes mirl 0.35.12, masc 0.10.8 and mink 0.11.8.
+
+### Added
+
+- A record member or a tag payload can be an `f16` in a shader that does not name `Float16`, where it is held as its 16 bits (briar-systems/mirl#1542).
+- Naming `DenormPreserve` in a Vulkan target's `ext` keeps subnormals in float arithmetic too, at every float width the module computes in (briar-systems/mirl#1535).
+- A SPIR-V instruction refused for an operand or a result notes the rule of the specification it breaks (briar-systems/mirl#1535).
+
+### Changed
+
+- An `inline("always")` function that names extensions is expanded into callers in other modules that name them too, as a small one without the attribute is. It stayed a call there, with no warning (briar-systems/mirl#1536). A caller that lacks one of them keeps the call and gets `inline.unexpanded`.
+
+### Fixed
+
+- Shaders: a subnormal `f16` could become zero where it was loaded, stored or widened, a subnormal `f32` where it was widened (briar-systems/mirl#1535), and any subnormal float in `-`, `fabs` and `fcopysign` (briar-systems/mirl#1542), on a device that takes them as zero. Without `DenormPreserve`, a sign operation is now three instructions where it was one, and a widening takes about ten more.
+- Shaders: a remainder of `f16` with `Float16` and without `Int16` made an invalid module (briar-systems/mirl#1542).
+- Some irregular vector shuffles did not compile for x86-64 with AVX2 (briar-systems/mirl#1532).
+- Windows: a link takes the objects a mingw GCC writes, most of which it refused (briar-systems/mink#896), and those Debian ships with their section symbols stripped (briar-systems/mink#898). It keeps one copy of the unwind data of a function several objects define (briar-systems/mink#890).
+- The link of an object with a very large debug unit no longer takes time by the product of the unit's references to a table and the addresses in it (briar-systems/mink#899).
+
 ## [8.25.0] - 2026-12-28
 
 mach takes mirl 0.35.11, masc 0.10.7 and mink 0.11.6.
