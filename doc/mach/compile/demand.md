@@ -4,19 +4,20 @@
 
 the instances one module's code reaches, typed and reported. the module asks for the instances
 its own code calls, and every instance for those its body calls; its demand is the closure of the
-first through the second, each instance typed by itself, once per build. nothing the demand holds
+first through the second, each instance typed by itself, once per build. an instance of a growing
+cycle its module refused is left out, with all it would ask for. nothing the demand holds
 depends on the order instances were typed in: the closure of a set is the same however it is
 walked, a report its body places goes out once, in the order of the instances' symbols, and a
 report placed nowhere goes out at the module's first call site leading there
 
 Source: [`src/compile/demand.mach`](../../../src/compile/demand.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.stores`](../session/stores.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.sema.growth`](../front/sema/growth.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.stores`](../session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
 | [`Registry`](#registry) | `rec` | every instance a build has met, by its symbol: its identity as whoever asked for it last described it, which the instance's typing reads |
-| [`GrowthWatch`](#growthwatch) | `rec` | who hears of a growing cycle's expansion: the module that declares it, the templates on it, and how many instances of it the build has met so far |
+| [`GrowthWatch`](#growthwatch) | `rec` | how the demand learns of growing cycles, and who hears of one's expansion |
 | [`Typer`](#typer) | `rec` | how the demand types an instance: the typing of the instance a symbol and its description name |
 | [`Entry`](#entry) | `rec` | one instance the closure reached |
 | [`Demand`](#demand) | `rec` | the closure, in the order it was met |
@@ -61,12 +62,18 @@ instance is typed again in a later operation of the build when what it reads mov
 ```mach
 pub rec GrowthWatch {
     ctx:      ptr;
+    cycle_of: fun(ptr, mach.session.module.ModuleId, mach.front.ast.id.DeclId) res[opt[*mach.front.sema.growth.Cycle], mach.base.fail.Fail];
     expanded: fun(ptr, mach.base.intern.StrId, mach.base.intern.StrId, u32);
 }
 ```
 
-who hears of a growing cycle's expansion: the module that declares it, the templates on it,
-and how many instances of it the build has met so far. a nil `expanded` hears nothing
+how the demand learns of growing cycles, and who hears of one's expansion
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | the context passed to both |
+| `cycle_of` | `fun(ptr, mach.session.module.ModuleId, mach.front.ast.id.DeclId) res[opt[*mach.front.sema.growth.Cycle], mach.base.fail.Fail]` | the growing cycle a declaration of a module lies on, as the module's finished typing decided it, none for a declaration on none |
+| `expanded` | `fun(ptr, mach.base.intern.StrId, mach.base.intern.StrId, u32)` | told the module that declares a cycle, the templates on it, and how many instances of it the build has met so far. nil hears nothing |
 
 ### Typer
 

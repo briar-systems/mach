@@ -108,9 +108,6 @@ pub rec Instance {
     bare:  mach.base.intern.StrId;
     canon: mach.base.intern.StrId;
     sig:   mach.type.kind.TypeId;
-    # the growing cycle its declaration lies on, by the cycle's members, where `growing` holds
-    growing: bool;
-    cycle:   mach.base.intern.StrId;
     # the instance whose typing asked for this one first, how many such steps lie below
     # it, and the place it was asked for at
     parent:    u32;

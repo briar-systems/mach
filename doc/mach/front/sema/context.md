@@ -701,7 +701,9 @@ what `eid` names in the walk's frame. an instance whose type arguments or pack s
 mention a type parameter is the template under other names: nothing in its body is
 settled until the caller is itself instantiated, and that caller's walk asks for the
 closed instance. `item` carries the kind, the declaration, its arguments, name,
-signature and site. the rest is the set's
+signature and site. the rest is the set's. whether it lies on a growing cycle is for the
+demand that walks the set to ask: a constant an array length reads asks for its instances
+before the module's growth is analyzed
 
 ### inst_worklist_init
 
