@@ -517,6 +517,14 @@ reaches any more is left out by the link as any unreferenced function is. The
 copied instructions keep their secrecy, their effects and their debug
 locations, and record the call as the site they were inlined at.
 
+A call of an `inline("always")` function that comes into a caller with an
+expanded function is decided again there, by the caller's own extensions and
+relaxations. A call of one that is never expanded, and still stands once the
+module is optimized, is the warning `inline.unexpanded`, which names the rule
+that kept it. A build that runs no inliner gives none. Neither does a call of a
+function of another module that offers no body, nor one that an ordinary function
+makes of a constant-time one, which stays a call by design.
+
 A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
 its functions another module may call that the rules above may expand: one that
@@ -1468,7 +1476,9 @@ fun dot(x: *f64, y: *f64, n: u64) f64 { ... }
   program stays exact.
 - **Inlining.** Code inlined into a function keeps no more than the function's
   own set, and the function keeps no more than the inlined code's: an
-  expansion leaves the caller the meet of the two sets. An exact callee is
+  expansion leaves the caller the meet of the two sets. A callee that holds no
+  operation the caller's relaxation covers, as integer code, gives and loses
+  nothing and is expanded as any other. An exact callee that holds one is
   expanded into a relaxed caller only where it states `inline("always")`,
   since the expansion would leave the caller's own operations exact. Inlining
   a relaxed function into an exact one never relaxes the caller's operations.
