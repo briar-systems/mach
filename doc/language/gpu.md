@@ -1135,6 +1135,13 @@ enabled by Vulkan's `VK_SUBGROUP_FEATURE_ARITHMETIC_BIT`, and a target naming no
 every device feature these pages name ([manifest.md](manifest.md#finished-module-targets)). A module declares a capability only when something it emits needs
 it, with `OpExtension` for a capability a SPIR-V extension defines.
 
+A conversion from an integer to a float, or to a narrower float, rounds to nearest
+even on every device. Vulkan leaves the rounding of a sum, a difference and a product
+to the device, unless the target names `"RoundingModeRTE"` in its `ext`, which states
+round to nearest even for each float width a module computes in. The device has to
+report the matching `shaderRoundingModeRTEFloat16`, `Float32` or `Float64`, and may
+want one mode for all widths (`roundingModeIndependence`).
+
 A call that passes a pointer into a `#[gpu.storage]` binding, or into any part of
 one, needs the device feature `VariablePointersStorageBuffer`, Vulkan's
 `variablePointersStorageBuffer`, since logical addressing lets a call pass a
