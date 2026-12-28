@@ -31,8 +31,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- |
 | [`init`](#init) | an empty analysis, with no cycles |
 | [`dnit`](#dnit) | release an analysis |
-| [`cycle_of`](#cycle_of) | the growing cycle declaration `decl` lies on, if any |
-| [`cycle_at`](#cycle_at) | the growing cycle `id`, as `cycle_of` names it |
+| [`cycle_of`](#cycle_of) | the growing cycle declaration `decl` lies on |
 | [`fun_is_template`](#fun_is_template) | a generic, a function with a comptime value parameter, or one with a pack: emitted only as its instances |
 | [`analyze`](#analyze) | the growing cycles of a module's templates |
 
@@ -66,7 +65,6 @@ its ungated part and the templates that call joins
 ```mach
 pub rec Analysis {
     alloc:     *std.allocator.Allocator;
-    module:    mach.session.module.ModuleId;
     cycle_of:  std.collections.map.Map[u32, u32];
     cycles:    std.collections.vector.Vector[Cycle];
     nested:    bool;
@@ -103,24 +101,16 @@ release an analysis. a nil one, or one never made, holds nothing
 ### cycle_of
 
 ```mach
-pub fun cycle_of(an: *Analysis, decl: mach.front.ast.id.DeclId) opt[u32]
+pub fun cycle_of(an: *Analysis, decl: mach.front.ast.id.DeclId) opt[*Cycle]
 ```
 
-the growing cycle declaration `decl` lies on, if any
-
-### cycle_at
-
-```mach
-pub fun cycle_at(an: *Analysis, id: u32) *Cycle
-```
-
-the growing cycle `id`, as `cycle_of` names it
+the growing cycle declaration `decl` lies on
 
 | Parameter | |
 | :--- | :--- |
-| `an` | the analysis holding the cycle |
-| `id` | the cycle's index, which must be one `cycle_of` gave |
-| **returns** | the cycle, owned by the analysis |
+| `an` | the finished analysis of the module declaring it |
+| `decl` | the declaration |
+| **returns** | the cycle, owned by the analysis, or none when it lies on none |
 
 ### fun_is_template
 

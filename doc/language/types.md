@@ -831,6 +831,10 @@ val a: [4]i64    = [4]i64{1, 2, 3, 4};
 val g: [2][2]i64 = [2][2]i64{[2]i64{1, 2}, [2]i64{3, 4}};
 ```
 
+The length may read a constant. One read by the length of an array in a function's
+signature cannot name that function, since the constant's type then waits for the
+length, and the length is refused with `array.length_not_const`.
+
 An array of `u8` is also initialized by a string literal, which holds its bytes
 and nothing else, so a terminator is stored only when written:
 

@@ -57,7 +57,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`generic_owner_equals`](#generic_owner_equals) | whether two generic owners name the same declaration |
 | [`param_owner`](#param_owner) | the declaration that owns a generic parameter |
 | [`param_owned_by`](#param_owned_by) | whether a generic parameter belongs to declaration `who` |
-| [`facts_of`](#facts_of) | the facts of `tid`, none for the nil and error types |
+| [`facts_of`](#facts_of) | the facts of `tid`, none for the nil type |
 | [`side_init`](#side_init) | an empty side |
 | [`side_dnit`](#side_dnit) | release a side's memos and visited sets |
 | [`init`](#init) | set up an empty type store with every primitive and seeded vector interned |
@@ -191,6 +191,7 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | `CONVENTION_PLATFORM` | `u8` | `1` |  |
 | `CONVENTIONS` | `[2]str` | `[2]str{...}` | the name `#[convention]` spells each convention by, indexed by its value |
 | `FACT_PARAM` | `u8` | `1` | a generic parameter is spelled in the type: itself, or under a pointer, secret or array, in a signature or as an instance's argument |
+| `FACT_ERROR` | `u8` | `2` | the type is the error type, or spells it where a type parameter would be FACT_PARAM: a part of it was refused, and reported there |
 | `FACT_CARRIES_HANDLE` | `u8` | `4` | the type is a handle, or reaches one through pointers, arrays and secrets alone |
 | `FACT_CARRIES_BOUND` | `u8` | `8` | as FACT_CARRIES_HANDLE, and the handle is a resource a descriptor binds |
 | `PROJECTED_HELD_SECRET` | `Projected` | `0` | a value of the type holds a secret in its own storage (`contains_secret`) |
@@ -634,7 +635,7 @@ whether a generic parameter belongs to declaration `who`
 pub fun facts_of(ti: *TypeInterner, tid: TypeId) u8
 ```
 
-the facts of `tid`, none for the nil and error types
+the facts of `tid`, none for the nil type
 
 ### side_init
 

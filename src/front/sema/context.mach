@@ -240,7 +240,7 @@ pub rec Typing {
 # it does without nil: with no `rr` no name is resolved and no deferred name is reported, and a
 # typing table nil is not written and a read of it answers as unrecorded, with the error or nil
 # type, no state or no operand type, except a type read through `resolved_type_of`, which also
-# records the failure. `inferred_len`, `layout_state`, `type_resolved_memo` and the
+# records the failure. `layout_state`, `type_resolved_memo` and the
 # constant tables are the module's own and nil in a view of another module
 pub rec ModuleView {
     a:          *ast.Ast;
@@ -262,7 +262,8 @@ pub rec ModuleView {
     # built (see sema.constant). nil in a view of another module
     constant_state: *u8;
     constant_node:  *comptime_deep.Node;
-    inferred_len:   *u64;
+    # the length of each `[_]` type node (see sema_product.SemaResult), written as the module is typed
+    inferred_len:   *map.Map[u32, u64];
     embed_paths:    *intern.StrId;
     embed_path_len: u32;
     embed_path_cap: u32;
@@ -308,6 +309,8 @@ pub rec Instance {
 # type_prepass:  resolving every type node up front, before any arm is selected
 # deferred_hits: how many deferred names type resolution has met, so a consumer can tell a
 #                type that failed on one from a type that failed on its own
+# waiting_hits:  how many signatures were read while a type in them was being resolved, so an
+#                array length can tell that it reads a function whose type waits for that length
 # offer:         a fix the next error raised offers, set by a check that knows one and
 #                cleared by it once the check is done. nil offers none
 # arm:           which walk reports a `$error` the comptime arm walked reaches, as `ARM_*`
@@ -328,6 +331,7 @@ pub rec Walk {
     silent:           bool;
     type_prepass:     bool;
     deferred_hits:    u32;
+    waiting_hits:     u32;
     offer:            *Offer;
     arm:              u8;
     callee_eid:       ast_id.ExprId;
@@ -397,19 +401,22 @@ pub fun walk_make() Walk {
 }
 
 # a construct that sets walk state opens the walk and closes it on the way out, which
-# undoes everything the construct set. the count of deferred names met carries out
+# undoes everything the construct set. the counts of deferred names and waiting signatures met carry out
 pub fun walk_begin(sc: *SemaContext) Walk {
     ret sc.walk;
 }
 
-# close a walk opened by walk_begin, restoring `outer` and keeping the count of deferred names met
+# close a walk opened by walk_begin, restoring `outer` and keeping the counts of deferred names and
+# waiting signatures met
 # ---
 # sc:    the walk
 # outer: what walk_begin returned
 pub fun walk_end(sc: *SemaContext, outer: Walk) {
-    val hits: u32 = sc.walk.deferred_hits;
+    val deferred: u32 = sc.walk.deferred_hits;
+    val waiting:  u32 = sc.walk.waiting_hits;
     sc.walk               = outer;
-    sc.walk.deferred_hits = hits;
+    sc.walk.deferred_hits = deferred;
+    sc.walk.waiting_hits  = waiting;
 }
 
 # outside any instance: typing the template, recording into its frame
@@ -676,7 +683,9 @@ pub fun awaits_instance(sc: *SemaContext, tid: type_kind.TypeId) bool {
 # mention a type parameter is the template under other names: nothing in its body is
 # settled until the caller is itself instantiated, and that caller's walk asks for the
 # closed instance. `item` carries the kind, the declaration, its arguments, name,
-# signature and site. the rest is the set's
+# signature and site. the rest is the set's. whether it lies on a growing cycle is for the
+# demand that walks the set to ask: a constant an array length reads asks for its instances
+# before the module's growth is analyzed
 pub fun record_instance(sc: *SemaContext, item: sema_instance.Instance, eid: ast_id.ExprId) err[fail.Fail] {
     if (!sc.typing.collect_insts || sc.typing.insts == nil)                                  { ret err[fail.Fail].ok{}; }
     if (item.kind == sema_instance.KIND_TYPE && item.arg_len == 0)                           { ret err[fail.Fail].ok{}; }
@@ -684,17 +693,11 @@ pub fun record_instance(sc: *SemaContext, item: sema_instance.Instance, eid: ast
     # a type argument that failed was reported where it failed, and names no instance
     if (types_failed(item.args, item.arg_len) || types_failed(item.pack, item.pack_len)) { ret err[fail.Fail].ok{}; }
 
-    # a refused cycle is reported where the analysis found it, and none of it is expanded
-    val cycle: GrowthCycle = growth_cycle_of(sc, item.origin, item.decl);
-    if (cycle.refused) { ret err[fail.Fail].ok{}; }
-
     val wl:  *InstWorklist          = sc.typing.insts;
     var req: sema_instance.Instance = item;
     req.parent    = sc.instance.parent;
     req.depth     = sc.instance.depth;
     req.site_file = sc.view.a.file_id;
-    req.growing   = cycle.id != sema_growth.NONE;
-    req.cycle     = cycle.members;
     val res_added: res[sema_instance.Added, fail.Fail] = sema_instance.add(?wl.set, req);
     if (sel res_added.err) {
         report_phase.internal(?sc.status, res_added.err);
@@ -703,28 +706,6 @@ pub fun record_instance(sc: *SemaContext, item: sema_instance.Instance, eid: ast
     # an instance asked for at no call is checked and never emitted
     if (ast_id.expr_is_nil(eid)) { ret err[fail.Fail].ok{}; }
     ret sema_instance.call_record(?wl.set, sc.instance.frame, eid, res_added.ok.id);
-}
-
-# the growing cycle a declaration lies on, as its own module's analysis decided it
-rec GrowthCycle {
-    id:      u32;
-    refused: bool;
-    members: intern.StrId;
-}
-
-fun growth_cycle_of(sc: *SemaContext, origin: module.ModuleId, decl: ast_id.DeclId) GrowthCycle {
-    var none: GrowthCycle           = GrowthCycle{id: sema_growth.NONE, refused: false, members: intern.STR_NIL};
-    var an:   *sema_growth.Analysis = nil;
-    if (sc.typing.growth != nil && module.same(origin, sc.typing.growth.module)) { an = sc.typing.growth; }
-    or (sc.typing.deps != nil) {
-        val res_acquired: res[sema_product.Definition, fail.Fail] = sema_product.acquire_definition(?sc.typing.deps.definitions, origin, sema_product.DEFINITION_TYPED);
-        if (sel res_acquired.err)      { ret none; }
-        if (res_acquired.ok.sr != nil) { an = ?res_acquired.ok.sr.growth; }
-    }
-    val opt_cycle_of: opt[u32] = sema_growth.cycle_of(an, decl);
-    if (sel opt_cycle_of.none) { ret none; }
-    val c: *sema_growth.Cycle = sema_growth.cycle_at(an, opt_cycle_of.some);
-    ret GrowthCycle{id: opt_cycle_of.some, refused: c.refused, members: c.members};
 }
 
 fun types_open(sc: *SemaContext, p: *type_kind.TypeId, len: u32) bool {
@@ -1513,19 +1494,19 @@ fun fun_decl_for(sc: *SemaContext, did: ast_id.DeclId) opt[*ast_decl.DeclFun] {
 # tid: the type node
 # ret: the length, or INFERRED_LEN_NONE when none was inferred or the view keeps no lengths
 pub fun inferred_len_of(sc: *SemaContext, tid: ast_id.TypeId) u64 {
-    if (sc.view.inferred_len == nil)                          { ret sema_product.INFERRED_LEN_NONE; }
-    if (ast_id.type_is_nil(tid))                              { ret sema_product.INFERRED_LEN_NONE; }
-    if (ast_id.type_index(tid)::usize >= sc.view.a.types.len) { ret sema_product.INFERRED_LEN_NONE; }
-    ret sc.view.inferred_len[ast_id.type_index(tid)];
+    if (sc.view.inferred_len == nil) { ret sema_product.INFERRED_LEN_NONE; }
+    var key:       u32       = ast_id.type_index(tid);
+    val opt_found: opt[*u64] = map.get[u32, u64](sc.view.inferred_len, ?key);
+    if (sel opt_found.none) { ret sema_product.INFERRED_LEN_NONE; }
+    ret @opt_found.some;
 }
 
 # record `len` as the length inferred for the `[_]` array of type node `tid`, nothing when the
-# view keeps no lengths
+# view keeps no lengths. running out of memory fails the phase as internal
 pub fun set_inferred_len(sc: *SemaContext, tid: ast_id.TypeId, len: u64) {
-    if (sc.view.inferred_len == nil)                          { ret; }
-    if (ast_id.type_is_nil(tid))                              { ret; }
-    if (ast_id.type_index(tid)::usize >= sc.view.a.types.len) { ret; }
-    sc.view.inferred_len[ast_id.type_index(tid)] = len;
+    if (sc.view.inferred_len == nil || ast_id.type_is_nil(tid)) { ret; }
+    val res_put: res[bool, A.Error] = map.insert[u32, u64](sc.view.inferred_len, ast_id.type_index(tid), len);
+    if (sel res_put.err) { report_phase.internal(?sc.status, fail.refused(res_put.err)); }
 }
 
 # record `path_id` among the paths the module embeds, once each

@@ -33,7 +33,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`init`](#init) | the one way a walk is made: over `view`, typing `instance`, sharing `typing`, with a fresh walk |
 | [`walk_make`](#walk_make) | a fresh walk state, with no callee and no write place |
 | [`walk_begin`](#walk_begin) | a construct that sets walk state opens the walk and closes it on the way out, which undoes everything the construct set |
-| [`walk_end`](#walk_end) | close a walk opened by walk_begin, restoring `outer` and keeping the count of deferred names met |
+| [`walk_end`](#walk_end) | close a walk opened by walk_begin, restoring `outer` and keeping the counts of deferred names and waiting signatures met |
 | [`instance_none`](#instance_none) | outside any instance: typing the template, recording into its frame |
 | [`report_deferred_name`](#report_deferred_name) | a name resolve left for the arm sema selects, reported once at the name itself whichever instantiation walks it, and never for an arm sema discards |
 | [`report_deferred_type`](#report_deferred_type) | report every deferred name anywhere inside type node `ast_tid`, each once at the name itself |
@@ -295,7 +295,8 @@ pub rec ModuleView {
     # built (see sema.constant). nil in a view of another module
     constant_state: *u8;
     constant_node:  *mach.front.comptime.deep.Node;
-    inferred_len:   *u64;
+    # the length of each `[_]` type node (see sema_product.SemaResult), written as the module is typed
+    inferred_len:   *std.collections.map.Map[u32, u64];
     embed_paths:    *mach.base.intern.StrId;
     embed_path_len: u32;
     embed_path_cap: u32;
@@ -307,7 +308,7 @@ declaring module of an instance. a walk over one construct, as a check is, may l
 it does without nil: with no `rr` no name is resolved and no deferred name is reported, and a
 typing table nil is not written and a read of it answers as unrecorded, with the error or nil
 type, no state or no operand type, except a type read through `resolved_type_of`, which also
-records the failure. `inferred_len`, `layout_state`, `type_resolved_memo` and the
+records the failure. `layout_state`, `type_resolved_memo` and the
 constant tables are the module's own and nil in a view of another module
 
 ### Instance
@@ -353,6 +354,7 @@ pub rec Walk {
     silent:           bool;
     type_prepass:     bool;
     deferred_hits:    u32;
+    waiting_hits:     u32;
     offer:            *Offer;
     arm:              u8;
     callee_eid:       mach.front.ast.id.ExprId;
@@ -379,6 +381,7 @@ sets it
 | :--- | :--- | :--- |
 | `type_prepass` | `bool` | resolving every type node up front, before any arm is selected |
 | `deferred_hits` | `u32` | how many deferred names type resolution has met, so a consumer can tell a type that failed on one from a type that failed on its own |
+| `waiting_hits` | `u32` | how many signatures were read while a type in them was being resolved, so an array length can tell that it reads a function whose type waits for that length |
 | `offer` | `*Offer` | a fix the next error raised offers, set by a check that knows one and cleared by it once the check is done. nil offers none |
 | `arm` | `u8` | which walk reports a `$error` the comptime arm walked reaches, as `ARM_*` |
 | `write_place` | `mach.front.ast.id.ExprId` | the place under a store or an address-of, whose root is written or addressed rather than read |
@@ -503,7 +506,7 @@ pub fun walk_begin(sc: *SemaContext) Walk
 ```
 
 a construct that sets walk state opens the walk and closes it on the way out, which
-undoes everything the construct set. the count of deferred names met carries out
+undoes everything the construct set. the counts of deferred names and waiting signatures met carry out
 
 ### walk_end
 
@@ -511,7 +514,8 @@ undoes everything the construct set. the count of deferred names met carries out
 pub fun walk_end(sc: *SemaContext, outer: Walk)
 ```
 
-close a walk opened by walk_begin, restoring `outer` and keeping the count of deferred names met
+close a walk opened by walk_begin, restoring `outer` and keeping the counts of deferred names and
+waiting signatures met
 
 | Parameter | |
 | :--- | :--- |
@@ -701,7 +705,9 @@ what `eid` names in the walk's frame. an instance whose type arguments or pack s
 mention a type parameter is the template under other names: nothing in its body is
 settled until the caller is itself instantiated, and that caller's walk asks for the
 closed instance. `item` carries the kind, the declaration, its arguments, name,
-signature and site. the rest is the set's
+signature and site. the rest is the set's. whether it lies on a growing cycle is for the
+demand that walks the set to ask: a constant an array length reads asks for its instances
+before the module's growth is analyzed
 
 ### inst_worklist_init
 
@@ -1190,7 +1196,7 @@ pub fun set_inferred_len(sc: *SemaContext, tid: mach.front.ast.id.TypeId, len: u
 ```
 
 record `len` as the length inferred for the `[_]` array of type node `tid`, nothing when the
-view keeps no lengths
+view keeps no lengths. running out of memory fails the phase as internal
 
 ### record_embed_path
 
