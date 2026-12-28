@@ -51,7 +51,7 @@ one remark, placed
 | `cause` | `Cause` | why, as mirl gives it |
 | `function` | `str` | the symbol of the function holding the instruction it is about |
 | `at` | `mach.base.source.Location` | where the source holds that instruction, an invalid location where mirl stated none |
-| `against` | `mach.base.source.Location` | where the source holds the instruction against a missing fact, as a store that may write the bytes a load reads, an invalid location where there is none or mirl stated none |
+| `against` | `mach.base.source.Location` | where the source holds the instruction against a missing fact, as a store that may write the bytes a load reads, or the one a shape is refused for, an invalid location where there is none or mirl stated none |
 | `parameter` | `str` | the parameter a promise of which gives the missing fact, or that holds the value it is about, nil where none does |
 
 ## Functions

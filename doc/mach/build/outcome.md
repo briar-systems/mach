@@ -129,7 +129,7 @@ one remark of a build, as its record and its text show it (`mach.compile.remark`
 | `help` | `str` | the fix it names |
 | `parameter` | `str` | the parameter the fact is about, nil for none |
 | `at` | `Point` | where the source holds what it is about |
-| `against` | `Point` | where the source holds what stands against the missing fact, its file nil where the remark places none |
+| `against` | `Point` | where the source holds what stands against the missing fact or the shape, its file nil where the remark places none |
 
 ### Declassified
 
