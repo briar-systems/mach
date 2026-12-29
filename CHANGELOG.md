@@ -9,6 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.27.1] - 2026-12-28
+
+mach takes mach-tls 0.21.5.
+
+### Fixed
+
+- When mach fetches a package over HTTPS, the check of the server's Finished message keeps the expected value secret until it is compared. It was left behind in public memory before (briar-systems/mach-tls#216). No leak was observed.
+
 ## [8.27.0] - 2026-12-28
 
 mach takes mirl 0.35.13, masc 0.10.9 and mink 0.11.10.
