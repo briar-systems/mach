@@ -25,7 +25,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`hold_reference`](#hold_reference) | the object refers, at the node the lowering stands on, to the declaration `decl` of the module `origin` by the symbol `name` |
 | [`bytes_name`](#bytes_name) | the symbol of the bytes the string `val` linked as `name` points at, which the val's module defines beside it |
 | [`declared_naming`](#declared_naming) | which code may name a function, or a private module binding, another object defines, by the flags its interface publishes: foreign for an `ext` and one whose attributes let code mach does not compile name it, program for every other (mach.lower.naming) |
-| [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image, named as its interface publishes |
+| [`reference_linkage`](#reference_linkage) | the linkage of a reference to a function another object defines, as its definition is seen: one foreign code may name, as an exported one, may be another image's, and one only mach's code names is this image's own |
+| [`function_reference_linkage`](#function_reference_linkage) | the linkage of a declaration of the function `decl` of `origin`, which that module defines (`reference_linkage`), named as its interface publishes |
 | [`convention_of`](#convention_of) | the convention the function `decl` of module `origin` is called by, as its module's interface publishes it |
 
 ---
@@ -248,13 +249,28 @@ other (mach.lower.naming)
 | `flags` | the declaration's interface flags |
 | **returns** | the naming |
 
+### reference_linkage
+
+```mach
+pub fun reference_linkage(lc: *mach.lower.context.LowerContext, named: Naming) Linkage
+```
+
+the linkage of a reference to a function another object defines, as its definition is seen: one foreign code may name, as
+an exported one, may be another image's, and one only mach's code names is this image's own
+
+| Parameter | |
+| :--- | :--- |
+| `lc` | the lowering context |
+| `named` | which code may name it |
+| **returns** | the linkage |
+
 ### function_reference_linkage
 
 ```mach
 pub fun function_reference_linkage(lc: *mach.lower.context.LowerContext, origin: mach.session.module.ModuleId, decl: mach.front.ast.id.DeclId) res[Linkage, mach.base.fail.Fail]
 ```
 
-the linkage of a declaration of the function `decl` of `origin`, which that module defines: seen across the image,
+the linkage of a declaration of the function `decl` of `origin`, which that module defines (`reference_linkage`),
 named as its interface publishes
 
 | Parameter | |
