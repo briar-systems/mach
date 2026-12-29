@@ -1119,6 +1119,8 @@ What "a loop" means:
 
 - Every innermost loop the function's optimized body holds. An outer loop is
   never vectorized itself, and is satisfied when its innermost loops are.
+- A loop around an inner loop of a constant count that the optimizer unrolls
+  whole. It ends as an innermost loop left scalar, so the build fails on it.
 - A loop of a callee the inliner expanded into the function counts, since it
   runs in the function's code. A callee that must keep its own loops out of the
   requirement is marked `inline("never")`, or carries its own `vectorize`.

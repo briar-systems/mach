@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.27.2] - 2026-12-29
+
+mach takes mirl 0.35.14, masc 0.10.11, mink 0.11.11, mach-git 0.10.4 and mach-fetch 0.9.5.
+
+### Changed
+
+- `vectorize("require")` fails the build on a loop left scalar around an inner loop of a constant count that the optimizer unrolls whole, as `attributes.md` now says. It passed silently, and `--passes` had no remark for the loop. The change may refuse a function that built with 8.27.1 (briar-systems/mirl#1533).
+
+### Fixed
+
+- x86-64: the first call of a function of mach's own convention in a shared library could get a wrong 7th and 8th argument on Linux and macOS, where the loader looks the function up on that call. Later calls were right (briar-systems/mirl#1570). On Windows the first call of a function in a delay loaded DLL lost the same arguments, and the vector ones in `xmm4` and `xmm5` (briar-systems/mink#913).
+- x86-64: a shuffle, a build or an insert of secret float lanes was refused in a function that requires constant time (briar-systems/mirl#1534).
+- A division of a loaded value could be refused in a function that requires constant time, where the load did not state whether it is secret. It is taken as a secret (briar-systems/mirl#1574).
+- `mach dep` gives up on a connection that is silent for 20 seconds and tries again, three times in all. One silent connection held a pull for five minutes and then failed it. A network error says in words what went wrong (briar-systems/mach-git#38).
+- `mach dep` reaches a host with more than eight addresses, which it reported as not found (briar-systems/mach-fetch#62).
+
 ## [8.27.1] - 2026-12-28
 
 mach takes mach-tls 0.21.5.
