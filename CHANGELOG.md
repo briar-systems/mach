@@ -9,6 +9,29 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.28.0] - 2026-12-30
+
+mach takes mirl 0.35.15.
+
+### Added
+
+- The `fusion` pass can combine a loop that fills a private array with the next loop that reduces its elements in the same order. The combined loop passes each integer straight to the reduction without storing the array. Set `fusion = false` under `[profile.release.passes]` to disable it for the release profile (briar-systems/mirl#1603).
+
+### Changed
+
+- A search up to a variable limit can read a vector at a time when the compiler knows the whole prefix is readable (briar-systems/mirl#1580).
+- Loops that count packed flags or take the exclusive-or of their indices can work a byte at a time, including over a subrange (briar-systems/mirl#1581, briar-systems/mirl#1584).
+- Inlining a function can expose a callback's target. The compiler can now inline that callback too (briar-systems/mirl#1600).
+- A loop that fills a private array can avoid a redundant initial fill and write directly to the caller's result storage (briar-systems/mirl#1601, briar-systems/mirl#1602).
+
+### Fixed
+
+- A vector load could fault when the compiler relied on the alignment of a scalar load the loop skipped (briar-systems/mirl#1586).
+- Moving a loop access could use a bounds check before it ran or form an invalid intermediate pointer even when the final address was valid (briar-systems/mirl#1587, briar-systems/mirl#1592, briar-systems/mirl#1593).
+- Passing or returning an aggregate could assume stronger alignment than the source or the caller's result storage provided (briar-systems/mirl#1607, briar-systems/mirl#1608).
+- The compiler could miss a register used in an address that also referred to a stack slot or a virtual register (briar-systems/mirl#1594).
+- The compiler could keep working with incomplete lists after an allocation failed instead of reporting the error (briar-systems/mirl#1589).
+
 ## [8.27.2] - 2026-12-29
 
 mach takes mirl 0.35.14, masc 0.10.11, mink 0.11.11, mach-git 0.10.4 and mach-fetch 0.9.5.
