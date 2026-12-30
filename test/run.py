@@ -43,8 +43,9 @@
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
 # words or in a manifest of the copy is the copy's absolute path, and `file://{work}` its file URL,
 # `file:///D:/a/b` for `D:\a\b` on windows, and each `<name>.bundle` in the copy is cloned to a
-# bare repository `<name>.git` beside it, so a `git` source can be a `file://` URL. `{sep}` in a
-# step's text is the host's path separator, as a diagnostic spells the path of a file.
+# bare repository `<name>.git` beside it, so a `git` source can be a `file://` URL. output is
+# matched with the copy's file URL spelled `file://{work}` again, so the checkout name cannot
+# satisfy a match. `{sep}` in a step's text is the host's path separator.
 # a `# reports:` line lists, `;` apart, lines the build's report of its optimisation passes
 # (`mach build --passes`) must hold on the host's optimised target, as `vectorise main.copy_u32 1`,
 # so a pass that stops firing on the file shows.
@@ -722,8 +723,11 @@ def project_steps(cfg, path, skipped):
             return f'{rel} step {n} ({said}) did not exit in 600s'
         if p.returncode != code:
             return f'{rel} step {n} ({said}) exited {p.returncode}, not {code}: ' + ' '.join((p.stderr or p.stdout).split()[-40:])
-        held = text is not None and any(text in line for line in (p.stdout + p.stderr).splitlines())
-        if text is not None and held == absent:
+        if text is None:
+            continue
+        output = (p.stdout + p.stderr).replace(pathlib.Path(work).as_uri(), 'file://{work}')
+        held = any(text in line for line in output.splitlines())
+        if held == absent:
             return f'{rel} step {n} ({said}) wrote ' + (f'a line holding `{text}`' if absent else f'no line holding `{text}`')
     return None
 
