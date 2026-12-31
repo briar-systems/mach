@@ -32,8 +32,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | [`kept_sema`](#kept_sema) | what a module's sema product keeps once its front-end products are given back: its status, refusal, interface and field graph, the graph installed in the projection |
 | [`kept_sema_read`](#kept_sema_read) | the semantic product of module `mid` as `reads` reads it, its field graph installed in the type table of `s`, the stores the reader works |
 | [`record_load_views`](#record_load_views) | set each module's load view from what the walk left it |
-| [`instance_deps`](#instance_deps) | what typing the instance `item` reads besides its declaring module's definition: the typed surfaces of every module the declaring module imports, and of every module declaring a type its arguments or pack name with what each of those imports, transitively, each field graph installed |
-| [`instance_deps_dnit`](#instance_deps_dnit) | release what instance_deps made |
+| [`instance_deps`](#instance_deps) | what typing the instance `item` reads besides its declaring module's definition: the surfaces of the modules its body names, read where it names them, and, acquired here, the surface of every module declaring a type its arguments or pack name, whose fields the body may reach with no name for them |
 | [`begin_query_phase`](#begin_query_phase) | open a query operation over the project: the build context must be as it was frozen, and the type projections the last operation installed are reset |
 | [`refresh_diagnostics`](#refresh_diagnostics) | the session's store is rebuilt from the project's and the query presentation's, dropping the warnings a declaration's `#[expect]` acknowledges and the ones their owner's governance hides or silences, then reporting each judged expectation nothing fulfilled |
 | [`products_dnit`](#products_dnit) | give back a lowered module's front-end products, which nothing the build runs after its lowering reads: its syntax tree, its resolution, its lowering scope and what its typing holds beyond the interface its importers' lowerings read |
@@ -52,7 +51,6 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.compile.project`](pr
 | `EXPORTS` | `mach.session.query.Kind` | `query.Kind{...}` | what a module's resolution exports to an importer, keyed by its stable id |
 | `SEMA` | `mach.session.query.Kind` | `query.Kind{...}` | a module's types, keyed by its stable id |
 | `TYPED_EXPORTS` | `mach.session.query.Kind` | `query.Kind{...}` | the typed surface a module exports to its importers, shared by every one, keyed by its stable id |
-| `INSTANCE_SURFACES` | `mach.session.query.Kind` | `query.Kind{...}` | the typed surfaces of every module a module imports, transitively, keyed by its stable id: what an instance of the module's templates reads of the modules around it |
 
 ## Types
 
@@ -195,18 +193,15 @@ set each module's load view from what the walk left it. an unchanged view is no 
 pub fun instance_deps(p: *mach.compile.project.Project, item: *mach.front.sema.instance.Instance) res[mach.front.sema.product.SemaDeps, mach.base.fail.Fail]
 ```
 
-what typing the instance `item` reads besides its declaring module's definition: the typed
-surfaces of every module the declaring module imports, and of every module declaring a type
-its arguments or pack name with what each of those imports, transitively, each field graph
-installed. reading them is what makes the instance's typing depend on them
+what typing the instance `item` reads besides its declaring module's definition: the surfaces of the
+modules its body names, read where it names them, and, acquired here, the surface of every module
+declaring a type its arguments or pack name, whose fields the body may reach with no name for them
 
-### instance_deps_dnit
-
-```mach
-pub fun instance_deps_dnit(p: *mach.compile.project.Project, deps: *mach.front.sema.product.SemaDeps)
-```
-
-release what instance_deps made
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `item` | the instance |
+| **returns** | the readers, released with `mach.front.sema.product.deps_dnit`, or the failure of a read |
 
 ### begin_query_phase
 

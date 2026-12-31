@@ -26,7 +26,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`ModuleEntry`](#moduleentry) | `rec` | a module the project loaded: its identity, what the load decided for it, and what the build made of it |
 | [`Record`](#record) | `rec` | the cache record a compiled object carries into `obj/`, nil until the cache publishes one |
 | [`Load`](#load) | `rec` | what the load works from and what it found: the entries it starts at, the modules it reached and their order |
-| [`Visits`](#visits) | `rec` | marks on the modules of the table, one walk's at a time, so a walk clears none before it starts |
 | [`PassRun`](#passrun) | `rec` | what a codegen pass left for the presentation and for the pass after it |
 | [`Project`](#project) | `rec` | one project compiled for one build cell |
 | [`LinkJob`](#linkjob) | `rec` | the link a build asks of its link stage: the artifact it writes and the action that writes it from the stage's current objects |
@@ -453,24 +452,6 @@ their order
 | `topo_cap` | `u32` | how many `topo` has room for |
 | `emit_len` | `u32` | how many of `topo`, from its start, the build compiles |
 
-### Visits
-
-```mach
-pub rec Visits {
-    seen:  *u32;
-    cap:   u32;
-    epoch: u32;
-}
-```
-
-marks on the modules of the table, one walk's at a time, so a walk clears none before it starts
-
-| Field | Type | |
-| :--- | :--- | :--- |
-| `seen` | `*u32` | per module, the last walk that met it |
-| `cap` | `u32` | length of `seen` |
-| `epoch` | `u32` | the number of the walk under way |
-
 ### PassRun
 
 ```mach
@@ -511,7 +492,6 @@ pub rec Project {
     since:          u64;
     context_digest: [32]u8;
     context_frozen: bool;
-    visits:         Visits;
 
     cache:   mach.compile.cache.state.State;
     pass:    *mach.compile.pass.Pass;
@@ -545,7 +525,6 @@ phases before it left
 | `since` | `u64` | the first query operation this project ran. a product read between its operations counts only when one of them reached it |
 | `context_digest` | `[32]u8` | the fingerprint of the build context, once frozen |
 | `context_frozen` | `bool` | the build context is frozen, so a change to it is refused |
-| `visits` | `Visits` | the marks of the walks that gather what a module's lowering reads |
 | `cache` | `mach.compile.cache.state.State` | the object cache's state |
 | `pass` | `*mach.compile.pass.Pass` | the codegen pass under way, nil outside one |
 | `codegen` | `PassRun` | what the codegen pass left |
