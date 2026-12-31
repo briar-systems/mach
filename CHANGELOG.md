@@ -9,6 +9,25 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.28.2] - 2026-12-31
+
+mach takes mirl 0.35.17 and mach-std 11.18.1.
+
+### Changed
+
+- Loop fusion now handles private array loops with invariant integer operands (briar-systems/mirl#1632), chains of private arrays feeding one reduction (briar-systems/mirl#1633), and private record arrays written and reduced field by field (briar-systems/mirl#1634).
+- Dead store elimination drops redundant stores to bytes already proved writable (briar-systems/mirl#1630) and dead private copy stores while preserving source reads (briar-systems/mirl#1636).
+- Vector lowering reduces packed integer products by splats near powers of two to shifts and additions or subtractions (briar-systems/mirl#1635) and hoists invariant vector splats once per vector level (briar-systems/mirl#1638).
+- Inlining can now inline promised helpers covered by caller promises (briar-systems/mirl#1640) and resolve fixed callbacks forwarded through unit functions (briar-systems/mirl#1641).
+- The compiler peaks at less memory, 6% less when it builds itself, because it extends a large block instead of copying it to a new one (briar-systems/mach-std#1450).
+
+### Fixed
+
+- Uniform-lane analysis now requires fixed public same-type loads so non-uniform loads are not misclassified as uniform (briar-systems/mirl#1646).
+- An optimized build with debug information joins the same loops as one without it, so both have the same code (briar-systems/mirl#1664).
+- On Linux, a package host with 32 or more addresses of one kind no longer loses its addresses of the other kind (briar-systems/mach-std#1443).
+- `mach test . --include-deps` passes in mach. Tests of mach-git and mach-tls depended on the git command or on the directory they ran in (#5562).
+
 ## [8.28.1] - 2026-12-30
 
 mach takes mirl 0.35.16.
