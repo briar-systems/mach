@@ -9,7 +9,7 @@
 # only shrinks: a kind that gains a case leaves it. every target file has an -optimized one beside
 # it, or a line in target/unoptimized saying why not.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--shard <i>/<n>] [--digests <file>] [--write-digests <file>] [--debug-parity] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--digests <file>] [--write-digests <file>] [--debug-parity] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -58,8 +58,7 @@
 # `local` line (an emulator, or a validator for a module) wherever that tool is installed.
 # --native takes only the targets the host runs itself, with the projects, the manifests and the
 # refusals no target line aims. --foreign takes every other target and nothing else, so the two
-# together are the whole corpus. --shard <i>/<n> takes every n-th file, project, manifest and digest from
-# the i-th, counted from 1, so n runs side by side are one. a run or a project step whose tool is absent is skipped and
+# together are the whole corpus. a run or a project step whose tool is absent is skipped and
 # counted on its target's line or under the projects and in the summary, never reported as passing. a
 # target whose file names no tool has no runner, and its line says so.
 # --write-digests writes the digest of the object the compiler builds of wasi/entry.mach with each
@@ -586,14 +585,41 @@ def one_refusal(cfg, target, path, kind):
     return True, []
 
 
+def unit_refused_kinds(root, const_to_key):
+    # error kinds asserted by in-process unit tests under src/
+    found = set()
+    src = os.path.join(root, 'src')
+    if not os.path.isdir(src):
+        return found
+    call_re = re.compile(r'expect_(?:syntax|parse)_refusal\([^\n]*?diagnostic_kind\.([A-Z0-9_]+)')
+    kind_re = re.compile(r'\bkind:\s*diagnostic_kind\.([A-Z0-9_]+)')
+    for d, _, fs in os.walk(src):
+        for f in fs:
+            if not f.endswith('.mach'):
+                continue
+            text = open(os.path.join(d, f), encoding='utf-8').read()
+            for name in call_re.findall(text):
+                if name in const_to_key:
+                    found.add(const_to_key[name])
+            if 'RefusalCase{' in text:
+                for chunk in text.split('RefusalCase{')[1:]:
+                    m = kind_re.search(chunk)
+                    if m and m.group(1) in const_to_key:
+                        found.add(const_to_key[m.group(1)])
+    return found
+
+
 def kind_coverage(root, refused):
-    # why uncovered_kinds does not hold, and the error kinds no case names. a kind is covered by a refuse/ file
-    # or by a project step asserting `error[<kind>]`, and every other one is listed, so the list only shrinks
+    # why uncovered_kinds does not hold, and the error kinds no case names. a kind is covered by a
+    # refuse/ file, an in-process unit test assertion under src/, or a project step asserting
+    # `error[<kind>]`, and every other one is listed, so the list only shrinks
     kfile = os.path.join(root, 'src', 'base', 'diagnostic', 'kind.mach')
     if not os.path.isfile(kfile):
         return [], []
-    kinds = re.findall(r'key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read())
-    covered = set(refused)
+    rows = re.findall(r'Spec\{kind: ([A-Z0-9_]+), key: "([a-z0-9_.]+)", level: LEVEL_ERROR[^}]*retired: false', open(kfile, encoding='utf-8').read())
+    const_to_key = {const: key for const, key in rows}
+    kinds = [key for _, key in rows]
+    covered = set(refused) | unit_refused_kinds(root, const_to_key)
     for path in projects():
         for step in steps(path):
             text = step[3]
@@ -602,7 +628,7 @@ def kind_coverage(root, refused):
     listed = [l.strip() for l in open(os.path.join(HERE, UNCOVERED), encoding='utf-8') if l.strip() and not l.startswith('#')]
     uncovered = [k for k in kinds if k not in covered]
     print(f'error kinds: {len(kinds)}, with a case: {len(kinds) - len(uncovered)}, listed without one: {len(listed)}')
-    fails = [f'{k}: no refuse/ file or project step names it, and {UNCOVERED} does not list it' for k in uncovered if k not in listed]
+    fails = [f'{k}: no refuse/ file, unit test, or project step names it, and {UNCOVERED} does not list it' for k in uncovered if k not in listed]
     fails += [f'{UNCOVERED} lists {k}, which has a case or is no live error kind, so remove the line' for k in listed if k not in uncovered]
     return fails, uncovered
 
@@ -663,12 +689,21 @@ def work_spelled(text, work, toml):
     return text.replace('{work}', work.replace('\\', '\\\\').replace('"', '\\"') if toml else work)
 
 
+def link_or_copy(src, dst):
+    # hardlink read-only std files into project scratch directories so physical directories stay real
+    # without copying file bytes; fall back to copy2 across filesystems
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
 def project_steps(cfg, path, skipped):
     rel = os.path.relpath(path, HERE)
     work = os.path.join(HERE, 'out', rel.replace(os.sep, '-'))
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(path, work, ignore=shutil.ignore_patterns('steps', 'out', 'dep'))
-    shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'))
+    shutil.copytree(cfg.std, os.path.join(work, 'dep', 'std'), ignore=shutil.ignore_patterns('out', 'dep', '.git'), copy_function=link_or_copy)
     for d, _, names in os.walk(work):
         if os.path.join(work, 'dep') == d or d.startswith(os.path.join(work, 'dep') + os.sep):
             continue
@@ -732,12 +767,30 @@ def project_steps(cfg, path, skipped):
     return None
 
 
-def shard(text):
-    # the `<i>/<n>` of --shard
-    m = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', text)
-    if not m or int(m[1]) > int(m[2]):
-        raise argparse.ArgumentTypeError(f'`{text}` is not <i>/<n> with i from 1 to n')
-    return int(m[1]), int(m[2])
+def foreign_run_set(fails):
+    # the untargeted test/run/ files built on foreign targets that take `run`
+    path = os.path.join(HERE, 'run', 'foreign')
+    chosen = set()
+    if not os.path.isfile(path):
+        fails.append('test/run/foreign is missing')
+        return chosen
+    for line in open(path, encoding='utf-8'):
+        entry = line.strip()
+        if not entry or entry.startswith('#'):
+            continue
+        full = os.path.normpath(os.path.join(HERE, 'run', entry))
+        if not os.path.isfile(full):
+            fails.append(f'test/run/foreign lists {entry}, which does not exist under test/run/')
+            continue
+        hdr = header(full)
+        if 'targets' in hdr:
+            fails.append(f'test/run/foreign lists {entry}, which already has `# targets:`')
+            continue
+        if 'reports' in hdr:
+            fails.append(f'test/run/foreign lists {entry}, which has `# reports:`')
+            continue
+        chosen.add(full)
+    return chosen
 
 
 def main():
@@ -753,7 +806,6 @@ def main():
     side = ap.add_mutually_exclusive_group()
     side.add_argument('--native', action='store_true', help='take only the targets the host runs itself, the projects and the manifests')
     side.add_argument('--foreign', action='store_true', help='take only the targets the host does not run itself')
-    ap.add_argument('--shard', type=shard, default=(1, 1), metavar='<i>/<n>', help='take every n-th file, project, manifest and digest from the i-th')
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--debug-parity', action='store_true', help='only check that --debug changes no code of the optimized targets')
@@ -802,38 +854,45 @@ def main():
 
     want = json.load(open(cfg.digests, encoding='utf-8')) if cfg.digests else None
     tested = [t for t in targets if native(t, host) and not cfg.foreign or not native(t, host) and not cfg.native]
-
-    def mine_of(work):
-        # this shard's part of a list of work
-        return work[cfg.shard[0] - 1::cfg.shard[1]]
+    foreign_run = foreign_run_set(fails)
 
     def files_of(t):
-        # the corpus files built for a target
-        return [p for p in corpus(t.takes) if (keep(p) or keep(t.name)) and aimed(p, t.name, t.name)]
+        # the corpus files built for a target. foreign targets that take `run` build explicitly
+        # targeted files plus the curated ABI/backend subset in test/run/foreign
+        is_foreign_run = not native(t, host) and t.takes == 'run'
+        out = []
+        for p in corpus(t.takes):
+            if not (keep(p) or keep(t.name)):
+                continue
+            if not aimed(p, t.name, t.name):
+                continue
+            if is_foreign_run and 'targets' not in header(p) and os.path.normpath(p) not in foreign_run:
+                continue
+            out.append(p)
+        return out
 
     if cfg.debug_parity:
-        ended(debug_parity(cfg, mine_of([(t, p) for t in tested if t.name.endswith('-optimized') for p in files_of(t)])))
+        ended(debug_parity(cfg, [(t, p) for t in tested if t.name.endswith('-optimized') for p in files_of(t)]))
         print('ok')
         sys.exit(0)
 
     with concurrent.futures.ThreadPoolExecutor(cfg.jobs) as pool:
-        # every file of every target, then this shard's
         work = []
         for t in tested:
             work += [(t, p, None) for p in files_of(t)]
             work += [(t, p, k) for p, k in refusals if p.endswith('.mach') and aimed(p, t.name, host) and (keep(p) or keep(t.name))]
         jobs = {}
-        for t, p, kind in mine_of(work):
+        for t, p, kind in work:
             built, refused = jobs.setdefault(t, ([], []))
             if kind is None:
                 built.append(pool.submit(one_file, cfg, t, p, host, runner_of(t, host)[0]))
             else:
                 refused.append(pool.submit(one_refusal, cfg, t, p, kind))
-        loads = [] if cfg.foreign else [pool.submit(manifest_loads, cfg, m) for m in mine_of([m for m in manifests() if keep(m)])]
-        loads += [] if cfg.foreign else [pool.submit(manifest_refused, cfg, p, k) for p, k in mine_of([r for r in refusals if r[0].endswith('.toml') and keep(r[0])])]
-        sequences = [] if cfg.foreign else [pool.submit(one_project, cfg, p) for p in mine_of([p for p in projects() if keep(p)])]
+        loads = [] if cfg.foreign else [pool.submit(manifest_loads, cfg, m) for m in manifests() if keep(m)]
+        loads += [] if cfg.foreign else [pool.submit(manifest_refused, cfg, p, k) for p, k in refusals if p.endswith('.toml') and keep(p)]
+        sequences = [] if cfg.foreign else [pool.submit(one_project, cfg, p) for p in projects() if keep(p)]
         # the compilers held to the digests
-        entries = mine_of([t for t in targets if keep(t.name) or keep(ENTRY)])
+        entries = [t for t in targets if keep(t.name) or keep(ENTRY)]
         wasi_idle = bool(cfg.wasi_mach) and not shutil.which('wasmtime')
         hosts = {host: [cfg.mach]} if want is not None else {}
         if cfg.wasi_mach and not wasi_idle:
