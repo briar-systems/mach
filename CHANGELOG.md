@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.28.1] - 2026-12-30
+
+mach takes mirl 0.35.16.
+
+### Changed
+
+- A short scan of fixed data can stop at the first matching byte without a loop (briar-systems/mirl#1612). A counted copy can skip the overlap test when every byte it reads lies in immutable data (briar-systems/mirl#1613).
+- A loop that repeatedly uses two related array indices can advance them independently (briar-systems/mirl#1615).
+- The compiler can unroll a short loop over a table of constants to evaluate arithmetic on its floating-point fields at compile time (briar-systems/mirl#1617).
+
+### Fixed
+
+- A loop that restored the original value could skip a write that should have faulted. The compiler now keeps the stores in the loop unless it can prove the destination stays writable (briar-systems/mirl#1637).
+- Moving a store to the loop exit could lose a write through a writable parameter if a later instruction trapped or a call never returned (briar-systems/mirl#1639).
+
 ## [8.28.0] - 2026-12-30
 
 mach takes mirl 0.35.15.
