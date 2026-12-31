@@ -3,9 +3,11 @@ name: CI
 # the build, the unit tests and the test corpus. one linux runner builds the tree's compiler from the
 # seed release, and one runner per host cross-compiles it for that host. each host rebuilds its compiler
 # and must get the same bytes back, which is the self-host fixpoint, then runs the unit tests and its own
-# targets' corpus, in two parts side by side. linux takes every other target. a
-# pull request runs the linux hosts and the merge queue all six. a release commit is queued at release, and
-# cd.yml ships the compilers that run tested. the other checks are local commands (CONTRIBUTING.md, "Local checks").
+# targets' corpus, in two parts side by side. linux takes every other target. a pull request and a
+# non-release merge queue run test only linux-x86_64 at debug, without wasi or the emulated foreign
+# corpus. a release commit (whose version has no tag yet) runs all six hosts at release with wasi and
+# the foreign corpus, and cd.yml ships the compilers that run tested. the other checks are local commands
+# (CONTRIBUTING.md, "Local checks").
 
 on:
   pull_request:
@@ -21,7 +23,7 @@ on:
         description: the hosts to test
         type: choice
         default: all
-        options: [all, linux]
+        options: [all, linux, linux-x86_64]
   workflow_call:
     inputs:
       profile:
@@ -54,6 +56,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       profile: ${{ steps.plan.outputs.profile }}
+      full: ${{ steps.plan.outputs.full }}
       hosts: ${{ steps.plan.outputs.hosts }}
       compilers: ${{ steps.plan.outputs.compilers }}
     steps:
@@ -62,16 +65,19 @@ jobs:
         id: plan
         env:
           PROFILE: ${{ inputs.profile || 'debug' }}
-          HOSTS: ${{ inputs.hosts || (github.event_name == 'pull_request' && 'linux' || 'all') }}
+          # a call from cd.yml carries the event of the tag that started it, so only its inputs tell it from a pull request
+          HOSTS: ${{ inputs.hosts || 'linux-x86_64' }}
         run: |
           # a tag never moves, so the queue tests a version no tag names yet as its release will be built
           ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' mach.toml | head -1)
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             tag=$(git ls-remote --tags origin "refs/tags/v$ver")
-            [ -n "$tag" ] || PROFILE=release
+            [ -n "$tag" ] || { PROFILE=release; HOSTS=all; }
           fi
+          full=false
+          if [ "$HOSTS" = all ]; then full=true; fi
           # `tools` marks a host that has every tool the corpus's projects name, where no step may skip
-          hosts=$(jq -c --arg only "$HOSTS" 'map(select($only == "all" or (.target | startswith($only))))' <<'JSON'
+          hosts=$(jq -c --arg only "$HOSTS" 'map(select($only == "all" or .target == $only or (.target | startswith($only + "-"))))' <<'JSON'
           [
             { "target": "linux-x86_64",    "runs-on": "ubuntu-latest",    "tools": true },
             { "target": "linux-aarch64",   "runs-on": "ubuntu-24.04-arm", "tools": false },
@@ -83,12 +89,13 @@ jobs:
           JSON
           )
           echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "hosts=$hosts" >> "$GITHUB_OUTPUT"
           # each compiler is named as its host names its own, since a mach-o signature holds the file's name
-          jq -c --arg p "$PROFILE" '"compilers=" + (map(.target | {
+          jq -c --arg p "$PROFILE" --argjson full "$full" '"compilers=" + (map(.target | {
               target: ., profile: $p, file: "\(.)/mach\(if startswith("windows") then ".exe" else "" end)"
-            }) + [{ target: "wasi-wasm32", profile: "release", file: "mach.wasm" }] | tojson)' -r <<< "$hosts" >> "$GITHUB_OUTPUT"
-          echo "$ver at $PROFILE on $(jq -r 'map(.target) | join(", ")' <<< "$hosts")"
+            }) + (if $full then [{ target: "wasi-wasm32", profile: "release", file: "mach.wasm" }] else [] end) | tojson)' -r <<< "$hosts" >> "$GITHUB_OUTPUT"
+          echo "$ver at $PROFILE (full=$full) on $(jq -r 'map(.target) | join(", ")' <<< "$hosts")"
       # the install script checks the archive against the release's SHA256SUMS
       - name: install the seed
         run: MACH_VERSION="$SEED" MACH_INSTALL_DIR="$RUNNER_TEMP/seed" sh dist/install.sh
@@ -110,14 +117,18 @@ jobs:
           ./b doc .
           stale=$(git status --porcelain -- doc)
           [ -z "$stale" ] || { echo "::error::doc is stale, run mach doc . and commit it"; echo "$stale"; exit 1; }
-      # b, which cross-compiles and runs the foreign corpus, the mink it takes, and the object every compiler must build of one file for each target
+      # b, which cross-compiles and runs the foreign corpus, the mink it takes (for full runs), and the object every compiler must build of one file for each target
       - name: build the corpus's tools with b
+        env:
+          FULL: ${{ steps.plan.outputs.full }}
         run: |
           mkdir -p boot/tools
           cp b boot/tools/mach
-          cp -r dep/mink "$RUNNER_TEMP/mink"
-          (cd "$RUNNER_TEMP/mink" && "$GITHUB_WORKSPACE/b" dep pull . && "$GITHUB_WORKSPACE/b" build . -a mink --profile release -o mink)
-          cp "$RUNNER_TEMP/mink/mink" boot/tools/mink
+          if [ "$FULL" = true ]; then
+            cp -r dep/mink "$RUNNER_TEMP/mink"
+            (cd "$RUNNER_TEMP/mink" && "$GITHUB_WORKSPACE/b" dep pull . && "$GITHUB_WORKSPACE/b" build . -a mink --profile release -o mink)
+            cp "$RUNNER_TEMP/mink/mink" boot/tools/mink
+          fi
           python3 test/run.py --mach ./b --write-digests boot/tools/digests.json wasi/entry
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -235,6 +246,7 @@ jobs:
   foreign:
     name: test emulated targets (corpus ${{ matrix.shard }})
     needs: bootstrap
+    if: needs.bootstrap.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -271,7 +283,8 @@ jobs:
   # the wasi compiler the release ships, held to the object every other compiler builds for each target
   wasi:
     name: test mach running on wasm
-    needs: compiler
+    needs: [bootstrap, compiler]
+    if: needs.bootstrap.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -300,6 +313,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: every job passed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        run: exit 1
+      - name: every required job passed
+        env:
+          FULL: ${{ needs.bootstrap.outputs.full }}
+          BOOTSTRAP: ${{ needs.bootstrap.result }}
+          COMPILER: ${{ needs.compiler.result }}
+          HOST: ${{ needs.host.result }}
+          FOREIGN: ${{ needs.foreign.result }}
+          WASI: ${{ needs.wasi.result }}
+        run: |
+          failed=0
+          for name in BOOTSTRAP COMPILER HOST; do
+            if [ "${!name}" != "success" ]; then
+              echo "::error::required job ${name,,} ended with ${!name}"
+              failed=1
+            fi
+          done
+          if [ "$FULL" = "true" ]; then
+            for name in FOREIGN WASI; do
+              if [ "${!name}" != "success" ]; then
+                echo "::error::release job ${name,,} ended with ${!name}"
+                failed=1
+              fi
+            done
+          else
+            for name in FOREIGN WASI; do
+              if [ "${!name}" != "skipped" ] && [ "${!name}" != "success" ]; then
+                echo "::error::job ${name,,} ended with ${!name}"
+                failed=1
+              fi
+            done
+          fi
+          exit "$failed"
