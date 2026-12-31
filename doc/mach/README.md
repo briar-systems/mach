@@ -13,6 +13,7 @@ Version 8.28.2.
 | [`build/`](build/README.md) | running a build: the plan of units and phases, the engine, emission and link, the steps a manifest declares, and tests |
 | [`cli/`](cli/README.md) | the command line: arguments, one module per command under `cmd/`, and the rendering of diagnostics and progress |
 | [`compile/`](compile/README.md) | compiling one project for one build cell: the build, its phases, and analysis for tools |
+| [`editor/`](editor/README.md) | the analysis surface a language server builds on |
 | [`front/`](front/README.md) | the front end: the lexer, the parser and the syntax tree, module loading and name resolution, comptime evaluation, attributes, type checking, and doc comments |
 | [`host/`](host/README.md) | the host the compiler runs on: every primitive whose spelling differs by the operating system the compiler itself was built for |
 | [`lower/`](lower/README.md) | lowering of checked modules into one mirl module |
