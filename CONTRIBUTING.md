@@ -107,8 +107,7 @@ exits 77 when nothing failed but something was skipped. Exit 0 means every run
 happened and passed.
 
 `--native` takes only the targets the host runs itself, with the projects and
-the manifests, and `--foreign` takes every other target. `--shard 1/3` takes the
-first of three equal parts of the files, projects and manifests. Words after the options narrow a run to
+the manifests, and `--foreign` takes every other target. Words after the options narrow a run to
 the files and targets whose names hold one.
 
 A compiler builds the same object on every host. `--write-digests` writes the
