@@ -31,12 +31,12 @@ targets = ["*"]
 
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^11.19.0"
+version = "^11.20.0"
 ```
 
 `mach init` writes this shape with a second profile, `release`, and six targets, the hosts mach ships to: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`, `windows-x86_64` and `windows-aarch64`.
 
-The `isa` line builds for processors with AVX2, BMI2 and FMA: Intel from Haswell (2013) on, except Pentium, Celeron and Atom models without AVX2, and AMD from Excavator (2015) on. On an older one the program stops as it starts and says what is missing. Delete the line to run on every x86-64 processor, or build with `--native` for your own machine alone.
+The `isa` line, which `windows-x86_64` has too, builds for processors with AVX2, BMI2 and FMA: Intel from Haswell (2013) on, except Pentium, Celeron and Atom models without AVX2, and AMD from Excavator (2015) on. On an older one the program stops as it starts and says what is missing. Delete the line to run on every x86-64 processor, or build with `--native` for your own machine alone.
 
 An unknown table or key is an error, and a required key has no default:
 

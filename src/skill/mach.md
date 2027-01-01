@@ -248,7 +248,7 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^11.19.0"
+version = "^11.20.0"
 ```
 
 - Target keys are `arch`, `sys`, `abi`, `env`, `isa`, `ext` (mach 6's `os`, and `isa` for an architecture, are gone). Artifact kinds are `bin`, `static`, `shared`, `object`, `module`. Every profile states `optimize`, `debug` and `simd` (`"scalarize"` or `"require"`).
