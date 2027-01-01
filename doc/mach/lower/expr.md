@@ -250,7 +250,10 @@ pub fun branch_on(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.
 
 branch to `then_b` where the condition `eid` holds, else to `else_b`. a logical and, or and
 not that holds no secret branches on its operands in turn, so no bool is made for it and
-its right operand runs only where the left does not decide
+its right operand runs only where the left does not decide. a compile-time constant (`decided`) jumps to the one of
+the two it takes, so the other may be left with no branch into it (`builder.entered`), and a body its compile-time
+conditions leave empty is empty as it is lowered, where its size is judged for the modules that call it
+(compile/offer) and by the inliner
 
 | Parameter | |
 | :--- | :--- |

@@ -54,6 +54,8 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | [`block_make`](#block_make) | a new block of no parameters in the function being built |
 | [`block_make_with`](#block_make_with) | a block whose parameters are `params`, which every edge into it passes |
 | [`block_param`](#block_param) | parameter `i` of block `k`, typed `ty`: an aggregate one is the value itself, held whole |
+| [`entered`](#entered) | whether any branch built so far enters block `k` |
+| [`block_drop`](#block_drop) | take out block `k`, which no branch enters and nothing was built in |
 | [`set_block`](#set_block) | move the cursor to the end of block `k` |
 | [`block_terminated`](#block_terminated) | whether block `k` already ends |
 | [`terminated`](#terminated) | whether the block being built already ends |
@@ -646,6 +648,34 @@ pub fun block_param(b: *Builder, k: mirl.ir.id.Block, i: u32, ty: Type) mach.low
 ```
 
 parameter `i` of block `k`, typed `ty`: an aggregate one is the value itself, held whole
+
+### entered
+
+```mach
+pub fun entered(b: *Builder, k: mirl.ir.id.Block) bool
+```
+
+whether any branch built so far enters block `k`
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `k` | a block of the function being built |
+| **returns** | true once one does |
+
+### block_drop
+
+```mach
+pub fun block_drop(b: *Builder, k: mirl.ir.id.Block) err[mach.base.fail.Fail]
+```
+
+take out block `k`, which no branch enters and nothing was built in
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the builder |
+| `k` | a block of the function being built, of no parameters, which nothing names from then on |
+| **returns** | ok, or mirl's refusal |
 
 ### set_block
 
