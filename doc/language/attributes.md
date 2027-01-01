@@ -847,6 +847,34 @@ A volatile record copied by value is a volatile copy in both directions, and a
 `#[volatile]` type is compatible with `#[packed]` and `#[align(N)]`, which only
 shape the layout. `rec.md`, `uni.md` and `tag.md` link here.
 
+#### Reads of ordinary storage
+
+Every other read is made for its value alone:
+
+- The compiler may drop a read whose value nothing uses, and may make a read only on
+  the paths that use its value. If the address could not be read, the program loses
+  that fault with the value.
+- The compiler never concludes from a read that its pointer was valid. A test of the
+  pointer against `nil` stays, whether it comes before the read or after it.
+
+```mach
+rec Node {
+    size: u64;
+    next: *Node;
+}
+
+fun after(n: *Node, wanted: u1) *Node {
+    val size: u64   = n.size;  # nothing uses it, so the read may go
+    val next: *Node = n.next;  # may be read only where `wanted` holds
+    if (n == nil) { ret nil; } # tested, whatever was read above
+    if (wanted)   { ret next; }
+    ret nil;
+}
+```
+
+A read that must happen for its effect, as one that clears a device's register or
+probes an address, is a read of a `#[volatile]` type.
+
 ### `section(str)` — object section placement
 
 Places a function or global variable in a named section instead of the
