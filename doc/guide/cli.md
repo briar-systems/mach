@@ -58,7 +58,7 @@ mach build . -t windows-x86_64 -p release
 mach build hello.mach --source std=dep/std
 ```
 
-A build compiles every module the artifact's entry reaches and links the result at the artifact's `out` path. Objects are cached, so the next build recompiles only what changed. The last line is an entry build: one file with no manifest, where `--source` binds a module prefix to a directory.
+A build compiles every module the artifact's entry reaches and links the result at the artifact's `out` path. Objects are cached, so the next build recompiles only what changed. The last line is an entry build: one file with no manifest, where `--source` binds a module prefix to a directory. On x86-64 linux and windows it is built for `x86-64-v3`, as a new project is, and `--isa x86-64` builds it for every x86-64 processor.
 
 | Flag | Effect |
 |---|---|

@@ -310,11 +310,13 @@ mink's catalog row, which `mach info targets` lists first and marks `*`:
 - `--env <name>` the environment;
 - `--abi <name>` the calling convention;
 - `--isa <selection>` the instruction set, which a target marked `needs --isa`
-  must name;
+  must name. Left out, it is the one [`mach init` states](manifest.md#what-mach-init-selects)
+  for the target where that has one: `x86-64-v3` on `linux-x86_64` and `windows-x86_64`.
+  `--isa x86-64` builds for every x86-64 processor;
 - `--ext <name>`, once per extension, an extension the instruction set adds;
 - `--code-model <name>` the code model.
 
-`--native` adds what this machine's processor has in place of `--isa` and `--ext`, and a project
+`--native` adds what this machine's processor has to the system's floor, in place of `--isa` and `--ext`, and a project
 takes it too (see [Building for this machine](manifest.md#building-for-this-machine)).
 
 mink's catalog parses and resolves the target and refuses a bad part by name,

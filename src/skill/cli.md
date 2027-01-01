@@ -71,7 +71,7 @@ mach run . -t linux-aarch64 -p release --runner qemu-aarch64 -- --verbose
 - An operand after the project is a link input named by path (`x/libfoo.a`, `./foo.o`), read against the working directory. A library by name is `-l <name>`.
 - `-o` is a canonical relative path inside the project.
 - `--emit <asm|ir|ir-opt|obj|exe>`, once each, default `exe`. Views land in `{work}/asm/<artifact>/` (`.masc`), `ir/<artifact>/` and `ir-opt/<artifact>/` (`.mirl`). Without `exe` nothing links and `-o` is refused.
-- `-k`, `--linkage`, `--env`, `--abi`, `--isa`, `--ext`, `--code-model` and `--source` are for entry builds, refused on a project (`cli.flag_inapplicable`).
+- `-k`, `--linkage`, `--env`, `--abi`, `--isa`, `--ext`, `--code-model` and `--source` are for entry builds, refused on a project (`cli.flag_inapplicable`). Without `--isa` an entry build for `linux-x86_64` or `windows-x86_64` takes `x86-64-v3`, as `mach init` writes, and `--isa x86-64` lowers it.
 - `--native` adds every extension this machine's processor has, which `mach info` shows, on `build`, `check` and `test`. A project build with it needs `-w` or `-o`. It is refused for another machine's target and with `--isa` or `--ext`.
 - `--set <key>=<value>` overrides `optimize debug simd checks allow passes passes.<name> relax fold symbols sections unwind linker_relax` on every profile, `platform base stack_reserve stack_commit` on every target, `subsystem` on every artifact. The value is TOML unless the key is string-shaped. `-O`, `--debug` and `--checks` apply after it, so `--set optimize=false -O` optimizes.
 

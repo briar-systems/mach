@@ -542,7 +542,11 @@ A library meant for programs of another language on older processors should drop
 nothing checks the processor for it.
 
 The other targets state no `isa` and keep their system's floor, as does a target in a project
-made before this and a build of a single file.
+made before this.
+
+A [build of a single file](build.md#entry-builds) takes the same instruction set as a new project,
+and `--isa x86-64` takes it back to every x86-64 processor. With `--native` it starts from the
+system's floor.
 
 ### Building for this machine
 
