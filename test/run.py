@@ -9,7 +9,7 @@
 # only shrinks: a kind that gains a case leaves it. every target file has an -optimized one beside
 # it, or a line in target/unoptimized saying why not.
 #
-#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--digests <file>] [--write-digests <file>] [--debug-parity] [filter...]
+#   test/run.py [--mach <path>] [--mink <path>] [--std <dir>] [--root <dir>] [--wasi-mach <path>] [--jobs <n>] [--kinds] [--native | --foreign] [--digests <file>] [--write-digests <file>] [--debug-parity] [--clean] [filter...]
 #
 # a filter is a substring of a file's path or a target's name. build output goes to test/out.
 # a target file's rules hold of the blocks of `mink dump`: `has` some block holds every part,
@@ -61,6 +61,9 @@
 # together are the whole corpus. a run or a project step whose tool is absent is skipped and
 # counted on its target's line or under the projects and in the summary, never reported as passing. a
 # target whose file names no tool has no runner, and its line says so.
+# a file builds in the work directory its worker keeps for the target and the file's flags, under one name
+# there, so the compiler's object cache serves std to every file after the first. --clean gives each build
+# an empty one of its own, so nothing the cache holds has a part in the run.
 # --write-digests writes the digest of the object the compiler builds of wasi/entry.mach with each
 # target file's flags. --digests holds the compiler to such a file, and the compiler --wasi-mach names
 # with it: one built for wasi-wasm32, as the release ships it, run under wasmtime. an object depends on
@@ -73,7 +76,7 @@
 # the backend or debug information.
 # exit 0: nothing failed and nothing was skipped. exit 1: something failed. exit 77: nothing
 # failed and some run, step or wasi compiler build was skipped.
-import argparse, concurrent.futures, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys
+import argparse, concurrent.futures, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, threading
 
 if os.name == 'posix':
     import resource
@@ -350,29 +353,79 @@ BUILD_TIMEOUT = 300
 def command(cfg, path, target, work, *extra):
     # the words that build a corpus file for a target into a work directory. an entry build names its
     # entry by a relative path inside the directory it runs in
-    return [cfg.mach, 'build', os.path.relpath(path, HERE), '--source', 'std=' + cfg.std, *target.flags,
+    return entry_command(cfg, path, os.path.relpath(path, HERE), target, work, *extra)
+
+
+def entry_command(cfg, path, entry, target, work, *extra):
+    # the words that build `entry`, a corpus file or the copy of one, with the flags the file states
+    return [cfg.mach, 'build', entry, '--source', 'std=' + cfg.std, *target.flags,
             *header(path).get('flags', '').split(), '--threads', '1', '-w', work, *extra]
 
 
+# what each worker of the pool is called, which names the work directories it keeps
+WORKER = threading.local()
+WORKERS = iter(range(1 << 30))
+
+
+def kept_by_worker(path, target):
+    # the directory this worker keeps for the builds of a target with a file's flags. no two builds run in
+    # one at once, and builds of other flags share no object, so they get another
+    if not hasattr(WORKER, 'name'):
+        WORKER.name = f'w{next(WORKERS)}'
+    flags = header(path).get('flags', '')
+    kind = hashlib.sha256(flags.encode()).hexdigest()[:8] if flags else 'plain'
+    return os.path.join('out', 'kept', WORKER.name, target.name, kind)
+
+
+def staged(path, kept):
+    # a corpus file copied under the one name every build in `kept` gives its entry, as the cache keys a
+    # module by the program it is built for. None for a file that builds from its own place, as it embeds a
+    # file beside it or states a symbol of its own module by name
+    with open(path, 'rb') as f:
+        text = f.read()
+    own = '"' + os.path.basename(path)[:-len('.mach')] + '.'
+    if b'#[embed(' in text or own.encode() in text:
+        return None
+    entry = os.path.join(kept, 'src', 'case.mach')
+    os.makedirs(os.path.join(HERE, kept, 'src'), exist_ok=True)
+    with open(os.path.join(HERE, entry), 'wb') as f:
+        f.write(text)
+    return entry
+
+
 def built_by(cfg, path, target, suffix, *extra):
-    # one build of a corpus file: its process, None where it hung, and its artifact. files build side
+    # one clean build of a corpus file: its process, None where it hung, and its artifact. files build side
     # by side, so each takes one thread and a work directory of its own, removed after it
     rel = os.path.relpath(path, HERE)
     name = rel[:-len('.mach')].replace(os.sep, '-') + suffix
     # the work directory and the artifact are named inside the directory the build runs in
     out, work = os.path.join('out', 'bin', target.name, name), os.path.join('out', 'work', target.name, name)
     os.makedirs(os.path.join(HERE, os.path.dirname(out)), exist_ok=True)
-    cmd = command(cfg, path, target, work, '-o', out, *extra)
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        p = None
+    p = timed(command(cfg, path, target, work, '-o', out, *extra))
     shutil.rmtree(os.path.join(HERE, work), ignore_errors=True)
     return p, os.path.join(HERE, out)
 
 
+def timed(cmd):
+    # a build run in test/, its process, or None where it hung
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors='replace', cwd=HERE, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+
+
 def build(cfg, path, target):
-    p, out = built_by(cfg, path, target, '', '--report', 'json')
+    # a corpus file built for a target: its exit code, its error records and its artifact
+    kept = kept_by_worker(path, target)
+    entry = None if cfg.clean else staged(path, kept)
+    if entry is None:
+        p, out = built_by(cfg, path, target, '', '--report', 'json')
+    else:
+        name = os.path.relpath(path, HERE)[:-len('.mach')].replace(os.sep, '-')
+        made = os.path.join('out', 'bin', target.name, name)
+        os.makedirs(os.path.join(HERE, os.path.dirname(made)), exist_ok=True)
+        p = timed(entry_command(cfg, path, entry, target, os.path.join(kept, 'work'), '-o', made, '--report', 'json'))
+        out = os.path.join(HERE, made)
     if p is None:
         return None, [('timeout', f'the build did not finish in {BUILD_TIMEOUT}s', None)], out
     return p.returncode, errors(p.stdout + p.stderr), out
@@ -809,6 +862,7 @@ def main():
     ap.add_argument('--digests', metavar='<file>', help='hold the object of wasi/entry.mach for every target to these digests')
     ap.add_argument('--write-digests', metavar='<file>', help='write the digests --digests reads')
     ap.add_argument('--debug-parity', action='store_true', help='only check that --debug changes no code of the optimized targets')
+    ap.add_argument('--clean', action='store_true', help='build every file in an empty work directory of its own, with nothing cached')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     ap.add_argument('--kinds', action='store_true', help='list the error kinds no case names')
     ap.add_argument('filter', nargs='*')

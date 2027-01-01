@@ -112,6 +112,11 @@ happened and passed.
 the manifests, and `--foreign` takes every other target. Words after the options narrow a run to
 the files and targets whose names hold one.
 
+Each worker keeps one work directory for a target, so the compiler's object cache
+serves `std` to every file after the first. `--clean` gives every file an empty one,
+which takes several times as long and is how a release runs. Use it where a failure
+may come from the cache.
+
 A compiler builds the same object on every host. `--write-digests` writes the
 digests of what it builds of `test/wasi/entry.mach` with each target file's
 flags, and `--digests` holds a compiler to them. `--wasi-mach` holds a second
