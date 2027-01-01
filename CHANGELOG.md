@@ -9,6 +9,29 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.29.0] - 2027-01-01
+
+mach takes mirl 0.35.20, mink 0.12.1, masc 0.11.1 and mach-std 11.19.0.
+
+### Added
+
+- `--native` on `mach build`, `mach check` and `mach test` adds every instruction set extension this machine's processor has to what the target selects (#5587). The result may not run on another machine. A project build with it names a work directory with `-w` or a path with `-o`, as in `mach build . --native -w out/native`. It is refused for a target of another system or architecture, and together with `--isa` or `--ext`.
+- `mach info` shows the highest level this machine's processor has and the extensions past it, and a `host` record holds the same as `processor`, `extensions` and `partial` (#5587).
+- `$mach.build.floor.<name>` is 1 where every machine the target's system runs on has the extension, and 0 otherwise (#5589).
+
+### Changed
+
+- `mach init` writes `isa = "x86-64-v3"` for `linux-x86_64`, which leaves out processors without AVX2, and declares mach-std at `^11.19.0` (#5588). Delete the `isa` line to run on every x86-64 processor. Existing projects, the other targets of a new one and a build of a single file keep the floor of their system.
+- On linux, a program that uses `std.runtime` and is built for extensions past the floor checks the processor before it starts. Where one is missing it says which and ends with status 126, where it stopped at an illegal instruction (briar-systems/mach-std#1459).
+- An optimised build copies a loop where the work the copies save is worth how far the loop grows, and no longer wherever it is short (briar-systems/mirl#1683). Some programs run faster or get smaller. A few get up to 3% slower.
+
+### Fixed
+
+- `--gc-sections` keeps the parts of a Mach-O section marked `live_support` whose target is kept. It dropped them (briar-systems/mink#916).
+- A relocatable link keeps the linker optimization hints of Mach-O objects (briar-systems/mink#917).
+- An inlined call with no variables or nested calls no longer declares an empty list of children in DWARF, which `llvm-dwarfdump --verify` warned about (briar-systems/mink#921).
+- Inline assembly reads a binding specifier after a quoted name, as in `"a@b"@PAGEOFF+8` (briar-systems/masc#859).
+
 ## [8.28.3] - 2027-01-01
 
 mach takes mirl 0.35.19 and mach-std 11.18.2. A cold release build of mach takes 25% less time, 24.5 s instead of 32.7 s on 16 threads.
