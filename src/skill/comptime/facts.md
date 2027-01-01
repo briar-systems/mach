@@ -15,6 +15,7 @@ Every read is a constant, folded wherever it stands: a `$if` gate (module scope 
 | `$mach.build.pie` | 1 when position independent |
 | `$mach.build.platform` | the target's platform tag, a string, `""` when unset |
 | `$mach.build.ext.<name>` | 1 when the target selects the extension, implied ones included. See below |
+| `$mach.build.floor.<name>` | 1 when every machine the target's system runs on has the extension, whatever the target selects. 0 for every name where the system states no floor (`freestanding`, `uefi`) |
 | `$mach.build.ct_mul(op, width)` | 1 when that multiply is constant time on the target. See below |
 
 Tags compare as integers, with no `.id` suffix:

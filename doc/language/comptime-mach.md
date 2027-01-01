@@ -32,6 +32,7 @@ $mach.build.pie                 # live; 1 when building position-independent, el
 $mach.build.platform            # live; the target's open platform tag as a string, "" when unset
 $mach.build.ct_mul(op, width)   # live; 1 when mirl runs that multiply in constant time on the target, else 0
 $mach.build.ext.<name>          # live; 1 when the target selects that instruction-set extension, else 0
+$mach.build.floor.<name>        # live; 1 when every machine the target's system runs on has it, else 0
 ```
 
 `$mach.build.arch` answers the target's `arch` key: the manifest calls the axis
@@ -173,6 +174,25 @@ $or {
 ```
 
 A bare `$mach.build.ext` is refused too.
+
+#### `$mach.build.floor.<name>` — what the system's machines all have
+
+One `u1` member per extension name, the names and the refusals those of
+`$mach.build.ext`. It is 1 when the floor of the target's system holds the extension, closed
+over what each one implies, and 0 otherwise. The floor is the instruction set every machine
+the system runs on has, which a target that states no `isa` stands on (see [`isa`](manifest.md#risc-v-baselines)). It does not change
+with what the target selects, and a system that states no floor, as `freestanding` and
+`uefi`, answers 0 for every name.
+
+So the two together say what a build asks of a machine beyond what its system already
+promises, which is what a program has to check before it relies on it:
+
+```mach
+# whether the program needs a check that the processor has avx2
+val CHECK_AVX2: u1 = $mach.build.ext.avx2 == 1 && $mach.build.floor.avx2 == 0;
+```
+
+A bare `$mach.build.floor` is refused.
 
 In an editor union build each target tuple answers for its own target, as
 `$mach.build.sys` does.
