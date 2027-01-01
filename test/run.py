@@ -39,7 +39,8 @@
 # `has out/obj/main.o | Name: .rodata ; AddressAlignment: %4`. a step `copy <from> | <to>` copies a
 # file of the copy over another, so the steps after it build an edited project. a step
 # `text <file> | <regex>` finds the regular expression in a text file the steps before it wrote, any
-# character of it matched by `.`, as `text out/ir/a.mirl | (s\d+).* in \1;`. its
+# character of it matched by `.`, as `text out/ir/a.mirl | (s\d+).* in \1;`. a step
+# `same <file> | <file>` holds two files the steps before it wrote to the same bytes. its
 # std is copied in as `dep/std`, as `mach dep pull` realizes a path dependency. `{work}` in a step's
 # words or in a manifest of the copy is the copy's absolute path, and `file://{work}` its file URL,
 # `file:///D:/a/b` for `D:\a\b` on windows, and each `<name>.bundle` in the copy is cloned to a
@@ -698,8 +699,8 @@ def steps(path):
     # the commands of a project's `steps` file: (line number, expected exit, argv, text or None,
     # whether the text is one no line may hold, the tools it runs only under), and for a rule step
     # (line number, its verb, the file it dumps, its parts, None, the tools it runs only under), and
-    # for a copy or text step (line number, `copy` or `text`, the file it reads, where to or the
-    # expression, None, no tools)
+    # for a copy, text or same step (line number, its verb, the file it reads, where to, the
+    # expression or the other file, None, no tools)
     out = []
     for n, line in enumerate(open(os.path.join(path, 'steps'), encoding='utf-8'), 1):
         line = line.strip()
@@ -715,9 +716,9 @@ def steps(path):
                 sys.exit(f'{path}/steps:{n}: a rule step is `[@<tool>] {words[0]} <file> | <parts>`')
             out.append((n, words[0], words[1], parts(text), None, tools))
             continue
-        if words and words[0] in ('copy', 'text') and not tools:
+        if words and words[0] in ('copy', 'text', 'same') and not tools:
             if len(words) != 2 or not text.strip():
-                sys.exit(f'{path}/steps:{n}: a {words[0]} step is `{words[0]} <file> | <{"to" if words[0] == "copy" else "regex"}>`')
+                sys.exit(f'{path}/steps:{n}: a {words[0]} step is `{words[0]} <file> | <{dict(copy="to", text="regex", same="file")[words[0]]}>`')
             out.append((n, words[0], words[1], text.strip(), None, tools))
             continue
         if len(words) < 2 or not words[0].isdigit():
@@ -787,6 +788,11 @@ def project_steps(cfg, path, skipped):
             text = text.replace('{sep}', os.sep) if text is not None else None
         if code == 'copy':
             shutil.copyfile(os.path.join(work, argv), os.path.join(work, text))
+            continue
+        if code == 'same':
+            one, other = (pathlib.Path(work, f).read_bytes() for f in (argv, text))
+            if one != other:
+                return f'{rel} step {n} ({argv}) differs from {text}'
             continue
         if code == 'text':
             try:
