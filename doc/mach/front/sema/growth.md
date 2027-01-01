@@ -20,7 +20,7 @@ cycle
 
 Source: [`src/front/sema/growth.mach`](../../../../src/front/sema/growth.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.resolve`](../resolve.md), [`mach.session.module`](../../session/module.md), [`mach.session.stores`](../../session/stores.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.decl`](../ast/decl.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.resolve`](../resolve.md), [`mach.session.module`](../../session/module.md), [`mach.session.stores`](../../session/stores.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -31,6 +31,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- |
 | [`init`](#init) | an empty analysis, with no cycles |
 | [`dnit`](#dnit) | release an analysis |
+| [`remap`](#remap) | the names `an` holds rewritten to where a merge put them |
 | [`cycle_of`](#cycle_of) | the growing cycle declaration `decl` lies on |
 | [`fun_is_template`](#fun_is_template) | a generic, a function with a comptime value parameter, or one with a pack: emitted only as its instances |
 | [`analyze`](#analyze) | the growing cycles of a module's templates |
@@ -97,6 +98,19 @@ pub fun dnit(an: *Analysis)
 ```
 
 release an analysis. a nil one, or one never made, holds nothing
+
+### remap
+
+```mach
+pub fun remap(an: *Analysis, r: *mach.type.remap.Remap)
+```
+
+the names `an` holds rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `an` | the analysis |
+| `r` | where the merged layer's ids landed |
 
 ### cycle_of
 

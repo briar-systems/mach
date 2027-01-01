@@ -7,7 +7,7 @@ casts between scalars
 
 Source: [`src/front/comptime/value.mach`](../../../../src/front/comptime/value.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.float`](../../base/float.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](failure.md), [`mach.target.facts`](../../target/facts.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.float`](../../base/float.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.ast`](../ast.md), [`mach.front.ast.expr`](../ast/expr.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.failure`](failure.md), [`mach.target.facts`](../../target/facts.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -20,6 +20,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 
 | Functions | |
 | :--- | :--- |
+| [`holds_id`](#holds_id) | whether a value of kind `kind` holds the id of a type or a string |
+| [`remap`](#remap) | the ids `v` holds rewritten to where a merge put them |
 | [`expected_prim`](#expected_prim) | the type a primitive reads an expression at |
 | [`expected_type`](#expected_type) | the type a checked type reads an expression at, its secrecy stripped |
 | [`expected_spelled`](#expected_spelled) | the type a declared type's syntax reads an expression at: a primitive's name, read through `^` |
@@ -202,6 +204,32 @@ in it take
 | `float` | `mach.base.float.Format` | a float format |
 
 ## Functions
+
+### holds_id
+
+```mach
+pub fun holds_id(kind: CTKind) bool
+```
+
+whether a value of kind `kind` holds the id of a type or a string
+
+| Parameter | |
+| :--- | :--- |
+| `kind` | the value's kind |
+| **returns** | false for a number, whose data means the same under any table |
+
+### remap
+
+```mach
+pub fun remap(v: *CTValue, r: *mach.type.remap.Remap)
+```
+
+the ids `v` holds rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `v` | the value |
+| `r` | where the merged layer's ids landed |
 
 ### expected_prim
 

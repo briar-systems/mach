@@ -6,7 +6,7 @@ what sema publishes for a module, and how one module reads another's
 
 Source: [`src/front/sema/product.mach`](../../../../src/front/sema/product.mach)
 
-Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.refusal`](../refusal.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.fields`](fields.md), [`mach.front.sema.growth`](growth.md), [`mach.front.sema.instance`](instance.md), [`mach.front.sema.interface`](interface.md), [`mach.report.phase`](../../report/phase.md), [`mach.session.module`](../../session/module.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.refusal`](../refusal.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.fields`](fields.md), [`mach.front.sema.growth`](growth.md), [`mach.front.sema.instance`](instance.md), [`mach.front.sema.interface`](interface.md), [`mach.report.phase`](../../report/phase.md), [`mach.session.module`](../../session/module.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -14,27 +14,36 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`InstanceResult`](#instanceresult) | `rec` | one instance typed on its own, which every user of it reads |
 | [`TypeExport`](#typeexport) | `rec` | a constant an array, record or case literal gives is a value naming a node of the store its module's interface publishes |
 | [`ModuleSema`](#modulesema) | `rec` | exports are append-only, and `index` maps (origin, canon) to the first export with that key over the first `indexed` of them |
+| [`Signature`](#signature) | `rec` | what typing a module's signatures gave: its declared types and bound constants, which its importers read before any of its bodies is typed |
 | [`DefinitionPhase`](#definitionphase) | `def` | how far the frontend took a module when a definition was acquired |
 | [`Definition`](#definition) | `rec` | a module's definition as far as a phase acquired it |
 | [`DefinitionReader`](#definitionreader) | `rec` | reads the definitions of other modules, keeping the one acquired for each origin |
 | [`DefinedSymbol`](#definedsymbol) | `rec` | a symbol and the definition of the module that declares it |
 | [`SurfaceReader`](#surfacereader) | `rec` | reads the typed surfaces of other modules, keeping the one acquired for each module |
+| [`ValueReader`](#valuereader) | `rec` | reads the interfaces other modules published once their bodies were typed, which alone hold what their constants are worth, keeping the one acquired for each module |
 | [`SemaDeps`](#semadeps) | `rec` | what typing reads of other modules, for one computation |
+| [`Source`](#source) | `rec` | how a computation's readers acquire what they read |
 
 | Functions | |
 | :--- | :--- |
 | [`result_dnit`](#result_dnit) | release a semantic result; a nil result holds nothing |
+| [`result_remap`](#result_remap) | the ids `r` holds rewritten to where a merge put them |
 | [`result_shed`](#result_shed) | give back what only the module's own lowering reads of a semantic result, once it is lowered: its typing, its bound constants, its instances and its growth |
 | [`instance_dnit`](#instance_dnit) | release a typed instance; a nil one holds nothing |
+| [`instance_remap`](#instance_remap) | the ids `r` holds rewritten to where a merge put them |
 | [`module_sema_init`](#module_sema_init) | an empty surface for one module |
 | [`module_sema_dnit`](#module_sema_dnit) | releases the exports, graph and index of `module` |
+| [`exports_index`](#exports_index) | brings the index of `module` up to its exports |
 | [`module_export_for`](#module_export_for) | the export of `module` keyed (origin, canon), bringing the index up to the current exports |
+| [`signature_dnit`](#signature_dnit) | release a module's signature; a nil one holds nothing |
 | [`reader_init`](#reader_init) | a reader lives for one computation, which acquires the same current definition once per origin |
 | [`reader_dnit`](#reader_dnit) | release a reader; a nil reader holds nothing |
 | [`acquire_definition`](#acquire_definition) | the definition of module `origin` as far as each phase got: an importer is checked against what a rejected module resolved and typed, since what it refused carries the error type |
 | [`acquire_symbol`](#acquire_symbol) | the current definition of `requested`, which module `origin` defines as this operation numbers it |
 | [`deps_init`](#deps_init) | readers that have acquired nothing |
-| [`deps_dnit`](#deps_dnit) | release the lists of what `deps` acquired; the definitions and surfaces are borrowed |
+| [`deps_redirect`](#deps_redirect) | has `deps` acquire what it reads from here on through `from` |
+| [`deps_dnit`](#deps_dnit) | release the lists of what `deps` acquired; the products themselves are borrowed |
+| [`acquire_values`](#acquire_values) | the interface module `origin` published once its bodies were typed, read on the first request for it |
 | [`acquire_surface`](#acquire_surface) | the typed surface of the module `owner`, read on the first request for it |
 
 ---
@@ -48,7 +57,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | `INFERRED_LEN_NEEDS_LITERAL` | `u64` | `0xFFFFFFFFFFFFFFFD` | a `[_]T` annotation on a binding whose initializer is absent or not an array or string literal |
 | `DEFINITION_PARSED` | `DefinitionPhase` | `0` |  |
 | `DEFINITION_RESOLVED` | `DefinitionPhase` | `1` |  |
-| `DEFINITION_TYPED` | `DefinitionPhase` | `2` |  |
+| `DEFINITION_SIGNED` | `DefinitionPhase` | `2` |  |
+| `DEFINITION_TYPED` | `DefinitionPhase` | `3` |  |
 
 ## Types
 
@@ -165,6 +175,33 @@ pub rec ModuleSema {
 exports are append-only, and `index` maps (origin, canon) to the first export with
 that key over the first `indexed` of them. `stable` names the module whose surface it is
 
+### Signature
+
+```mach
+pub rec Signature {
+    alloc:            *std.allocator.Allocator;
+    type_resolved_ty: *mach.type.kind.TypeId;
+    type_count:       u32;
+    interface:        mach.front.sema.interface.Interface;
+    surface:          ModuleSema;
+    refusal_open:     bool;
+    refused:          bool;
+}
+```
+
+what typing a module's signatures gave: its declared types and bound constants, which its
+importers read before any of its bodies is typed. it owns what it holds
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `alloc` | `*std.allocator.Allocator` | the allocator `type_resolved_ty` is held in |
+| `type_resolved_ty` | `*mach.type.kind.TypeId` | the type each type node resolved to, `type_count` of them |
+| `type_count` | `u32` | how many type nodes `type_resolved_ty` holds |
+| `interface` | `mach.front.sema.interface.Interface` | each declaration with its flags and parameters. a declaration's value is set only for an exported case literal, as the module's typing publishes the rest |
+| `surface` | `ModuleSema` | what the module exports with its types. it says nothing of a refusal |
+| `refusal_open` | `bool` | a module-scope directive of the module is decided only as its bodies are typed, so whether an `$error` refuses it is its whole typing's to say |
+| `refused` | `bool` | the module's resolution or an import refused it |
+
 ### DefinitionPhase
 
 ```mach
@@ -180,6 +217,7 @@ pub rec Definition {
     parsed:     mach.front.resolve.ParsedDefinition;
     origin:     mach.session.module.ModuleId;
     rr:         *mach.front.resolve.ResolveResult;
+    signature:  *Signature;
     sr:         *SemaResult;
     ctx:        *mach.front.comptime.scope.ComptimeCtx;
     attributes: *mach.front.comptime.scope.ComptimeCtx;
@@ -190,6 +228,7 @@ a module's definition as far as a phase acquired it
 
 | Field | Type | |
 | :--- | :--- | :--- |
+| `signature` | `*Signature` | what typing its signatures gave, once signed |
 | `ctx` | `*mach.front.comptime.scope.ComptimeCtx` | the scope its constants are read in, once typed |
 | `attributes` | `*mach.front.comptime.scope.ComptimeCtx` | a scope that reads the load's records of its attributes, at every phase |
 
@@ -248,12 +287,32 @@ reader asks for a module's surface where it needs it: what it depends on is what
 | `read` | `fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail]` | acquires the surface of a module, its field graph installed, none for a module that is not part of the build |
 | `acquired` | `std.collections.map.Map[u32, *ModuleSema]` | each answer so far, nil for none, by the module's stable index |
 
+### ValueReader
+
+```mach
+pub rec ValueReader {
+    ctx:      ptr;
+    read:     fun(ptr, mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail];
+    acquired: std.collections.map.Map[u32, *mach.front.sema.interface.Interface];
+}
+```
+
+reads the interfaces other modules published once their bodies were typed, which alone hold what
+their constants are worth, keeping the one acquired for each module
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | the context passed to `read` |
+| `read` | `fun(ptr, mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]` | acquires a module's interface, the fields of every type its values name installed |
+| `acquired` | `std.collections.map.Map[u32, *mach.front.sema.interface.Interface]` | each interface read so far, by the module's id |
+
 ### SemaDeps
 
 ```mach
 pub rec SemaDeps {
     definitions:    DefinitionReader;
     surfaces:       SurfaceReader;
+    values:         ValueReader;
     import_refused: bool;
 }
 ```
@@ -264,7 +323,28 @@ what typing reads of other modules, for one computation
 | :--- | :--- | :--- |
 | `definitions` | `DefinitionReader` | the definitions of the modules that declare what it names |
 | `surfaces` | `SurfaceReader` | the typed surfaces of those modules |
+| `values` | `ValueReader` | the interfaces of the modules whose array, record or case constants it reads |
 | `import_refused` | `bool` | a module it imports is refused, so it is not typed |
+
+### Source
+
+```mach
+pub rec Source {
+    ctx:        ptr;
+    definition: fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail];
+    surface:    fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail];
+    values:     fun(ptr, mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail];
+}
+```
+
+how a computation's readers acquire what they read
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | the context passed to each of them |
+| `definition` | `fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail]` | acquires a module's definition as far as a phase |
+| `surface` | `fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail]` | acquires a module's typed surface |
+| `values` | `fun(ptr, mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]` | acquires a module's interface with its constants' values |
 
 ## Functions
 
@@ -275,6 +355,20 @@ pub fun result_dnit(r: *SemaResult)
 ```
 
 release a semantic result; a nil result holds nothing
+
+### result_remap
+
+```mach
+pub fun result_remap(r: *SemaResult, to: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `r` holds rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the typing, its field graph installed in no table |
+| `to` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the typing is only released |
 
 ### result_shed
 
@@ -293,6 +387,20 @@ pub fun instance_dnit(r: *InstanceResult)
 ```
 
 release a typed instance; a nil one holds nothing
+
+### instance_remap
+
+```mach
+pub fun instance_remap(r: *InstanceResult, to: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `r` holds rewritten to where a merge put them. its reports hold text
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the typed instance |
+| `to` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the instance is only released |
 
 ### module_sema_init
 
@@ -322,6 +430,20 @@ releases the exports, graph and index of `module`
 | :--- | :--- |
 | `module` | the surface to release |
 
+### exports_index
+
+```mach
+pub fun exports_index(module: *ModuleSema) err[std.allocator.Error]
+```
+
+brings the index of `module` up to its exports. once it has, a lookup writes nothing, so threads
+may share the surface
+
+| Parameter | |
+| :--- | :--- |
+| `module` | the surface to index |
+| **returns** | ok, or the refused allocation |
+
 ### module_export_for
 
 ```mach
@@ -329,6 +451,18 @@ pub fun module_export_for(module: *ModuleSema, origin: mach.session.module.Stabl
 ```
 
 the export of `module` keyed (origin, canon), bringing the index up to the current exports
+
+### signature_dnit
+
+```mach
+pub fun signature_dnit(g: *Signature)
+```
+
+release a module's signature; a nil one holds nothing
+
+| Parameter | |
+| :--- | :--- |
+| `g` | the signature to release |
 
 ### reader_init
 
@@ -368,19 +502,29 @@ the current definition of `requested`, which module `origin` defines as this ope
 ### deps_init
 
 ```mach
-pub fun deps_init(ctx: ptr, definition: fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail],
-    surface: fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail], a: *std.allocator.Allocator) SemaDeps
+pub fun deps_init(from: Source, a: *std.allocator.Allocator) SemaDeps
 ```
 
 readers that have acquired nothing
 
 | Parameter | |
 | :--- | :--- |
-| `ctx` | the context passed to both readers |
-| `definition` | acquires a module's definition as far as a phase |
-| `surface` | acquires a module's typed surface |
+| `from` | what they acquire through |
 | `a` | the allocator what they acquired is listed in |
 | **returns** | the readers, released with `deps_dnit` |
+
+### deps_redirect
+
+```mach
+pub fun deps_redirect(deps: *SemaDeps, from: Source)
+```
+
+has `deps` acquire what it reads from here on through `from`. what it acquired stays
+
+| Parameter | |
+| :--- | :--- |
+| `deps` | the readers |
+| `from` | what they acquire through |
 
 ### deps_dnit
 
@@ -388,11 +532,26 @@ readers that have acquired nothing
 pub fun deps_dnit(deps: *SemaDeps)
 ```
 
-release the lists of what `deps` acquired; the definitions and surfaces are borrowed
+release the lists of what `deps` acquired; the products themselves are borrowed
 
 | Parameter | |
 | :--- | :--- |
 | `deps` | the readers to release |
+
+### acquire_values
+
+```mach
+pub fun acquire_values(reader: *ValueReader, origin: mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]
+```
+
+the interface module `origin` published once its bodies were typed, read on the first request
+for it
+
+| Parameter | |
+| :--- | :--- |
+| `reader` | the interfaces acquired so far |
+| `origin` | the module |
+| **returns** | the interface, or the failure to read it, after which the next request reads it again |
 
 ### acquire_surface
 

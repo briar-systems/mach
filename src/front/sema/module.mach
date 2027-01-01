@@ -4,6 +4,7 @@ use mach.base.diagnostic;
 use diagnostic_kind: mach.base.diagnostic.kind;
 use mach.base.fail;
 use mach.base.intern;
+use mach.base.role;
 use base_source: mach.base.source;
 use mach.base.stack;
 use mach.front.ast;
@@ -45,13 +46,16 @@ use sema_op:      mach.front.sema.op;
 use sema_product: mach.front.sema.product;
 use mach.front.sema.publish;
 use sema_stmt:    mach.front.sema.stmt;
+use sema_surface: mach.front.sema.surface;
 use sema_unsized: mach.front.sema.unsized;
 use mach.front.sema.variant;
 use report_phase: mach.report.phase;
 use mach.session.module;
 use mach.session.stores;
 use mach.type;
-use type_kind: mach.type.kind;
+use type_kind:  mach.type.kind;
+use type_query: mach.type.query;
+use mach.type.query.extent;
 use mach.type.query.reach;
 use mach.type.query.subst;
 use type_scan: mach.type.scan;
@@ -67,112 +71,308 @@ use std.types.size.usize;
 use std.types.string.str;
 use std.types.string.str_len;
 
-# type a module in a scope over the load's, `load`, and resolve's bindings in `rr`, which sema
-# reads and never writes. what sema binds is its result's
-pub fun sema(
-    s: *stores.Stores,
-    a: *ast.Ast,
-    rr: *resolve.ResolveResult,
-    deps: *sema_product.SemaDeps,
-    load: *comptime_scope.ComptimeCtx,
-    own_module: module.ModuleId,
-    diags: *diagnostic.DiagnosticStore) res[sema_product.SemaResult, fail.Fail] {
-    var scope: comptime_scope.ComptimeCtx = comptime_scope.stage_init(load, comptime_scope.STAGE_SEMA, s.alloc);
-    fin { comptime_scope.dnit(?scope); }
-    if (rr != nil) { comptime_scope.layer_set(?scope, comptime_scope.STAGE_RESOLVE, ?rr.constants); }
-    val err_gates: err[fail.Fail] = comptime_scope.prepare_gates(?scope, a.exprs.len::u32);
-    if (sel err_gates.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_gates.err}; }
-    var values: comptime_deep.Store = comptime_deep.init(s.alloc);
-    fin { comptime_deep.dnit(?values); }
-    var sc:          sema_context.SemaContext;
-    var uni_reports: sema_context.UniReports;
-    uni_reports.len = 0;
-    var handle_reports: sema_context.UniReports;
-    handle_reports.len = 0;
+# one module's typing. `open` starts it, `signatures` types what the module declares, which is all its
+# importers read, `bodies` types the rest and gives the result, and `open_dnit` releases it wherever it
+# stands. the two halves may run on two threads, one after the other. it points into itself, so it
+# never moves
+# ---
+# owner:          the module, with its load's scope
+# stores:         the stores the half that runs works, with the typing's own allocator
+# deps:           what it reads of other modules
+# diags:          what it reports, in the order it reports it
+# scope:          the scope it evaluates in, over the load's and resolve's
+# values:         the constant values it builds
+# sc:             its walk
+# uni_reports:    the unions whose secrecy it reported
+# handle_reports: the handles whose placement it reported
+# logical_seen:   the types it held to logical addressing
+# refusal:        why the module is refused, if it is
+# inferred_len:   the length each `[_]T` annotation takes
+# growth:         which generics grow on a cycle of instances
+# tests:          the names of its tests
+# symbols:        the symbols it defines
+# functions:      the functions it defines
+# refused:        the module's resolution or an import refused it, so nothing of it is typed
+pub rec Open {
+    owner:          sema_surface.Owner;
+    stores:         stores.Stores;
+    deps:           sema_product.SemaDeps;
+    diags:          diagnostic.DiagnosticStore;
+    scope:          comptime_scope.ComptimeCtx;
+    values:         comptime_deep.Store;
+    sc:             sema_context.SemaContext;
+    uni_reports:    sema_context.UniReports;
+    handle_reports: sema_context.UniReports;
+    logical_seen:   map.Map[type_kind.TypeId, bool];
+    refusal:        refusal.Refusal;
+    inferred_len:   map.Map[u32, u64];
+    growth:         sema_growth.Analysis;
+    tests:          map.Map[u32, u32];
+    symbols:        map.Map[u32, u64];
+    functions:      map.Map[u32, ast_id.DeclId];
+    refused:        bool;
+}
 
-    val err_init: err[fail.Fail] = init_context(?sc, s, a, rr, deps, ?scope, own_module, ?values, diags);
-    if (sel err_init.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_init.err}; }
-    fin { dnit_context(?sc); }
-    var logical_seen: map.Map[type_kind.TypeId, bool] = map.init[type_kind.TypeId, bool](s.alloc);
-    fin { map.dnit[type_kind.TypeId, bool](?logical_seen); }
-    sc.typing.logical_seen = ?logical_seen;
-    var refused: refusal.Refusal = refusal.init(s.alloc);
-    fin { refusal.dnit(?refused); }
-    sc.typing.refusal = ?refused;
-    var inferred_len: map.Map[u32, u64] = map.init[u32, u64](s.alloc);
-    fin { map.dnit[u32, u64](?inferred_len); }
-    sc.view.inferred_len = ?inferred_len;
-    if (refused_module(?sc)) { ret finish_result(?sc, fields.init(s.alloc), interface.init(s.alloc)); }
-
-    # an array length reads the layout of declarations this walk has still to elaborate
-    s.type_facts.rule.reader = (?sc)::ptr;
-    s.type_facts.rule.ready  = sema_declared.ready;
+# start typing a module in a scope over the load's and resolve's, which typing reads and never writes
+# ---
+# s:     the stores its signatures are typed in
+# alloc: what the typing and its result are held in, which every thread that types it may use
+# owner: the module
+# a:     its syntax tree
+# rr:    its resolution
+# from:  how it reads other modules
+# ret:   the typing, released with `open_dnit`, or the refused allocation
+pub fun open(s: *stores.Stores, alloc: *A.Allocator, owner: sema_surface.Owner, a: *ast.Ast, rr: *resolve.ResolveResult,
+    from: sema_product.Source) res[*Open, fail.Fail] {
+    val res_made: res[*Open, A.Error] = A.zallocate[Open](alloc, 1);
+    if (sel res_made.err) { ret res[*Open, fail.Fail].err{fail.refused(res_made.err)}; }
+    val o: *Open = res_made.ok;
+    o.owner           = owner;
+    o.stores          = @s;
+    o.stores.alloc    = alloc;
+    o.deps            = sema_product.deps_init(from, alloc);
+    o.diags           = diagnostic.store_init(alloc);
+    o.scope           = comptime_scope.stage_init(owner.ctx, comptime_scope.STAGE_SEMA, alloc);
+    o.scope.env.alloc = alloc;
+    o.values          = comptime_deep.init(alloc);
+    o.logical_seen    = map.init[type_kind.TypeId, bool](alloc);
+    o.refusal         = refusal.init(alloc);
+    o.inferred_len    = map.init[u32, u64](alloc);
+    o.growth          = sema_growth.Analysis{};
+    o.tests           = map.init[u32, u32](alloc);
+    o.symbols         = map.init[u32, u64](alloc);
+    o.functions       = map.init[u32, ast_id.DeclId](alloc);
+    var handed: bool = false;
     fin {
-        s.type_facts.rule.reader = nil;
-        s.type_facts.rule.ready  = nil;
+        if (!handed) { held_dnit(o); }
     }
 
-    val err_embeds: err[fail.Fail] = resolve_all_embeds(?sc);
-    if (sel err_embeds.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_embeds.err}; }
+    if (rr != nil) { comptime_scope.layer_set(?o.scope, comptime_scope.STAGE_RESOLVE, ?rr.constants); }
+    val err_gates: err[fail.Fail] = comptime_scope.prepare_gates(?o.scope, a.exprs.len::u32);
+    if (sel err_gates.err) { ret res[*Open, fail.Fail].err{err_gates.err}; }
+    val err_init: err[fail.Fail] = init_context(?o.sc, ?o.stores, a, rr, ?o.deps, ?o.scope, owner.module, ?o.values, ?o.diags);
+    if (sel err_init.err) { ret res[*Open, fail.Fail].err{err_init.err}; }
+    o.sc.typing.logical_seen = ?o.logical_seen;
+    o.sc.typing.refusal      = ?o.refusal;
+    o.sc.view.inferred_len   = ?o.inferred_len;
 
-    sema_inferred.record_all(?sc);
+    handed = true;
+    ret res[*Open, fail.Fail].ok{o};
+}
 
-    val err_types: err[fail.Fail] = resolve_all_types(?sc);
-    if (sel err_types.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_types.err}; }
+# release a typing and everything it still holds. what a result took is the result's
+# ---
+# o: the typing, nil for none
+pub fun open_dnit(o: *Open) {
+    if (o == nil) { ret; }
+    dnit_context(?o.sc);
+    held_dnit(o);
+}
 
-    val res_analyzed: res[sema_growth.Analysis, fail.Fail] = sema_growth.analyze(s, a, rr, sc.view.source, sc.view.type_resolved_ty, own_module, s.alloc);
-    if (sel res_analyzed.err) { ret res[sema_product.SemaResult, fail.Fail].err{res_analyzed.err}; }
-    var growth: sema_growth.Analysis = res_analyzed.ok;
-    fin { sema_growth.dnit(?growth); }
-    sc.typing.growth = ?growth;
-    growth_refusals_report(?sc);
+# release what a typing holds beside its walk, and the typing
+fun held_dnit(o: *Open) {
+    val alloc: *A.Allocator = o.stores.alloc;
+    sema_product.deps_dnit(?o.deps);
+    diagnostic.store_dnit(?o.diags);
+    comptime_scope.dnit(?o.scope);
+    comptime_deep.dnit(?o.values);
+    map.dnit[type_kind.TypeId, bool](?o.logical_seen);
+    refusal.dnit(?o.refusal);
+    map.dnit[u32, u64](?o.inferred_len);
+    sema_growth.dnit(?o.growth);
+    map.dnit[u32, u32](?o.tests);
+    map.dnit[u32, u64](?o.symbols);
+    map.dnit[u32, ast_id.DeclId](?o.functions);
+    A.deallocate[Open](alloc, o, 1);
+}
 
-    val err_decls: err[fail.Fail] = infer_all_decls(?sc);
-    if (sel err_decls.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_decls.err}; }
+# type what a module declares: its annotations, its declarations and its constants. its importers
+# read the signature this gives and wait for no body
+# ---
+# o:   the typing, as `open` gave it, the surfaces of the modules it imports acquired
+# ret: the signature, which owns what it holds and is released with `signature_dnit`, or the
+#      failure, after which the typing is only released
+pub fun signatures(o: *Open) res[sema_product.Signature, fail.Fail] {
+    val sc:    *sema_context.SemaContext = ?o.sc;
+    val outer: type_query.LengthRule     = length_rule_enter(sc);
+    fin { sc.s.type_facts.rule = outer; }
 
-    val err_constants: err[fail.Fail] = bind_all_constants(?sc);
-    if (sel err_constants.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_constants.err}; }
+    val alloc: *A.Allocator           = o.stores.alloc;
+    var out:   sema_product.Signature = sema_product.Signature{alloc: alloc, interface: interface.init(alloc),
+        surface: sema_product.module_sema_init(alloc, o.owner.path, o.owner.module, o.owner.stable)};
+    var handed: bool = false;
+    fin {
+        if (!handed) { sema_product.signature_dnit(?out); }
+    }
+    o.refused   = refused_module(sc);
+    out.refused = o.refused;
+    if (!o.refused) {
+        val err_declared: err[fail.Fail] = declarations_type(o, ?out);
+        if (sel err_declared.err) { ret res[sema_product.Signature, fail.Fail].err{err_declared.err}; }
+    }
 
-    sema_declared.check_occurs_all(?sc);
-    sema_declared.check_uni_secrecy_all(?sc);
-    sema_handle.check_handle_fields_all(?sc);
-    sema_unsized.check_annotations_all(?sc);
+    # the types its importers hold the arguments of its comptime parameters to
+    val types: usize = sc.view.a.types.len;
+    if (types > 0) {
+        val res_types: res[*type_kind.TypeId, fail.Fail] = typeid_array_alloc(alloc, types);
+        if (sel res_types.err) { ret res[sema_product.Signature, fail.Fail].err{res_types.err}; }
+        out.type_resolved_ty = res_types.ok;
+        out.type_count       = types::u32;
+        copy_typeids(out.type_resolved_ty, sc.view.type_resolved_ty, types);
+    }
 
-    sema_length.check_annotations_all(?sc);
+    # a rejected module still publishes what it typed, so its importers are checked against it: a
+    # declaration it could not type carries the error type, which no importer reports again
+    var declared:    sema_surface.Declared                   = sema_surface.Declared{decl_type: sc.view.decl_type, decl_count: sc.view.a.decls.len::u32, constants: ?o.scope.own, interface: ?out.interface};
+    val res_surface: res[sema_product.ModuleSema, fail.Fail] = sema_surface.exports(sc.s, ?o.owner, sc.view.rr, ?declared, ?o.deps.surfaces, alloc);
+    if (sel res_surface.err) { ret res[sema_product.Signature, fail.Fail].err{res_surface.err}; }
+    sema_product.module_sema_dnit(?out.surface);
+    out.surface = res_surface.ok;
+    val res_graph: res[fields.Graph, fail.Fail] = sema_surface.graph[sema_context.SemaContext](sc.s, ?out.surface, sc, sema_declared.prepare_nominal_recipe);
+    if (sel res_graph.err) { ret res[sema_product.Signature, fail.Fail].err{res_graph.err}; }
+    out.surface.graph = res_graph.ok;
 
-    sc.typing.has_secret  = sema_context.recover[bool](?sc, reach.module_secret(s.types, s.type_facts, sc.view.type_resolved_ty, a.types.len::u32), false);
-    sc.typing.uni_reports = ?uni_reports;
-    check_annotation_uni_secrecy_all(?sc);
-    sc.typing.handle_reports = ?handle_reports;
-    sema_handle.check_annotation_handles_all(?sc);
+    if (sel sc.status.kind.internal) { ret res[sema_product.Signature, fail.Fail].err{report_phase.phase_failure(sc.status)}; }
+    handed = true;
+    ret res[sema_product.Signature, fail.Fail].ok{out};
+}
 
-    var tests: map.Map[u32, u32] = map.init[u32, u32](s.alloc);
-    fin { map.dnit[u32, u32](?tests); }
-    sc.typing.tests = ?tests;
-    var symbols: map.Map[u32, u64] = map.init[u32, u64](s.alloc);
-    fin { map.dnit[u32, u64](?symbols); }
-    sc.typing.symbols = ?symbols;
-    var functions: map.Map[u32, ast_id.DeclId] = map.init[u32, ast_id.DeclId](s.alloc);
-    fin { map.dnit[u32, ast_id.DeclId](?functions); }
-    sc.typing.functions = ?functions;
+# types the annotations, declarations and constants of the module `o` types, and states what it
+# declares in `out`
+fun declarations_type(o: *Open, out: *sema_product.Signature) err[fail.Fail] {
+    val sc: *sema_context.SemaContext = ?o.sc;
+    val a:  *ast.Ast                  = sc.view.a;
+
+    # read before typing decides any gate of its own
+    val opt_module: opt[*ast_module.Module] = ast.get_module(a, a.root_module);
+    if (sel opt_module.none)                          { ret err[fail.Fail].err{fail.message("root_module is not set on this Ast")}; }
+    if (sc.view.rr == nil || sc.view.rr.syntax_clean) { out.refusal_open = directive_undecided(sc, opt_module.some.decls_start, opt_module.some.decls_len, false); }
+
+    val err_embeds: err[fail.Fail] = resolve_all_embeds(sc);
+    if (sel err_embeds.err) { ret err_embeds; }
+    sema_inferred.record_all(sc);
+    val err_types: err[fail.Fail] = resolve_all_types(sc);
+    if (sel err_types.err) { ret err_types; }
+
+    val res_analyzed: res[sema_growth.Analysis, fail.Fail] = sema_growth.analyze(sc.s, a, sc.view.rr, sc.view.source, sc.view.type_resolved_ty, o.owner.module, sc.s.alloc);
+    if (sel res_analyzed.err) { ret err[fail.Fail].err{res_analyzed.err}; }
+    o.growth         = res_analyzed.ok;
+    sc.typing.growth = ?o.growth;
+    growth_refusals_report(sc);
+
+    val err_decls: err[fail.Fail] = infer_all_decls(sc);
+    if (sel err_decls.err) { ret err_decls; }
+    val err_constants: err[fail.Fail] = bind_all_constants(sc);
+    if (sel err_constants.err) { ret err_constants; }
+
+    val res_declared: res[interface.Interface, fail.Fail] = publish.declarations_of(sc, export_rebind);
+    if (sel res_declared.err) { ret err[fail.Fail].err{res_declared.err}; }
+    interface.dnit(?out.interface);
+    out.interface = res_declared.ok;
+    ret err[fail.Fail].ok{};
+}
+
+# whether a directive among the declarations `start`, `len` stands under a gate neither the load nor
+# resolve decided, so only typing says whether it fires. `undecided` is that such a gate encloses them
+fun directive_undecided(sc: *sema_context.SemaContext, start: u32, len: u32, undecided: bool) bool {
+    # the walks that type the module refuse a nesting this deep
+    if (stack.exhausted()) { ret true; }
+    var i: u32 = 0;
+    for (i < len) {
+        val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(sc.view.a, sc.view.a.decl_ids.data[start + i]);
+        i = i + 1;
+        if (sel opt_decl.none)                                                        { cnt; }
+        if (opt_decl.some.kind == ast_decl.DECL_KIND_COMPTIME_DIRECTIVE && undecided) { ret true; }
+        if (opt_decl.some.kind != ast_decl.DECL_KIND_COMPTIME_IF)                     { cnt; }
+
+        # an arm may be taken until one before it is known to be
+        val chain: *ast_decl.DeclComptimeIf = ?opt_decl.some.data.comptime_if;
+        var maybe: bool                     = undecided;
+        var b:     u32                      = 0;
+        for (b < chain.branches_len) {
+            val arm:   *ast_decl.ComptimeBranch = ?sc.view.a.comptime_branches.data[chain.branches_start + b];
+            var state: comptime_scope.GateState = comptime_scope.GATE_STATE_TRUE;
+            if (!ast_id.expr_is_nil(arm.cond))              { state = comptime_scope.gate_state(sc.view.ctx, arm.cond); }
+            if (state == comptime_scope.GATE_STATE_UNKNOWN) { maybe = true; }
+            if (state != comptime_scope.GATE_STATE_FALSE) {
+                if (directive_undecided(sc, arm.body_start, arm.body_len, maybe)) { ret true; }
+            }
+            if (state == comptime_scope.GATE_STATE_TRUE) { brk; }
+            b = b + 1;
+        }
+    }
+    ret false;
+}
+
+# binds an exported case literal at its declared type, which its declaration's own typing does
+# again as it holds the literal to it
+fun export_rebind(sc: *sema_context.SemaContext, did: ast_id.DeclId) err[fail.Fail] {
+    val d:        *ast_decl.Decl   = ?sc.view.a.decls.data[ast_id.decl_index(did)];
+    val expected: type_kind.TypeId = sc.view.decl_type[ast_id.decl_index(did)];
+    if (type_kind.is_nil(expected) || type_kind.is_error(expected) || !sema_context.is_case_literal(sc, d.data.bind.init)) { ret err[fail.Fail].ok{}; }
+    ret rebind_constant_tag(sc, d, expected);
+}
+
+# type the bodies of a module whose signatures are typed, and check the module as a whole
+# ---
+# o:      the typing, `signatures` done. it is only released afterwards
+# s:      the stores to work, over the tables its signatures were typed in
+# laying: what types are laid out by in those stores, nil where the build opened no target
+# ret:    the module's typing, released with `result_dnit`, or the failure that ended it
+pub fun bodies(o: *Open, s: *stores.Stores, laying: *extent.Laying) res[sema_product.SemaResult, fail.Fail] {
+    val alloc: *A.Allocator              = o.stores.alloc;
+    val sc:    *sema_context.SemaContext = ?o.sc;
+    o.stores           = @s;
+    o.stores.alloc     = alloc;
+    o.scope.env.laying = laying;
+    if (o.refused) { ret finish_result(sc, fields.init(alloc), interface.init(alloc)); }
+    val outer: type_query.LengthRule = length_rule_enter(sc);
+    fin { sc.s.type_facts.rule = outer; }
+
+    sema_declared.check_occurs_all(sc);
+    sema_declared.check_uni_secrecy_all(sc);
+    sema_handle.check_handle_fields_all(sc);
+    sema_unsized.check_annotations_all(sc);
+
+    sema_length.check_annotations_all(sc);
+
+    sc.typing.has_secret  = sema_context.recover[bool](sc, reach.module_secret(sc.s.types, sc.s.type_facts, sc.view.type_resolved_ty, sc.view.a.types.len::u32), false);
+    sc.typing.uni_reports = ?o.uni_reports;
+    check_annotation_uni_secrecy_all(sc);
+    sc.typing.handle_reports = ?o.handle_reports;
+    sema_handle.check_annotation_handles_all(sc);
+
+    sc.typing.tests     = ?o.tests;
+    sc.typing.symbols   = ?o.symbols;
+    sc.typing.functions = ?o.functions;
     sc.typing.caps      = sc.typing.type_caps;
-    val err_bodies: err[fail.Fail] = infer_all_bodies(?sc);
+    val err_bodies: err[fail.Fail] = infer_all_bodies(sc);
     if (sel err_bodies.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_bodies.err}; }
 
-    sema_literal.check_float_literals(?sc);
-    val err_shifts: err[fail.Fail] = sema_literal.check_literal_shifts(?sc);
+    sema_literal.check_float_literals(sc);
+    val err_shifts: err[fail.Fail] = sema_literal.check_literal_shifts(sc);
     if (sel err_shifts.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_shifts.err}; }
 
-    val err_defaults: err[fail.Fail] = sema_literal.check_default_literals(?sc);
+    val err_defaults: err[fail.Fail] = sema_literal.check_default_literals(sc);
     if (sel err_defaults.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_defaults.err}; }
 
-    val err_notices: err[fail.Fail] = sema_lint.warn_deprecated_uses(?sc);
+    val err_notices: err[fail.Fail] = sema_lint.warn_deprecated_uses(sc);
     if (sel err_notices.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_notices.err}; }
 
-    val err_confined: err[fail.Fail] = sema_lint.check_testing_uses(?sc);
+    val err_confined: err[fail.Fail] = sema_lint.check_testing_uses(sc);
     if (sel err_confined.err) { ret res[sema_product.SemaResult, fail.Fail].err{err_confined.err}; }
 
-    ret build_result(?sc);
+    ret build_result(sc);
+}
+
+# has an array length read the layout of the declarations the walk `sc` has still to elaborate, and
+# gives the rule it replaces, which the caller puts back: a constant one module reads may have
+# another typed meanwhile
+fun length_rule_enter(sc: *sema_context.SemaContext) type_query.LengthRule {
+    val outer: type_query.LengthRule = sc.s.type_facts.rule;
+    sc.s.type_facts.rule.reader = sc::ptr;
+    sc.s.type_facts.rule.ready  = sema_declared.ready;
+    ret outer;
 }
 
 # a growing cycle no comptime gate stops is refused at its growing call, naming the
@@ -230,15 +430,22 @@ fun free_typeids(alloc: *A.Allocator, arr: *type_kind.TypeId, n: usize) {
 # its own result: its frames, the instances its body asks for after it in a set of its own,
 # the constants its body builds, and its reports, those it would make where it is asked for
 # placed nowhere. who asked for it is no part of its typing, so one typing serves every user
-pub fun instance_sema(s: *stores.Stores, item: *sema_instance.Instance, deps: *sema_product.SemaDeps) res[sema_product.InstanceResult, fail.Fail] {
+# ---
+# s:      the stores to work, whose allocator holds the result
+# laying: what types are laid out by in those stores, nil where the build opened no target
+# item:   the instance
+# deps:   reads its declaring module and the surfaces of others
+# ret:    the typed instance, released with `instance_dnit`, or the failure that ended its typing
+pub fun instance_sema(s: *stores.Stores, laying: *extent.Laying, item: *sema_instance.Instance, deps: *sema_product.SemaDeps) res[sema_product.InstanceResult, fail.Fail] {
     var out: sema_product.InstanceResult = sema_product.InstanceResult{status: report_phase.accepted()};
     out.values = comptime_deep.init(s.alloc);
     out.diags  = diagnostic.store_init(s.alloc);
+    $if (role.CHECKED) { role.permit_own((?out.diags)::ptr); }
     var handed: bool = false;
     fin {
         if (!handed) { sema_product.instance_dnit(?out); }
     }
-    val err_typed: err[fail.Fail] = instance_type(s, item, deps, ?out);
+    val err_typed: err[fail.Fail] = instance_type(s, laying, item, deps, ?out);
     if (sel err_typed.err)            { ret res[sema_product.InstanceResult, fail.Fail].err{err_typed.err}; }
     if (sel out.status.kind.internal) { ret res[sema_product.InstanceResult, fail.Fail].err{report_phase.phase_failure(out.status)}; }
     handed = true;
@@ -248,7 +455,7 @@ pub fun instance_sema(s: *stores.Stores, item: *sema_instance.Instance, deps: *s
 # types the instance `item` into `out`: acquires its declaring module's typed definition,
 # heads a set of its own with it, binds its comptime values and types its body under its
 # substitution
-fun instance_type(s: *stores.Stores, item: *sema_instance.Instance, deps: *sema_product.SemaDeps, out: *sema_product.InstanceResult) err[fail.Fail] {
+fun instance_type(s: *stores.Stores, laying: *extent.Laying, item: *sema_instance.Instance, deps: *sema_product.SemaDeps, out: *sema_product.InstanceResult) err[fail.Fail] {
     val res_acquired: res[sema_product.Definition, fail.Fail] = sema_product.acquire_definition(?deps.definitions, item.origin, sema_product.DEFINITION_TYPED);
     if (sel res_acquired.err) { ret err[fail.Fail].err{res_acquired.err}; }
     val definition: sema_product.Definition = res_acquired.ok;
@@ -300,7 +507,7 @@ fun instance_type(s: *stores.Stores, item: *sema_instance.Instance, deps: *sema_
 
     val res_caps: res[comptime_capability.PhaseCapabilities[sema_context.SemaContext], fail.Fail] = sema_capability.semantic_type_caps();
     if (sel res_caps.err) { ret err[fail.Fail].err{res_caps.err}; }
-    var foreign: comptime_scope.ComptimeCtx = comptime_scope.reader_init(definition.ctx);
+    var foreign: comptime_scope.ComptimeCtx = comptime_scope.reader_init(definition.ctx, s.alloc, laying);
     fin { comptime_scope.dnit(?foreign); }
     fin { out.bin_reads = foreign.own.bin_reads; }
     var logical_seen: map.Map[type_kind.TypeId, bool] = map.init[type_kind.TypeId, bool](s.alloc);

@@ -20,6 +20,7 @@ Uses types from [`mach.base.diagnostic`](base/diagnostic.md), [`mach.base.fail`]
 
 | Functions | |
 | :--- | :--- |
+| [`is_threaded`](#is_threaded) | whether threads may do the session's work: its owner named a backing allocator and spans any of them may draw from |
 | [`init`](#init) | a session holding its own source map |
 | [`init_in`](#init_in) | a session whose texts go to `sources`, a map that outlives it, so a location it hands out still names its file once the session is released |
 | [`init_over`](#init_over) | a session whose names are layered over `base` and whose texts go to `sources`: every id `base` has issued names the same string here and every file of `sources` the same text, so what was planned in another session, its manifests and its cells, is read and located here as it was planned |
@@ -67,7 +68,7 @@ the compiler's state across builds: the stores the phases read and write, and th
 | `alloc` | `*std.allocator.Allocator` | owns what the session holds |
 | `build_alloc` | `*std.allocator.Allocator` | what a build's project allocates from |
 | `backing` | `*std.allocator.Allocator` | the freeing allocator scratch work draws from and returns to: it outlives the session and is shared by its codegen workers, so it is safe across threads. `alloc` unless the session's owner names its root |
-| `spans` | `*std.allocator.heap.Pool` | the spans a module's own heap draws from and gives back to, which the session's owner names for a session that compiles, nil for one that never does |
+| `spans` | `*std.allocator.heap.Pool` | the spans a module's own heap draws from and gives back to, which the session's owner names, with `backing`, for a session that compiles, nil for one that never does (see `is_threaded`) |
 | `stores` | `mach.session.stores.Stores` | what a phase is handed of the session. the session owns each store, except the texts of a map it shares with the other sessions of an invocation, which outlives them |
 | `owns_sources` | `bool` | `stores.sources` is the session's own |
 | `diags` | `mach.base.diagnostic.DiagnosticStore` | what the phases report outside a query |
@@ -78,6 +79,20 @@ the compiler's state across builds: the stores the phases read and write, and th
 | `environ` | `std.system.os.Environment` | the environment the processes the session starts inherit: the process's own unless the session's owner names another |
 
 ## Functions
+
+### is_threaded
+
+```mach
+pub fun is_threaded(s: *Session) bool
+```
+
+whether threads may do the session's work: its owner named a backing allocator and spans any of them may
+draw from. the work of any other session stays on the thread that owns it, as the editor's does
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| **returns** | true once its owner named both |
 
 ### init
 

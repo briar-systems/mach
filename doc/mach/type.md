@@ -67,6 +67,8 @@ Uses types from [`mach.base.fail`](base/fail.md), [`mach.base.handle`](base/hand
 | [`side_take`](#side_take) | a table's side, taken from it to hand a layer, which leaves it an empty one |
 | [`side_give`](#side_give) | `side` given to `ti` in place of the one it holds |
 | [`dnit`](#dnit) | release a type store |
+| [`params_at`](#params_at) | where the run of parameter pool entries from `start` on lies, in the base's pool or the table's own: a run is added whole, so none lies in both |
+| [`handle_ops_at`](#handle_ops_at) | where the run of handle operands from `start` on lies, as params_at |
 | [`get`](#get) | the type `tid` names |
 | [`type_count`](#type_count) | how many types the store holds |
 | [`own_type_count`](#own_type_count) | how many types the table made itself, its base's not counted |
@@ -440,26 +442,22 @@ pub rec TypeInterner {
 
     types: mach.base.handle.StableChunks[Type];
 
-    # on a layer, each run below is its base's until the layer first adds to it
-    params:      *TypeId;
-    params_len:  u32;
-    params_cap:  u32;
-    params_lent: bool;
+    own_params: *TypeId;
+    params_len: u32;
+    params_cap: u32;
 
     dedup: std.collections.map.MapBy[Type, TypeId];
 
     fun_index:      std.collections.map.Map[u64, TypeId];
     instance_index: std.collections.map.Map[u64, TypeId];
 
-    handles:      *TypeId;
-    handles_len:  u32;
-    handles_cap:  u32;
-    handles_lent: bool;
+    own_handles: *TypeId;
+    handles_len: u32;
+    handles_cap: u32;
 
-    handle_ops:      *u32;
-    handle_ops_len:  u32;
-    handle_ops_cap:  u32;
-    handle_ops_lent: bool;
+    own_ops:        *u32;
+    handle_ops_len: u32;
+    handle_ops_cap: u32;
 
     prims: [type_prim.PRIM_COUNT]TypeId;
 
@@ -490,21 +488,18 @@ base, which it reads as its own (the header states the contract)
 | `base_handles` | `u32` | how many handle types the base held then |
 | `base_ops` | `u32` | how many handle operands the base held then |
 | `types` | `mach.base.handle.StableChunks[Type]` | the types, by index, the base's borrowed on a layer |
-| `params` | `*TypeId` | the pool of function parameter types and instance arguments |
-| `params_len` | `u32` | how many pool entries are in use |
+| `own_params` | `*TypeId` | the pool of function parameter types and instance arguments, read through params_at. it holds only what this table added, as `own_handles` and `own_ops` do, while a position counts the base's entries first |
+| `params_len` | `u32` | how many pool entries are in use, the base's included |
 | `params_cap` | `u32` | how many the pool has room for |
-| `params_lent` | `bool` | the pool is still the base's, copied before the layer first adds to it |
 | `dedup` | `std.collections.map.MapBy[Type, TypeId]` | the type of each recipe, for every kind but functions, instances and handles. a layer's holds only the types it made |
 | `fun_index` | `std.collections.map.Map[u64, TypeId]` | the newest function type per signature hash, heading its bucket chain. a layer's heads chains of its own types, which continue into the base's |
 | `instance_index` | `std.collections.map.Map[u64, TypeId]` | the newest instance per hash of its generic and arguments, heading its bucket chain, layered as `fun_index` is |
-| `handles` | `*TypeId` | every handle type, searched in full on each intern |
-| `handles_len` | `u32` | how many handle types there are |
-| `handles_cap` | `u32` | how many `handles` has room for |
-| `handles_lent` | `bool` | `handles` is still the base's |
-| `handle_ops` | `*u32` | the pool of handle operands |
-| `handle_ops_len` | `u32` | how many operands are in use |
+| `own_handles` | `*TypeId` | the handle types, searched in full on each intern after the base's |
+| `handles_len` | `u32` | how many handle types there are, the base's included |
+| `handles_cap` | `u32` | how many `own_handles` has room for |
+| `own_ops` | `*u32` | the pool of handle operands, read through handle_ops_at |
+| `handle_ops_len` | `u32` | how many operands are in use, the base's included |
 | `handle_ops_cap` | `u32` | how many the operand pool has room for |
-| `handle_ops_lent` | `bool` | the operand pool is still the base's |
 | `prims` | `[type_prim.PRIM_COUNT]TypeId` | the type of each primitive, by catalog position |
 | `vecs` | `[type_prim.VEC_COUNT]TypeId` | the seeded vector types, by position below VEC_COUNT |
 | `fields` | `mach.type.field.Projection` | the current projection's field tables, discriminators and decorations |
@@ -683,7 +678,7 @@ pub fun layer_init(ti: *TypeInterner, base: *TypeInterner, a: *std.allocator.All
 ```
 
 a table layered over `base` in `ti`, handed `side`, the side of the table or thread that made
-it. `base` takes nothing new while the layer lives
+it. `base` is a root and takes nothing new while the layer lives
 
 ### layer_side
 
@@ -726,6 +721,35 @@ pub fun dnit(ti: *TypeInterner)
 ```
 
 release a type store. a nil store holds nothing
+
+### params_at
+
+```mach
+pub fun params_at(ti: *TypeInterner, start: u32) *TypeId
+```
+
+where the run of parameter pool entries from `start` on lies, in the base's pool or the table's own: a run
+is added whole, so none lies in both
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `start` | the run's first position, as a function's or an instance's record gives it |
+| **returns** | its first entry, borrowed until the store grows |
+
+### handle_ops_at
+
+```mach
+pub fun handle_ops_at(ti: *TypeInterner, start: u32) *u32
+```
+
+where the run of handle operands from `start` on lies, as params_at
+
+| Parameter | |
+| :--- | :--- |
+| `ti` | the type store |
+| `start` | the run's first position, a handle's `ops_start` |
+| **returns** | its first word, borrowed until the store grows |
 
 ### get
 
@@ -2047,5 +2071,6 @@ pub fun fold(layer: *TypeInterner) err[mach.base.fail.Fail]
 
 `layer` folded into its base, which took nothing since the layer was made: each type, parameter,
 handle operand and field table the layer made appended there in order, so every id the layer
-gave names the same type in the base. its side's memos hold for the base after, uncut (side_take)
+gave names the same type in the base. its side's memos hold for the base after, uncut (side_take), and the
+layer, whose base has moved on, is only released
 

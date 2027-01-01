@@ -18,7 +18,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- | :--- |
 | [`Registry`](#registry) | `rec` | every instance a build has met, by its symbol: its identity as whoever asked for it last described it, which the instance's typing reads |
 | [`GrowthWatch`](#growthwatch) | `rec` | how the demand learns of growing cycles, and who hears of one's expansion |
-| [`Typer`](#typer) | `rec` | how the demand types an instance: the typing of the instance a symbol and its description name |
+| [`Typer`](#typer) | `rec` | how the demand types an instance |
 | [`Entry`](#entry) | `rec` | one instance the closure reached |
 | [`Demand`](#demand) | `rec` | the closure, in the order it was met |
 | [`Demanded`](#demanded) | `rec` | an instance of a demand `put` wrote |
@@ -86,10 +86,17 @@ how the demand learns of growing cycles, and who hears of one's expansion
 pub rec Typer {
     ctx:   ptr;
     typed: fun(ptr, mach.base.intern.StrId, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail];
+    ahead: fun(ptr, *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail];
 }
 ```
 
-how the demand types an instance: the typing of the instance a symbol and its description name
+how the demand types an instance
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | passed to both |
+| `typed` | `fun(ptr, mach.base.intern.StrId, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail]` | the typing of the instance a symbol and its description name |
+| `ahead` | `fun(ptr, *Vector[mach.base.intern.StrId]) err[mach.base.fail.Fail]` | told the symbols of every instance met and not yet typed before the first of them is asked for, so they may be typed together. nil is told nothing |
 
 ### Entry
 

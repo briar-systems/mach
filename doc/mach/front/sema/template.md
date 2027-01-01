@@ -12,7 +12,7 @@ none
 
 Source: [`src/front/sema/template.mach`](../../../../src/front/sema/template.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.instance`](instance.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../ast.md), [`mach.front.comptime.scope`](../comptime/scope.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.instance`](instance.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -24,6 +24,8 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.front.ast`](../as
 | :--- | :--- |
 | [`none`](#none) | the template of a module with no generic, comptime-parameter or pack function: empty tables and `present` false |
 | [`dnit`](#dnit) | release a template set; a nil one, or one never made, holds nothing |
+| [`remap`](#remap) | the ids `t` holds rewritten to where a merge put them |
+| [`typing_remap`](#typing_remap) | the ids of a module's own typing rewritten to where a merge put them |
 | [`capture`](#capture) | an owned copy of everything `from` names, from `alloc` |
 
 ---
@@ -110,6 +112,34 @@ pub fun dnit(t: *Template)
 ```
 
 release a template set; a nil one, or one never made, holds nothing
+
+### remap
+
+```mach
+pub fun remap(t: *Template, r: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `t` holds rewritten to where a merge put them. its syntax, resolution and build were made
+before any layer, so they name nothing one made
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the template |
+| `r` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the template is only released |
+
+### typing_remap
+
+```mach
+pub fun typing_remap(typing: *Typing, r: *mach.type.remap.Remap)
+```
+
+the ids of a module's own typing rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `typing` | the typing |
+| `r` | where the merged layer's ids landed |
 
 ### capture
 

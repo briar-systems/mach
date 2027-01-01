@@ -15,7 +15,7 @@ starts, and a value names a node of the store of the module with that stable id
 
 Source: [`src/front/comptime/deep.mach`](../../../../src/front/comptime/deep.mach)
 
-Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.value`](value.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.value`](value.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -35,6 +35,8 @@ Uses types from [`mach.base.diagnostic.kind`](../../base/diagnostic/kind.md), [`
 | [`same`](#same) | whether two nodes name the same value of one store |
 | [`init`](#init) | an empty store, every table drawn from `alloc` |
 | [`dnit`](#dnit) | release a deep store; a nil store holds nothing |
+| [`copy`](#copy) | an owned copy of `s`, every node naming in it what it names in `s` |
+| [`remap`](#remap) | the ids `s` holds rewritten to where a merge put them, every node naming what it named |
 | [`shape_at`](#shape_at) | the shape of a node |
 | [`node_ref`](#node_ref) | the value a value names: node `node` of the store of the module with stable id `module`, read at type `ty` |
 | [`node_of`](#node_of) | the node a value of kind CT_KIND_NODE names |
@@ -196,9 +198,10 @@ a member of an aggregate value
 
 ```mach
 pub rec Store {
-    shapes: std.collections.vector.Vector[Shape];
-    slots:  std.collections.vector.Vector[Slot];
-    bytes:  std.collections.vector.Vector[u8];
+    shapes:     std.collections.vector.Vector[Shape];
+    slots:      std.collections.vector.Vector[Slot];
+    bytes:      std.collections.vector.Vector[u8];
+    identities: std.collections.vector.Vector[Identity];
     # the last shape added under each fingerprint, which an equal shape reuses
     known: std.collections.map.Map[u64, u32];
     # the zero of each type built in this store, which every reader of that zero shares
@@ -213,6 +216,7 @@ the shapes and payloads of one module's constant values
 | `shapes` | `std.collections.vector.Vector[Shape]` | every distinct shape, a node's `shape` indexing it |
 | `slots` | `std.collections.vector.Vector[Slot]` | the members of every aggregate shape that is not uniform |
 | `bytes` | `std.collections.vector.Vector[u8]` | the payloads, a node's `at` indexing it |
+| `identities` | `std.collections.vector.Vector[Identity]` | every payload in `bytes` that holds an id, by where it starts |
 
 ### Projection
 
@@ -297,6 +301,34 @@ pub fun dnit(s: *Store)
 ```
 
 release a deep store; a nil store holds nothing
+
+### copy
+
+```mach
+pub fun copy(s: *Store, alloc: *std.allocator.Allocator) res[Store, mach.base.fail.Fail]
+```
+
+an owned copy of `s`, every node naming in it what it names in `s`
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the store, which is not written |
+| `alloc` | the allocator the copy is held in |
+| **returns** | the copy, released with `dnit`, or the refused allocation |
+
+### remap
+
+```mach
+pub fun remap(s: *Store, r: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `s` holds rewritten to where a merge put them, every node naming what it named
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the store |
+| `r` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the store is only released |
 
 ### shape_at
 

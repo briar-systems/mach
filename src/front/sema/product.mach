@@ -2,6 +2,7 @@
 use std.collections.map;
 use collections_vector: std.collections.vector;
 use std.types.bool.bool;
+use std.types.error.err;
 use std.types.option.opt;
 use std.types.result.res;
 use std.types.size.usize;
@@ -22,9 +23,11 @@ use mach.front.sema.fields;
 use sema_growth:   mach.front.sema.growth;
 use sema_instance: mach.front.sema.instance;
 use mach.front.sema.interface;
+use sema_template:  mach.front.sema.template;
 use report_phase:   mach.report.phase;
 use session_module: mach.session.module;
 use type_kind:      mach.type.kind;
+use type_remap:     mach.type.remap;
 
 # what sema produced for one module, owned by the result and released with `result_dnit`
 # ---
@@ -113,6 +116,29 @@ pub fun result_dnit(r: *SemaResult) {
     r.decl_count       = 0;
 }
 
+# the ids `r` holds rewritten to where a merge put them
+# ---
+# r:   the typing, its field graph installed in no table
+# to:  where the merged layer's ids landed
+# ret: ok, or the refused allocation, after which the typing is only released
+pub fun result_remap(r: *SemaResult, to: *type_remap.Remap) err[fail.Fail] {
+    fields.remap(?r.field_graph, to);
+    var typing: sema_template.Typing = sema_template.Typing{expr_type: r.expr_type, guard_case: r.guard_case, type_resolved_ty: r.type_resolved_ty, decl_type: r.decl_type,
+        expr_count: r.expr_count, type_count: r.type_count, decl_count: r.decl_count};
+    sema_template.typing_remap(?typing, to);
+    var i: u32 = 0;
+    for (i < r.embed_path_count) {
+        r.embed_paths[i] = type_remap.name(to, r.embed_paths[i]);
+        i                = i + 1;
+    }
+    sema_growth.remap(?r.growth, to);
+    val err_constants: err[fail.Fail] = comptime_scope.bindings_remap(?r.constants, to);
+    if (sel err_constants.err) { ret err_constants; }
+    val err_instances: err[fail.Fail] = sema_instance.remap(?r.instances, to);
+    if (sel err_instances.err) { ret err_instances; }
+    ret interface.remap(?r.interface, to);
+}
+
 # give back what only the module's own lowering reads of a semantic result, once it is lowered:
 # its typing, its bound constants, its instances and its growth. the interface every importer's
 # lowering reads, the field graph, the status and the refusal stay
@@ -170,6 +196,17 @@ pub fun instance_dnit(r: *InstanceResult) {
     sema_instance.dnit(?r.set);
     comptime_deep.dnit(?r.values);
     diagnostic.store_dnit(?r.diags);
+}
+
+# the ids `r` holds rewritten to where a merge put them. its reports hold text
+# ---
+# r:   the typed instance
+# to:  where the merged layer's ids landed
+# ret: ok, or the refused allocation, after which the instance is only released
+pub fun instance_remap(r: *InstanceResult, to: *type_remap.Remap) err[fail.Fail] {
+    val err_set: err[fail.Fail] = sema_instance.remap(?r.set, to);
+    if (sel err_set.err) { ret err_set; }
+    ret comptime_deep.remap(?r.values, to);
 }
 
 # a type node no literal or `embed` gave a length
@@ -230,38 +267,86 @@ fun export_key(origin: session_module.StableModuleId, canon: intern.StrId) u64 {
     ret (session_module.stable_index(origin)::u64 << 32) | intern.str_index(canon)::u64;
 }
 
-# the export of `module` keyed (origin, canon), bringing the index up to the current exports
-pub fun module_export_for(module: *ModuleSema, origin: session_module.StableModuleId, canon: intern.StrId) res[opt[TypeExport], A.Error] {
+# brings the index of `module` up to its exports. once it has, a lookup writes nothing, so threads
+# may share the surface
+# ---
+# module: the surface to index
+# ret:    ok, or the refused allocation
+pub fun exports_index(module: *ModuleSema) err[A.Error] {
     for (module.indexed < module.exports.len) {
         val item:     *TypeExport = ?module.exports.data[module.indexed];
         var key:      u64         = export_key(item.origin, item.canon);
         val opt_seen: opt[*u32]   = map.get[u64, u32](?module.index, ?key);
         if (sel opt_seen.none) {
             val res_added: res[bool, A.Error] = map.insert[u64, u32](?module.index, key, module.indexed::u32);
-            if (sel res_added.err) { ret res[opt[TypeExport], A.Error].err{res_added.err}; }
+            if (sel res_added.err) { ret err[A.Error].err{res_added.err}; }
         }
         module.indexed = module.indexed + 1;
     }
+    ret err[A.Error].ok{};
+}
+
+# the export of `module` keyed (origin, canon), bringing the index up to the current exports
+pub fun module_export_for(module: *ModuleSema, origin: session_module.StableModuleId, canon: intern.StrId) res[opt[TypeExport], A.Error] {
+    val err_indexed: err[A.Error] = exports_index(module);
+    if (sel err_indexed.err) { ret res[opt[TypeExport], A.Error].err{err_indexed.err}; }
     var want:      u64       = export_key(origin, canon);
     val opt_found: opt[*u32] = map.get[u64, u32](?module.index, ?want);
     if (sel opt_found.none) { ret res[opt[TypeExport], A.Error].ok{opt[TypeExport].none{}}; }
     ret res[opt[TypeExport], A.Error].ok{opt[TypeExport].some{module.exports.data[@opt_found.some]}};
 }
 
+# what typing a module's signatures gave: its declared types and bound constants, which its
+# importers read before any of its bodies is typed. it owns what it holds
+# ---
+# alloc:            the allocator `type_resolved_ty` is held in
+# type_resolved_ty: the type each type node resolved to, `type_count` of them
+# type_count:       how many type nodes `type_resolved_ty` holds
+# interface:        each declaration with its flags and parameters. a declaration's value is set
+#                   only for an exported case literal, as the module's typing publishes the rest
+# surface:          what the module exports with its types. it says nothing of a refusal
+# refusal_open:     a module-scope directive of the module is decided only as its bodies are typed, so
+#                   whether an `$error` refuses it is its whole typing's to say
+# refused:          the module's resolution or an import refused it
+pub rec Signature {
+    alloc:            *A.Allocator;
+    type_resolved_ty: *type_kind.TypeId;
+    type_count:       u32;
+    interface:        interface.Interface;
+    surface:          ModuleSema;
+    refusal_open:     bool;
+    refused:          bool;
+}
+
+# release a module's signature; a nil one holds nothing
+# ---
+# g: the signature to release
+pub fun signature_dnit(g: *Signature) {
+    if (g == nil)                                      { ret; }
+    if (g.type_resolved_ty != nil && g.type_count > 0) { A.deallocate[type_kind.TypeId](g.alloc, g.type_resolved_ty, g.type_count::usize); }
+    g.type_resolved_ty = nil;
+    g.type_count       = 0;
+    interface.dnit(?g.interface);
+    module_sema_dnit(?g.surface);
+}
+
 # how far the frontend took a module when a definition was acquired
 pub def DefinitionPhase: u8;
 pub val DEFINITION_PARSED:   DefinitionPhase = 0;
 pub val DEFINITION_RESOLVED: DefinitionPhase = 1;
-pub val DEFINITION_TYPED:    DefinitionPhase = 2;
+pub val DEFINITION_SIGNED:   DefinitionPhase = 2;
+pub val DEFINITION_TYPED:    DefinitionPhase = 3;
 
 # a module's definition as far as a phase acquired it
 # ---
+# signature:  what typing its signatures gave, once signed
 # ctx:        the scope its constants are read in, once typed
 # attributes: a scope that reads the load's records of its attributes, at every phase
 pub rec Definition {
     parsed:     resolve.ParsedDefinition;
     origin:     session_module.ModuleId;
     rr:         *resolve.ResolveResult;
+    signature:  *Signature;
     sr:         *SemaResult;
     ctx:        *comptime_scope.ComptimeCtx;
     attributes: *comptime_scope.ComptimeCtx;
@@ -332,6 +417,9 @@ pub fun acquire_definition(reader: *DefinitionReader, origin: session_module.Mod
     if (phase >= DEFINITION_RESOLVED && current.rr == nil) {
         ret res[Definition, fail.Fail].err{fail.message("current definition has no acquired resolution product")};
     }
+    if (phase >= DEFINITION_SIGNED && current.signature == nil) {
+        ret res[Definition, fail.Fail].err{fail.message("current definition has no acquired signature product")};
+    }
     if (phase == DEFINITION_TYPED && (current.sr == nil || current.ctx == nil)) {
         ret res[Definition, fail.Fail].err{fail.message("current definition has no acquired semantic product")};
     }
@@ -384,37 +472,95 @@ pub rec SurfaceReader {
     acquired: map.Map[u32, *ModuleSema];
 }
 
+# reads the interfaces other modules published once their bodies were typed, which alone hold what
+# their constants are worth, keeping the one acquired for each module
+# ---
+# ctx:      the context passed to `read`
+# read:     acquires a module's interface, the fields of every type its values name installed
+# acquired: each interface read so far, by the module's id
+pub rec ValueReader {
+    ctx:      ptr;
+    read:     fun(ptr, session_module.ModuleId) res[*interface.Interface, fail.Fail];
+    acquired: map.Map[u32, *interface.Interface];
+}
+
 # what typing reads of other modules, for one computation
 # ---
 # definitions:    the definitions of the modules that declare what it names
 # surfaces:       the typed surfaces of those modules
+# values:         the interfaces of the modules whose array, record or case constants it reads
 # import_refused: a module it imports is refused, so it is not typed
 pub rec SemaDeps {
     definitions:    DefinitionReader;
     surfaces:       SurfaceReader;
+    values:         ValueReader;
     import_refused: bool;
+}
+
+# how a computation's readers acquire what they read
+# ---
+# ctx:        the context passed to each of them
+# definition: acquires a module's definition as far as a phase
+# surface:    acquires a module's typed surface
+# values:     acquires a module's interface with its constants' values
+pub rec Source {
+    ctx:        ptr;
+    definition: fun(ptr, session_module.ModuleId, DefinitionPhase) res[Definition, fail.Fail];
+    surface:    fun(ptr, session_module.StableModuleId) res[opt[*ModuleSema], fail.Fail];
+    values:     fun(ptr, session_module.ModuleId) res[*interface.Interface, fail.Fail];
 }
 
 # readers that have acquired nothing
 # ---
-# ctx:        the context passed to both readers
-# definition: acquires a module's definition as far as a phase
-# surface:    acquires a module's typed surface
-# a:          the allocator what they acquired is listed in
-# ret:        the readers, released with `deps_dnit`
-pub fun deps_init(ctx: ptr, definition: fun(ptr, session_module.ModuleId, DefinitionPhase) res[Definition, fail.Fail],
-    surface: fun(ptr, session_module.StableModuleId) res[opt[*ModuleSema], fail.Fail], a: *A.Allocator) SemaDeps {
+# from: what they acquire through
+# a:    the allocator what they acquired is listed in
+# ret:  the readers, released with `deps_dnit`
+pub fun deps_init(from: Source, a: *A.Allocator) SemaDeps {
     ret SemaDeps{
-        definitions: reader_init(ctx, definition, a), surfaces: SurfaceReader{ctx: ctx, read: surface, acquired: map.init[u32, *ModuleSema](a)}
+        definitions: reader_init(from.ctx, from.definition, a),
+        surfaces:    SurfaceReader{ctx: from.ctx, read: from.surface, acquired: map.init[u32, *ModuleSema](a)},
+        values:      ValueReader{ctx: from.ctx, read: from.values, acquired: map.init[u32, *interface.Interface](a)}
     };
 }
 
-# release the lists of what `deps` acquired; the definitions and surfaces are borrowed
+# has `deps` acquire what it reads from here on through `from`. what it acquired stays
+# ---
+# deps: the readers
+# from: what they acquire through
+pub fun deps_redirect(deps: *SemaDeps, from: Source) {
+    deps.definitions.ctx  = from.ctx;
+    deps.definitions.read = from.definition;
+    deps.surfaces.ctx     = from.ctx;
+    deps.surfaces.read    = from.surface;
+    deps.values.ctx       = from.ctx;
+    deps.values.read      = from.values;
+}
+
+# release the lists of what `deps` acquired; the products themselves are borrowed
 # ---
 # deps: the readers to release
 pub fun deps_dnit(deps: *SemaDeps) {
     reader_dnit(?deps.definitions);
     map.dnit[u32, *ModuleSema](?deps.surfaces.acquired);
+    map.dnit[u32, *interface.Interface](?deps.values.acquired);
+}
+
+# the interface module `origin` published once its bodies were typed, read on the first request
+# for it
+# ---
+# reader: the interfaces acquired so far
+# origin: the module
+# ret:    the interface, or the failure to read it, after which the next request reads it again
+pub fun acquire_values(reader: *ValueReader, origin: session_module.ModuleId) res[*interface.Interface, fail.Fail] {
+    var key:       u32                        = session_module.index(origin);
+    val opt_known: opt[**interface.Interface] = map.get[u32, *interface.Interface](?reader.acquired, ?key);
+    if (sel opt_known.some) { ret res[*interface.Interface, fail.Fail].ok{@opt_known.some}; }
+
+    val res_read: res[*interface.Interface, fail.Fail] = reader.read(reader.ctx, origin);
+    if (sel res_read.err) { ret res_read; }
+    val res_kept: res[bool, A.Error] = map.insert[u32, *interface.Interface](?reader.acquired, key, res_read.ok);
+    if (sel res_kept.err) { ret res[*interface.Interface, fail.Fail].err{fail.refused(res_kept.err)}; }
+    ret res_read;
 }
 
 # the typed surface of the module `owner`, read on the first request for it

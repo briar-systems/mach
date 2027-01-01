@@ -1,0 +1,382 @@
+# jobs that type over the session's frozen stores, on the crew's threads or the owner's
+#
+# the session's type table and interner freeze while jobs run. each job types in a layer of its own
+# (mach.compile.layer), so which thread runs it, and when, is no part of what it makes. the owner merges
+# the layers into the session's tables in the jobs' order, whatever order they finish in, so an id
+# depends on the sources alone. a job whose layer held something new then rewrites what it left to the
+# ids the merge gave, back on a thread
+#
+# a job may read what another left, in that job's layer. it starts once those it waits for are over,
+# and what it reads is rewritten only once every job waiting for it is over
+
+use A: std.allocator;
+use std.collections.heap;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mach.base.fail;
+use mach.base.role;
+use mach.compile.layer;
+use mach.compile.pass;
+use mach.compile.passes;
+use mach.compile.project;
+use mach.compile.workers;
+use mach.session;
+use mach.session.stores;
+use mach.type.query.extent;
+use type_remap: mach.type.remap;
+
+# one job
+#
+# `work` types, and `rewrite` takes what it left to the session's ids. either may run on any thread, and
+# neither is told of the other jobs: a failure is kept where the job's owner finds it
+# ---
+# ctx:     its owner's record of it
+# work:    does the job in the stores `layer` holds
+# rewrite: rewrites through `remap` what the job left, called only when its layer held something new
+# diags:   the diagnostic store it reports into, nil for none
+# reads:   the jobs whose leavings it reads, by index, which it waits for
+# waiters: the jobs that read what it leaves
+# waits:   how many of `reads` are not over yet
+# layer:   what it types in, nil before it starts and once nothing reads it
+# laying:  how types are laid out, while it runs
+# remap:   where its layer's ids landed, held from the merge until what it left is rewritten
+# failure: the failure to make or rewrite its layer, which is the run's
+# over:    `work` returned
+# merged:  its layer is merged
+# readers: how many of its waiters are not over yet
+pub rec Job {
+    ctx:     ptr;
+    work:    fun(*Job);
+    rewrite: fun(*Job) err[fail.Fail];
+    diags:   ptr;
+    reads:   Vector[u32];
+    waiters: Vector[u32];
+    waits:   u32;
+    layer:   *layer.Layer;
+    laying:  *extent.Laying;
+    remap:   type_remap.Remap;
+    failure: err[fail.Fail];
+    over:    bool;
+    merged:  bool;
+    readers: u32;
+    run:     *Run;
+}
+
+# who hears of each job that is over, on the owner's thread
+# ---
+# ctx:  passed to `told`
+# told: told the job. nil hears nothing
+pub rec Watch {
+    ctx:  ptr;
+    told: fun(ptr, *Job);
+}
+
+# the jobs under way
+# ---
+# jobs:      the jobs, in the order their layers merge
+# frozen:    the session's stores while they are frozen
+# lending:   what the crew's threads lend their jobs
+# crew:      the threads, when `shared`
+# shared:    a crew opened, so jobs run on its threads and not on the owner's
+# ready:     the jobs waiting for none, the first to merge on top
+# rewrites:  the merged jobs whose rewrite may start
+# in_flight: how many tasks the crew holds
+# merged:    how many jobs' layers are merged
+# left:      how many jobs are not done with
+# failure:   the failure that ends the run
+rec Run {
+    p:         *project.Project;
+    jobs:      *Job;
+    count:     u32;
+    frozen:    pass.Pass;
+    lending:   passes.Lending;
+    crew:      workers.Crew;
+    shared:    bool;
+    ready:     heap.Heap[u32, heap.Min];
+    rewrites:  Vector[u32];
+    in_flight: u32;
+    merged:    u32;
+    left:      u32;
+    failure:   err[fail.Fail];
+    watch:     Watch;
+}
+
+# a job that waits for none
+# ---
+# a:       what the list of its waiters is held in
+# ctx:     its owner's record of it
+# work:    does the job
+# rewrite: takes what it left to the session's ids
+# ret:     the job, released with `job_dnit`
+pub fun job_make(a: *A.Allocator, ctx: ptr, work: fun(*Job), rewrite: fun(*Job) err[fail.Fail]) Job {
+    ret Job{ctx: ctx, work: work, rewrite: rewrite, reads: collections_vector.init[u32](a), waiters: collections_vector.init[u32](a), failure: err[fail.Fail].ok{}};
+}
+
+# release a job, which no run holds
+# ---
+# j: the job
+pub fun job_dnit(j: *Job) {
+    collections_vector.dnit[u32](?j.reads);
+    collections_vector.dnit[u32](?j.waiters);
+}
+
+# has the job at `at` wait for the one at `on`, which comes before it
+# ---
+# jobs: the jobs
+# at:   the one that waits
+# on:   the one it reads, named to it once
+# ret:  ok, or the refused allocation
+pub fun job_wait(jobs: *Job, at: u32, on: u32) err[fail.Fail] {
+    val res_read: res[usize, A.Error] = collections_vector.push[u32](?jobs[at].reads, on);
+    if (sel res_read.err) { ret err[fail.Fail].err{fail.refused(res_read.err)}; }
+    val res_waiting: res[usize, A.Error] = collections_vector.push[u32](?jobs[on].waiters, at);
+    if (sel res_waiting.err) { ret err[fail.Fail].err{fail.refused(res_waiting.err)}; }
+    jobs[at].waits = jobs[at].waits + 1;
+    ret err[fail.Fail].ok{};
+}
+
+# run `count` jobs to their end and merge what they made into the session's stores. no job fails the
+# run: what one could not do is in its owner's record
+# ---
+# p:     the project, in an open operation with no codegen pass under way
+# jobs:  the jobs, each after every one it waits for, which do not move. their layers merge in this order
+# count: how many
+# watch: hears of each job as it ends
+# ret:   ok, every result naming the session's ids, or the failure of a store, after which results are
+#        only released
+pub fun run(p: *project.Project, jobs: *Job, count: u32, watch: Watch) err[fail.Fail] {
+    if (count == 0) { ret err[fail.Fail].ok{}; }
+    val a: *A.Allocator = p.s.alloc;
+    var r: Run          = Run{p: p, jobs: jobs, count: count, frozen: pass.init(a), ready: heap.init[u32, heap.Min](a),
+        rewrites: collections_vector.init[u32](a), left: count, failure: err[fail.Fail].ok{}, watch: watch};
+    fin {
+        pass.dnit(?r.frozen);
+        val err_freed: err[A.Error] = heap.dnit[u32, heap.Min](?r.ready);
+        collections_vector.dnit[u32](?r.rewrites);
+    }
+
+    val err_frozen: err[fail.Fail] = pass.freeze(?r.frozen, p.s);
+    if (sel err_frozen.err) { ret err_frozen; }
+    crew_open(?r);
+    run_jobs(?r);
+
+    # a thread may still hold a job where the run failed
+    if (r.shared) {
+        workers.close(?r.crew);
+        workers.dnit(?r.crew);
+        passes.lending_dnit(?r.lending);
+    }
+    var i: u32 = 0;
+    for (i < count) {
+        job_settle(?r, ?jobs[i]);
+        i = i + 1;
+    }
+    val err_thawed: err[fail.Fail] = pass.thaw(?r.frozen, p.s);
+    if (sel r.failure.err) { ret r.failure; }
+    ret err_thawed;
+}
+
+# opens a crew where the build has threads for the jobs and the session lets them work. one the host
+# refuses leaves the jobs to the owner
+fun crew_open(r: *Run) {
+    if (!session.is_threaded(r.p.s)) { ret; }
+    var n: u32 = r.p.req.threads;
+    if (n > r.count) { n = r.count; }
+    if (n <= 1)      { ret; }
+
+    # a job is handed over twice, to do and to rewrite
+    val tasks: usize = r.count::usize * 2;
+    if (!workers.open(?r.crew, r.p.s.alloc, n, tasks, n::usize + 1)) { ret; }
+    val err_lended: err[fail.Fail] = passes.lending_init(r.p, ?r.lending, r.crew.started::usize);
+    if (sel err_lended.err) {
+        workers.dnit(?r.crew);
+        ret;
+    }
+    r.shared = true;
+}
+
+# every job done, merged and rewritten, or the run failed
+fun run_jobs(r: *Run) {
+    var i: u32 = 0;
+    for (i < r.count) {
+        r.jobs[i].run     = r;
+        r.jobs[i].readers = r.jobs[i].waiters.len::u32;
+        if (r.jobs[i].waits == 0) { ready_put(r, i); }
+        i = i + 1;
+    }
+    for (r.left > 0 && !sel r.failure.err) {
+        merge_due(r);
+        if (sel r.failure.err) { ret; }
+        if (start_one(r))      { cnt; }
+        if (r.left == 0)       { ret; }
+        if (r.in_flight == 0) {
+            run_fail(r, fail.message("typing: a job waits for one that never ends"));
+            ret;
+        }
+        val opt_index: opt[u32] = workers.finished(?r.crew);
+        if (sel opt_index.none) {
+            run_fail(r, fail.message("typing: a job never reported finished"));
+            ret;
+        }
+        r.in_flight = r.in_flight - 1;
+        task_over(r, opt_index.some);
+    }
+}
+
+# the first failure of a run stands
+fun run_fail(r: *Run, f: fail.Fail) {
+    val failed: bool = sel r.failure.err;
+    if (!failed) { r.failure = err[fail.Fail].err{f}; }
+}
+
+# the job at `at` may start. jobs start in the order they merge, as a layer is held until every job before
+# it is merged
+fun ready_put(r: *Run, at: u32) {
+    val res_pushed: res[usize, A.Error] = heap.push[u32, heap.Min](?r.ready, at);
+    if (sel res_pushed.err) { run_fail(r, fail.refused(res_pushed.err)); }
+}
+
+# one task handed to the crew, or done here where there is none: a rewrite first, as it frees a layer.
+# false when none can start now
+fun start_one(r: *Run) bool {
+    if (r.shared && r.in_flight > r.crew.started) { ret false; }
+    val opt_rewrite: opt[u32] = collections_vector.pop[u32](?r.rewrites);
+    if (sel opt_rewrite.some) {
+        task_start(r, r.count + opt_rewrite.some, rewrite_run);
+        ret true;
+    }
+    val opt_at: opt[u32] = heap.pop[u32, heap.Min](?r.ready);
+    if (sel opt_at.none) { ret false; }
+    task_start(r, opt_at.some, work_run);
+    ret true;
+}
+
+# the task `index`, a job's or past them its rewrite, handed to the crew, or run here
+fun task_start(r: *Run, index: u32, task: fun(ptr)) {
+    val j: *Job = ?r.jobs[index % r.count];
+    if (r.shared && workers.submit(?r.crew, index, j::ptr, task)) {
+        r.in_flight = r.in_flight + 1;
+        ret;
+    }
+    task(j::ptr);
+    task_over(r, index);
+}
+
+# the owner's part once a task returned
+fun task_over(r: *Run, index: u32) {
+    val j: *Job = ?r.jobs[index % r.count];
+    if (sel j.failure.err) {
+        run_fail(r, j.failure.err);
+        ret;
+    }
+    if (index >= r.count) {
+        r.left = r.left - 1;
+        ret;
+    }
+    j.over = true;
+    if (r.watch.told != nil) { r.watch.told(r.watch.ctx, j); }
+
+    var k: usize = 0;
+    for (k < j.reads.len) {
+        val read: *Job = ?r.jobs[j.reads.data[k]];
+        read.readers = read.readers - 1;
+        if (read.readers == 0 && read.merged) { rewrite_due(r, j.reads.data[k]); }
+        k = k + 1;
+    }
+    k = 0;
+    for (k < j.waiters.len) {
+        val waiter: *Job = ?r.jobs[j.waiters.data[k]];
+        waiter.waits = waiter.waits - 1;
+        if (waiter.waits == 0) { ready_put(r, j.waiters.data[k]); }
+        k = k + 1;
+    }
+}
+
+# merges the layer of each job that is over and has every job before it merged
+fun merge_due(r: *Run) {
+    for (r.merged < r.count && r.jobs[r.merged].over) {
+        val at: u32  = r.merged;
+        val j:  *Job = ?r.jobs[at];
+        if (!layer.is_empty(j.layer)) {
+            val s:          *stores.Stores                   = ?r.p.s.stores;
+            val res_merged: res[type_remap.Remap, fail.Fail] = type_remap.merge(s.types, s.interner, ?j.layer.types, ?j.layer.names, r.p.s.backing);
+            if (sel res_merged.err) {
+                run_fail(r, res_merged.err);
+                ret;
+            }
+            j.remap = res_merged.ok;
+        }
+        j.merged = true;
+        r.merged = at + 1;
+        if (j.readers == 0) { rewrite_due(r, at); }
+    }
+}
+
+# the job at `at` is merged and nothing reads it any more: what it left is due its rewrite, or done with
+# where its layer held nothing new
+fun rewrite_due(r: *Run, at: u32) {
+    if (layer.is_empty(r.jobs[at].layer)) {
+        job_settle(r, ?r.jobs[at]);
+        r.left = r.left - 1;
+        ret;
+    }
+    val res_pushed: res[usize, A.Error] = collections_vector.push[u32](?r.rewrites, at);
+    if (sel res_pushed.err) { run_fail(r, fail.refused(res_pushed.err)); }
+}
+
+# gives back the job's layer and where it landed, if it still holds them
+fun job_settle(r: *Run, j: *Job) {
+    type_remap.dnit(r.p.s.backing, ?j.remap);
+    layer.dnit(j.layer);
+    j.layer = nil;
+}
+
+# a job's work, on the thread it was handed to
+fun work_run(raw: ptr) {
+    val j:        *Job                       = raw::*Job;
+    val r:        *Run                       = j.run;
+    val res_made: res[*layer.Layer, A.Error] = layer.make(?r.p.s.stores, r.frozen.types, r.frozen.names, r.p.s.backing);
+    if (sel res_made.err) {
+        j.failure = err[fail.Fail].err{fail.refused(res_made.err)};
+        ret;
+    }
+    j.layer = res_made.ok;
+
+    if (!r.shared) {
+        var own: passes.Lent = passes.owner_lent(r.p, false);
+        work_lent(j, ?own);
+        ret;
+    }
+    val lent: *passes.Lent = passes.lending_take(?r.lending);
+    $if (role.CHECKED) {
+        var held: [4]ptr = [4]ptr{(?j.layer.types)::ptr, (?j.layer.names)::ptr, j.diags, (lent.facts)::ptr};
+        role.permit(?held[0], 4);
+    }
+    work_lent(j, lent);
+    $if (role.CHECKED) { role.permit(nil, 0); }
+    passes.lending_give(?r.lending, lent);
+}
+
+# a job's work over what `lent` lends
+fun work_lent(j: *Job, lent: *passes.Lent) {
+    layer.lend(j.layer, lent.facts, lent.side, lent.laying);
+    j.laying = lent.laying;
+    j.work(j);
+    j.laying = nil;
+    layer.give_back(j.layer, lent.side);
+}
+
+# takes what a job left to the session's ids, and gives back its layer, on the thread it was handed to
+fun rewrite_run(raw: ptr) {
+    val j: *Job = raw::*Job;
+    j.failure = j.rewrite(j);
+    job_settle(j.run, j);
+}

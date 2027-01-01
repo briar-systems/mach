@@ -16,6 +16,7 @@ Source: [`src/base/role.mach`](../../../src/base/role.mach)
 | [`enter`](#enter) | the calling thread starts working on the worker side |
 | [`leave`](#leave) | the calling thread stops working on the worker side |
 | [`permit`](#permit) | the calling worker owns the `count` stores at `stores` until it names others, none for nil |
+| [`permit_own`](#permit_own) | the calling worker owns one store more, which it made for its own work, until it names others |
 | [`freeze`](#freeze) | the `count` stores at `stores` frozen until others are named, none for nil |
 | [`touched`](#touched) | the store `store` at `at` was touched |
 | [`report`](#report) | every store a worker touched and how often, on stderr |
@@ -68,6 +69,18 @@ pub fun permit(stores: *ptr, count: usize)
 ```
 
 the calling worker owns the `count` stores at `stores` until it names others, none for nil
+
+### permit_own
+
+```mach
+pub fun permit_own(at: ptr)
+```
+
+the calling worker owns one store more, which it made for its own work, until it names others
+
+| Parameter | |
+| :--- | :--- |
+| `at` | the store |
 
 ### freeze
 

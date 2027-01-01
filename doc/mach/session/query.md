@@ -90,6 +90,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`prepare`](#prepare) | compute a derived product the caller finishes outside the computation (a worker thread), published by complete_prepared or dropped by cancel_prepared before the operation ends |
 | [`prepared_held`](#prepared_held) | whether the prepared query's compute failed, its failure held for complete_prepared to record |
 | [`preparing`](#preparing) | whether the computation on top of the stack is the prepare of the product `kind` keys under `key`, at any depth, which a compute reads to tell a prepare that finishes it outside the computation from a read that does not |
+| [`is_rejected`](#is_rejected) | whether the open operation rejected a product, so every read of it answers reported |
 | [`prepared_view`](#prepared_view) | a view of a prepared product's bytes, before they are published |
 | [`prepared_diags`](#prepared_diags) | the store a prepared query's compute reports into: work finished outside the compute (a worker thread's optimize) appends there, so a refusal it records reaches the presentation like one the compute made itself |
 | [`cancel_prepared`](#cancel_prepared) | drop a prepared product unpublished, keeping its dependencies and diagnostics as the attempt's evidence |
@@ -798,6 +799,22 @@ pub fun preparing(db: *QueryDb, kind: *Kind, key: u64) bool
 whether the computation on top of the stack is the prepare of the product `kind` keys under `key`, at
 any depth, which a compute reads to tell a prepare that finishes it outside the computation from a read
 that does not
+
+### is_rejected
+
+```mach
+pub fun is_rejected(db: *QueryDb, kind: *Kind, key: u64) bool
+```
+
+whether the open operation rejected a product, so every read of it answers reported. it writes nothing,
+so a thread may ask while the owner leaves the database alone
+
+| Parameter | |
+| :--- | :--- |
+| `db` | the database |
+| `kind` | the product's row |
+| `key` | the product's key within the kind |
+| **returns** | true once a computation or completion of it in this operation was rejected |
 
 ### prepared_view
 

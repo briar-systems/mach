@@ -58,6 +58,7 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`walk_binds_values`](#walk_binds_values) | the walk is typing a value or pack instance, so the comptime parameters or the pack count of the function it instantiates are bound |
 | [`walk_binds_pack`](#walk_binds_pack) | the walk is typing a pack instance, so the pack's element types are bound |
 | [`gate_set`](#gate_set) | the verdict the walk gives a comptime gate in its frame |
+| [`foreign_scalar`](#foreign_scalar) | the public type of the foreign `val` `sym` with the scalar its module bound it to, none for one whose module publishes no scalar for it: an array, record or case constant, and one with no compile-time value |
 | [`element_type_for`](#element_type_for) | the type the open frame gives a `$each` variable that stands for an element, of a pack or of a constant array |
 | [`decl_type_for`](#decl_type_for) | the type of the binding `sym` names: a parameter's, a type parameter's, this module's declaration's, or the public type a foreign one's module publishes |
 | [`expr_in_view`](#expr_in_view) | whether expression `eid` lies in this view's syntax |
@@ -89,7 +90,9 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`resolve_type_comparison_operand`](#resolve_type_comparison_operand) | the type of an operand of a type comparison, none when the walk has no typing of it |
 | [`resolve_module_member_const`](#resolve_module_member_const) | the value of a module member constant an expression names, none when it names none or the walk has no resolution |
 | [`own_nominal_declaration`](#own_nominal_declaration) | the declaration of a record, union or tag type that this view's module declares |
-| [`interface_of`](#interface_of) | the interface module `origin` published, read through the walk's acquisition of it |
+| [`declared_interface`](#declared_interface) | what module `origin` declares, as typing its signatures left it: each declaration with its flags and parameters, and no constant's value |
+| [`valued_interface`](#valued_interface) | the interface module `origin` published once its bodies were typed, which holds what its constants are worth |
+| [`declaration_named`](#declaration_named) | the declaration of the foreign symbol `sym` in its module's interface |
 | [`each_set`](#each_set) | the constant array the `$each` at `sid` reads in the walk's frame |
 | [`definition_ast`](#definition_ast) | the syntax of module `origin`, nil when it cannot be had, the reason recorded in the status |
 | [`generic_owner_of_decl`](#generic_owner_of_decl) | the identity a declaration's type parameters carry (type.TypeGenericParam owner fields): the one key both interning a parameter and substituting for it use |
@@ -798,6 +801,22 @@ pub fun gate_set(sc: *SemaContext, cond: mach.front.ast.id.ExprId, active: bool)
 
 the verdict the walk gives a comptime gate in its frame
 
+### foreign_scalar
+
+```mach
+pub fun foreign_scalar(sc: *SemaContext, sym: *mach.front.resolve.Symbol) opt[mach.front.sema.product.TypeExport]
+```
+
+the public type of the foreign `val` `sym` with the scalar its module bound it to, none for one
+whose module publishes no scalar for it: an array, record or case constant, and one with no
+compile-time value
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `sym` | a module-level `val` another module declares |
+| **returns** | its public type and constant, none when it holds no scalar |
+
 ### element_type_for
 
 ```mach
@@ -1127,13 +1146,50 @@ the declaration of a record, union or tag type that this view's module declares
 | `nominal` | the nominal type |
 | **returns** | the declaration, or a failure when the walk has no resolution, the type belongs to another module or file, or its name is absent or ambiguous in this module |
 
-### interface_of
+### declared_interface
 
 ```mach
-pub fun interface_of(sc: *SemaContext, origin: mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]
+pub fun declared_interface(sc: *SemaContext, origin: mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]
 ```
 
-the interface module `origin` published, read through the walk's acquisition of it
+what module `origin` declares, as typing its signatures left it: each declaration with its flags
+and parameters, and no constant's value
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `origin` | the module |
+| **returns** | its interface, or the failure to read it, already recorded in the status |
+
+### valued_interface
+
+```mach
+pub fun valued_interface(sc: *SemaContext, origin: mach.session.module.ModuleId) res[*mach.front.sema.interface.Interface, mach.base.fail.Fail]
+```
+
+the interface module `origin` published once its bodies were typed, which holds what its
+constants are worth
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `origin` | the module |
+| **returns** | its interface, or the failure to read it, already recorded in the status |
+
+### declaration_named
+
+```mach
+pub fun declaration_named(sc: *SemaContext, iface: *mach.front.sema.interface.Interface, sym: *mach.front.resolve.Symbol) res[*mach.front.sema.interface.Declaration, mach.base.fail.Fail]
+```
+
+the declaration of the foreign symbol `sym` in its module's interface
+
+| Parameter | |
+| :--- | :--- |
+| `sc` | the walk |
+| `iface` | the interface of the module that declares it |
+| `sym` | the symbol |
+| **returns** | its declaration there, or the failure to find it, already recorded in the status |
 
 ### each_set
 

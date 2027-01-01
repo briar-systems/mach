@@ -36,6 +36,7 @@ The directory's root module is [`mach.type`](../type.md).
 | [`kind`](kind.md) | type ids and the kinds of type the type table holds |
 | [`prim`](prim.md) | the primitive types: their catalog, widths, names and integer ranges, and vector spellings |
 | [`query`](query.md) | questions about the types in the store whose answers derive from the field tables: substitution, the deep properties, extent, secrecy agreement, containment and expansiveness, each a module under this one |
+| [`remap`](remap.md) | where the types and strings a layer made landed once it was merged |
 | [`scan`](scan.md) | the visited sets of nested scans over the type table |
 | [`shape`](shape.md) | the mirl shape of a source type: the one place mach decides how a type is held in mirl's type table, which lowering interns into its module's table and sema into the table it lays types out over, so the size sema answers and the type codegen builds cannot disagree |
 | [`visit`](visit.md) | one walk over the type graph: a property is a leaf predicate, and the walk follows the edges the property names from a type to the types it is built from |
