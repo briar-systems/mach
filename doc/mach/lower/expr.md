@@ -30,6 +30,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`try_lower_comptime_intrinsic`](#try_lower_comptime_intrinsic) | lower a call of a comptime intrinsic a runtime value stands for: a comptime path, `$type_name`, `$type_id`, `$zeroize`, or a layout measurement as `$size_of` |
 | [`expr_span_of`](#expr_span_of) | where expression `eid` is written |
 | [`lower_for_store`](#lower_for_store) | evaluate a store source with its own storage request |
+| [`decided`](#decided) | the truth of the condition `eid` where it is a compile-time constant and mirl optimises the unit, none for any other |
 | [`branch_on`](#branch_on) | branch to `then_b` where the condition `eid` holds, else to `else_b` |
 | [`condition_value`](#condition_value) | the truth a branch tests of `v`, the value of the condition `eid`: a comparison, a logical operator or a runtime `sel` as it is, any other value compared equal to 1 |
 | [`refuse_mixed`](#refuse_mixed) | refuse the pointer `v` written where `at` holds a pointer of the type `held` names, when one of the two is physical and the other logical: memory, a result and a parameter no call names a storage of hold physical pointers only, and a pointer local holds the class its initializer gave it, so a logical pointer stored there, or a physical one where a logical one is held, is a register one path makes logical and another physical (types.md, "pointers on spir-v") |
@@ -241,6 +242,21 @@ evaluate a store source with its own storage request
 | `eid` | source expression |
 | `req` | permissions and the resulting storage choice |
 | **returns** | the value consumed by the store or the lowering failure |
+
+### decided
+
+```mach
+pub fun decided(ctx: *mach.lower.context.LowerContext, eid: mach.front.ast.id.ExprId) opt[bool]
+```
+
+the truth of the condition `eid` where it is a compile-time constant and mirl optimises the unit, none for any other.
+an unoptimised build keeps the branch and both of its ways, as the source states them
+
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the lowering context |
+| `eid` | the condition |
+| **returns** | its truth, or none where the branch is taken as the program runs |
 
 ### branch_on
 
