@@ -67,10 +67,11 @@ A build compiles every module the artifact's entry reaches and links the result 
 | `--debug`, `--no-debug` | Override the profile's `debug` |
 | `--checks`, `--no-checks` | Override the profile's `checks` |
 | `--emit <asm\|ir\|ir-opt\|obj\|exe>` | A product to write. The default is `exe`. `ir` and `ir-opt` write each module's mirl text as a `.mirl` file under `ir/<artifact>/` and `ir-opt/<artifact>/`, and `asm` its masc listing as a `.masc` file under `asm/<artifact>/` |
+| `--native` | Add every instruction set extension this machine's processor has. `check` and `test` take it too |
 | `--no-cache` | Rebuild without reusing cached objects |
 | `--plan` | Print the build plan without building |
 
-In a project, `-O`, `--debug` and `--checks` change the selected profile, so the build must say where the different result goes: `mach build . -O -o out/fast`.
+In a project, `-O`, `--debug` and `--checks` change the selected profile, so the build must say where the different result goes: `mach build . -O -o out/fast`. So must one with `--native`: `mach build . --native -w out/native`.
 
 ## `check`
 

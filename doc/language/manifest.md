@@ -295,7 +295,7 @@ to whichever *declared* target matches the host.
 | Key   | Required | Meaning |
 |-------|----------|---------|
 | `arch` | yes      | Architecture, such as `x86_64` or `riscv64`. Read by `$project.target.arch`. |
-| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc`, `rva22u64` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. See [RISC-V baselines](#risc-v-baselines). |
+| `isa` | absent: the system's floor; required on `freestanding` but for `wasm32`, which stands on `wasm1` | The instruction set every machine of the target has, spelled as masc's catalog for the architecture spells a selection, such as `rv32imc`, `rva22u64` or `x86-64-v2`. Every architecture takes it, and masc refuses a selection its catalog does not spell. See [RISC-V baselines](#risc-v-baselines) and, for a machine that lacks it, [The check at start-up](#the-check-at-start-up). |
 | `sys`  | yes      | System. Read by `$project.target.sys`. |
 | `abi` | yes      | Application binary interface. Read by `$project.target.abi`. Its calling convention, and the alignment floor it states for a module array variable (see [types.md](types.md#array)). |
 | `of`  | absent: the system's format | Object-format override; defers to the system's format when omitted. See [Object-format override](#object-format-override). |
@@ -525,8 +525,45 @@ extension lowers to the gated instruction when the selected set holds it (`i32x4
 i32x4` is `pmulld` under `sse41` on x86_64 and the `pmuludq` pair without). A cell
 whose only packed row is gated scalarizes without the extension, and a build with
 debug information warns at each such site (`vector.scalarize`), or every build
-refuses it under `simd = "require"` (see `simd` below). SSE2 is the x86_64 baseline. A build never infers the build machine's features: what the binary
-assumes is what the manifest declares.
+refuses it under `simd = "require"` (see `simd` below). SSE2 is the x86_64 baseline. A build infers the build machine's
+features only when asked to by [`--native`](#building-for-this-machine), and otherwise the binary
+assumes what the manifest declares.
+
+### Building for this machine
+
+`--native` on `mach build`, `mach check` and `mach test`, of a project or of one file, adds every
+extension this machine's processor has to what the target selects. It takes nothing away, and it
+is a flag alone, never a spelling of `isa`, so a manifest still states what its programs need.
+
+```
+mach build . --native -w out/native
+```
+
+The result may not run on any other machine. A project build has to say where it goes, with `-w`
+or `-o`, as one with `-O` does. Neither build reuses the objects of the other.
+
+It applies to a target of this machine's system and architecture, and is refused for any other,
+and together with `--isa` or `--ext`. An extension counts where the processor has it, the system
+saves its registers, and everything it implies is there too. `mach info` shows what that comes to.
+Extensions a program cannot use on its own, such as `vmx` or `smap`, and those nothing answers
+for are never added. What is left out is listed in the modules of `std.system.cpu.extension`.
+
+### The check at start-up
+
+A linux program that uses `std.runtime` and selects an extension past what every such machine has
+asks the processor for it before anything else runs. One that lacks it ends with status 126 and
+says why:
+
+```
+this program needs an x86-64-v3 processor, and this one lacks fma, movbe, xsave, osxsave, avx, f16c, bmi1, avx2, bmi2, lzcnt
+```
+
+A build that selects nothing past the system's floor carries no check. Neither does a program
+without `std.runtime`, or one for another system, which stops at the first instruction the
+processor does not have. A library carries none either, static or shared. The check is the
+program's, and a mach library linked into a program of another language is not checked at all, as
+`std.runtime` does not start that program. The extensions `--native` never adds are not checked
+either, so a target that selects one by name has to ask for it itself.
 
 ### Declared facts
 
@@ -833,7 +870,15 @@ abi         sysv64
 code_model  small
 linkage     static
 object      elf
+processor   x86-64-v3
+extensions  sep,rdtscp,clflush,prefetchw,xsaveopt,xsavec,pku,rdpid,clflushopt,clwb,rdrand,rdseed,adx,aes,pclmul,sha,vaes,vpclmulqdq,sse4a,monitorx,clzero,rdpru
 ```
+
+`isa` is what a build for the host gets when nothing else is stated. `processor` is the highest
+level this machine's processor has, and `extensions` what it has past that level, which is what
+[`--native`](#building-for-this-machine) adds. x86-64 processors answer for themselves. On other
+architectures the system answers, for less than there is, and a `partial` line says so. Extensions
+a program cannot use on its own are not shown.
 
 Under `--report json` and `--report lines` neither text is written: the table is a
 `target` record a row and the page one `host` record, which state the same catalog with

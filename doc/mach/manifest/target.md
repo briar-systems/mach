@@ -21,6 +21,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`find_target_by_name`](#find_target_by_name) | the target `m` declares under `name`, nil when none is |
 | [`resolve_declared`](#resolve_declared) | resolve a declared target with every key it states: the one place a `[target.<name>]` table becomes mink's spelling and narrowing |
 | [`target_matches_host`](#target_matches_host) | whether a target's `sys` and `arch` name the host the compiler runs on |
+| [`add_native`](#add_native) | add to a target, as its `ext` does, every extension this machine's processor has past what the target selects already |
 | [`target_is_hosted`](#target_is_hosted) | whether `native` could ever name the target: its system is one a compiler runs on |
 | [`native_target_init`](#native_target_init) | the host's target, named `native`, with the host's arch, sys and abi and every other key at its default, for a manifest that declares no target |
 
@@ -129,6 +130,22 @@ whether a target's `sys` and `arch` name the host the compiler runs on. the abi 
 | `itn` | resolves the target's strings |
 | `d` | the target |
 | **returns** | true when both names are the host's |
+
+### add_native
+
+```mach
+pub fun add_native(alloc: *std.allocator.Allocator, itn: *mach.base.intern.Interner, d: *TargetDef) err[mach.base.fail.Fail]
+```
+
+add to a target, as its `ext` does, every extension this machine's processor has past what the
+target selects already. a target that has them all is left as it is, so adding twice adds once
+
+| Parameter | |
+| :--- | :--- |
+| `alloc` | what the manifest's arrays came from, which the longer list replaces `ext` with |
+| `itn` | resolves the target's strings |
+| `d` | the target |
+| **returns** | ok, or a refusal where the target runs on another machine, where this machine's system has no way to ask, or where the target does not resolve |
 
 ### target_is_hosted
 
