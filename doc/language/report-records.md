@@ -291,11 +291,11 @@ written. Both are read from the catalog the text is written from, so a record
 says what its row of the table says, with no cell to cut and no mark to read.
 
 ```json
-{"schema":4,"record":"host","mach":"8.14.0","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf"}
+{"schema":4,"record":"host","mach":"8.14.0","name":"linux-x86_64","sys":"linux","arch":"x86_64","env":null,"abi":"sysv64","isa":"cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2","code_model":"small","linkage":"static","object":"elf","processor":"x86-64-v3","extensions":["sep","rdtscp","clflush","prefetchw","xsaveopt","xsavec","pku","rdpid","clflushopt","clwb","rdrand","rdseed","adx","aes","pclmul","sha","vaes","vpclmulqdq","sse4a","monitorx","clzero","rdpru"],"partial":false}
 ```
 
 ```
-host	schema=4	mach=8.14.0	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf
+host	schema=4	mach=8.14.0	name=linux-x86_64	sys=linux	arch=x86_64	abi=sysv64	isa=cmov,cx8,x87,fxsr,osfxsr,mmx,sce,sse,sse2	code_model=small	linkage=static	object=elf	processor=x86-64-v3	extensions=sep	extensions=rdtscp	extensions=clflush	extensions=prefetchw	extensions=xsaveopt	extensions=xsavec	extensions=pku	extensions=rdpid	extensions=clflushopt	extensions=clwb	extensions=rdrand	extensions=rdseed	extensions=adx	extensions=aes	extensions=pclmul	extensions=sha	extensions=vaes	extensions=vpclmulqdq	extensions=sse4a	extensions=monitorx	extensions=clzero	extensions=rdpru	partial=false
 ```
 
 A **host** record is the compiler's version and the target the host resolves to,
@@ -313,6 +313,9 @@ each part as the target took it:
 | `code_model` | string or `null` | its code model, `null` where the host offers none |
 | `linkage` | string or `null` | how an executable is linked for it, `null` where the host runs none |
 | `object` | string | its object format |
+| `processor` | string or `null` | the highest level this machine's processor has, as `--isa` takes it, `null` where no level is known to hold |
+| `extensions` | array of string, or `null` | the extensions it has past that level and past `isa`, which `--native` adds |
+| `partial` | boolean or `null` | whether the system leaves some of it unanswered, so that the processor may have more. All three are `null` where the system has no way to ask |
 
 A **target** record is one target a build can be made for and what a target
 spelled so accepts:

@@ -20,6 +20,7 @@ The directory's root module is [`mach.target`](../target.md).
 | [`facts`](facts.md) | what a program may ask of its target while it compiles, read once from the back end a build opens: the tag ids of mink's rows, masc's selection, and what mirl's assembled target lays out and guarantees |
 | [`fingerprint`](fingerprint.md) | the bytes that identify a resolved target to the build cache: the owners' rows it names, by their spelling, the selection it stands on and the image keys its manifest states |
 | [`input`](input.md) | link inputs: how a link token names a file or a library |
+| [`processor`](processor.md) | what the processor this compiler runs on has, in the names of masc's catalog |
 | [`resolved`](resolved.md) | a resolved target: mink's resolution of a spelling and its narrowing, masc's closed selection of the instruction set and the extensions it adds, and what mach states of the images it builds |
 | [`tags`](tags.md) | the target tags a program compares against, `$mach.sys.*`, `$mach.arch.*` and `$mach.abi.*`, and the ids a resolved target carries for them |
 

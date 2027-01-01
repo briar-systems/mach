@@ -67,6 +67,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 | `ABI` | `std.args.Flag` | `std_args.Flag{...}` | `--abi <name>` |
 | `ISA` | `std.args.Flag` | `std_args.Flag{...}` | `--isa <selection>` |
 | `EXT` | `std.args.Flag` | `std_args.Flag{...}` | `--ext <name>` |
+| `NATIVE` | `std.args.Flag` | `std_args.Flag{...}` | `--native`, in a project build as in an entry build |
 | `CODE_MODEL` | `std.args.Flag` | `std_args.Flag{...}` | `--code-model <name>` |
 | `WORK` | `std.args.Flag` | `std_args.Flag{...}` | `-w <path>`, the work directory |
 | `EMIT` | `std.args.Flag` | `std_args.Flag{...}` | `--emit <kind>`, once per product |
@@ -101,6 +102,7 @@ pub rec CliArgs {
     selectors: mach.manifest.select.Selectors;
     overrides: mach.compile.request.Overrides;
     settings:  Vector[mach.manifest.setting.Assignment];
+    native:    bool;
     emits:     u8;
     entry:     EntryArgs;
 }
@@ -116,6 +118,7 @@ what it sets over the profile it builds
 | `selectors` | `mach.manifest.select.Selectors` | the `-a`, `-t` and `-p` patterns and `--all` |
 | `overrides` | `mach.compile.request.Overrides` | everything else the command sets, typed |
 | `settings` | `Vector[mach.manifest.setting.Assignment]` | every `--set`, in argv order |
+| `native` | `bool` | `--native`, which adds what this machine's processor has to the targets built |
 | `emits` | `u8` | the EMIT_KIND_* bits `--emit` names besides the views, 0 when it names none |
 | `entry` | `EntryArgs` | what the command line states of an entry build |
 

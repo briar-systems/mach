@@ -54,4 +54,4 @@ The compiler is written to `out/<target>/<profile>/bin/mach`, such as `out/linux
 mach info
 ```
 
-It prints the compiler's version and the host it builds for. `mach info targets` lists every target it can build.
+It prints the compiler's version, the host it builds for and what this machine's processor has. `mach info targets` lists every target it can build.

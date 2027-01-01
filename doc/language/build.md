@@ -314,6 +314,9 @@ mink's catalog row, which `mach info targets` lists first and marks `*`:
 - `--ext <name>`, once per extension, an extension the instruction set adds;
 - `--code-model <name>` the code model.
 
+`--native` adds what this machine's processor has in place of `--isa` and `--ext`, and a project
+takes it too (see [Building for this machine](manifest.md#building-for-this-machine)).
+
 mink's catalog parses and resolves the target and refuses a bad part by name,
 so `mach build main.mach -t freestanding-riscv32` is refused for naming no
 instruction set. A bare `linux-<arch>` is the raw-syscall host with no

@@ -26,6 +26,8 @@ Uses types from [`mach.base.diagnostic.kind`](../base/diagnostic/kind.md), [`mac
 | Functions | |
 | :--- | :--- |
 | [`selected_none`](#selected_none) | no selection |
+| [`selected_of`](#selected_of) | `s` held by value, its rows past what a Selected holds dropped, as no masc catalog has |
+| [`selected_add`](#selected_add) | hold the catalog row `id` in `s`, without what it implies |
 | [`selected_has`](#selected_has) | whether `s` holds the catalog row `id` |
 | [`extension_named`](#extension_named) | the one extension of the selection's catalog `name[0..len]` names, none where the catalog has no such name or it names a level of many |
 | [`none`](#none) | no target selected |
@@ -152,6 +154,22 @@ pub fun selected_none() Selected
 ```
 
 no selection
+
+### selected_of
+
+```mach
+pub fun selected_of(s: *masc.core.extension.Selection) Selected
+```
+
+`s` held by value, its rows past what a Selected holds dropped, as no masc catalog has
+
+### selected_add
+
+```mach
+pub fun selected_add(s: *Selected, id: masc.core.requirement.Id)
+```
+
+hold the catalog row `id` in `s`, without what it implies
 
 ### selected_has
 
