@@ -16,6 +16,7 @@ work    = "out/{target.name}/{profile.name}"
 arch = "x86_64"
 sys  = "linux"
 abi  = "sysv64"
+isa  = "x86-64-v3"
 
 [profile.debug]
 optimize = false
@@ -30,10 +31,14 @@ targets = ["*"]
 
 [dep.std]
 git     = "https://github.com/briar-systems/mach-std"
-version = "^11.0.0"
+version = "^11.19.0"
 ```
 
-`mach init` writes this shape with a second profile, `release`, and six targets, the hosts mach ships to: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`, `windows-x86_64` and `windows-aarch64`. An unknown table or key is an error, and a required key has no default:
+`mach init` writes this shape with a second profile, `release`, and six targets, the hosts mach ships to: `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`, `windows-x86_64` and `windows-aarch64`.
+
+The `isa` line builds for processors with AVX2, BMI2 and FMA: Intel from Haswell (2013) on, except Pentium, Celeron and Atom models without AVX2, and AMD from Excavator (2015) on. On an older one the program stops as it starts and says what is missing. Delete the line to run on every x86-64 processor, or build with `--native` for your own machine alone.
+
+An unknown table or key is an error, and a required key has no default:
 
 ```text
 error[manifest.missing_required] mach.toml: [profile.debug] is missing required key 'simd'. a profile declares optimize, debug and simd

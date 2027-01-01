@@ -529,6 +529,19 @@ refuses it under `simd = "require"` (see `simd` below). SSE2 is the x86_64 basel
 features only when asked to by [`--native`](#building-for-this-machine), and otherwise the binary
 assumes what the manifest declares.
 
+### What mach init selects
+
+`mach init` writes `isa = "x86-64-v3"` for `linux-x86_64`, the level with AVX2, BMI2 and FMA.
+Intel's processors have it from Haswell (2013) on, except some Pentium, Celeron and Atom models,
+and AMD's from Excavator (2015) on. A program built so does not run on an older one, and
+[says so](#the-check-at-start-up). To leave none out, delete the line: the target then takes its
+system's floor, the original x86-64. `x86-64-v2` lies between the two and asks for SSE4.2.
+A library meant for programs of another language on older processors should drop the line, since
+nothing checks the processor for it.
+
+The other targets state no `isa` and keep their system's floor, as does a target in a project
+made before this and a build of a single file.
+
 ### Building for this machine
 
 `--native` on `mach build`, `mach check` and `mach test`, of a project or of one file, adds every

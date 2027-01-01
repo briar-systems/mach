@@ -64,9 +64,11 @@ The project manifest. It declares the project's identity, its targets, its
 profiles, its artifacts, and its dependencies, and every table is required to
 be complete. The full reference is [manifest.md](manifest.md). A binary
 project as `mach init` writes it, shown with one of the six targets it
-declares (`linux-x86_64`, `linux-aarch64`, `linux-riscv64`, `darwin-x86_64`,
-`darwin-aarch64`, `windows-x86_64`), each stating every part mink's catalog
-gives it but `isa`, which is left to the system's floor. A linux target states
+declares (`linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, `darwin-aarch64`,
+`windows-x86_64`, `windows-aarch64`), each stating every part mink's catalog
+gives it but `isa`. That is left to the system's floor, except on
+`linux-x86_64`, which states [`x86-64-v3`](manifest.md#what-mach-init-selects).
+A linux target states
 no `env`, the two darwin targets state `env = "macos"` and the windows target
 `env = "msvc"`:
 
@@ -82,6 +84,7 @@ work = "out/{target.name}/{profile.name}"
 arch = "x86_64"
 sys  = "linux"
 abi  = "sysv64"
+isa  = "x86-64-v3"
 
 [artifact.myproj]
 kind = "bin"
@@ -102,7 +105,7 @@ simd = "scalarize"
 
 [dep.std]
 git = "https://github.com/briar-systems/mach-std"
-version = "^11.0.0"
+version = "^11.19.0"
 ```
 
 The manifest declares no `[link.*]` table: the system libraries a program
