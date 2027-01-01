@@ -74,13 +74,17 @@ pub rec Facts {
     # the digest of the pins the object's link claims are stated from, all zero when it states
     # none: a pin may stand in a module this one never imports, which its key does not cover
     pins: [32]u8;
+    # the digest of the shared instances the module asks for and who owns each (compile/ownership), all zero where the
+    # build shares none: an instance moves to another owner by an edit to a module this one may never import
+    owners: [32]u8;
     # the hash of every name the object refers to outside itself, ascending, which its claims depend on, so a
     # restore finds the pins it depends on without the object: none where the unit has no link entry
     # (compile/claims, references)
     refs:      *u64;
     ref_count: u32;
-    # every module whose offer the object's unit read, under the key the offer had when the object was built: which
-    # bodies it bound follows from these alone, so the object stands only while each keys the same
+    # every module whose offer the object's unit read, under the key the offer had and the instances the module owned
+    # when the object was built: which bodies it bound follows from these alone, so the object stands only while each
+    # keys and owns the same
     bound:       *Bound;
     bound_count: u32;
     tests:       *TestFact;
@@ -125,8 +129,9 @@ that decoded or built them and released with facts_dnit
 
 ```mach
 pub rec Bound {
-    name: mach.base.intern.StrId;
-    key:  [32]u8;
+    name:   mach.base.intern.StrId;
+    key:    [32]u8;
+    owners: [32]u8;
 }
 ```
 
@@ -136,6 +141,7 @@ a module whose offer the object's unit read
 | :--- | :--- | :--- |
 | `name` | `mach.base.intern.StrId` | the module's qualified name |
 | `key` | `[32]u8` | its offer's key when the object was built (compile/cache, key_module), all zero, which never stands, for a module that had none |
+| `owners` | `[32]u8` | the `owners` digest the module had then |
 
 ### Copy
 

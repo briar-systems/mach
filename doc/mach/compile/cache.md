@@ -43,6 +43,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`staged_restored`](#staged_restored) | restored and still staged, which is what the codegen query publishes |
 | [`test_restored`](#test_restored) | the module's test object is its cached object under the key this load built |
 | [`test_staged_restored`](#test_staged_restored) | the test object is restored and still staged for the codegen query to publish |
+| [`types_instances`](#types_instances) | the build types the instances module `m` asks for: its front end runs, and it lowers one of the module's units, its normal object or its test object, which reads them where no restored object holds them, or the build settles who owns the instances its modules share, which every module's demand decides |
 | [`skips_lowering`](#skips_lowering) | the module is restored and nothing needs its lowered ir |
 | [`lowered_count`](#lowered_count) | the units the build lowers |
 | [`generated_count`](#generated_count) | the units the build generates code for |
@@ -59,6 +60,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`test_input_key`](#test_input_key) | the query key of a module's test object products and its object key input |
 | [`instance_key`](#instance_key) | the key of an instance: the configuration, its symbol and what it reads |
 | [`prepare`](#prepare) | once per load, after the load walk and the embedded inputs, before anything is resolved: key every module, read the record of each emitted module's `obj/` object under its key and mark the modules the front end skips |
+| [`owners_settled`](#owners_settled) | the build settled who owns the instances its modules share (compile/ownership): each restored object that was not built to those owners is dropped, so the build compiles it, and the rest are recorded as held to them and report the warnings their records hold |
 | [`take_staged`](#take_staged) | the staged object goes to the query that publishes it, which holds nothing of it: it is in the file it was restored from until a link reads it back |
 | [`collect_tests`](#collect_tests) | a module's tests, from its lowered test unit or from the facts its restored test object carries |
 | [`source_table`](#source_table) | the session's files named by path, as a recorded store names them |
@@ -241,6 +243,22 @@ the test object is restored and still staged for the codegen query to publish
 | `p` | the project |
 | `m` | the module |
 | **returns** | true when it is |
+
+### types_instances
+
+```mach
+pub fun types_instances(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleEntry) bool
+```
+
+the build types the instances module `m` asks for: its front end runs, and it lowers one of the module's units, its
+normal object or its test object, which reads them where no restored object holds them, or the build settles who owns
+the instances its modules share, which every module's demand decides
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `m` | the module |
+| **returns** | true when it does |
 
 ### skips_lowering
 
@@ -468,7 +486,7 @@ copy of it lists it under it. false when a module it reads is not keyed
 ### prepare
 
 ```mach
-pub fun prepare(p: *mach.compile.project.Project, config: *u8, config_len: usize) err[mach.base.fail.Fail]
+pub fun prepare(p: *mach.compile.project.Project, config: *u8, config_len: usize, shares: bool) err[mach.base.fail.Fail]
 ```
 
 once per load, after the load walk and the embedded inputs, before anything
@@ -482,6 +500,23 @@ phase CACHE
 | `p` | the project |
 | `config` | the captured configuration identity |
 | `config_len` | length of `config` |
+| `shares` | the build's objects share instances (ownership.applies), so one that compiles anything settles their owners before it holds the restored objects to them (owners_settled) |
+| **returns** | ok, or the failure |
+
+### owners_settled
+
+```mach
+pub fun owners_settled(p: *mach.compile.project.Project, owners: *[32]u8) err[mach.base.fail.Fail]
+```
+
+the build settled who owns the instances its modules share (compile/ownership): each restored object that was not
+built to those owners is dropped, so the build compiles it, and the rest are recorded as held to them and report the
+warnings their records hold
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project, between query operations |
+| `owners` | the digest of the owners settled |
 | **returns** | ok, or the failure |
 
 ### take_staged

@@ -32,6 +32,8 @@ pub rec State {
     config:     [32]u8;
     compiler:   mach.compile.cache.compiler.Identity;
     identified: bool;
+    owners:     [32]u8;
+    unsettled:  bool;
     hits:       u32;
     misses:     u32;
     written:    mach.compile.cache.objects.Store;
@@ -47,6 +49,8 @@ the object cache's state
 | `config` | `[32]u8` | the configuration digest every key the load built shares |
 | `compiler` | `mach.compile.cache.compiler.Identity` | the running compiler's identity, empty until it is asked for and on a host that has none, where no object is restored |
 | `identified` | `bool` | the identity was asked for |
+| `owners` | `[32]u8` | the digest of who owns each instance the modules share, once the build settled it, all zero where they share none |
+| `unsettled` | `bool` | the build compiles something and shares instances, so every module is typed and who owns each shared instance is settled before the restored objects are held to it (compile/cache, owners_settled) |
 | `hits` | `u32` | how many objects were restored |
 | `misses` | `u32` | how many objects were looked for and not restored |
 | `written` | `mach.compile.cache.objects.Store` | the digests of the objects the cell's builds wrote into `obj/` |

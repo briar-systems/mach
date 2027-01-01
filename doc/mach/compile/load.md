@@ -24,8 +24,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`module_reload`](#module_reload) | reparse and re-walk one loaded module after its text changed, and say whether its load surface survived, so the project's other modules stand as they are |
 | [`reach`](#reach) | mark in `reached`, by module index, every module the build target's own frame reaches from the modules marked there already, the loader bound for the walk |
 | [`attributes_record`](#attributes_record) | record the strings a module's attribute arguments evaluate to, from the syntax the project's operations last published |
-| [`rebuild_topo`](#rebuild_topo) | reorder the modules of the current topo order for emission: those the emit roots reach first, each after what it imports, then every other module of the order the same way |
-| [`untested`](#untested) | the modules a build that runs no tests emits narrowed to those its entries `entries[0 .. count]` reach through imports not marked `#[testing]`, each after what it imports: a module reached only through `#[testing] use` is checked but not emitted |
+| [`rebuild_topo`](#rebuild_topo) | reorder the modules of the current topo order for emission: the plain ones, those the entries reach through imports not marked `#[testing]`, each after the plain modules it imports, then every other module after all it imports |
 | [`register_module_asts`](#register_module_asts) | number every module with a file, parse each in one operation and register its identity with the session |
 | [`acquire_loaded_parses`](#acquire_loaded_parses) | acquire the parse of every module with a file in the open operation |
 | [`collect_loaded_parses`](#collect_loaded_parses) | acquire the parse of every module with a file in an operation of its own and present them |
@@ -190,35 +189,20 @@ operations last published
 ### rebuild_topo
 
 ```mach
-pub fun rebuild_topo(p: *mach.compile.project.Project, emit_roots: *mach.session.module.ModuleId, emit_root_count: u32) err[mach.base.fail.Fail]
+pub fun rebuild_topo(p: *mach.compile.project.Project, entries: *mach.session.module.ModuleId, count: u32) err[mach.base.fail.Fail]
 ```
 
-reorder the modules of the current topo order for emission: those the emit roots reach first,
-each after what it imports, then every other module of the order the same way
+reorder the modules of the current topo order for emission: the plain ones, those the entries reach through imports
+not marked `#[testing]`, each after the plain modules it imports, then every other module after all it imports. the
+build compiles the plain ones, and every module where it runs tests. the plain ones stand in one order either way,
+so an object is built among the same modules before it in both
 
 | Parameter | |
 | :--- | :--- |
-| `p` | project whose topo order and emit length are replaced |
-| `emit_roots` | the modules the build emits from |
-| `emit_root_count` | length of `emit_roots` |
-| **returns** | ok, or the failure of an allocation or of a cycle among the loaded modules |
-
-### untested
-
-```mach
-pub fun untested(p: *mach.compile.project.Project, entries: *mach.session.module.ModuleId, count: u32) err[mach.base.fail.Fail]
-```
-
-the modules a build that runs no tests emits narrowed to those its entries `entries[0 .. count]` reach through
-imports not marked `#[testing]`, each after what it imports: a module reached only through `#[testing] use` is
-checked but not emitted
-
-| Parameter | |
-| :--- | :--- |
-| `p` | the project |
-| `entries` | the modules the build starts from |
+| `p` | project whose topo order and lengths are replaced |
+| `entries` | the modules the artifact starts from |
 | `count` | length of `entries` |
-| **returns** | ok, or the failure |
+| **returns** | ok, or the failure of an allocation or of a cycle among the loaded modules |
 
 ### register_module_asts
 
