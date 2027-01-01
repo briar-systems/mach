@@ -68,6 +68,8 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`resolve`](#resolve) | resolve a module's names in a scope over the load's, `load`, whose constants and gate decisions resolve reads and never writes |
 | [`attributes_deprecation`](#attributes_deprecation) | the message is the string the argument evaluates to |
 | [`declaration_testing`](#declaration_testing) | whether a declaration carries `#[testing]`, which confines every reference to it to test code |
+| [`testing_regions`](#testing_regions) | the source ranges only tests run: the test bodies and the `#[testing]` declarations of `decls` |
+| [`in_testing_region`](#in_testing_region) | whether a source offset lies inside one of the ranges `testing_regions` listed |
 | [`asm_constant`](#asm_constant) | whether `sym` may name a compile-time constant an asm block binds: a module `val` or a comptime parameter, whose value lowering reads |
 | [`asm_names`](#asm_names) | whether the asm block `sid` may bind the local `sym` |
 | [`symbol_is_runtime`](#symbol_is_runtime) | whether `sym` is a runtime binding: a local `val` or `var` or a parameter, none of them comptime |
@@ -752,6 +754,35 @@ pub fun declaration_testing(a: *mach.front.ast.Ast, did: mach.front.ast.id.DeclI
 ```
 
 whether a declaration carries `#[testing]`, which confines every reference to it to test code
+
+### testing_regions
+
+```mach
+pub fun testing_regions(a: *mach.front.ast.Ast, decls: *std.collections.vector.Vector[mach.front.ast.id.DeclId], regions: *std.collections.vector.Vector[mach.base.source.Span]) err[std.allocator.Error]
+```
+
+the source ranges only tests run: the test bodies and the `#[testing]` declarations of `decls`
+
+| Parameter | |
+| :--- | :--- |
+| `a` | the module's syntax |
+| `decls` | its declarations at module scope, in source order |
+| `regions` | an empty list, which takes the ranges, sorted and disjoint |
+| **returns** | ok, or the allocator's refusal |
+
+### in_testing_region
+
+```mach
+pub fun in_testing_region(regions: *std.collections.vector.Vector[mach.base.source.Span], offset: usize) bool
+```
+
+whether a source offset lies inside one of the ranges `testing_regions` listed
+
+| Parameter | |
+| :--- | :--- |
+| `regions` | the ranges, sorted and disjoint |
+| `offset` | the offset |
+| **returns** | true where only tests run the code there |
 
 ### asm_constant
 

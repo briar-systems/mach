@@ -16,7 +16,6 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | :--- | :--- |
 | [`run_resolve_pass`](#run_resolve_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
 | [`run_sema_pass`](#run_sema_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
-| [`types_instances`](#types_instances) | the build types the instances module `m` asks for: its front end runs, and it lowers one of the module's units, its normal object or its test object, which reads them where no restored object holds them |
 | [`retain_modules`](#retain_modules) | every module the load reached, gated out or not, is held under the session's active retainer: the project borrows each one's parse |
 | [`back_half_key`](#back_half_key) | the key of a module's own lowering and codegen products, its stable id |
 | [`back_half_key_is_test`](#back_half_key_is_test) | whether a back-half key names a module's test object |
@@ -25,7 +24,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`test_key_for`](#test_key_for) | the back-half key of a module's test object: its stable id with the test bit |
 | [`has_test_object`](#has_test_object) | the module gets a test object in this build: a test build, and a module whose source declares a test or a `#[testing]` declaration |
 | [`test_build`](#test_build) | whether this build's goal builds tests |
-| [`prepare_codegen_pass`](#prepare_codegen_pass) | the imports every unit's claims read, pinned before any unit runs: the object cache pinned them already where the build keeps one, and a build without one pins them here |
+| [`prepare_codegen_pass`](#prepare_codegen_pass) | what every unit reads of the build as a whole, made once every module is typed and before any unit runs: the imports its claims are stated from, which the object cache pinned already where the build keeps one, and the owners of the instances the modules share, to which the restored objects are then held |
 | [`module_bin_reads`](#module_bin_reads) | the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body of every instance of its templates the last operation typed |
 | [`run_test_pass`](#run_test_pass) | the test stage's computation: each test object's typed inputs, then each test object |
 | [`run_codegen_pass`](#run_codegen_pass) | each module in topological order, its front-end products given back once its own unit is done |
@@ -71,15 +70,6 @@ pub fun run_sema_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 a rejected module is one module's answer, so the pass folds it and carries
 on over the rest. an internal failure ends the pass where it met it. its row is the caller's
 to open and close, around the store settling, so what it reports lands before its row
-
-### types_instances
-
-```mach
-pub fun types_instances(p: *mach.compile.project.Project, m: *mach.compile.project.ModuleEntry) bool
-```
-
-the build types the instances module `m` asks for: its front end runs, and it lowers one of the
-module's units, its normal object or its test object, which reads them where no restored object holds them
 
 ### retain_modules
 
@@ -171,8 +161,10 @@ whether this build's goal builds tests
 pub fun prepare_codegen_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
 ```
 
-the imports every unit's claims read, pinned before any unit runs: the object cache pinned them
-already where the build keeps one, and a build without one pins them here
+what every unit reads of the build as a whole, made once every module is typed and before any unit runs: the imports
+its claims are stated from, which the object cache pinned already where the build keeps one, and the owners of the
+instances the modules share, to which the restored objects are then held. a build that compiles nothing restored
+objects that agree on their owners already, and types no module to settle them from
 
 ### module_bin_reads
 

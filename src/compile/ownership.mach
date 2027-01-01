@@ -1,0 +1,279 @@
+# which unit of a build holds each instance two or more of its modules reach
+#
+# a generic instance belongs to no module, so every object that reaches one could hold a copy, and the link keep one.
+# where the build links all its objects into one image, the instances more than one module reaches are shared instead:
+# the first module in the build's order whose code reaches one owns it and defines it, and every other object refers to
+# that definition. an instance one module reaches stays a copy of its object's.
+#
+# what each module asks for is its finished demand (compile/demand), so the owners are settled once every module is
+# typed and before any is lowered, by one walk over the plain modules (project.Load) in their fixed order. the order
+# and the threads the modules were typed on decide nothing, and a test build settles what the artifact's build does.
+#
+# any module whose code reaches a shared instance comes after its owner, so a unit never waits for a later one. a module
+# the walk did not see reach it, as through a constant holding the function's address, may come before the owner, and
+# then holds a copy as though nothing were shared. so may a module's tests. a copy and the shared definition are one
+# merged definition (mink.model.merged), so the link keeps either.
+#
+# what a module holds and refers to is a query input its lowering and its codegen read (OWNERS) and part of what its
+# object's record is held to (compile/cache, owners_settled). it covers what each shared instance's code is made from
+# (cache.instance_key), since an object that holds no copy of one may still expand a call of it in place.
+
+use std.collections.map;
+use std.collections.map.Map;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use A: std.allocator;
+
+use mach.base.fail;
+use mach.base.intern;
+use mach.base.wire;
+use mach.compile.backend;
+use mach.compile.cache;
+use cache_key: mach.compile.cache.key;
+use mach.compile.demand;
+use mach.compile.frontend;
+use mach.compile.project;
+use mach.compile.request;
+use mach.front.ast;
+use ast_decl: mach.front.ast.decl;
+use mach.front.attribute;
+use sema_instance: mach.front.sema.instance;
+use mach.session.module;
+use mach.session.query;
+use mach_target: mach.target;
+use mink_output: mink.catalog.output;
+
+# the query input of what a module holds and refers to, keyed by its stable index: the digest of its summary
+pub val OWNERS: query.Kind = query.Kind{name: "instance owners", role: query.INPUT, owner: query.KEY_MODULE};
+
+# how an object holds an instance its code reaches
+# ---
+# copy:      a copy of its own, which the link merges with every other
+# owned:     the definition the build's other objects refer to
+# elsewhere: a reference to the definition of the module that owns it
+pub tag Holding: u8 {
+    copy;
+    owned;
+    elsewhere: module.ModuleId;
+}
+
+# a claim on an instance as the walk over the modules goes on
+# ---
+# place: where in the order the first module to reach it stands
+# many:  a later module reaches it too
+rec Claim {
+    place: u32;
+    many:  bool;
+}
+
+# whether the build links all its objects into one image, so a symbol one of them leaves out is another's to define. an
+# archive's members, of which a later link takes only some, and objects for a later link are not. a test build lowers
+# the objects as the artifact's build does
+# ---
+# p:   the project
+# ret: true when it does
+pub fun one_image(p: *project.Project) bool {
+    if (p.req.goal != request.GOAL_ARTIFACT && !request.test_goal(p.req.goal)) { ret false; }
+    if (p.config.target_entry == nil)                                          { ret false; }
+    ret !mach_target.is_row(p.config.target_entry.kind, ?mink_output.ARCHIVE) && !mach_target.per_module(p.config.target_entry.kind);
+}
+
+# whether the build shares instances: it links one image of objects that hold merged definitions, each of one module
+# ---
+# p:   the project
+# ret: true when it does
+pub fun applies(p: *project.Project) bool {
+    ret one_image(p) && backend.merges(?p.back) && !backend.whole(?p.back);
+}
+
+# how the object of the module at `place` in the order holds the instance `name`
+# ---
+# p:           the project, its owners settled
+# name:        the instance's symbol
+# place:       the module's place
+# test_object: the object is the module's test object, which defines nothing for another
+# ret:         how it holds it
+pub fun holding(p: *project.Project, name: intern.StrId, place: u32, test_object: bool) Holding {
+    var key:       intern.StrId        = name;
+    val opt_owner: opt[*project.Owner] = map.get[intern.StrId, project.Owner](?p.owners, ?key);
+    if (sel opt_owner.none) { ret Holding.copy{}; }
+    val owner: u32 = opt_owner.some.place;
+    if (owner == place && !test_object) { ret Holding.owned{}; }
+    if (owner > place)                  { ret Holding.copy{}; }
+    ret Holding.elsewhere{p.load.topo[owner]};
+}
+
+# settle the owners of the build's shared instances, each module's `place` and `owned` and the digest of its summary,
+# and publish the digests. a build that shares none has no owner and a zero digest throughout
+# ---
+# p:         the project, between query operations. where it shares instances every emitted module's demand is made
+# instances: the kind of the product a module's demand is (demand.put)
+# total:     receives the digest of the plain modules in their order with what each owns, zero where nothing is shared:
+#            while it is the same, so is what every module holds and refers to
+# ret:       ok, or the failure
+pub fun settle(p: *project.Project, instances: *query.Kind, total: *[32]u8) err[fail.Fail] {
+    map.clear[intern.StrId, project.Owner](?p.owners);
+    var none: [32]u8;
+    var i:    u32 = 0;
+    for (i < project.module_count(p)) {
+        val m: *project.ModuleEntry = project.module_at(p, i);
+        m.summary.owners = none;
+        collections_vector.clear[u32](?m.owned);
+        i = i + 1;
+    }
+    i = 0;
+    for (i < p.load.topo_len) {
+        project.module_at(p, p.load.topo[i]::u32).place = i;
+        i                                               = i + 1;
+    }
+    @total = none;
+    if (applies(p)) {
+        val err_claimed: err[fail.Fail] = claim(p, instances, total);
+        if (sel err_claimed.err) { ret err_claimed; }
+    }
+    ret publish(p);
+}
+
+# what each module asks for read once to find the owners, then once to say what each module makes of them
+fun claim(p: *project.Project, instances: *query.Kind, total: *[32]u8) err[fail.Fail] {
+    var claims: Map[intern.StrId, Claim] = map.init[intern.StrId, Claim](p.s.alloc);
+    fin { map.dnit[intern.StrId, Claim](?claims); }
+    var i: u32 = 0;
+    for (i < p.load.plain_len) {
+        val err_claimed: err[fail.Fail] = claim_reached(p, instances, i, ?claims);
+        if (sel err_claimed.err) { ret err_claimed; }
+        i = i + 1;
+    }
+
+    var all: cache_key.Builder = cache_key.begin("mach.instance-owners");
+    i = 0;
+    for (i < p.load.emit_len) {
+        val err_held: err[fail.Fail] = hold(p, instances, i, ?all);
+        if (sel err_held.err) { ret err_held; }
+        i = i + 1;
+    }
+    ret cache_key.finish(?all, total);
+}
+
+# the demand of the module at `place`, as its instances product keeps it
+fun demand_of(p: *project.Project, instances: *query.Kind, place: u32) res[wire.Source, fail.Fail] {
+    val m:         *project.ModuleEntry = project.module_at(p, p.load.topo[place]::u32);
+    val opt_shown: opt[query.QueryView] = query.published(?p.s.queries, instances, module.stable_index(m.stable_id)::u64, p.since);
+    if (sel opt_shown.none) { ret res[wire.Source, fail.Fail].err{fail.message("the owners of the build's instances were settled before a module's demand was made")}; }
+    ret res[wire.Source, fail.Fail].ok{wire.source(opt_shown.some.value, opt_shown.some.value_len::usize)};
+}
+
+# the module at `place` claims each instance its code reaches that none before it did, and one a module before it
+# claimed is that module's from here on, where it may be shared
+fun claim_reached(p: *project.Project, instances: *query.Kind, place: u32, claims: *Map[intern.StrId, Claim]) err[fail.Fail] {
+    val res_demand: res[wire.Source, fail.Fail] = demand_of(p, instances, place);
+    if (sel res_demand.err) { ret err[fail.Fail].err{res_demand.err}; }
+    var r:     wire.Source = res_demand.ok;
+    val count: u32         = demand.take_count(?r);
+    var i:     u32         = 0;
+    for (i < count) {
+        val asked: demand.Demanded = demand.take(?r);
+        i = i + 1;
+        if (!asked.reached) { cnt; }
+        var name:      intern.StrId = asked.name;
+        val opt_claim: opt[*Claim]  = map.get[intern.StrId, Claim](claims, ?name);
+        if (sel opt_claim.none) {
+            val res_claimed: res[bool, A.Error] = map.insert[intern.StrId, Claim](claims, name, Claim{place: place});
+            if (sel res_claimed.err) { ret err[fail.Fail].err{fail.refused(res_claimed.err)}; }
+            cnt;
+        }
+        if (opt_claim.some.many) { cnt; }
+        opt_claim.some.many = true;
+        val err_shared: err[fail.Fail] = share(p, name, opt_claim.some.place);
+        if (sel err_shared.err) { ret err_shared; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the instance `name`, which two modules reach, is shared by the build and owned by the module at `place`
+fun share(p: *project.Project, name: intern.StrId, place: u32) err[fail.Fail] {
+    val opt_item: opt[*sema_instance.Instance] = demand.described(?p.instances, name);
+    if (sel opt_item.none)               { ret err[fail.Fail].err{fail.message("an instance a module asks for has no description")}; }
+    if (always_inline(p, opt_item.some)) { ret err[fail.Fail].ok{}; }
+
+    # a module the cache did not key leaves the key zero, in a build that restores nothing
+    var owner: project.Owner           = project.Owner{place: place};
+    var reads: Vector[module.ModuleId] = collections_vector.init[module.ModuleId](p.s.alloc);
+    fin { collections_vector.dnit[module.ModuleId](?reads); }
+    val err_read: err[fail.Fail] = sema_instance.reads(p.s.stores.modules, p.s.stores.types, opt_item.some, ?reads);
+    if (sel err_read.err) { ret err_read; }
+    val res_keyed: res[bool, fail.Fail] = cache.instance_key(p, name, reads.data, reads.len, ?owner.key);
+    if (sel res_keyed.err) { ret err[fail.Fail].err{res_keyed.err}; }
+    val res_shared: res[bool, A.Error] = map.insert[intern.StrId, project.Owner](?p.owners, name, owner);
+    if (sel res_shared.err) { ret err[fail.Fail].err{fail.refused(res_shared.err)}; }
+    ret err[fail.Fail].ok{};
+}
+
+# whether the template of the instance `item` states `inline("always")`. each object keeps its own copy of one, since a
+# body that cannot be offered, as one holding assembly cannot, would otherwise stay a call
+fun always_inline(p: *project.Project, item: *sema_instance.Instance) bool {
+    val m:   *project.ModuleEntry = project.module_at(p, item.origin::u32);
+    val syn: *ast.Ast             = frontend.syntax(p, m);
+    if (syn == nil) { ret false; }
+    val opt_decl: opt[*ast_decl.Decl] = ast.get_decl(syn, item.decl);
+    if (sel opt_decl.none) { ret false; }
+    val opt_mode: opt[attribute.InlineMode] = attribute.inline_mode(p.s.stores.interner, ?m.load.ctx, syn, opt_decl.some);
+    if (sel opt_mode.none) { ret false; }
+    ret sel opt_mode.some.always;
+}
+
+# what the module at `place` makes of the shared instances it asks for, its tests' among them, in the order it met
+# them: the digest of its summary says which it defines, which it refers to whom for and what each is made from, and
+# `all` gains the module where it is plain, with those it defines
+fun hold(p: *project.Project, instances: *query.Kind, place: u32, all: *cache_key.Builder) err[fail.Fail] {
+    val res_demand: res[wire.Source, fail.Fail] = demand_of(p, instances, place);
+    if (sel res_demand.err) { ret err[fail.Fail].err{res_demand.err}; }
+    var r:     wire.Source          = res_demand.ok;
+    val m:     *project.ModuleEntry = project.module_at(p, p.load.topo[place]::u32);
+    var own:   cache_key.Builder    = cache_key.begin("mach.module-owners");
+    val count: u32                  = demand.take_count(?r);
+    var i:     u32                  = 0;
+    if (place < p.load.plain_len) { cache_key.name(all, p.s.stores.interner, m.fqn); }
+    for (i < count) {
+        val asked: demand.Demanded = demand.take(?r);
+        i = i + 1;
+        var name:      intern.StrId        = asked.name;
+        val opt_owner: opt[*project.Owner] = map.get[intern.StrId, project.Owner](?p.owners, ?name);
+        if (sel opt_owner.none) { cnt; }
+        val owner: *project.Owner = opt_owner.some;
+        if (owner.place > place) { cnt; }
+        cache_key.name(?own, p.s.stores.interner, name);
+        cache_key.name(?own, p.s.stores.interner, project.module_at(p, p.load.topo[owner.place]::u32).fqn);
+        cache_key.bytes(?own, ?owner.key[0], 32);
+        if (owner.place != place) { cnt; }
+
+        cache_key.name(all, p.s.stores.interner, name);
+        cache_key.bytes(all, ?owner.key[0], 32);
+        val opt_id: opt[u32] = demand.described_id(?p.instances, name);
+        if (sel opt_id.none) { ret err[fail.Fail].err{fail.message("a shared instance has no description")}; }
+        val res_owned: res[usize, A.Error] = collections_vector.push[u32](?m.owned, opt_id.some);
+        if (sel res_owned.err) { ret err[fail.Fail].err{fail.refused(res_owned.err)}; }
+    }
+    ret cache_key.finish(?own, ?m.summary.owners);
+}
+
+# set each module's OWNERS input to its digest, so a product that read it recomputes when it changes
+fun publish(p: *project.Project) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < project.module_count(p)) {
+        val m: *project.ModuleEntry = project.module_at(p, i);
+        i = i + 1;
+        if (module.stable_is_nil(m.stable_id)) { cnt; }
+        val err_set: err[fail.Fail] = query.set_input(?p.s.queries, ?OWNERS, module.stable_index(m.stable_id)::u64, ?m.summary.owners[0], 32);
+        if (sel err_set.err) { ret err_set; }
+    }
+    ret err[fail.Fail].ok{};
+}

@@ -19,7 +19,8 @@ offers. an offer so carries the modules its module's lowered code refers to (sto
 sixteen steps on from its own code (`STEPS_MOST`), so a chain of n modules costs each unit a fixed count of bodies and
 not up to n of them. a function past the last step stays a call, and the unit defining it expands what it calls. only
 an offer that holds an `inline("always")` function is read however far on its module lies, so each call of one is
-expanded. a generic instance does not count, since no offer holds one and each unit compiles its own copy. a unit's
+expanded. a generic instance whose template states it does not count, since no offer holds one and each unit compiles
+its own copy. a unit's
 prepare reads no offer, and its run, once lowered, waits until each of them is handed over (`chosen`), never for an
 import's compile, so each offer it reads is the one its import's source makes whatever the thread count. the pieces
 chosen are the least set closed under those rules, which no order of reading changes, so the binary does not depend on
@@ -29,11 +30,19 @@ whose bytes stay where the importers read them. the compile binds, in that order
 the module as lowered that fit it as it stands (`attach`), reading the text of no other piece, before anything else
 reads the module, so `--emit ir` prints the module as it is compiled, offers included.
 
+a generic instance two or more modules of an image reach is shared (compile/ownership): the first of them in the
+build's order owns it, its object defines it and every other refers to it, so its body is offered like a function's,
+under a size limit of its own (mirl.opt.inline, `offered`). a unit that refers to one reads its owner's offer, which
+its code names as it does a module whose function it calls, and the owner is always an earlier unit. an instance one
+module reaches, one whose template states `inline("always")`, and every instance of an archive's members or of objects
+for a later link, is a copy of each object that names it and in no offer.
+
 which offered bodies a module binds is mirl's rule (mirl.opt.offer, `choose` and `bind`), and follows from what
-the link calls. an offered function is a strong definition other objects see, never weak, replaceable, merged nor
-exported: a generic instance is merged, or weak on a target with no merged definitions, or local to an object where
-constant-time code calls it, and none is offered. a body naming a merged instance carries the instance whole, which
-the importer compiles as its own copy, as every object naming a merged definition does. so the link binds every other object's reference to the name to
+the link calls. an offered function is a strong definition other objects see or a shared instance, never weak,
+replaceable, a copy nor exported. an instance that is not shared is a merged copy, or weak on a target with no merged
+definitions, and the copy constant-time code calls is local to its object, and none is offered. a body naming a merged
+copy carries the instance whole, which the importer compiles as its own copy, and one naming a shared instance
+declares it, as it does a function another object defines. so the link binds every other object's reference to the name to
 that one definition, or refuses a second definition of it, and a mach reference is tied to its definition by its
 symbol name at every step (lowering declares a callee by its link name, the link resolves by name). a body is bound
 only for a function the module declares and does not define, which the link would have bound to the offering
@@ -51,6 +60,8 @@ an object's record lists every module whose offer its unit read while it chose, 
 them, each under its offer's key (compile/cache, `bound_stand`): the configuration, the module's source without its
 tests, comments and layout, and the surfaces and templates of its imports, with where all of it stands in a build with
 debug information. an offer is made of the module's lowered code before its own unit binds any, so it follows from
-those, and the choice follows from the offers read and the unit alone. a body edited in any module an object's unit
+those, and the choice follows from the offers read and the unit alone. beside that key stands the digest of the shared
+instances the offering module asks for, which module owns each and what each is made from (`owners_stand`), since an
+instance moves to another owner by an edit the offering module may never see. a body edited in any module an object's unit
 chose from, imported directly or not, so rebuilds the object, and one in a module it did not reach does not. an artifact
 taken whole is one mirl module, whose inliner reads every body already, and makes none.

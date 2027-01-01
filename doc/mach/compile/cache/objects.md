@@ -10,8 +10,8 @@ match what its path's entry holds. an object with no entry, or whose bytes diffe
 digests live at `<out>/.cache/objects`, a sealed file (compile/cache/sealed) written after the
 objects they describe are in place, so an interrupted build leaves an entry that names the old
 bytes or none, never one naming bytes that were not written. the body is the entry count, then
-the entries. an entry is its path (length then bytes), its 32-byte digest, then the offset and the
-length of its record, every number a little-endian u32
+the entries. an entry is its path (length then bytes), its 32-byte digest, the 32-byte digest of the owners it was
+held to, then the offset and the length of its record, every number a little-endian u32
 
 Source: [`src/compile/cache/objects.mach`](../../../../src/compile/cache/objects.mach)
 
@@ -28,6 +28,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 | [`dnit`](#dnit) | release a store's entries and their paths |
 | [`written`](#written-1) | the object written at `path` under `obj/`, none when no build recorded one |
 | [`put`](#put) | record the object written at `path` under `obj/`, in place of what was recorded there |
+| [`hold`](#hold) | record that the object written at `path` under `obj/` was held to `owners`, where a build recorded one |
 | [`load`](#load) | the store at `file` |
 | [`store`](#store-1) | write the store to `file` when an entry changed |
 
@@ -40,6 +41,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md).
 ```mach
 pub rec Written {
     digest:     [32]u8;
+    owners:     [32]u8;
     record:     u32;
     record_len: u32;
 }
@@ -50,6 +52,7 @@ an object as it was written
 | Field | Type | |
 | :--- | :--- | :--- |
 | `digest` | `[32]u8` | the sha-256 of its bytes |
+| `owners` | `[32]u8` | the digest of who owns each instance the build's objects share (compile/ownership) that the object was last held to, all zero where a build shares none. objects held to one digest link together, and ones held to two have not been held to each other |
 | `record` | `u32` | the offset of its cache record in them |
 | `record_len` | `u32` | the record's length, 0 for an object that carries none |
 
@@ -128,6 +131,20 @@ record the object written at `path` under `obj/`, in place of what was recorded 
 | `path` | the object's path under `obj/`, copied |
 | `as` | what it was written as, copied |
 | **returns** | ok, or the allocator's refusal, which leaves the store as it was |
+
+### hold
+
+```mach
+pub fun hold(st: *Store, path: str, owners: *[32]u8)
+```
+
+record that the object written at `path` under `obj/` was held to `owners`, where a build recorded one
+
+| Parameter | |
+| :--- | :--- |
+| `st` | the store |
+| `path` | the object's path under `obj/` |
+| `owners` | the digest of the owners (Written) |
 
 ### load
 

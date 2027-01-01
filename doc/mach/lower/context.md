@@ -36,9 +36,10 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`ScopeMark`](#scopemark) | `rec` | what scope_enter hands back for the matching scope_leave |
 | [`ClassCopy`](#classcopy) | `rec` | a copy of a function whose pointer parameters take the classes its call sites pass, lowered into this module once the module's own declarations are |
 | [`Entry`](#entry) | `rec` | an entry of a function under the other convention, made for a function named across the convention line, its body a call of the function, lowered into this module once the module's own declarations are |
-| [`Defining`](#defining) | `tag` | how an instance's definition is bound in an object that reaches it |
-| [`Reached`](#reached) | `rec` | an instance the object's code reaches, as a set being read names it: the set and its id there, and whether constant-time code calls it |
-| [`InstanceReader`](#instancereader) | `rec` | how lowering reads an instance: the instance product of the instance a set names, which the reader's owner keeps alive for the lowering's life, and how its definition is bound where no constant-time code calls it |
+| [`Defining`](#defining) | `tag` | how an instance's definition is bound in an object that holds it |
+| [`Held`](#held) | `tag` | where the definition of an instance the object's code reaches is |
+| [`Reached`](#reached) | `rec` | an instance the object's code reaches, as a set being read names it: the set and its id there |
+| [`InstanceReader`](#instancereader) | `rec` | how lowering reads an instance: the instance product of the instance a set names, which the reader's owner keeps alive for the lowering's life, and where its definition is when no constant-time code calls it |
 | [`LowerRequest`](#lowerrequest) | `rec` | what one lowering of a module is asked to do and what it reads, made by request |
 | [`Pointee`](#pointee) | `rec` | what a debug pointer declared in the module points at, described once every value is |
 | [`Described`](#described) | `rec` | the debug types the object describes, kept by `mach.lower.debug` |
@@ -557,16 +558,34 @@ pub tag Defining: u8 {
     local;
     instance;
     merged: u64;
+    shared: u64;
 }
 ```
 
-how an instance's definition is bound in an object that reaches it
+how an instance's definition is bound in an object that holds it
 
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `local` |  | the copy constant-time code of this object calls, local to it |
 | `instance` |  | weak, every definition of its name equivalent, for a target whose objects hold no merged definitions |
 | `merged` | `u64` | a merged definition of this source identity (mink.model.merged), every copy of its name and identity made from the same source |
+| `shared` | `u64` | the same, which the build's other objects refer to in place of copies of their own, so this object keeps it whether or not it names it |
+
+### Held
+
+```mach
+pub tag Held: u8 {
+    here:      Defining;
+    elsewhere: mach.session.module.ModuleId;
+}
+```
+
+where the definition of an instance the object's code reaches is
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `here` | `Defining` | in the object, bound so |
+| `elsewhere` | `mach.session.module.ModuleId` | in the object of this module, which the object refers to |
 
 ### Reached
 
@@ -574,39 +593,44 @@ how an instance's definition is bound in an object that reaches it
 pub rec Reached {
     set:   *mach.front.sema.instance.Set;
     id:    u32;
+    name:  mach.base.intern.StrId;
     local: bool;
 }
 ```
 
-an instance the object's code reaches, as a set being read names it: the set and its id there,
-and whether constant-time code calls it. the code lowered for it is read through the instance's
-own typing, which the request's reader gives
+an instance the object's code reaches, as a set being read names it: the set and its id there. the code lowered for
+it is read through the instance's own typing, which the request's reader gives
 
 | Field | Type | |
 | :--- | :--- | :--- |
 | `set` | `*mach.front.sema.instance.Set` | the set being read where it was reached |
 | `id` | `u32` | its id there |
-| `local` | `bool` | constant-time code calls it |
+| `name` | `mach.base.intern.StrId` | the symbol the object's code names it by |
+| `local` | `bool` | it is the copy the object's constant-time code calls |
 
 ### InstanceReader
 
 ```mach
 pub rec InstanceReader {
-    ctx:  ptr;
-    read: fun(ptr, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail];
-    bind: fun(ptr, *mach.front.sema.instance.Instance) res[Defining, mach.base.fail.Fail];
+    ctx:   ptr;
+    read:  fun(ptr, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail];
+    bind:  fun(ptr, *mach.front.sema.instance.Instance) res[Held, mach.base.fail.Fail];
+    set:   *mach.front.sema.instance.Set;
+    owned: Slice[u32];
 }
 ```
 
 how lowering reads an instance: the instance product of the instance a set names, which the
-reader's owner keeps alive for the lowering's life, and how its definition is bound where no
+reader's owner keeps alive for the lowering's life, and where its definition is when no
 constant-time code calls it
 
 | Field | Type | |
 | :--- | :--- | :--- |
 | `ctx` | `ptr` | what `read` and `bind` are given |
 | `read` | `fun(ptr, *mach.front.sema.instance.Instance) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail]` | the instance product of an instance |
-| `bind` | `fun(ptr, *mach.front.sema.instance.Instance) res[Defining, mach.base.fail.Fail]` | how its definition is bound where no constant-time code calls it |
+| `bind` | `fun(ptr, *mach.front.sema.instance.Instance) res[Held, mach.base.fail.Fail]` | where its definition is, when no constant-time code calls it |
+| `set` | `*mach.front.sema.instance.Set` | the set `owned` names instances of |
+| `owned` | `Slice[u32]` | the instances the object defines for the build's others, whether or not its own code reaches them |
 
 ### LowerRequest
 
@@ -718,10 +742,12 @@ what the object knows each symbol by
 
 ```mach
 pub rec Queued {
-    copies:     std.collections.vector.Vector[ClassCopy];
-    entries:    std.collections.vector.Vector[Entry];
-    reached:    std.collections.vector.Vector[Reached];
-    reached_at: std.collections.map.Map[mach.base.intern.StrId, u32];
+    copies:       std.collections.vector.Vector[ClassCopy];
+    copies_done:  usize;
+    entries:      std.collections.vector.Vector[Entry];
+    reached:      std.collections.vector.Vector[Reached];
+    reached_done: usize;
+    reached_at:   std.collections.map.Map[mach.base.intern.StrId, u32];
 }
 ```
 
@@ -730,9 +756,11 @@ what the walks asked to have lowered after the modules' own declarations, each i
 | Field | Type | |
 | :--- | :--- | :--- |
 | `copies` | `std.collections.vector.Vector[ClassCopy]` | the class copies the calls asked for |
+| `copies_done` | `usize` | how many of them, from the first, are lowered |
 | `entries` | `std.collections.vector.Vector[Entry]` | the entries the references across the convention line asked for |
-| `reached` | `std.collections.vector.Vector[Reached]` | the instances the object's code reaches, each lowered into this object |
-| `reached_at` | `std.collections.map.Map[mach.base.intern.StrId, u32]` | each instance's place in `reached`, by its symbol |
+| `reached` | `std.collections.vector.Vector[Reached]` | the instances the object's code reaches or defines for the build's others |
+| `reached_done` | `usize` | how many of them, from the first, are lowered or left to the object that defines them |
+| `reached_at` | `std.collections.map.Map[mach.base.intern.StrId, u32]` | each instance's place in `reached`, by the symbol it is named by |
 
 ### FunctionState
 

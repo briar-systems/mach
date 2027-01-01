@@ -6,9 +6,10 @@ lowering of checked modules into one mirl module
 
 a unit lowers the top-level declarations of each of its modules, one module for a target that
 compiles each apart and every module of the artifact for one that compiles it whole, then every
-instance and class copy their code reaches, directly or through other instances, so its object
-holds each instance its code calls and the link keeps one copy. `verify_module` holds the result
-to mirl's verifier, and a refusal there is the lowering's own fault, never the source's.
+instance and class copy their code reaches, directly or through other instances, that no other
+object of the build defines for it, and each instance it defines for the others. `verify_module`
+holds the result to mirl's verifier, and a refusal there is the lowering's own fault, never the
+source's.
 
 Source: [`src/lower.mach`](../../src/lower.mach)
 

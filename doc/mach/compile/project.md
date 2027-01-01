@@ -23,6 +23,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.dia
 | [`ArtifactEntry`](#artifactentry) | `rec` | an artifact entry the union walk loads: the entry module, the artifact it is of, its kind and where the artifact's `entry` is written in the manifest |
 | [`ModuleSummary`](#modulesummary) | `rec` | what a load keyed a module under (compile/cache, key_module) |
 | [`Built`](#built) | `rec` | one object the build makes of a module, normal or test: its lowered unit, the object, where its bytes went and what the object cache staged for it |
+| [`Owner`](#owner) | `rec` | the module that owns an instance the build shares (compile/ownership) |
 | [`ModuleEntry`](#moduleentry) | `rec` | a module the project loaded: its identity, what the load decided for it, and what the build made of it |
 | [`Record`](#record) | `rec` | the cache record a compiled object carries into `obj/`, nil until the cache publishes one |
 | [`Load`](#load) | `rec` | what the load works from and what it found: the entries it starts at, the modules it reached and their order |
@@ -290,6 +291,7 @@ pub rec ModuleSummary {
     template: [32]u8;
     placed:   [32]u8;
     offer:    [32]u8;
+    owners:   [32]u8;
     ready:    bool;
 }
 ```
@@ -302,6 +304,7 @@ what a load keyed a module under (compile/cache, key_module)
 | `template` | `[32]u8` | the digest of what an instance of its templates reads of it and of all it imports |
 | `placed` | `[32]u8` | the digest of its own template source and of where each token of it is, all zero in a build with no debug information |
 | `offer` | `[32]u8` | the key of the bodies it offers its importers' inliners, all zero in a build that makes no offers |
+| `owners` | `[32]u8` | the digest of the shared instances it asks for and the module that owns each (compile/ownership), settled once every module is typed, all zero where nothing is shared |
 | `ready` | `bool` | the rest is computed for this load |
 
 ### Built
@@ -314,12 +317,14 @@ pub rec Built {
     away:          bool;
     home:          str;
     digest:        [32]u8;
+    owners:        [32]u8;
     staged:        bool;
     staged_facts:  mach.compile.cache.record.Facts;
     record:        Record;
     cache_checked: bool;
     cache_hit:     bool;
     cache_under:   [32]u8;
+    replays:       bool;
 }
 ```
 
@@ -334,12 +339,30 @@ the object cache staged for it
 | `away` | `bool` | the object is in the file `home` and `object` is empty until a link reads it back |
 | `home` | `str` | the file this build wrote the object to, `output`, or restored it from |
 | `digest` | `[32]u8` | the sha-256 of the bytes this build wrote to `home` or restored from there |
+| `owners` | `[32]u8` | the digest of the owners the restored object was last held to (compile/cache/objects, Written) |
 | `staged` | `bool` | the object cache restored the object and the codegen query did not take it yet |
 | `staged_facts` | `mach.compile.cache.record.Facts` | what the record of the restored object states, kept once the object is taken |
 | `record` | `Record` | the record the object carries into `obj/` |
 | `cache_checked` | `bool` | the object cache was asked for the object under `cache_under` |
 | `cache_hit` | `bool` | it held one |
 | `cache_under` | `[32]u8` | the key it was asked under |
+| `replays` | `bool` | this load restored it, and the back half's warnings its record holds are not reported yet |
+
+### Owner
+
+```mach
+pub rec Owner {
+    place: u32;
+    key:   [32]u8;
+}
+```
+
+the module that owns an instance the build shares (compile/ownership)
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `place` | `u32` | where it stands in `Load.topo` |
+| `key` | `[32]u8` | what the instance's code is made from (cache.instance_key), all zero in a build the cache does not key |
 
 ### ModuleEntry
 
@@ -362,6 +385,8 @@ pub rec ModuleEntry {
     released:         bool;
     held_expects:     std.collections.vector.Vector[mach.base.diagnostic.Expectation];
     outside:          std.collections.vector.Vector[bool];
+    place:            u32;
+    owned:            std.collections.vector.Vector[u32];
     offer:            mach.compile.offer.storage.Offer;
 }
 ```
@@ -389,6 +414,8 @@ products are the query engine's, keyed by its file and its stable id, and read t
 | `released` | `bool` | its front-end products were given back once it was lowered |
 | `held_expects` | `std.collections.vector.Vector[mach.base.diagnostic.Expectation]` | its expectations, collected as it was released, which a later refresh reads |
 | `outside` | `std.collections.vector.Vector[bool]` | per declaration of its syntax, whether it is a `pub` function code outside the module may name (compile/named) |
+| `place` | `u32` | where it stands in `Load.topo`, as the owners of the build's shared instances were settled |
+| `owned` | `std.collections.vector.Vector[u32]` | the shared instances its normal object defines for the build's others, by their ids in the project's `instances` (compile/ownership) |
 | `offer` | `mach.compile.offer.storage.Offer` | the bodies its normal object offers its importers' inliners (compile/offer): made by its unit's run, handed to its importers as soon as it is made and moved here at its unit's completion, or read from the record of its restored object, empty when it offers none. only the owner replaces it, at its own unit's completion, and the bytes it held were handed to no unit of that pass |
 
 ### Record
@@ -424,10 +451,11 @@ pub rec Load {
     overlay: mach.base.source.provider.overlay.Overlay;
     ahead:   *mach.compile.readahead.ReadAhead;
 
-    topo:     *mach.session.module.ModuleId;
-    topo_len: u32;
-    topo_cap: u32;
-    emit_len: u32;
+    topo:      *mach.session.module.ModuleId;
+    topo_len:  u32;
+    topo_cap:  u32;
+    plain_len: u32;
+    emit_len:  u32;
 }
 ```
 
@@ -450,7 +478,8 @@ their order
 | `topo` | `*mach.session.module.ModuleId` | the modules in topological order, every import before its importer |
 | `topo_len` | `u32` | how many modules `topo` orders |
 | `topo_cap` | `u32` | how many `topo` has room for |
-| `emit_len` | `u32` | how many of `topo`, from its start, the build compiles |
+| `plain_len` | `u32` | how many of `topo`, from its start, the artifact itself is built of: what its entries reach through imports not marked `#[testing]`, in one order whether or not the build runs tests |
+| `emit_len` | `u32` | how many of `topo`, from its start, the build compiles: the plain ones, and every module in a test build |
 
 ### PassRun
 
@@ -489,6 +518,7 @@ pub rec Project {
     load:           Load;
     linkage:        mach.lower.linkage.Linkage;
     instances:      mach.compile.demand.Registry;
+    owners:         std.collections.map.Map[mach.base.intern.StrId, Owner];
     since:          u64;
     context_digest: [32]u8;
     context_frozen: bool;
@@ -522,6 +552,7 @@ phases before it left
 | `load` | `Load` | the modules the load reached |
 | `linkage` | `mach.lower.linkage.Linkage` | what the load declares about linkage and the link phase offers the linker |
 | `instances` | `mach.compile.demand.Registry` | every instance the build's modules met, described for its typing |
+| `owners` | `std.collections.map.Map[mach.base.intern.StrId, Owner]` | the module that owns each shared instance, by the instance's symbol (compile/ownership) |
 | `since` | `u64` | the first query operation this project ran. a product read between its operations counts only when one of them reached it |
 | `context_digest` | `[32]u8` | the fingerprint of the build context, once frozen |
 | `context_frozen` | `bool` | the build context is frozen, so a change to it is refused |

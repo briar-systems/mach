@@ -12,7 +12,7 @@ report placed nowhere goes out at the module's first call site leading there
 
 Source: [`src/compile/demand.mach`](../../../src/compile/demand.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.sema.growth`](../front/sema/growth.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.stores`](../session/stores.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.base.wire`](../base/wire.md), [`mach.front.ast`](../front/ast.md), [`mach.front.ast.id`](../front/ast/id.md), [`mach.front.sema.growth`](../front/sema/growth.md), [`mach.front.sema.instance`](../front/sema/instance.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.stores`](../session/stores.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -21,6 +21,7 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`Typer`](#typer) | `rec` | how the demand types an instance: the typing of the instance a symbol and its description name |
 | [`Entry`](#entry) | `rec` | one instance the closure reached |
 | [`Demand`](#demand) | `rec` | the closure, in the order it was met |
+| [`Demanded`](#demanded) | `rec` | an instance of a demand `put` wrote |
 
 | Functions | |
 | :--- | :--- |
@@ -29,10 +30,14 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`registered`](#registered) | the symbol of the instance `item` describes, named in `s`'s interner, which a typing registered before: a lowering reads the registry and never writes it, since every instance it reaches was registered by the typing that decided its module's instances, so it names each as that typing did |
 | [`names_from`](#names_from) | the symbol of every instance the registry describes of a template module `origin` declares |
 | [`described`](#described) | the instance the symbol `name` names, none when nothing described it |
+| [`described_id`](#described_id) | the id in the registry's set of the instance the symbol `name` names, none when nothing described it |
 | [`init`](#init) | an empty demand |
 | [`dnit`](#dnit) | free the demand's own storage, never the typings its entries point to |
 | [`offer_module`](#offer_module) | every instance the module's `set` asks for, where its code asks for it |
 | [`close`](#close) | the closure: every entry met, in the order met, typed, and every instance its body asks for met in turn |
+| [`put`](#put) | write the closed demand to `w` for `take` to read: each instance's symbol in the order met, and whether code the module lowers outside its tests reaches it, by a call of its own or of an instance so reached |
+| [`take_count`](#take_count) | how many instances the demand in `r` holds, read before the first `take` |
+| [`take`](#take) | the next instance of the demand in `r` |
 | [`report`](#report) | each instance's reports, from its typing |
 
 ---
@@ -118,7 +123,25 @@ the closure, in the order it was met
 | Field | Type | |
 | :--- | :--- | :--- |
 | `entries` | `OrderedMap[mach.base.intern.StrId, Entry]` | the instances reached, by symbol |
+| `edges` | `Vector[Edge]` | what each entry asks for, grouped by the entry they leave, in the order of the entries |
+| `asks` | `Vector[Ask]` | what the module's own code asks for |
 | `rejected` | `bool` | an instance in the closure does not type check, or could not be typed |
+
+### Demanded
+
+```mach
+pub rec Demanded {
+    name:    mach.base.intern.StrId;
+    reached: bool;
+}
+```
+
+an instance of a demand `put` wrote
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `name` | `mach.base.intern.StrId` | its symbol |
+| `reached` | `bool` | code the module lowers outside its tests reaches it |
 
 ## Functions
 
@@ -184,6 +207,20 @@ pub fun described(r: *Registry, name: mach.base.intern.StrId) opt[*mach.front.se
 
 the instance the symbol `name` names, none when nothing described it
 
+### described_id
+
+```mach
+pub fun described_id(r: *Registry, name: mach.base.intern.StrId) opt[u32]
+```
+
+the id in the registry's set of the instance the symbol `name` names, none when nothing described it
+
+| Parameter | |
+| :--- | :--- |
+| `r` | the registry the typings filled, read only |
+| `name` | the instance's symbol |
+| **returns** | its id in `r.set` |
+
 ### init
 
 ```mach
@@ -226,6 +263,41 @@ pub fun close(d: *Demand, r: *Registry, s: *mach.session.stores.Stores, t: Typer
 the closure: every entry met, in the order met, typed, and every instance its body asks for met
 in turn. an instance that does not type check rejects the demand, and one that could not be
 typed, its declaring module rejected, asks for nothing more
+
+### put
+
+```mach
+pub fun put(d: *Demand, s: *mach.session.stores.Stores, set: *mach.front.sema.instance.Set, a: *mach.front.ast.Ast, w: *mach.base.wire.Sink) err[std.allocator.Error]
+```
+
+write the closed demand to `w` for `take` to read: each instance's symbol in the order met, and whether code the
+module lowers outside its tests reaches it, by a call of its own or of an instance so reached. one reached otherwise,
+as through a constant holding a function's address, is left unmarked, which costs it a copy and nothing else
+
+| Parameter | |
+| :--- | :--- |
+| `d` | the demand, closed |
+| `s` | the stores scratch is drawn from |
+| `set` | the module's own instance set, as `offer_module` read it |
+| `a` | the module's syntax |
+| `w` | receives the demand |
+| **returns** | ok, or the allocator's refusal |
+
+### take_count
+
+```mach
+pub fun take_count(r: *mach.base.wire.Source) u32
+```
+
+how many instances the demand in `r` holds, read before the first `take`
+
+### take
+
+```mach
+pub fun take(r: *mach.base.wire.Source) Demanded
+```
+
+the next instance of the demand in `r`
 
 ### report
 

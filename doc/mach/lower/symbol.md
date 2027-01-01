@@ -11,6 +11,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 
 | Functions | |
 | :--- | :--- |
+| [`unit_refers`](#unit_refers) | the module `origin` noted among those the unit's code refers to, kept ascending |
 | [`view_text`](#view_text) | the bytes of the interned `name` |
 | [`symbol_name`](#symbol_name) | the handle of the symbol name `name` in the module's names, interned once, by which its function or global is declared |
 | [`external_linkage`](#external_linkage) | the linkage of a symbol another module defines, or a definition every module sees |
@@ -32,6 +33,20 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 ---
 
 ## Functions
+
+### unit_refers
+
+```mach
+pub fun unit_refers(u: *mach.lower.context.Unit, origin: mach.session.module.ModuleId) err[std.allocator.Error]
+```
+
+the module `origin` noted among those the unit's code refers to, kept ascending
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the unit's facts |
+| `origin` | the module that defines what the code names |
+| **returns** | ok, or the allocator's refusal |
 
 ### view_text
 

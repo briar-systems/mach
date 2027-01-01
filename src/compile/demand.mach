@@ -28,8 +28,12 @@ use mach.base.diagnostic;
 use mach.base.fail;
 use mach.base.intern;
 use mach.base.role;
-use base_source:   mach.base.source;
-use ast_id:        mach.front.ast.id;
+use base_source: mach.base.source;
+use mach.base.wire;
+use mach.front.ast;
+use ast_expr: mach.front.ast.expr;
+use ast_id:   mach.front.ast.id;
+use mach.front.resolve;
 use sema_growth:   mach.front.sema.growth;
 use sema_instance: mach.front.sema.instance;
 use sema_product:  mach.front.sema.product;
@@ -162,6 +166,18 @@ pub fun described(r: *Registry, name: intern.StrId) opt[*sema_instance.Instance]
     ret opt[*sema_instance.Instance].some{sema_instance.at(?r.set, @opt_found.some)};
 }
 
+# the id in the registry's set of the instance the symbol `name` names, none when nothing described it
+# ---
+# r:    the registry the typings filled, read only
+# name: the instance's symbol
+# ret:  its id in `r.set`
+pub fun described_id(r: *Registry, name: intern.StrId) opt[u32] {
+    var key:       intern.StrId = name;
+    val opt_found: opt[*u32]    = map.get[intern.StrId, u32](?r.names, ?key);
+    if (sel opt_found.none) { ret opt[u32].none{}; }
+    ret opt[u32].some{@opt_found.some};
+}
+
 # how the demand types an instance: the typing of the instance a symbol and its description name
 pub rec Typer {
     ctx:   ptr;
@@ -178,21 +194,27 @@ pub rec Entry {
 }
 
 # `from` asks for `to`: entry indices
+# ---
+# called: code of `from` names it, where one asked for at no call is checked and never lowered
 rec Edge {
-    from: u32;
-    to:   u32;
+    from:   u32;
+    to:     u32;
+    called: bool;
 }
 
-# the module's own code asks for the entry `to` at `span` of its source `file`
+# the module's own code asks for the entry `to`, its set's instance `id`, at `span` of its source `file`
 rec Ask {
     file: base_source.FileId;
     span: base_source.Span;
+    id:   u32;
     to:   u32;
 }
 
 # the closure, in the order it was met
 # ---
 # entries:  the instances reached, by symbol
+# edges:    what each entry asks for, grouped by the entry they leave, in the order of the entries
+# asks:     what the module's own code asks for
 # rejected: an instance in the closure does not type check, or could not be typed
 pub rec Demand {
     entries:  OrderedMap[intern.StrId, Entry];
@@ -226,11 +248,12 @@ pub fun offer_module(d: *Demand, r: *Registry, s: *session_stores.Stores, set: *
     var i: u32 = 0;
     for (i < n) {
         val item:      *sema_instance.Instance  = sema_instance.at(set, i);
+        val id:        u32                      = i;
         val res_asked: res[opt[u32], fail.Fail] = ask(d, r, s, item, watch);
         if (sel res_asked.err) { ret err[fail.Fail].err{res_asked.err}; }
         i = i + 1;
         if (sel res_asked.ok.none) { cnt; }
-        val res_pushed: res[usize, A.Error] = collections_vector.push[Ask](?d.asks, Ask{file: item.site_file, span: item.site, to: res_asked.ok.some});
+        val res_pushed: res[usize, A.Error] = collections_vector.push[Ask](?d.asks, Ask{file: item.site_file, span: item.site, id: id, to: res_asked.ok.some});
         if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
     }
     ret err[fail.Fail].ok{};
@@ -283,6 +306,9 @@ fun path_of(s: *session_stores.Stores, file: base_source.FileId) str {
 # in turn. an instance that does not type check rejects the demand, and one that could not be
 # typed, its declaring module rejected, asks for nothing more
 pub fun close(d: *Demand, r: *Registry, s: *session_stores.Stores, t: Typer, watch: GrowthWatch) err[fail.Fail] {
+    # the instances the body of the one in hand calls, by their ids in its set
+    var called: Vector[bool] = collections_vector.init[bool](s.alloc);
+    fin { collections_vector.dnit[bool](?called); }
     var j: usize = 0;
     for (j < met_count(d)) {
         val name:      intern.StrId                 = met_at(d, j).key;
@@ -298,19 +324,173 @@ pub fun close(d: *Demand, r: *Registry, s: *session_stores.Stores, t: Typer, wat
         val got: *sema_product.InstanceResult = res_typed.ok;
         met_at(d, j).value.typed = got;
         if (!sel got.status.kind.accepted) { d.rejected = true; }
+        val err_called: err[A.Error] = calls_of(?got.set, nil, nil, ?called);
+        if (sel err_called.err) { ret err[fail.Fail].err{fail.refused(err_called.err)}; }
         val n: u32 = sema_instance.count(?got.set);
         var k: u32 = 1;
         for (k < n) {
+            val by_call:   bool                     = called.data[k];
             val res_asked: res[opt[u32], fail.Fail] = ask(d, r, s, sema_instance.at(?got.set, k), watch);
             if (sel res_asked.err) { ret err[fail.Fail].err{res_asked.err}; }
             k = k + 1;
             if (sel res_asked.ok.none) { cnt; }
-            val res_linked: res[usize, A.Error] = collections_vector.push[Edge](?d.edges, Edge{from: j::u32, to: res_asked.ok.some});
+            val res_linked: res[usize, A.Error] = collections_vector.push[Edge](?d.edges, Edge{from: j::u32, to: res_asked.ok.some, called: by_call});
             if (sel res_linked.err) { ret err[fail.Fail].err{fail.refused(res_linked.err)}; }
         }
         j = j + 1;
     }
     ret err[fail.Fail].ok{};
+}
+
+# mark in `called`, resized to `set`, each instance a call in code of `set` names, leaving out the calls of the syntax
+# `a` that lie in `regions`, where it is given
+fun calls_of(set: *sema_instance.Set, a: *ast.Ast, regions: *Vector[base_source.Span], called: *Vector[bool]) err[A.Error] {
+    val n:        usize               = sema_instance.count(set)::usize;
+    val res_room: res[usize, A.Error] = collections_vector.reserve[bool](called, n);
+    if (sel res_room.err) { ret err[A.Error].err{res_room.err}; }
+    var i: usize = 0;
+    for (i < n) {
+        called.data[i] = false;
+        i              = i + 1;
+    }
+    called.len = n;
+
+    i = 0;
+    for (i < set.frames.len) {
+        val calls: *Map[u32, u32]      = ?set.frames.data[i].calls;
+        var it:    map.Iter            = map.iter[u32, u32](calls);
+        var held:  map.Entry[u32, u32] = map.Entry[u32, u32]{};
+        i = i + 1;
+        for (map.next[u32, u32](calls, ?it, ?held)) {
+            if (regions != nil) {
+                val opt_call: opt[*ast_expr.Expr] = ast.get_expr(a, ast_id.expr(@held.key));
+                if (sel opt_call.some) {
+                    if (resolve.in_testing_region(regions, opt_call.some.span.offset)) { cnt; }
+                }
+            }
+            called.data[@held.value] = true;
+        }
+    }
+    ret err[A.Error].ok{};
+}
+
+# write the closed demand to `w` for `take` to read: each instance's symbol in the order met, and whether code the
+# module lowers outside its tests reaches it, by a call of its own or of an instance so reached. one reached otherwise,
+# as through a constant holding a function's address, is left unmarked, which costs it a copy and nothing else
+# ---
+# d:   the demand, closed
+# s:   the stores scratch is drawn from
+# set: the module's own instance set, as `offer_module` read it
+# a:   the module's syntax
+# w:   receives the demand
+# ret: ok, or the allocator's refusal
+pub fun put(d: *Demand, s: *session_stores.Stores, set: *sema_instance.Set, a: *ast.Ast, w: *wire.Sink) err[A.Error] {
+    var decls:   Vector[ast_id.DeclId]    = collections_vector.init[ast_id.DeclId](s.alloc);
+    var regions: Vector[base_source.Span] = collections_vector.init[base_source.Span](s.alloc);
+    var called:  Vector[bool]             = collections_vector.init[bool](s.alloc);
+    fin {
+        collections_vector.dnit[ast_id.DeclId](?decls);
+        collections_vector.dnit[base_source.Span](?regions);
+        collections_vector.dnit[bool](?called);
+    }
+    val err_listed: err[A.Error] = ast.module_scope(a, ?decls);
+    if (sel err_listed.err) { ret err_listed; }
+    val err_regions: err[A.Error] = resolve.testing_regions(a, ?decls, ?regions);
+    if (sel err_regions.err) { ret err_regions; }
+    val err_called: err[A.Error] = calls_of(set, a, ?regions, ?called);
+    if (sel err_called.err) { ret err_called; }
+
+    # the walk from what the module's own code calls, each instance entered once
+    val n:         usize              = met_count(d);
+    val res_first: res[*u32, A.Error] = edges_first(d, s.alloc);
+    if (sel res_first.err) { ret err[A.Error].err{res_first.err}; }
+    val first: *u32 = res_first.ok;
+    fin { A.deallocate[u32](s.alloc, first, n + 1); }
+    val res_reached: res[*bool, A.Error] = A.zallocate[bool](s.alloc, n + 1);
+    if (sel res_reached.err) { ret err[A.Error].err{res_reached.err}; }
+    val reached: *bool = res_reached.ok;
+    fin { A.deallocate[bool](s.alloc, reached, n + 1); }
+    var walk: Vector[u32] = collections_vector.init[u32](s.alloc);
+    fin { collections_vector.dnit[u32](?walk); }
+    var i: usize = 0;
+    for (i < d.asks.len) {
+        val q: *Ask = ?d.asks.data[i];
+        i = i + 1;
+        if (!called.data[q.id]) { cnt; }
+        val err_entered: err[A.Error] = enter(reached, ?walk, q.to);
+        if (sel err_entered.err) { ret err_entered; }
+    }
+    i = 0;
+    for (i < walk.len) {
+        val from: usize = walk.data[i]::usize;
+        var e:    u32   = first[from];
+        i = i + 1;
+        for (e < first[from + 1]) {
+            val edge: *Edge = ?d.edges.data[e];
+            e = e + 1;
+            if (!edge.called) { cnt; }
+            val err_entered: err[A.Error] = enter(reached, ?walk, edge.to);
+            if (sel err_entered.err) { ret err_entered; }
+        }
+    }
+
+    wire.put_u32(w, n::u32);
+    i = 0;
+    for (i < n) {
+        wire.put_u32(w, intern.str_index(met_at(d, i).key));
+        wire.put_u8(w, reached[i]::u8);
+        i = i + 1;
+    }
+    ret err[A.Error].ok{};
+}
+
+# the entry `at` reached, pushed onto `walk` the first time
+fun enter(reached: *bool, walk: *Vector[u32], at: u32) err[A.Error] {
+    if (reached[at]) { ret err[A.Error].ok{}; }
+    reached[at] = true;
+    val res_pushed: res[usize, A.Error] = collections_vector.push[u32](walk, at);
+    if (sel res_pushed.err) { ret err[A.Error].err{res_pushed.err}; }
+    ret err[A.Error].ok{};
+}
+
+# an instance of a demand `put` wrote
+# ---
+# name:    its symbol
+# reached: code the module lowers outside its tests reaches it
+pub rec Demanded {
+    name:    intern.StrId;
+    reached: bool;
+}
+
+# how many instances the demand in `r` holds, read before the first `take`
+pub fun take_count(r: *wire.Source) u32 {
+    ret wire.take_count(r, 5);
+}
+
+# the next instance of the demand in `r`
+pub fun take(r: *wire.Source) Demanded {
+    val name: intern.StrId = intern.str_id(wire.take_u32(r));
+    ret Demanded{name: name, reached: wire.take_u8(r) != 0};
+}
+
+# where the edges of each entry begin in `d.edges`, and past the last entry where they end: the closure types entry
+# after entry, so the edges stand grouped by the entry they leave. one more than the demand's entries, the caller's
+fun edges_first(d: *Demand, a: *A.Allocator) res[*u32, A.Error] {
+    val n:         usize              = met_count(d);
+    val res_first: res[*u32, A.Error] = A.zallocate[u32](a, n + 1);
+    if (sel res_first.err) { ret res_first; }
+    val first: *u32  = res_first.ok;
+    var k:     usize = 0;
+    for (k < d.edges.len) {
+        first[d.edges.data[k].from::usize + 1] = first[d.edges.data[k].from::usize + 1] + 1;
+        k                                      = k + 1;
+    }
+    k = 0;
+    for (k < n) {
+        first[k + 1] = first[k + 1] + first[k];
+        k            = k + 1;
+    }
+    ret res_first;
 }
 
 # each instance's reports, from its typing. a report its body places itself goes out once, in the
@@ -399,31 +579,12 @@ fun any_unplaced(stores: *Vector[*diagnostic.DiagnosticStore]) bool {
 # the report of every instance with reports placed nowhere that the module's code reaches, at its
 # first call site leading there
 fun report_requested(d: *Demand, s: *session_stores.Stores, stores: *Vector[*diagnostic.DiagnosticStore], into: *diagnostic.DiagnosticStore) err[fail.Fail] {
-    val n: usize = met_count(d);
-    # what each entry asks for, edges grouped by the entry they leave
-    var edges: Vector[Edge] = collections_vector.init[Edge](s.alloc);
-    fin { collections_vector.dnit[Edge](?edges); }
-    var k: usize = 0;
-    for (k < d.edges.len) {
-        val res_pushed: res[usize, A.Error] = collections_vector.push[Edge](?edges, d.edges.data[k]);
-        if (sel res_pushed.err) { ret err[fail.Fail].err{fail.refused(res_pushed.err)}; }
-        k = k + 1;
-    }
-    sort.sort_by[Edge](edges.data, edges.len, edge_order);
-    val res_first: res[*u32, A.Error] = A.zallocate[u32](s.alloc, n + 1);
+    val n:         usize              = met_count(d);
+    val res_first: res[*u32, A.Error] = edges_first(d, s.alloc);
     if (sel res_first.err) { ret err[fail.Fail].err{fail.refused(res_first.err)}; }
     val first: *u32 = res_first.ok;
     fin { A.deallocate[u32](s.alloc, first, n + 1); }
-    k = 0;
-    for (k < edges.len) {
-        first[edges.data[k].from::usize + 1] = first[edges.data[k].from::usize + 1] + 1;
-        k                                    = k + 1;
-    }
-    k = 0;
-    for (k < n) {
-        first[k + 1] = first[k + 1] + first[k];
-        k            = k + 1;
-    }
+    var k:    usize          = 0;
     var asks: Vector[Placed] = collections_vector.init[Placed](s.alloc);
     fin { collections_vector.dnit[Placed](?asks); }
     k = 0;
@@ -468,7 +629,7 @@ fun report_requested(d: *Demand, s: *session_stores.Stores, stores: *Vector[*dia
             }
             var e: u32 = first[at::usize];
             for (e < first[at::usize + 1]) {
-                val to: u32 = edges.data[e::usize].to;
+                val to: u32 = d.edges.data[e::usize].to;
                 if (seen[to::usize] != stamp) {
                     seen[to::usize] = stamp;
                     val res_next: res[usize, A.Error] = collections_vector.push[u32](?walk, to);
@@ -488,16 +649,6 @@ fun report_requested(d: *Demand, s: *session_stores.Stores, stores: *Vector[*dia
         a = a + 1;
     }
     ret err[fail.Fail].ok{};
-}
-
-fun edge_order(a: *Edge, b: *Edge) i64 {
-    if (a.from != b.from) {
-        if (a.from < b.from) { ret -1; }
-        ret 1;
-    }
-    if (a.to < b.to) { ret -1; }
-    if (a.to > b.to) { ret 1; }
-    ret 0;
 }
 
 # an ask with its file's path, to order by

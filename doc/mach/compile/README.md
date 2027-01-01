@@ -29,6 +29,7 @@ The directory's root module is [`mach.compile`](../compile.md).
 | [`load`](load.md) | loading a project's modules: the load walk, reloads after an edit, and the emit order |
 | [`named`](named.md) | which `pub` functions code outside their module may name, worked out over every loaded module before any is keyed |
 | [`offer`](offer.md) | choose and bind inline bodies across compilation units |
+| [`ownership`](ownership.md) | which unit of a build holds each instance two or more of its modules reach |
 | [`pass`](pass.md) | what one codegen pass holds while it runs: the products its lowerings read and the stores it froze |
 | [`passes`](passes.md) | the back half's query kinds, and the passes that drive a project's modules through the build |
 | [`project`](project.md) | one project compiled for one build cell: its configuration, target, modules and objects |
