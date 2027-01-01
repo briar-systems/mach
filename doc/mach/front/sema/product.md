@@ -18,7 +18,8 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`Definition`](#definition) | `rec` | a module's definition as far as a phase acquired it |
 | [`DefinitionReader`](#definitionreader) | `rec` | reads the definitions of other modules, keeping the one acquired for each origin |
 | [`DefinedSymbol`](#definedsymbol) | `rec` | a symbol and the definition of the module that declares it |
-| [`SemaDeps`](#semadeps) | `rec` | the imported surfaces are borrowed: the driver owns each one and shares it between every importer in a pass |
+| [`SurfaceReader`](#surfacereader) | `rec` | reads the typed surfaces of other modules, keeping the one acquired for each module |
+| [`SemaDeps`](#semadeps) | `rec` | what typing reads of other modules, for one computation |
 
 | Functions | |
 | :--- | :--- |
@@ -32,9 +33,9 @@ Uses types from [`mach.base.diagnostic`](../../base/diagnostic.md), [`mach.base.
 | [`reader_dnit`](#reader_dnit) | release a reader; a nil reader holds nothing |
 | [`acquire_definition`](#acquire_definition) | the definition of module `origin` as far as each phase got: an importer is checked against what a rejected module resolved and typed, since what it refused carries the error type |
 | [`acquire_symbol`](#acquire_symbol) | the current definition of `requested`, which module `origin` defines as this operation numbers it |
-| [`surfaces_set`](#surfaces_set) | hand `deps` the surfaces `entries` holds, an array of `count` allocated from `a` |
-| [`surfaces_dnit`](#surfaces_dnit) | release what surfaces_set handed `deps`: the array, from `a`, and the index; the surfaces are borrowed |
-| [`surface_of_owner`](#surface_of_owner) | the surface of the module `owner` among those `deps` holds, none when it holds none |
+| [`deps_init`](#deps_init) | readers that have acquired nothing |
+| [`deps_dnit`](#deps_dnit) | release the lists of what `deps` acquired; the definitions and surfaces are borrowed |
+| [`acquire_surface`](#acquire_surface) | the typed surface of the module `owner`, read on the first request for it |
 
 ---
 
@@ -226,21 +227,44 @@ a symbol and the definition of the module that declares it
 | `definition` | `Definition` | the declaring module's definition |
 | `symbol` | `mach.front.resolve.Symbol` | the symbol as that module resolved it |
 
+### SurfaceReader
+
+```mach
+pub rec SurfaceReader {
+    ctx:      ptr;
+    read:     fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail];
+    acquired: std.collections.map.Map[u32, *ModuleSema];
+}
+```
+
+reads the typed surfaces of other modules, keeping the one acquired for each module
+
+a surface is borrowed from the driver, which shares one between every reader in a pass. a
+reader asks for a module's surface where it needs it: what it depends on is what it asked for
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `ctx` | `ptr` | the context passed to `read` |
+| `read` | `fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail]` | acquires the surface of a module, its field graph installed, none for a module that is not part of the build |
+| `acquired` | `std.collections.map.Map[u32, *ModuleSema]` | each answer so far, nil for none, by the module's stable index |
+
 ### SemaDeps
 
 ```mach
 pub rec SemaDeps {
-    definitions: DefinitionReader;
-    entries:     **ModuleSema;
-    count:       u32;
-    owners:      std.collections.map.Map[u32, u32];
+    definitions:    DefinitionReader;
+    surfaces:       SurfaceReader;
+    import_refused: bool;
 }
 ```
 
-the imported surfaces are borrowed: the driver owns each one and shares it
-between every importer in a pass. `owners` holds each surface's position by the stable
-index of its module, the first where two are one module's; surfaces_set fills it with
-`entries`, which nothing changes after, and surfaces_dnit releases both
+what typing reads of other modules, for one computation
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `definitions` | `DefinitionReader` | the definitions of the modules that declare what it names |
+| `surfaces` | `SurfaceReader` | the typed surfaces of those modules |
+| `import_refused` | `bool` | a module it imports is refused, so it is not typed |
 
 ## Functions
 
@@ -341,27 +365,46 @@ pub fun acquire_symbol(reader: *DefinitionReader, requested: *mach.front.resolve
 
 the current definition of `requested`, which module `origin` defines as this operation numbers it
 
-### surfaces_set
+### deps_init
 
 ```mach
-pub fun surfaces_set(deps: *SemaDeps, entries: **ModuleSema, count: u32, a: *std.allocator.Allocator) err[std.allocator.Error]
+pub fun deps_init(ctx: ptr, definition: fun(ptr, mach.session.module.ModuleId, DefinitionPhase) res[Definition, mach.base.fail.Fail],
+    surface: fun(ptr, mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail], a: *std.allocator.Allocator) SemaDeps
 ```
 
-hand `deps` the surfaces `entries` holds, an array of `count` allocated from `a`
+readers that have acquired nothing
 
-### surfaces_dnit
+| Parameter | |
+| :--- | :--- |
+| `ctx` | the context passed to both readers |
+| `definition` | acquires a module's definition as far as a phase |
+| `surface` | acquires a module's typed surface |
+| `a` | the allocator what they acquired is listed in |
+| **returns** | the readers, released with `deps_dnit` |
+
+### deps_dnit
 
 ```mach
-pub fun surfaces_dnit(a: *std.allocator.Allocator, deps: *SemaDeps)
+pub fun deps_dnit(deps: *SemaDeps)
 ```
 
-release what surfaces_set handed `deps`: the array, from `a`, and the index; the surfaces are borrowed
+release the lists of what `deps` acquired; the definitions and surfaces are borrowed
 
-### surface_of_owner
+| Parameter | |
+| :--- | :--- |
+| `deps` | the readers to release |
+
+### acquire_surface
 
 ```mach
-pub fun surface_of_owner(deps: *SemaDeps, owner: mach.session.module.StableModuleId) opt[*ModuleSema]
+pub fun acquire_surface(reader: *SurfaceReader, owner: mach.session.module.StableModuleId) res[opt[*ModuleSema], mach.base.fail.Fail]
 ```
 
-the surface of the module `owner` among those `deps` holds, none when it holds none
+the typed surface of the module `owner`, read on the first request for it
+
+| Parameter | |
+| :--- | :--- |
+| `reader` | the surfaces acquired so far |
+| `owner` | the module |
+| **returns** | the surface, none for a module that is not part of the build, or the failure to read it, after which the next request reads it again |
 

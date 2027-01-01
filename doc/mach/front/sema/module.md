@@ -42,7 +42,7 @@ pub fun instance_sema(s: *mach.session.stores.Stores, item: *mach.front.sema.ins
 
 types the instance `item` on its own: a generic under its type arguments, a function with
 comptime value parameters with them bound, a function with a pack over its element types. it
-reads its declaring module's typed definition and the surfaces `deps` holds, and writes only
+reads its declaring module's typed definition and the surfaces `deps` acquires, and writes only
 its own result: its frames, the instances its body asks for after it in a set of its own,
 the constants its body builds, and its reports, those it would make where it is asked for
 placed nowhere. who asked for it is no part of its typing, so one typing serves every user
