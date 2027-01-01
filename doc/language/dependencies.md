@@ -112,7 +112,8 @@ What `mach dep add` writes:
 `mach init` declares std at the selection the compiler that runs it states for
 std, so it never searches every release. The selection is a version range,
 written as the caret range of the newest release in it, or a ref, written as it
-is. For mach 8 it is the `^11` release range. std is an ordinary dependency, with no std-specific
+is. For mach 8 it is the `^11.19.0` release range, whose programs check the
+processor as they start. std is an ordinary dependency, with no std-specific
 command. `mach init --kind lib --no-std` declares no dependency and reads
 nothing from the network (see [files.md](files.md#what-mach-init-does)). A tool
 that needs the std for a given
