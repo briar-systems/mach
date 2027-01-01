@@ -9,6 +9,30 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.28.3] - 2027-01-01
+
+mach takes mirl 0.35.19 and mach-std 11.18.2. A cold release build of mach takes 25% less time, 24.5 s instead of 32.7 s on 16 threads.
+
+### Changed
+
+- Function bodies are typed on all of the build's threads (#5571). Output and diagnostics are the same at any thread count. `mach check` takes about 10% more instructions than before.
+- A generic instance that several modules use is compiled once, in one of them, instead of once in each (#5570). A cold release build of mach takes 9% fewer instructions.
+- Typing reads only the imported modules it needs, not everything they import in turn (#5569).
+- An optimised build compiles only the side a compile-time condition takes, so a function that is empty or small for its target can be inlined into other modules (#5580).
+- A `for` without a condition starts its body at once, which lets loads move out of the loop (#5572).
+- A load whose value nothing uses is dropped. An optimised program may no longer fault on a load whose value it never uses. Volatile and atomic loads are unchanged (briar-systems/mirl#1671).
+- A store that a loop makes on every trip moves behind the loop where it ends and nothing in it can tell (briar-systems/mirl#1669).
+- A loop that indexes a local array through a table of constants can keep the array in registers (briar-systems/mirl#1672).
+- A branch on something an earlier branch already tested is skipped (briar-systems/mirl#1670).
+- Bit selects, majorities and tests of several lane masks take fewer instructions. Under `float-reassoc`, a float sum may round differently than before (briar-systems/mirl#1668, briar-systems/mirl#1673).
+- Scalar operations are packed into vectors only where the values pushed out of registers do not cost more than it saves (briar-systems/mirl#1690).
+- A program's large heap blocks start at varying cache lines, so equal blocks no longer compete for the same cache sets (briar-systems/mach-std#1456).
+
+### Fixed
+
+- A function with a local aligned past the stack is no longer refused when its registers run short (briar-systems/mirl#1691).
+- Optimised builds with debug information no longer hold records that read a value where it does not stand. `--verify` refused them (briar-systems/mirl#1680, briar-systems/mirl#1693, briar-systems/mirl#1694).
+
 ## [8.28.2] - 2026-12-31
 
 mach takes mirl 0.35.17 and mach-std 11.18.1.
