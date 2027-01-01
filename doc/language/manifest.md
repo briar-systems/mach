@@ -851,7 +851,7 @@ that way names its instruction set.
 
 Two sections follow the table. The first lists each target's instruction sets by name, a
 space apart since a spelling may hold commas: its system's floor first and marked `*`,
-which a target names none to stand on, then the base its family's ISA grammar spells and
+which a manifest's target names none to stand on, then the base its family's ISA grammar spells and
 each level of its catalogs the architecture enters. A target that needs `--isa` has no
 system floor, so its first is the lowest instruction set its first convention accepts,
 marked `*` too, which it must still name. A RISC-V `isa` may be any selection the
