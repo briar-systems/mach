@@ -41,7 +41,6 @@ use type_remap: mach.type.remap;
 # ctx:     its owner's record of it
 # work:    does the job in the stores `layer` holds
 # rewrite: rewrites through `remap` what the job left, called only when its layer held something new
-# weight:  about how long it takes, in any unit its siblings share
 # diags:   the diagnostic store it reports into, nil for none
 # reads:   the jobs whose leavings it reads, by index, which it waits for
 # waiters: the jobs that read what it leaves
@@ -53,12 +52,10 @@ use type_remap: mach.type.remap;
 # over:    `work` returned
 # merged:  its layer is merged
 # readers: how many of its waiters are not over yet
-# due:     about how long it and the longest chain of jobs waiting for it take
 pub rec Job {
     ctx:     ptr;
     work:    fun(*Job);
     rewrite: fun(*Job) err[fail.Fail];
-    weight:  u64;
     diags:   ptr;
     reads:   Vector[u32];
     waiters: Vector[u32];
@@ -70,7 +67,6 @@ pub rec Job {
     over:    bool;
     merged:  bool;
     readers: u32;
-    due:     u64;
     run:     *Run;
 }
 
@@ -90,7 +86,7 @@ pub rec Watch {
 # lending:   what the crew's threads lend their jobs
 # crew:      the threads, when `shared`
 # shared:    a crew opened, so jobs run on its threads and not on the owner's
-# ready:     the jobs waiting for none, the longest due on top
+# ready:     the jobs waiting for none, the first to merge on top
 # rewrites:  the merged jobs whose rewrite may start
 # in_flight: how many tasks the crew holds
 # merged:    how many jobs' layers are merged
@@ -104,7 +100,7 @@ rec Run {
     lending:   passes.Lending;
     crew:      workers.Crew;
     shared:    bool;
-    ready:     heap.Heap[u64, heap.Max];
+    ready:     heap.Heap[u32, heap.Min];
     rewrites:  Vector[u32];
     in_flight: u32;
     merged:    u32;
@@ -119,10 +115,9 @@ rec Run {
 # ctx:     its owner's record of it
 # work:    does the job
 # rewrite: takes what it left to the session's ids
-# weight:  about how long it takes
 # ret:     the job, released with `job_dnit`
-pub fun job_make(a: *A.Allocator, ctx: ptr, work: fun(*Job), rewrite: fun(*Job) err[fail.Fail], weight: u64) Job {
-    ret Job{ctx: ctx, work: work, rewrite: rewrite, weight: weight, reads: collections_vector.init[u32](a), waiters: collections_vector.init[u32](a), failure: err[fail.Fail].ok{}};
+pub fun job_make(a: *A.Allocator, ctx: ptr, work: fun(*Job), rewrite: fun(*Job) err[fail.Fail]) Job {
+    ret Job{ctx: ctx, work: work, rewrite: rewrite, reads: collections_vector.init[u32](a), waiters: collections_vector.init[u32](a), failure: err[fail.Fail].ok{}};
 }
 
 # release a job, which no run holds
@@ -160,18 +155,17 @@ pub fun job_wait(jobs: *Job, at: u32, on: u32) err[fail.Fail] {
 pub fun run(p: *project.Project, jobs: *Job, count: u32, watch: Watch) err[fail.Fail] {
     if (count == 0) { ret err[fail.Fail].ok{}; }
     val a: *A.Allocator = p.s.alloc;
-    var r: Run          = Run{p: p, jobs: jobs, count: count, frozen: pass.init(a), ready: heap.init[u64, heap.Max](a),
+    var r: Run          = Run{p: p, jobs: jobs, count: count, frozen: pass.init(a), ready: heap.init[u32, heap.Min](a),
         rewrites: collections_vector.init[u32](a), left: count, failure: err[fail.Fail].ok{}, watch: watch};
     fin {
         pass.dnit(?r.frozen);
-        val err_freed: err[A.Error] = heap.dnit[u64, heap.Max](?r.ready);
+        val err_freed: err[A.Error] = heap.dnit[u32, heap.Min](?r.ready);
         collections_vector.dnit[u32](?r.rewrites);
     }
 
     val err_frozen: err[fail.Fail] = pass.freeze(?r.frozen, p.s);
     if (sel err_frozen.err) { ret err_frozen; }
     crew_open(?r);
-    due_set(?r);
     run_jobs(?r);
 
     # a thread may still hold a job where the run failed
@@ -209,31 +203,12 @@ fun crew_open(r: *Run) {
     r.shared = true;
 }
 
-# how long each job and those waiting for it are due to take, the last jobs first as each waits only for
-# those before it
-fun due_set(r: *Run) {
-    var i: u32 = r.count;
-    for (i > 0) {
-        i = i - 1;
-        val j:       *Job  = ?r.jobs[i];
-        var longest: u64   = 0;
-        var k:       usize = 0;
-        for (k < j.waiters.len) {
-            val due: u64 = r.jobs[j.waiters.data[k]].due;
-            if (due > longest) { longest = due; }
-            k = k + 1;
-        }
-        j.run     = r;
-        j.readers = j.waiters.len::u32;
-        j.due     = j.weight + longest;
-        if (j.due > 0xFFFFFFFF) { j.due = 0xFFFFFFFF; }
-    }
-}
-
 # every job done, merged and rewritten, or the run failed
 fun run_jobs(r: *Run) {
     var i: u32 = 0;
     for (i < r.count) {
+        r.jobs[i].run     = r;
+        r.jobs[i].readers = r.jobs[i].waiters.len::u32;
         if (r.jobs[i].waits == 0) { ready_put(r, i); }
         i = i + 1;
     }
@@ -262,12 +237,10 @@ fun run_fail(r: *Run, f: fail.Fail) {
     if (!failed) { r.failure = err[fail.Fail].err{f}; }
 }
 
-# the job at `at` may start. on a crew the longest due goes first, so a chain of jobs ends early. the
-# owner alone takes them in the order they merge, so few layers are held at once
+# the job at `at` may start. jobs start in the order they merge, as a layer is held until every job before
+# it is merged
 fun ready_put(r: *Run, at: u32) {
-    var key: u64 = (r.count - at)::u64;
-    if (r.shared) { key = (r.jobs[at].due << 32) | key; }
-    val res_pushed: res[usize, A.Error] = heap.push[u64, heap.Max](?r.ready, key);
+    val res_pushed: res[usize, A.Error] = heap.push[u32, heap.Min](?r.ready, at);
     if (sel res_pushed.err) { run_fail(r, fail.refused(res_pushed.err)); }
 }
 
@@ -280,9 +253,9 @@ fun start_one(r: *Run) bool {
         task_start(r, r.count + opt_rewrite.some, rewrite_run);
         ret true;
     }
-    val opt_key: opt[u64] = heap.pop[u64, heap.Max](?r.ready);
-    if (sel opt_key.none) { ret false; }
-    task_start(r, r.count - opt_key.some::u32, work_run);
+    val opt_at: opt[u32] = heap.pop[u32, heap.Min](?r.ready);
+    if (sel opt_at.none) { ret false; }
+    task_start(r, opt_at.some, work_run);
     ret true;
 }
 

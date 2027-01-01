@@ -40,7 +40,6 @@ pub rec Job {
     ctx:     ptr;
     work:    fun(*Job);
     rewrite: fun(*Job) err[mach.base.fail.Fail];
-    weight:  u64;
     diags:   ptr;
     reads:   Vector[u32];
     waiters: Vector[u32];
@@ -52,7 +51,6 @@ pub rec Job {
     over:    bool;
     merged:  bool;
     readers: u32;
-    due:     u64;
     run:     *Run;
 }
 ```
@@ -67,7 +65,6 @@ neither is told of the other jobs: a failure is kept where the job's owner finds
 | `ctx` | `ptr` | its owner's record of it |
 | `work` | `fun(*Job)` | does the job in the stores `layer` holds |
 | `rewrite` | `fun(*Job) err[mach.base.fail.Fail]` | rewrites through `remap` what the job left, called only when its layer held something new |
-| `weight` | `u64` | about how long it takes, in any unit its siblings share |
 | `diags` | `ptr` | the diagnostic store it reports into, nil for none |
 | `reads` | `Vector[u32]` | the jobs whose leavings it reads, by index, which it waits for |
 | `waiters` | `Vector[u32]` | the jobs that read what it leaves |
@@ -79,7 +76,6 @@ neither is told of the other jobs: a failure is kept where the job's owner finds
 | `over` | `bool` | `work` returned |
 | `merged` | `bool` | its layer is merged |
 | `readers` | `u32` | how many of its waiters are not over yet |
-| `due` | `u64` | about how long it and the longest chain of jobs waiting for it take |
 
 ### Watch
 
@@ -102,7 +98,7 @@ who hears of each job that is over, on the owner's thread
 ### job_make
 
 ```mach
-pub fun job_make(a: *std.allocator.Allocator, ctx: ptr, work: fun(*Job), rewrite: fun(*Job) err[mach.base.fail.Fail], weight: u64) Job
+pub fun job_make(a: *std.allocator.Allocator, ctx: ptr, work: fun(*Job), rewrite: fun(*Job) err[mach.base.fail.Fail]) Job
 ```
 
 a job that waits for none
@@ -113,7 +109,6 @@ a job that waits for none
 | `ctx` | its owner's record of it |
 | `work` | does the job |
 | `rewrite` | takes what it left to the session's ids |
-| `weight` | about how long it takes |
 | **returns** | the job, released with `job_dnit` |
 
 ### job_dnit
