@@ -16,7 +16,7 @@ lookup walks a frame and its parents, and a miss falls to the module's typing ta
 
 Source: [`src/front/sema/instance.mach`](../../../../src/front/sema/instance.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.session.module`](../../session/module.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.value`](../comptime/value.md), [`mach.session.module`](../../session/module.md), [`mach.type`](../../type.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -37,6 +37,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`at`](#at) | the instance `id`, which must be below `count` |
 | [`add`](#add) | the instance `item` names, added when no instance has its key; the arrays it points at are copied, and its frame is the set's to fill |
 | [`copy`](#copy) | an owned copy of `src`, every instance's arrays and every frame's tables its own, drawn from `alloc`: a set read where `src` is not, as an importer's lowering reads the set its module's template publishes |
+| [`remap`](#remap) | the ids `set` holds rewritten to where a merge put them |
 | [`find`](#find) | the instance with `item`'s key, if the set holds one |
 | [`key_same`](#key_same) | whether `a` and `b`, of one set or of two, are one instance: the same declaration at the same arguments |
 | [`iteration_at`](#iteration_at) | the frame of iteration `iteration` of the `$each` at `stmt` typed in frame `parent` |
@@ -49,6 +50,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`gate_record`](#gate_record) | records the verdict of the comptime gate whose condition is `cond` in `frame` |
 | [`case_code`](#case_code) | the code of the case `name` a live guard fixes, CASE_NONE for none |
 | [`case_of`](#case_of) | the case a code names, none for CASE_NONE and CASE_UNTYPED |
+| [`case_remapped`](#case_remapped) | the code `code` is once a merge put the case it names elsewhere |
 | [`case_meet`](#case_meet) | what two walks of one place say together: a case only where every walk that typed it found the same one, since a place a `$if` or an iteration types twice is read in each |
 | [`case_record`](#case_record) | records the case `code` a walk found fixed of the tag place `eid` read whole in `frame`, met with what an earlier walk of it in that frame found |
 | [`case_at`](#case_at) | the case code of the tag place `eid` in `frame` or the nearest parent that records one, CASE_UNTYPED when none does |
@@ -315,6 +317,20 @@ template publishes
 | `alloc` | the allocator the copy is held in |
 | **returns** | the copy, released with `dnit`, or the failure of allocating it |
 
+### remap
+
+```mach
+pub fun remap(set: *Set, r: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `set` holds rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `set` | the set |
+| `r` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the set is only released |
+
 ### find
 
 ```mach
@@ -456,6 +472,20 @@ pub fun case_of(code: u32) opt[mach.base.intern.StrId]
 ```
 
 the case a code names, none for CASE_NONE and CASE_UNTYPED
+
+### case_remapped
+
+```mach
+pub fun case_remapped(code: u32, r: *mach.type.remap.Remap) u32
+```
+
+the code `code` is once a merge put the case it names elsewhere
+
+| Parameter | |
+| :--- | :--- |
+| `code` | what `case_code` gave |
+| `r` | where the merged layer's ids landed |
+| **returns** | the code of the same case |
 
 ### case_meet
 

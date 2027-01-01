@@ -9,7 +9,7 @@ holds and points into no syntax tree, scope or other product
 
 Source: [`src/front/sema/interface.mach`](../../../../src/front/sema/interface.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.attribute`](../attribute.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.template`](template.md), [`mach.session.module`](../../session/module.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.attribute`](../attribute.md), [`mach.front.comptime.deep`](../comptime/deep.md), [`mach.front.resolve`](../resolve.md), [`mach.front.sema.template`](template.md), [`mach.session.module`](../../session/module.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -27,6 +27,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | :--- | :--- |
 | [`init`](#init) | an empty interface with no template part |
 | [`dnit`](#dnit) | release an interface; a nil one, or one never made, holds nothing |
+| [`remap`](#remap) | the ids `iface` holds rewritten to where a merge put them |
 | [`declaration_add`](#declaration_add) | adds `d` with the parameters `params[0 .. params_len]`; a second declaration of one kind and canonical name leaves that name ambiguous, which a lookup by name refuses |
 | [`declaration_at`](#declaration_at) | the declaration `decl` of the module, none for one the interface does not describe |
 | [`declaration_for`](#declaration_for) | the one declaration of `kind` the module defines under `canon` |
@@ -251,6 +252,21 @@ pub fun dnit(iface: *Interface)
 ```
 
 release an interface; a nil one, or one never made, holds nothing
+
+### remap
+
+```mach
+pub fun remap(iface: *Interface, r: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `iface` holds rewritten to where a merge put them. its declarations and surface go by the
+names resolution gave them, which are older than any layer
+
+| Parameter | |
+| :--- | :--- |
+| `iface` | the interface |
+| `r` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the interface is only released |
 
 ### declaration_add
 

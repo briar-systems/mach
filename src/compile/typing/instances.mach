@@ -1,0 +1,277 @@
+# the instances every module asks for, each typed by a job and published as its INSTANCE_SEMA
+#
+# an instance's body asks for further instances, so they are typed in rounds: a round types every instance
+# met and not typed yet, and what its bodies ask for makes the next. each module's own closure runs after
+# (passes.INSTANCES) and finds its instances typed, so how the rounds fell shows in nothing it gives
+
+use A:                  std.allocator;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mach.base.fail;
+use mach.base.intern;
+use mach.compile.cache;
+use mach.compile.demand;
+use mach.compile.frontend;
+use mach.compile.jobs;
+use mach.compile.passes;
+use mach.compile.project;
+use mach.compile.typing.reading;
+use sema_instance:  mach.front.sema.instance;
+use sema_interface: mach.front.sema.interface;
+use sema_module:    mach.front.sema.module;
+use sema_product:   mach.front.sema.product;
+use mach.session.module;
+use mach.session.query;
+use mach.session.stores;
+
+# one instance, typed by a job
+# ---
+# pass:     the pass
+# item:     its description, the registry's
+# prepared: its INSTANCE_SEMA
+# pending:  the product is prepared, and neither completed nor cancelled
+# view:     the stores the job types in, while it runs
+# reading:  what the job read
+# result:   the typed instance, or why there is none
+rec Typing {
+    pass:     *Pass;
+    item:     *sema_instance.Instance;
+    prepared: query.PreparedQuery;
+    pending:  bool;
+    view:     *stores.Stores;
+    reading:  reading.Reading;
+    result:   res[sema_product.InstanceResult, fail.Fail];
+}
+
+# the instances one pass types
+# ---
+# p:     the project
+# views: what the jobs read of products
+# read:  `views` is gathered, which the first round does
+rec Pass {
+    p:     *project.Project;
+    views: query.Views;
+    read:  bool;
+}
+
+# types every instance the build's modules ask for, and publishes them
+# ---
+# p:   the project, every module it needs typed in the open operation
+# ret: ok, an instance that failed answering for itself when it is read, or the failure that ends the pass
+pub fun run(p: *project.Project) err[fail.Fail] {
+    var t: Pass          = Pass{p: p, views: query.views_init(p.s.alloc, nil)};
+    var d: demand.Demand = demand.init(p.s.alloc);
+    fin {
+        demand.dnit(?d);
+        query.views_dnit(?t.views);
+    }
+
+    var i: u32 = 0;
+    for (i < p.load.topo_len) {
+        val err_offered: err[fail.Fail] = module_offer(p, ?d, p.load.topo[i]);
+        if (sel err_offered.err) { ret err_offered; }
+        i = i + 1;
+    }
+
+    # a closure a rejected module cuts short leaves the rest to each module's own, which reports it
+    val err_closed: err[fail.Fail] = demand.close(?d, ?p.instances, ?p.s.stores, demand.Typer{ctx: (?t)::ptr, typed: typer_typed, ahead: typer_ahead}, passes.growth_watch(p));
+    if (sel err_closed.err) {
+        if (!fail.is_reported(err_closed.err)) { ret err_closed; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# offers what module `mid` asks for, where the build types its instances and none is current. a rejected
+# module offers nothing more, and its own closure tells why
+fun module_offer(p: *project.Project, d: *demand.Demand, mid: module.ModuleId) err[fail.Fail] {
+    val m: *project.ModuleEntry = project.module_at(p, mid::u32);
+    if (!cache.types_instances(p, m)) { ret err[fail.Fail].ok{}; }
+    val res_current: res[bool, fail.Fail] = query.reusable[project.Project](?p.queries, p, ?passes.INSTANCES, module.stable_index(m.stable_id)::u64);
+    if (sel res_current.err) { ret unless_reported(res_current.err); }
+    if (res_current.ok)      { ret err[fail.Fail].ok{}; }
+
+    val res_typed: res[*sema_product.SemaResult, fail.Fail] = frontend.acquire_sema(p, mid);
+    if (sel res_typed.err) { ret unless_reported(res_typed.err); }
+    val err_offered: err[fail.Fail] = demand.offer_module(d, ?p.instances, ?p.s.stores, ?res_typed.ok.instances, passes.growth_watch(p));
+    if (sel err_offered.err) { ret unless_reported(err_offered.err); }
+    ret err[fail.Fail].ok{};
+}
+
+# ok for a failure already reported, which the product that reported it answers with again
+fun unless_reported(f: fail.Fail) err[fail.Fail] {
+    if (fail.is_reported(f)) { ret err[fail.Fail].ok{}; }
+    ret err[fail.Fail].err{f};
+}
+
+fun typer_typed(raw: ptr, name: intern.StrId, item: *sema_instance.Instance) res[*sema_product.InstanceResult, fail.Fail] {
+    val t: *Pass = raw::*Pass;
+    ret passes.instance_typed(t.p, name);
+}
+
+# types one round: every instance of `names` with no typing current
+fun typer_ahead(raw: ptr, names: *Vector[intern.StrId]) err[fail.Fail] {
+    val t:   *Pass                = raw::*Pass;
+    val a:   *A.Allocator         = t.p.s.alloc;
+    var due: Vector[intern.StrId] = collections_vector.init[intern.StrId](a);
+    fin { collections_vector.dnit[intern.StrId](?due); }
+    var i: usize = 0;
+    for (i < names.len) {
+        val name:        intern.StrId         = names.data[i];
+        val res_current: res[bool, fail.Fail] = query.reusable[project.Project](?t.p.queries, t.p, ?passes.INSTANCE_SEMA, intern.str_index(name)::u64);
+        i = i + 1;
+        if (sel res_current.err) {
+            if (!fail.is_reported(res_current.err)) { ret err[fail.Fail].err{res_current.err}; }
+            cnt;
+        }
+        if (res_current.ok) { cnt; }
+        val res_listed: res[usize, A.Error] = collections_vector.push[intern.StrId](?due, name);
+        if (sel res_listed.err) { ret err[fail.Fail].err{fail.refused(res_listed.err)}; }
+    }
+    if (due.len == 0) { ret err[fail.Fail].ok{}; }
+    if (!t.read) {
+        val err_viewed: err[fail.Fail] = reading.views_gather(t.p, ?t.views);
+        if (sel err_viewed.err) { ret err_viewed; }
+        t.read = true;
+    }
+
+    val res_typings: res[*Typing, A.Error] = A.zallocate[Typing](a, due.len);
+    if (sel res_typings.err) { ret err[fail.Fail].err{fail.refused(res_typings.err)}; }
+    fin { A.deallocate[Typing](a, res_typings.ok, due.len); }
+    val res_jobs: res[*jobs.Job, A.Error] = A.zallocate[jobs.Job](a, due.len);
+    if (sel res_jobs.err) { ret err[fail.Fail].err{fail.refused(res_jobs.err)}; }
+    fin { A.deallocate[jobs.Job](a, res_jobs.ok, due.len); }
+    ret round_run(t, ?due, res_typings.ok, res_jobs.ok);
+}
+
+# types the instances `due` names, over a zeroed record and job for each, and publishes them in order
+fun round_run(t: *Pass, due: *Vector[intern.StrId], typings: *Typing, work: *jobs.Job) err[fail.Fail] {
+    val p: *project.Project = t.p;
+    var i: usize            = 0;
+    for (i < due.len) {
+        reading.make(?typings[i].reading, p, ?t.views, p.s.backing);
+        typings[i].pass   = t;
+        typings[i].result = res[sema_product.InstanceResult, fail.Fail].err{fail.reported()};
+        work[i]           = jobs.job_make(p.s.alloc, (?typings[i])::ptr, typing_work, typing_rewrite, 1);
+        i                 = i + 1;
+    }
+    # the latest prepared goes first, as a prepared product's children do
+    fin {
+        var k: usize = due.len;
+        for (k > 0) {
+            k = k - 1;
+            typing_dnit(?typings[k]);
+            jobs.job_dnit(?work[k]);
+        }
+    }
+
+    i = 0;
+    for (i < due.len) {
+        val err_prepared: err[fail.Fail] = typing_prepare(?typings[i], due.data[i]);
+        if (sel err_prepared.err) { ret err_prepared; }
+        i = i + 1;
+    }
+    val err_ran: err[fail.Fail] = jobs.run(p, work, due.len::u32, jobs.Watch{});
+    if (sel err_ran.err) { ret err_ran; }
+    i = 0;
+    for (i < due.len) {
+        val err_completed: err[fail.Fail] = typing_complete(?typings[i]);
+        if (sel err_completed.err) {
+            if (!fail.is_reported(err_completed.err)) { ret err_completed; }
+        }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# brings the INSTANCE_SEMA of the instance `name` to its typing
+fun typing_prepare(w: *Typing, name: intern.StrId) err[fail.Fail] {
+    val p:         *project.Project             = w.pass.p;
+    val opt_about: opt[*sema_instance.Instance] = demand.described(?p.instances, name);
+    if (sel opt_about.none) { ret err[fail.Fail].err{fail.message("typing: a demanded instance has no description")}; }
+    val res_prepared: res[query.PreparedQuery, fail.Fail] = query.prepare[project.Project](?p.queries, p, ?passes.INSTANCE_SEMA, intern.str_index(name)::u64);
+    if (sel res_prepared.err) { ret err[fail.Fail].err{res_prepared.err}; }
+    w.item     = opt_about.some;
+    w.prepared = res_prepared.ok;
+    w.pending  = true;
+    ret err[fail.Fail].ok{};
+}
+
+# the work of an instance's job
+fun typing_work(j: *jobs.Job) {
+    val w: *Typing = j.ctx::*Typing;
+    w.view = ?j.layer.view;
+    val res_deps: res[sema_product.SemaDeps, fail.Fail] = frontend.instance_deps(w.pass.p, w.view,
+        sema_product.Source{ctx: w::ptr, definition: typing_definition, surface: typing_surface, values: typing_values}, w.item);
+    if (sel res_deps.err) {
+        w.result = res[sema_product.InstanceResult, fail.Fail].err{res_deps.err};
+        ret;
+    }
+    var deps: sema_product.SemaDeps = res_deps.ok;
+    w.result = sema_module.instance_sema(w.view, j.laying, w.item, ?deps);
+    sema_product.deps_dnit(?deps);
+    w.view = nil;
+}
+
+# what an instance's job left, taken to the session's ids
+fun typing_rewrite(j: *jobs.Job) err[fail.Fail] {
+    val w: *Typing = j.ctx::*Typing;
+    if (sel w.result.err) { ret err[fail.Fail].ok{}; }
+    ret sema_product.instance_remap(?w.result.ok, ?j.remap);
+}
+
+# the definition of module `mid` as the typing at `raw` reads it
+fun typing_definition(raw: ptr, mid: module.ModuleId, phase: sema_product.DefinitionPhase) res[sema_product.Definition, fail.Fail] {
+    val w: *Typing = raw::*Typing;
+    if (phase == sema_product.DEFINITION_TYPED) { ret frontend.typed_definition_read(w.pass.p, w.view, ?w.reading.reads, mid); }
+    ret frontend.definition_read(w.pass.p, w.view, ?w.reading.reads, mid, phase);
+}
+
+# the typed surface of the module `owner` as the typing at `raw` reads it
+fun typing_surface(raw: ptr, owner: module.StableModuleId) res[opt[*sema_product.ModuleSema], fail.Fail] {
+    val w: *Typing = raw::*Typing;
+    ret frontend.surface_read(w.pass.p, w.view, ?w.reading.reads, owner);
+}
+
+# the interface of module `mid` with its constants' values, as the typing at `raw` reads it
+fun typing_values(raw: ptr, mid: module.ModuleId) res[*sema_interface.Interface, fail.Fail] {
+    val w:        *Typing                                  = raw::*Typing;
+    val res_kept: res[*sema_product.SemaResult, fail.Fail] = frontend.kept_sema_read(w.pass.p, w.view, ?w.reading.reads, mid);
+    if (sel res_kept.err) { ret res[*sema_interface.Interface, fail.Fail].err{res_kept.err}; }
+    ret res[*sema_interface.Interface, fail.Fail].ok{?res_kept.ok.interface};
+}
+
+# publishes what an instance's job left, which depends on all the job read. ok, or the failure of the
+# instance or of the operation
+fun typing_complete(w: *Typing) err[fail.Fail] {
+    val p:        *project.Project     = w.pass.p;
+    val db:       *query.QueryDb       = ?p.s.queries;
+    val res_held: res[bool, fail.Fail] = query.prepared_held(db, w.prepared);
+    if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
+
+    var outcome: err[fail.Fail] = err[fail.Fail].ok{};
+    if (!res_held.ok) {
+        val err_recorded: err[fail.Fail] = reading.record(?w.reading, w.prepared);
+        if (sel err_recorded.err) { ret err_recorded; }
+        if (sel w.result.err)     { outcome = err[fail.Fail].err{w.result.err}; }
+        or                        { outcome = passes.instance_fill(p, w.prepared, ?w.result.ok); }
+        # the product owns a typing it was filled with
+        if (sel outcome.ok) { w.result = res[sema_product.InstanceResult, fail.Fail].err{fail.reported()}; }
+    }
+    w.pending = false;
+    ret query.complete_prepared(db, w.prepared, outcome);
+}
+
+# releases what a typing still holds, and drops its product where the round never completed it
+fun typing_dnit(w: *Typing) {
+    if (w.pending)       { val err_cancelled: err[fail.Fail] = query.cancel_prepared(?w.pass.p.s.queries, w.prepared); }
+    if (sel w.result.ok) { sema_product.instance_dnit(?w.result.ok); }
+    reading.dnit(?w.reading);
+}

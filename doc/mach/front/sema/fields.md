@@ -12,7 +12,7 @@ was read with.
 
 Source: [`src/front/sema/fields.mach`](../../../../src/front/sema/fields.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session.stores`](../../session/stores.md), [`mach.type`](../../type.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session.stores`](../../session/stores.md), [`mach.type`](../../type.md), [`mach.type.field`](../../type/field.md), [`mach.type.kind`](../../type/kind.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -24,6 +24,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.session.stores`](
 | :--- | :--- |
 | [`init`](#init) | an empty graph |
 | [`dnit`](#dnit) | releases every node of `graph` and the graph's own storage |
+| [`remap`](#remap) | the ids `graph` holds rewritten to where a merge put them, its nodes sorted again by the types they describe now |
 | [`capture`](#capture) | walks every type the roots reach, preparing each record, union and tag, and copies the fields, discriminator and decorations of each into a new graph |
 | [`install`](#install) | publishes each node of `graph` that the type table has no field table for, and holds every one it already has to the node's fields, discriminator and decorations |
 
@@ -121,6 +122,20 @@ releases every node of `graph` and the graph's own storage
 | Parameter | |
 | :--- | :--- |
 | `graph` | the graph to release |
+
+### remap
+
+```mach
+pub fun remap(graph: *Graph, r: *mach.type.remap.Remap)
+```
+
+the ids `graph` holds rewritten to where a merge put them, its nodes sorted again by the types they
+describe now
+
+| Parameter | |
+| :--- | :--- |
+| `graph` | the graph, installed in no table |
+| `r` | where the merged layer's ids landed |
 
 ### capture
 

@@ -5,17 +5,21 @@
 the back half's query kinds, and the passes that drive a project's modules through the build
 
 lowering, codegen, instance typing, each module's instances and the link are each a kind
-declared here beside its computation. the resolve and sema passes fold a rejected
-module and carry on over the rest, and an internal failure ends a pass.
+declared here beside its computation. the resolve pass folds a rejected module and carries on
+over the rest, and an internal failure ends a pass. compile/typing drives the typing.
 
 Source: [`src/compile/passes.mach`](../../../src/compile/passes.mach)
 
-Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.compile.project`](project.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md).
+Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../base/intern.md), [`mach.compile.demand`](demand.md), [`mach.compile.project`](project.md), [`mach.front.sema.product`](../front/sema/product.md), [`mach.session.module`](../session/module.md), [`mach.session.query`](../session/query.md), [`mach.type`](../type.md), [`mach.type.query`](../type/query.md), [`mach.type.query.extent`](../type/query/extent.md).
+
+| Type | | |
+| :--- | :--- | :--- |
+| [`Lent`](#lent) | `rec` | the stores a thread lends every lowering it runs, each keeping only what is derived from the frozen table's types, which every unit's layer names alike (type.memo_keyed), so one serves each unit the thread lowers |
+| [`Lending`](#lending) | `rec` | the stores a crew's threads lend the lowerings they run, one set per thread, each drawn from the backing allocator and dropped when the pass ends |
 
 | Functions | |
 | :--- | :--- |
 | [`run_resolve_pass`](#run_resolve_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
-| [`run_sema_pass`](#run_sema_pass) | a rejected module is one module's answer, so the pass folds it and carries on over the rest |
 | [`retain_modules`](#retain_modules) | every module the load reached, gated out or not, is held under the session's active retainer: the project borrows each one's parse |
 | [`back_half_key`](#back_half_key) | the key of a module's own lowering and codegen products, its stable id |
 | [`back_half_key_is_test`](#back_half_key_is_test) | whether a back-half key names a module's test object |
@@ -25,7 +29,15 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | [`has_test_object`](#has_test_object) | the module gets a test object in this build: a test build, and a module whose source declares a test or a `#[testing]` declaration |
 | [`test_build`](#test_build) | whether this build's goal builds tests |
 | [`prepare_codegen_pass`](#prepare_codegen_pass) | what every unit reads of the build as a whole, made once every module is typed and before any unit runs: the imports its claims are stated from, which the object cache pinned already where the build keeps one, and the owners of the instances the modules share, to which the restored objects are then held |
+| [`owner_lent`](#owner_lent) | the stores the owner lends a lowering it runs: the session's |
+| [`lending_init`](#lending_init) | `into` filled with `count` sets of lent stores, one per crew thread, drawn from the backing allocator |
+| [`lending_dnit`](#lending_dnit) | release every set of lent stores `l` holds |
+| [`lending_take`](#lending_take) | a free set of `l`, taken for the calling run's span |
+| [`lending_give`](#lending_give) | the set `lent` of `l` given back |
+| [`instance_typed`](#instance_typed) | the typing of the instance named `name`, which the registry describes |
 | [`module_bin_reads`](#module_bin_reads) | the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body of every instance of its templates the last operation typed |
+| [`growth_watch`](#growth_watch) | the growing cycles of the project's modules, and their expansion shown under the phase readout as it runs |
+| [`instance_fill`](#instance_fill) | the typing of a prepared INSTANCE_SEMA put in it, which owns it from then on |
 | [`run_test_pass`](#run_test_pass) | the test stage's computation: each test object's typed inputs, then each test object |
 | [`run_codegen_pass`](#run_codegen_pass) | each module in topological order, its front-end products given back once its own unit is done |
 | [`codegen_modules_reached`](#codegen_modules_reached) | how many modules, in topological order, the codegen pass lowered or would have: every one for an artifact taken whole, whose one unit lowers them all, else those up to the unit it reached |
@@ -50,6 +62,61 @@ Uses types from [`mach.base.diagnostic`](../base/diagnostic.md), [`mach.base.fai
 | `LINK_CONFIG` | `mach.session.query.Kind` | `query.Kind{...}` | what the link is configured with beyond the build context, set by the build |
 | `LINK_ARTIFACT` | `mach.session.query.Kind` | `query.Kind{...}` | moves whenever the artifact on disk is not the one the link last wrote, so a missing or overwritten artifact is linked again |
 
+## Types
+
+### Lent
+
+```mach
+pub rec Lent {
+    facts:  *mach.type.query.Facts;
+    laying: *mach.type.query.extent.Laying;
+    side:   *mach.type.Side;
+    spans:  *std.allocator.heap.Pool;
+    summed: bool;
+}
+```
+
+the stores a thread lends every lowering it runs, each keeping only what is derived from the frozen table's
+types, which every unit's layer names alike (type.memo_keyed), so one serves each unit the thread lowers. the
+owner lends the session's own
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `facts` | `*mach.type.query.Facts` | the type facts |
+| `laying` | `*mach.type.query.extent.Laying` | how types are laid out over the build's target |
+| `side` | `*mach.type.Side` | the memos and scan sets a unit's layer is handed for its run (type.side_lend) |
+| `spans` | `*std.allocator.heap.Pool` | the pool the unit's heap draws its spans from and gives them back to |
+| `summed` | `bool` | the run is one of a crew's, whose lowering row sums its threads |
+
+### Lending
+
+```mach
+pub rec Lending {
+    lents:   *Lent;
+    facts:   *mach.type.query.Facts;
+    sides:   *mach.type.Side;
+    pools:   *std.allocator.heap.Pool;
+    busy:    *i64;
+    count:   usize;
+    backing: *std.allocator.Allocator;
+}
+```
+
+the stores a crew's threads lend the lowerings they run, one set per thread, each drawn from the backing
+allocator and dropped when the pass ends. a run takes a free set for its span and gives it back, and at most
+one run per thread is under way, so a set is always free. each set holds a pool of spans over the session's:
+a thread's units run one after another, each heap torn down whole before the next is made, which is the
+pattern a pool serves, so a unit takes the spans the thread's last unit gave back and the pass's threads do
+not trade spans through one pool. the sets split the session pool's budget, so what a thread holds past its
+share goes back to the session's pool, where any thread finds it, and the pass's pools together hold no more
+than the session's would
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `lents` | `*Lent` | each set, `count` of them |
+| `pools` | `*std.allocator.heap.Pool` | each set's pool of spans |
+| `busy` | `*i64` | whether each is taken |
+
 ## Functions
 
 ### run_resolve_pass
@@ -60,16 +127,6 @@ pub fun run_resolve_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fa
 
 a rejected module is one module's answer, so the pass folds it and carries
 on over the rest. an internal failure ends the pass where it met it
-
-### run_sema_pass
-
-```mach
-pub fun run_sema_pass(p: *mach.compile.project.Project) err[mach.base.fail.Fail]
-```
-
-a rejected module is one module's answer, so the pass folds it and carries
-on over the rest. an internal failure ends the pass where it met it. its row is the caller's
-to open and close, around the store settling, so what it reports lands before its row
 
 ### retain_modules
 
@@ -166,6 +223,54 @@ its claims are stated from, which the object cache pinned already where the buil
 instances the modules share, to which the restored objects are then held. a build that compiles nothing restored
 objects that agree on their owners already, and types no module to settle them from
 
+### owner_lent
+
+```mach
+pub fun owner_lent(p: *mach.compile.project.Project, summed: bool) Lent
+```
+
+the stores the owner lends a lowering it runs: the session's
+
+### lending_init
+
+```mach
+pub fun lending_init(p: *mach.compile.project.Project, into: *Lending, count: usize) err[mach.base.fail.Fail]
+```
+
+`into` filled with `count` sets of lent stores, one per crew thread, drawn from the backing allocator
+
+### lending_dnit
+
+```mach
+pub fun lending_dnit(l: *Lending)
+```
+
+release every set of lent stores `l` holds
+
+### lending_take
+
+```mach
+pub fun lending_take(l: *Lending) *Lent
+```
+
+a free set of `l`, taken for the calling run's span
+
+### lending_give
+
+```mach
+pub fun lending_give(l: *Lending, lent: *Lent)
+```
+
+the set `lent` of `l` given back
+
+### instance_typed
+
+```mach
+pub fun instance_typed(p: *mach.compile.project.Project, name: mach.base.intern.StrId) res[*mach.front.sema.product.InstanceResult, mach.base.fail.Fail]
+```
+
+the typing of the instance named `name`, which the registry describes
+
 ### module_bin_reads
 
 ```mach
@@ -174,6 +279,30 @@ pub fun module_bin_reads(p: *mach.compile.project.Project, mid: mach.session.mod
 
 the `$bin` facts the module `mid` read: in its load, resolution and typing, and in the body
 of every instance of its templates the last operation typed. what was not typed adds nothing
+
+### growth_watch
+
+```mach
+pub fun growth_watch(p: *mach.compile.project.Project) mach.compile.demand.GrowthWatch
+```
+
+the growing cycles of the project's modules, and their expansion shown under the phase readout
+as it runs
+
+### instance_fill
+
+```mach
+pub fun instance_fill(p: *mach.compile.project.Project, prepared: mach.session.query.PreparedQuery, result: *mach.front.sema.product.InstanceResult) err[mach.base.fail.Fail]
+```
+
+the typing of a prepared INSTANCE_SEMA put in it, which owns it from then on
+
+| Parameter | |
+| :--- | :--- |
+| `p` | the project |
+| `prepared` | the product, prepared and not yet completed |
+| `result` | the typed instance. moved out of on success alone |
+| **returns** | ok, or the failure to hold it |
 
 ### run_test_pass
 

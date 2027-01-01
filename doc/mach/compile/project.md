@@ -381,6 +381,7 @@ pub rec ModuleEntry {
     recorded_held:    bool;
     lower_scope:      mach.front.comptime.scope.ComptimeCtx;
     lower_scoped:     bool;
+    open:             ptr;
     expects:          mach.front.expect.Index;
     released:         bool;
     held_expects:     std.collections.vector.Vector[mach.base.diagnostic.Expectation];
@@ -410,6 +411,7 @@ products are the query engine's, keyed by its file and its stable id, and read t
 | `recorded_held` | `bool` | `recorded` holds a store |
 | `lower_scope` | `mach.front.comptime.scope.ComptimeCtx` | the scope lowering binds its constants in, with `lower_scoped` |
 | `lower_scoped` | `bool` | a lowering made `lower_scope` |
+| `open` | `ptr` | its typing between its signatures and its bodies, which mach.compile.frontend alone keeps, takes and releases, and only within one query operation. nil when it has none |
 | `expects` | `mach.front.expect.Index` | where its `#[expect]` declarations stand, read once per parse of it |
 | `released` | `bool` | its front-end products were given back once it was lowered |
 | `held_expects` | `std.collections.vector.Vector[mach.base.diagnostic.Expectation]` | its expectations, collected as it was released, which a later refresh reads |

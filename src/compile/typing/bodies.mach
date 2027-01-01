@@ -1,0 +1,527 @@
+# the bodies of every module with no typing current, each typed by a job and published as its SEMA
+#
+# a module's bodies read what other modules declare, which the owner typed already, and one thing more:
+# what another's array, record or case constant is worth, which that module's own bodies give. a job waits
+# for the jobs of the modules it may read one of, and reads it in the layer that job left
+
+use A: std.allocator;
+use std.chrono.duration;
+use std.collections.map;
+use std.collections.map.Map;
+use collections_vector: std.collections.vector;
+use std.collections.vector.Vector;
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.option.opt;
+use std.types.result.res;
+use std.types.size.usize;
+
+use mach.base.diagnostic;
+use mach.base.fail;
+use mach.base.intern;
+use mach.compile.frontend;
+use mach.compile.jobs;
+use mach.compile.layer;
+use mach.compile.project;
+use mach.compile.typing.reading;
+use comptime_deep:  mach.front.comptime.deep;
+use comptime_value: mach.front.comptime.value;
+use mach.front.resolve;
+use sema_interface: mach.front.sema.interface;
+use sema_module:    mach.front.sema.module;
+use sema_product:   mach.front.sema.product;
+use mach.report.readout;
+use mach.session.module;
+use mach.session.query;
+use mach.session.stores;
+use type_remap: mach.type.remap;
+
+# the interface of a module whose bodies were typed this pass, as a job that reads its constants holds it
+# ---
+# interface: the module's, its constants' values a copy that names the reader's own ids. nothing else in it
+#            is the reader's to read
+rec Borrowed {
+    interface: sema_interface.Interface;
+}
+
+# the bodies of one module, typed by a job
+# ---
+# pass:     the pass
+# m:        the module
+# prepared: its SEMA
+# pending:  the SEMA is prepared, and neither completed nor cancelled
+# open:     its typing at its bodies, until the job takes it. nil where the prepare held a failure
+# reading:  what the job read
+# borrowed: the interfaces of other modules' jobs it read constants of, while it runs
+# diags:    what the job reported
+# result:   the module's typing, or why there is none
+# spent:    how long it took
+rec Body {
+    pass:     *Pass;
+    m:        *project.ModuleEntry;
+    prepared: query.PreparedQuery;
+    pending:  bool;
+    open:     *sema_module.Open;
+    reading:  reading.Reading;
+    borrowed: Vector[*Borrowed];
+    diags:    diagnostic.DiagnosticStore;
+    result:   res[sema_product.SemaResult, fail.Fail];
+    spent:    duration.Duration;
+}
+
+# the bodies one pass types
+# ---
+# mids:   the modules, in the order their jobs merge
+# bodies: each one's record
+# jobs:   each one's job
+# at:     where each module stands in `mids`
+# views:  what the jobs read of products
+# told:   how many jobs are over
+rec Pass {
+    p:      *project.Project;
+    mids:   Vector[module.ModuleId];
+    bodies: *Body;
+    jobs:   *jobs.Job;
+    at:     Map[module.ModuleId, u32];
+    views:  query.Views;
+    told:   u32;
+}
+
+# types the bodies of every module with none current, and publishes them
+# ---
+# p:   the project, what its modules declare typed in the open operation
+# ret: ok, a module that failed answering for itself when its SEMA is read, or the failure that ends the pass
+pub fun run(p: *project.Project) err[fail.Fail] {
+    val a: *A.Allocator = p.s.alloc;
+    var t: Pass         = Pass{p: p, mids: collections_vector.init[module.ModuleId](a), at: map.init[module.ModuleId, u32](a), views: query.views_init(a, nil)};
+    fin { pass_dnit(?t); }
+    val err_planned: err[fail.Fail] = plan(?t);
+    if (sel err_planned.err) { ret err_planned; }
+    if (t.mids.len == 0)     { ret err[fail.Fail].ok{}; }
+
+    val err_prepared: err[fail.Fail] = prepare(?t);
+    if (sel err_prepared.err) { ret err_prepared; }
+    val err_ran: err[fail.Fail] = jobs.run(p, t.jobs, t.mids.len::u32, jobs.Watch{ctx: (?t)::ptr, told: body_told});
+    if (sel err_ran.err) { ret err_ran; }
+
+    var i: usize = 0;
+    for (i < t.mids.len) {
+        val err_completed: err[fail.Fail] = body_complete(?t.bodies[i]);
+        if (sel err_completed.err && !fail.is_reported(err_completed.err)) { ret err_completed; }
+        i = i + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# releases all a pass holds, and drops each SEMA it prepared and never completed
+fun pass_dnit(t: *Pass) {
+    val a: *A.Allocator = t.p.s.alloc;
+    if (t.bodies != nil) {
+        # the latest prepared goes first, as a prepared product's children do
+        var i: usize = t.mids.len;
+        for (i > 0) {
+            i = i - 1;
+            body_dnit(?t.bodies[i]);
+            jobs.job_dnit(?t.jobs[i]);
+        }
+        A.deallocate[Body](a, t.bodies, t.mids.len);
+        A.deallocate[jobs.Job](a, t.jobs, t.mids.len);
+    }
+    collections_vector.dnit[module.ModuleId](?t.mids);
+    map.dnit[module.ModuleId, u32](?t.at);
+    query.views_dnit(?t.views);
+}
+
+# the modules whose bodies a pass may have to wait for
+# ---
+# mids:  the modules with no typing current, in the load's order
+# at:    where each stands in `mids`
+# needs: the modules each reads constants of, one module's after another's
+# first: where each module's `needs` begin, and past the last where they end
+rec Needs {
+    mids:  Vector[module.ModuleId];
+    at:    Map[module.ModuleId, u32];
+    needs: Vector[module.ModuleId];
+    first: Vector[usize];
+}
+
+# finds the modules whose bodies are to be typed and the order their jobs merge in: the load's, each
+# module after those whose constants it reads. modules that read each other's are left out, with all that
+# wait for them, for their answers to type and refuse
+fun plan(t: *Pass) err[fail.Fail] {
+    val a: *A.Allocator = t.p.s.alloc;
+    var n: Needs        = Needs{mids: collections_vector.init[module.ModuleId](a), at: map.init[module.ModuleId, u32](a),
+        needs: collections_vector.init[module.ModuleId](a), first: collections_vector.init[usize](a)};
+    fin {
+        collections_vector.dnit[module.ModuleId](?n.mids);
+        map.dnit[module.ModuleId, u32](?n.at);
+        collections_vector.dnit[module.ModuleId](?n.needs);
+        collections_vector.dnit[usize](?n.first);
+    }
+    val err_found: err[fail.Fail] = needs_find(t.p, ?n);
+    if (sel err_found.err) { ret err_found; }
+
+    # a module is placed once all it reads are, which takes one walk unless a test reads a later module
+    var placed: bool = true;
+    for (placed && t.mids.len < n.mids.len) {
+        placed = false;
+        var i: usize = 0;
+        for (i < n.mids.len) {
+            val mid: module.ModuleId = n.mids.data[i];
+            if (!map.contains[module.ModuleId, u32](?t.at, ?n.mids.data[i]) && needs_placed(t, ?n, i)) {
+                val res_noted: res[bool, A.Error] = map.insert[module.ModuleId, u32](?t.at, mid, t.mids.len::u32);
+                if (sel res_noted.err) { ret err[fail.Fail].err{fail.refused(res_noted.err)}; }
+                val res_listed: res[usize, A.Error] = collections_vector.push[module.ModuleId](?t.mids, mid);
+                if (sel res_listed.err) { ret err[fail.Fail].err{fail.refused(res_listed.err)}; }
+                placed = true;
+            }
+            i = i + 1;
+        }
+    }
+    if (t.mids.len == 0) { ret err[fail.Fail].ok{}; }
+    ret jobs_make(t, ?n);
+}
+
+# whether every module the one at `i` reads is placed
+fun needs_placed(t: *Pass, n: *Needs, i: usize) bool {
+    var k: usize = n.first.data[i];
+    for (k < n.first.data[i + 1]) {
+        if (!map.contains[module.ModuleId, u32](?t.at, ?n.needs.data[k])) { ret false; }
+        k = k + 1;
+    }
+    ret true;
+}
+
+# a record and a job for each module `t` placed, each job waiting for those of the modules it reads
+fun jobs_make(t: *Pass, n: *Needs) err[fail.Fail] {
+    val a:          *A.Allocator        = t.p.s.alloc;
+    val res_bodies: res[*Body, A.Error] = A.zallocate[Body](a, t.mids.len);
+    if (sel res_bodies.err) { ret err[fail.Fail].err{fail.refused(res_bodies.err)}; }
+    val res_jobs: res[*jobs.Job, A.Error] = A.zallocate[jobs.Job](a, t.mids.len);
+    if (sel res_jobs.err) {
+        A.deallocate[Body](a, res_bodies.ok, t.mids.len);
+        ret err[fail.Fail].err{fail.refused(res_jobs.err)};
+    }
+    t.bodies = res_bodies.ok;
+    t.jobs   = res_jobs.ok;
+
+    # both are whole before anything can fail, as the pass releases every one
+    var i: usize = 0;
+    for (i < t.mids.len) {
+        val b: *Body = ?t.bodies[i];
+        b.pass     = t;
+        b.m        = project.module_at(t.p, t.mids.data[i]::u32);
+        b.borrowed = collections_vector.init[*Borrowed](t.p.s.backing);
+        b.diags    = diagnostic.store_init(t.p.s.backing);
+        b.result   = res[sema_product.SemaResult, fail.Fail].err{fail.reported()};
+
+        reading.make(?b.reading, t.p, ?t.views, t.p.s.backing);
+        t.jobs[i] = jobs.job_make(a, b::ptr, body_work, body_rewrite, 1);
+        i         = i + 1;
+    }
+
+    i = 0;
+    for (i < n.mids.len) {
+        val opt_at: opt[*u32] = map.get[module.ModuleId, u32](?t.at, ?n.mids.data[i]);
+        var k:      usize     = n.first.data[i];
+        i = i + 1;
+        if (sel opt_at.none) { cnt; }
+        for (k < n.first.data[i]) {
+            val opt_on: opt[*u32] = map.get[module.ModuleId, u32](?t.at, ?n.needs.data[k]);
+            if (sel opt_on.none) { ret err[fail.Fail].err{fail.message("typing: a module was placed before one it reads")}; }
+            val err_waiting: err[fail.Fail] = jobs.job_wait(t.jobs, @opt_at.some, @opt_on.some);
+            if (sel err_waiting.err) { ret err_waiting; }
+            k = k + 1;
+        }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# the modules whose typing is not current, and what each may read of the others. a current one is
+# acquired, so the jobs read it in place
+fun needs_find(p: *project.Project, n: *Needs) err[fail.Fail] {
+    var i: u32 = 0;
+    for (i < p.load.topo_len) {
+        val mid: module.ModuleId      = p.load.topo[i];
+        val m:   *project.ModuleEntry = project.module_at(p, mid::u32);
+        i = i + 1;
+        if (m.frontend_skipped) { cnt; }
+        val res_current: res[bool, fail.Fail] = query.reusable[project.Project](?p.queries, p, ?frontend.SEMA, module.stable_index(m.stable_id)::u64);
+        if (sel res_current.err) {
+            if (!fail.is_reported(res_current.err)) { ret err[fail.Fail].err{res_current.err}; }
+            cnt;
+        }
+        if (res_current.ok) {
+            val res_kept: res[*sema_product.SemaResult, fail.Fail] = frontend.kept_sema(p, mid);
+            if (sel res_kept.err) {
+                if (!fail.is_reported(res_kept.err)) { ret err[fail.Fail].err{res_kept.err}; }
+            }
+            cnt;
+        }
+        val res_noted: res[bool, A.Error] = map.insert[module.ModuleId, u32](?n.at, mid, n.mids.len::u32);
+        if (sel res_noted.err) { ret err[fail.Fail].err{fail.refused(res_noted.err)}; }
+        val res_listed: res[usize, A.Error] = collections_vector.push[module.ModuleId](?n.mids, mid);
+        if (sel res_listed.err) { ret err[fail.Fail].err{fail.refused(res_listed.err)}; }
+    }
+
+    var k: usize = 0;
+    for (k <= n.mids.len) {
+        val res_first: res[usize, A.Error] = collections_vector.push[usize](?n.first, n.needs.len);
+        if (sel res_first.err) { ret err[fail.Fail].err{fail.refused(res_first.err)}; }
+        if (k < n.mids.len) {
+            val err_read: err[fail.Fail] = needs_of(p, n, n.mids.data[k]);
+            if (sel err_read.err) { ret err_read; }
+        }
+        k = k + 1;
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# lists once each module of `n` whose constants module `mid` may read: one that declares a `val` `mid`
+# names and publishes no scalar for it, as an array, record or case constant is worth only what the
+# module's bodies give
+fun needs_of(p: *project.Project, n: *Needs, mid: module.ModuleId) err[fail.Fail] {
+    val m:            *project.ModuleEntry                   = project.module_at(p, mid::u32);
+    var reads:        query.Reads                            = frontend.owner_reads(p);
+    val res_resolved: res[*resolve.ResolveResult, fail.Fail] = frontend.resolution(p, m);
+    if (sel res_resolved.err) {
+        if (fail.is_reported(res_resolved.err)) { ret err[fail.Fail].ok{}; }
+        ret err[fail.Fail].err{res_resolved.err};
+    }
+    val rr:   *resolve.ResolveResult = res_resolved.ok;
+    val from: usize                  = n.needs.len;
+    var i:    u32                    = 0;
+    for (i < rr.symbol_count) {
+        val sym: *resolve.Symbol = ?rr.symbols[i];
+        i = i + 1;
+        if (sym.definition_kind != resolve.SYM_VAL || module.stable_is_nil(sym.origin) || module.stable_same(sym.origin, m.stable_id)) { cnt; }
+        var origin: module.ModuleId = resolve.origin_of(?p.s.stores, sym);
+        if (module.is_nil(origin) || !map.contains[module.ModuleId, u32](?n.at, ?origin) || needs_listed(n, from, origin)) { cnt; }
+
+        val res_surface: res[opt[*sema_product.ModuleSema], fail.Fail] = frontend.surface_read(p, ?p.s.stores, ?reads, sym.origin);
+        if (sel res_surface.err) {
+            if (!fail.is_reported(res_surface.err)) { ret err[fail.Fail].err{res_surface.err}; }
+            cnt;
+        }
+        if (sel res_surface.ok.none) { cnt; }
+        val res_found: res[opt[sema_product.TypeExport], A.Error] = sema_product.module_export_for(res_surface.ok.some, sym.origin, sym.canon);
+        if (sel res_found.err)     { ret err[fail.Fail].err{fail.refused(res_found.err)}; }
+        if (sel res_found.ok.none) { cnt; }
+        val bound: resolve.ExportConstant = res_found.ok.some.constant;
+        if (bound.present && bound.value.kind != comptime_value.CT_KIND_NODE) { cnt; }
+        val res_listed: res[usize, A.Error] = collections_vector.push[module.ModuleId](?n.needs, origin);
+        if (sel res_listed.err) { ret err[fail.Fail].err{fail.refused(res_listed.err)}; }
+    }
+    ret err[fail.Fail].ok{};
+}
+
+# whether `mid` is among the needs from `from` on
+fun needs_listed(n: *Needs, from: usize, mid: module.ModuleId) bool {
+    var k: usize = from;
+    for (k < n.needs.len) {
+        if (module.same(n.needs.data[k], mid)) { ret true; }
+        k = k + 1;
+    }
+    ret false;
+}
+
+# brings each module's SEMA to its bodies, and gathers every product the jobs may read
+fun prepare(t: *Pass) err[fail.Fail] {
+    val p: *project.Project = t.p;
+    var i: usize            = 0;
+    for (i < t.mids.len) {
+        val b:            *Body                               = ?t.bodies[i];
+        val res_prepared: res[query.PreparedQuery, fail.Fail] = query.prepare[project.Project](?p.queries, p, ?frontend.SEMA, module.stable_index(b.m.stable_id)::u64);
+        if (sel res_prepared.err) { ret err[fail.Fail].err{res_prepared.err}; }
+        b.prepared = res_prepared.ok;
+        b.pending  = true;
+
+        # one whose prepare failed has no typing to take on, and its completion tells why
+        b.open = frontend.open_take(b.m);
+        if (b.open != nil) {
+            t.jobs[i].weight = b.open.sc.view.a.exprs.len::u64 + 1;
+            t.jobs[i].diags  = (?b.open.diags)::ptr;
+        }
+        i = i + 1;
+    }
+
+    ret reading.views_gather(p, ?t.views);
+}
+
+# the work of a body's job
+fun body_work(j: *jobs.Job) {
+    val b: *Body = j.ctx::*Body;
+    if (b.open == nil) { ret; }
+    val open:  *sema_module.Open = b.open;
+    val began: readout.Instant   = readout.item_begin(b.pass.p.progress);
+    sema_product.deps_redirect(?open.deps, sema_product.Source{ctx: b::ptr, definition: body_definition, surface: body_surface, values: body_values});
+    b.result = sema_module.bodies(open, ?j.layer.view, j.laying);
+
+    # a module that fails still tells what it met before it did
+    val reported: diagnostic.DiagnosticStore = open.diags;
+    open.diags = b.diags;
+    b.diags    = reported;
+    b.open     = nil;
+    sema_module.open_dnit(open);
+    borrowed_dnit(b);
+    b.spent = readout.elapsed(began);
+}
+
+# what a body's job left, taken to the session's ids
+fun body_rewrite(j: *jobs.Job) err[fail.Fail] {
+    val b: *Body = j.ctx::*Body;
+    if (sel b.result.err) { ret err[fail.Fail].ok{}; }
+    ret sema_product.result_remap(?b.result.ok, ?j.remap);
+}
+
+# the definition of module `mid` as the body at `raw` reads it, up to its signature
+fun body_definition(raw: ptr, mid: module.ModuleId, phase: sema_product.DefinitionPhase) res[sema_product.Definition, fail.Fail] {
+    val b: *Body = raw::*Body;
+    if (phase == sema_product.DEFINITION_TYPED) { ret res[sema_product.Definition, fail.Fail].err{fail.message("typing: a module's bodies read another's typing")}; }
+    ret frontend.definition_read(b.pass.p, body_stores(b), ?b.reading.reads, mid, phase);
+}
+
+# the typed surface of the module `owner` as the body at `raw` reads it
+fun body_surface(raw: ptr, owner: module.StableModuleId) res[opt[*sema_product.ModuleSema], fail.Fail] {
+    val b: *Body = raw::*Body;
+    ret frontend.surface_read(b.pass.p, body_stores(b), ?b.reading.reads, owner);
+}
+
+fun body_stores(b: *Body) *stores.Stores {
+    ret ?b.open.stores;
+}
+
+# the interface of module `mid` with its constants' values, as the body at `raw` reads it: the published
+# one of a module that was current, else what the module's job left, which is over
+fun body_values(raw: ptr, mid: module.ModuleId) res[*sema_interface.Interface, fail.Fail] {
+    val b:      *Body           = raw::*Body;
+    val t:      *Pass           = b.pass;
+    var key:    module.ModuleId = mid;
+    val opt_at: opt[*u32]       = map.get[module.ModuleId, u32](?t.at, ?key);
+    if (sel opt_at.none) {
+        val res_kept: res[*sema_product.SemaResult, fail.Fail] = frontend.kept_sema_read(t.p, body_stores(b), ?b.reading.reads, mid);
+        if (sel res_kept.err) { ret res[*sema_interface.Interface, fail.Fail].err{res_kept.err}; }
+        ret res[*sema_interface.Interface, fail.Fail].ok{?res_kept.ok.interface};
+    }
+    val at: u32 = @opt_at.some;
+    if (!body_waited(t, b, at)) { ret res[*sema_interface.Interface, fail.Fail].err{fail.message("typing: a module's bodies read the constants of one they did not wait for")}; }
+    val err_noted: err[fail.Fail] = reading.late_note(?b.reading, ?frontend.SEMA, module.stable_index(project.module_at(t.p, mid::u32).stable_id)::u64);
+    if (sel err_noted.err) { ret res[*sema_interface.Interface, fail.Fail].err{err_noted.err}; }
+
+    val other: *Body = ?t.bodies[at];
+    if (sel other.result.err)             { ret res[*sema_interface.Interface, fail.Fail].err{other.result.err}; }
+    if (layer.is_empty(t.jobs[at].layer)) { ret res[*sema_interface.Interface, fail.Fail].ok{?other.result.ok.interface}; }
+    ret interface_borrow(b, t.jobs[at].layer, ?other.result.ok.interface);
+}
+
+# whether the body `b` waited for the one at `at`, itself or through one it waited for
+fun body_waited(t: *Pass, b: *Body, at: u32) bool {
+    val from: usize = (b::usize - t.bodies::usize) / $size_of(Body);
+    var i:    usize = 0;
+    for (i < t.jobs[from].reads.len) {
+        if (t.jobs[from].reads.data[i] == at) { ret true; }
+        i = i + 1;
+    }
+    # a constant may be worth one of a third module, which the module it is read from waited for
+    i = 0;
+    for (i < t.jobs[from].reads.len) {
+        if (body_waited(t, ?t.bodies[t.jobs[from].reads.data[i]], at)) { ret true; }
+        i = i + 1;
+    }
+    ret false;
+}
+
+# the interface `of`, which a job left in the layer `from`, for the body `b` to read: all the layer made
+# is made in the body's own, and the values copied to name it there
+fun interface_borrow(b: *Body, from: *layer.Layer, of: *sema_interface.Interface) res[*sema_interface.Interface, fail.Fail] {
+    val s:          *stores.Stores                   = body_stores(b);
+    val a:          *A.Allocator                     = s.alloc;
+    val res_landed: res[type_remap.Remap, fail.Fail] = type_remap.merge(s.types, s.interner, ?from.types, ?from.names, a);
+    if (sel res_landed.err) { ret res[*sema_interface.Interface, fail.Fail].err{res_landed.err}; }
+    var landed: type_remap.Remap = res_landed.ok;
+    fin { type_remap.dnit(a, ?landed); }
+
+    val res_copied: res[comptime_deep.Store, fail.Fail] = comptime_deep.copy(?of.values, a);
+    if (sel res_copied.err) { ret res[*sema_interface.Interface, fail.Fail].err{res_copied.err}; }
+    var values: comptime_deep.Store = res_copied.ok;
+    var held:   bool                = false;
+    fin {
+        if (!held) { comptime_deep.dnit(?values); }
+    }
+    val err_rewritten: err[fail.Fail] = comptime_deep.remap(?values, ?landed);
+    if (sel err_rewritten.err) { ret res[*sema_interface.Interface, fail.Fail].err{err_rewritten.err}; }
+
+    val res_boxed: res[*Borrowed, A.Error] = A.allocate[Borrowed](a, 1);
+    if (sel res_boxed.err) { ret res[*sema_interface.Interface, fail.Fail].err{fail.refused(res_boxed.err)}; }
+    val res_listed: res[usize, A.Error] = collections_vector.push[*Borrowed](?b.borrowed, res_boxed.ok);
+    if (sel res_listed.err) {
+        A.deallocate[Borrowed](a, res_boxed.ok, 1);
+        ret res[*sema_interface.Interface, fail.Fail].err{fail.refused(res_listed.err)};
+    }
+    res_boxed.ok.interface        = @of;
+    res_boxed.ok.interface.values = values;
+    held                          = true;
+    ret res[*sema_interface.Interface, fail.Fail].ok{?res_boxed.ok.interface};
+}
+
+# releases the values a body borrowed. the rest of each interface is its module's
+fun borrowed_dnit(b: *Body) {
+    val a: *A.Allocator = b.pass.p.s.backing;
+    var i: usize        = 0;
+    for (i < b.borrowed.len) {
+        comptime_deep.dnit(?b.borrowed.data[i].interface.values);
+        A.deallocate[Borrowed](a, b.borrowed.data[i], 1);
+        i = i + 1;
+    }
+    collections_vector.clear[*Borrowed](?b.borrowed);
+}
+
+# a body's job is over, which the live line counts
+fun body_told(raw: ptr, j: *jobs.Job) {
+    val t: *Pass = raw::*Pass;
+    val b: *Body = j.ctx::*Body;
+    t.told = t.told + 1;
+    readout.reached(t.p.progress, t.told, t.mids.len::u32, intern.text(t.p.s.stores.interner, b.m.fqn));
+}
+
+# publishes what a body's job left as the module's SEMA, which depends on all the job read. ok, or the
+# failure of the module or of the operation
+fun body_complete(b: *Body) err[fail.Fail] {
+    val p:        *project.Project     = b.pass.p;
+    val db:       *query.QueryDb       = ?p.s.queries;
+    val res_held: res[bool, fail.Fail] = query.prepared_held(db, b.prepared);
+    if (sel res_held.err) { ret err[fail.Fail].err{res_held.err}; }
+
+    var outcome: err[fail.Fail] = err[fail.Fail].ok{};
+    if (!res_held.ok) {
+        val err_recorded: err[fail.Fail] = reading.record(?b.reading, b.prepared);
+        if (sel err_recorded.err) { ret err_recorded; }
+        val res_diags: res[*diagnostic.DiagnosticStore, fail.Fail] = query.prepared_diags(db, b.prepared);
+        if (sel res_diags.err) { ret err[fail.Fail].err{res_diags.err}; }
+        val err_told: err[fail.Fail] = diagnostic.replay_into(res_diags.ok, ?b.diags);
+        if (sel err_told.err) { ret err_told; }
+
+        if (sel b.result.err) { outcome = err[fail.Fail].err{b.result.err}; }
+        or                    { outcome = frontend.sema_fill(p, b.m, b.prepared, ?b.result.ok); }
+        # the product owns a typing it was filled with
+        if (sel outcome.ok) { b.result = res[sema_product.SemaResult, fail.Fail].err{fail.reported()}; }
+    }
+    b.pending = false;
+    val err_completed: err[fail.Fail] = query.complete_prepared(db, b.prepared, outcome);
+    if (sel err_completed.err) { ret err_completed; }
+    readout.item_spent(p.progress, readout.SEMA, intern.text(p.s.stores.interner, b.m.fqn), b.spent);
+    ret err[fail.Fail].ok{};
+}
+
+# releases what a body still holds, and drops its SEMA where the pass never completed it
+fun body_dnit(b: *Body) {
+    if (b.pending) { val err_cancelled: err[fail.Fail] = query.cancel_prepared(?b.pass.p.s.queries, b.prepared); }
+    sema_module.open_dnit(b.open);
+    if (sel b.result.ok) { sema_product.result_dnit(?b.result.ok); }
+    diagnostic.store_dnit(?b.diags);
+    reading.dnit(?b.reading);
+    borrowed_dnit(b);
+    collections_vector.dnit[*Borrowed](?b.borrowed);
+}

@@ -7,7 +7,7 @@ bindings over a module, its frames and the gates it decided
 
 Source: [`src/front/comptime/scope.mach`](../../../../src/front/comptime/scope.mach)
 
-Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.capability`](capability.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.value`](value.md), [`mach.target.facts`](../../target/facts.md), [`mach.type.query.extent`](../../type/query/extent.md).
+Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../../base/intern.md), [`mach.base.source`](../../base/source.md), [`mach.front.ast.id`](../ast/id.md), [`mach.front.comptime.capability`](capability.md), [`mach.front.comptime.failure`](failure.md), [`mach.front.comptime.value`](value.md), [`mach.target.facts`](../../target/facts.md), [`mach.type.query.extent`](../../type/query/extent.md), [`mach.type.remap`](../../type/remap.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -26,6 +26,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`build_facts`](#build_facts) | the build facts of a build that names no project, artifact or target entry |
 | [`bindings_init`](#bindings_init) | empty bindings that grow from `alloc` |
 | [`bindings_dnit`](#bindings_dnit) | release a binding list |
+| [`bindings_remap`](#bindings_remap) | the ids `b` holds rewritten to where a merge put them |
 | [`bindings_copy`](#bindings_copy) | an owned copy of `b` from `alloc`, which reads as `b` does |
 | [`lowering_over`](#lowering_over) | a lowering scope over the description `env` that reads the bindings the load, resolve and sema made, and binds its own from `alloc` |
 | [`environment`](#environment) | the description of the build and the module the scope evaluates in |
@@ -34,7 +35,7 @@ Uses types from [`mach.base.fail`](../../base/fail.md), [`mach.base.intern`](../
 | [`lowering_prepare`](#lowering_prepare) | make or bring up to date the scope lowering binds a module's constants in, over what the module's load scope `load`, its resolution and its typing bound, nil where there is none |
 | [`layer_set`](#layer_set) | read the bindings `b` an earlier stage made, beneath the scope's own |
 | [`layer_at`](#layer_at) | the bindings of the earlier stage `stage` the scope reads, nil where it reads none |
-| [`reader_init`](#reader_init) | a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in another stage's or another module's scope without writing to it |
+| [`reader_init`](#reader_init) | a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in another stage's or another module's scope without writing to it, so threads may each read one scope through their own |
 | [`note_bin_read`](#note_bin_read) | note that the scope's evaluation read the `$bin` fact `which`, a BIN_READ_ value |
 | [`bin_reads`](#bin_reads) | the `$bin` facts the module's evaluation read in the scope's own stage and every stage below it |
 | [`publish`](#publish) | hand the bindings the scope's stage made to its product |
@@ -296,6 +297,20 @@ pub fun bindings_dnit(b: *Bindings)
 
 release a binding list. a nil list, or one never made, holds nothing
 
+### bindings_remap
+
+```mach
+pub fun bindings_remap(b: *Bindings, r: *mach.type.remap.Remap) err[mach.base.fail.Fail]
+```
+
+the ids `b` holds rewritten to where a merge put them
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the bindings |
+| `r` | where the merged layer's ids landed |
+| **returns** | ok, or the refused allocation, after which the bindings are only released |
+
 ### bindings_copy
 
 ```mach
@@ -375,11 +390,19 @@ the bindings of the earlier stage `stage` the scope reads, nil where it reads no
 ### reader_init
 
 ```mach
-pub fun reader_init(c: *ComptimeCtx) ComptimeCtx
+pub fun reader_init(c: *ComptimeCtx, alloc: *std.allocator.Allocator, laying: *mach.type.query.extent.Laying) ComptimeCtx
 ```
 
 a scope that reads everything `c` reads and binds, with nothing of its own, for evaluating in
-another stage's or another module's scope without writing to it
+another stage's or another module's scope without writing to it, so threads may each read one scope
+through their own
+
+| Parameter | |
+| :--- | :--- |
+| `c` | the scope to read |
+| `alloc` | what the reader binds and evaluates with |
+| `laying` | how it lays types out, nil where the build opened no target |
+| **returns** | the reader, released with `dnit` |
 
 ### note_bin_read
 

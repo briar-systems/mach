@@ -90,9 +90,28 @@ pub val TYPED_EXPORTS: query.Kind = query.Kind{
     finalize: surface_finalize, equal: surface_equal
 };
 
+# how a computation on the operation's thread reads products: each acquired in the open operation
+# ---
+# p:   the project, which outlives the reads
+# ret: the reads
+pub fun owner_reads(p: *project.Project) query.Reads {
+    ret query.Reads{ctx: p::ptr, read: product_get};
+}
+
+fun product_get(raw: ptr, kind: *query.Kind, key: u64) res[query.QueryView, fail.Fail] {
+    val p: *project.Project = raw::*project.Project;
+    ret query.get[project.Project](?p.queries, p, kind, key);
+}
+
 # a module's parse in the open operation
 pub fun parse(p: *project.Project, m: *project.ModuleEntry) res[ParsedModule, fail.Fail] {
-    val res_acquired: res[query.QueryView, fail.Fail] = query.get[project.Project](?p.queries, p, ?PARSE, base_source.file_index(m.file_id)::u64);
+    var reads: query.Reads = owner_reads(p);
+    ret parse_read(?reads, m);
+}
+
+# a module's parse as `reads` reads it
+fun parse_read(reads: *query.Reads, m: *project.ModuleEntry) res[ParsedModule, fail.Fail] {
+    val res_acquired: res[query.QueryView, fail.Fail] = reads.read(reads.ctx, ?PARSE, base_source.file_index(m.file_id)::u64);
     if (sel res_acquired.err) { ret res[ParsedModule, fail.Fail].err{res_acquired.err}; }
     val view: query.QueryView = res_acquired.ok;
     if (view.value == nil || view.value_len::usize < $size_of(ParsedModule)) { ret res[ParsedModule, fail.Fail].err{fail.message("parse query produced no syntax tree")}; }
@@ -103,7 +122,13 @@ pub fun parse(p: *project.Project, m: *project.ModuleEntry) res[ParsedModule, fa
 
 # a module's resolution in the open operation
 pub fun resolution(p: *project.Project, m: *project.ModuleEntry) res[*resolve.ResolveResult, fail.Fail] {
-    val res_acquired: res[query.QueryView, fail.Fail] = query.get[project.Project](?p.queries, p, ?RESOLVE, module.stable_index(m.stable_id)::u64);
+    var reads: query.Reads = owner_reads(p);
+    ret resolution_read(?reads, m);
+}
+
+# a module's resolution as `reads` reads it
+fun resolution_read(reads: *query.Reads, m: *project.ModuleEntry) res[*resolve.ResolveResult, fail.Fail] {
+    val res_acquired: res[query.QueryView, fail.Fail] = reads.read(reads.ctx, ?RESOLVE, module.stable_index(m.stable_id)::u64);
     if (sel res_acquired.err) { ret res[*resolve.ResolveResult, fail.Fail].err{res_acquired.err}; }
     val rr: *resolve.ResolveResult = codec.resolve_handle_decode(res_acquired.ok);
     if (rr == nil) { ret res[*resolve.ResolveResult, fail.Fail].err{fail.message("resolve query produced no result")}; }
@@ -190,18 +215,23 @@ pub rec ParsedModule {
     status: report_phase.PhaseStatus;
 }
 
-fun parsed_definition(ctx: ptr, mid: module.ModuleId) res[resolve.ParsedDefinition, fail.Fail] {
-    val p: *project.Project = ctx::*project.Project;
+fun parsed_definition(p: *project.Project, mid: module.ModuleId) res[resolve.ParsedDefinition, fail.Fail] {
+    var reads: query.Reads = owner_reads(p);
+    ret parsed_definition_read(p, ?p.s.stores, ?reads, mid);
+}
+
+# the syntax of module `mid` as `reads` reads it, with who owns the types it declares
+fun parsed_definition_read(p: *project.Project, s: *stores.Stores, reads: *query.Reads, mid: module.ModuleId) res[resolve.ParsedDefinition, fail.Fail] {
     if (p == nil || module.is_nil(mid) || mid::u32 >= project.module_count(p)) {
         ret res[resolve.ParsedDefinition, fail.Fail].err{fail.message("parsed definition module is not in the active project")};
     }
     val m:            *project.ModuleEntry         = project.module_at(p, mid::u32);
     val file_id:      base_source.FileId           = m.file_id;
-    val res_acquired: res[ParsedModule, fail.Fail] = parse(p, m);
+    val res_acquired: res[ParsedModule, fail.Fail] = parse_read(reads, m);
     if (sel res_acquired.err) { ret res[resolve.ParsedDefinition, fail.Fail].err{res_acquired.err}; }
     val a:      *ast.Ast                 = res_acquired.ok.a;
     val status: report_phase.PhaseStatus = res_acquired.ok.status;
-    ret res[resolve.ParsedDefinition, fail.Fail].ok{resolve.ParsedDefinition{a: a, status: status, owner: resolve.type_owner(?p.s.stores, mid, file_id), incarnation: a.incarnation}};
+    ret res[resolve.ParsedDefinition, fail.Fail].ok{resolve.ParsedDefinition{a: a, status: status, owner: resolve.type_owner(s, mid, file_id), incarnation: a.incarnation}};
 }
 
 # PARSE: the syntax tree of the file keyed `key`, taken from the read-ahead where that parsed it already
@@ -504,32 +534,72 @@ fun pointer_output(alloc: *A.Allocator, owned: ptr) res[query.QueryOutput, fail.
 
 # a module's definition as far as a phase reads it, through the products of this operation
 pub fun read_definition(raw: ptr, mid: module.ModuleId, phase: sema_product.DefinitionPhase) res[sema_product.Definition, fail.Fail] {
-    val p:          *project.Project                         = raw::*project.Project;
-    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(raw, mid);
+    val p:           *project.Project                        = raw::*project.Project;
+    var reads:       query.Reads                             = owner_reads(p);
+    val res_untyped: res[sema_product.Definition, fail.Fail] = definition_read(p, ?p.s.stores, ?reads, mid, phase);
+    if (sel res_untyped.err)                    { ret res_untyped; }
+    if (phase != sema_product.DEFINITION_TYPED) { ret res_untyped; }
+
+    var result:       sema_product.Definition                  = res_untyped.ok;
+    val res_acquired: res[*sema_product.SemaResult, fail.Fail] = acquire_sema(p, mid);
+    if (sel res_acquired.err) { ret res[sema_product.Definition, fail.Fail].err{res_acquired.err}; }
+    result.sr = res_acquired.ok;
+    val res_scoped: res[*comptime_scope.ComptimeCtx, fail.Fail] = lower_scope_for(project.module_at(p, mid::u32), result.parsed.a, result.rr, result.sr);
+    if (sel res_scoped.err) { ret res[sema_product.Definition, fail.Fail].err{res_scoped.err}; }
+    result.ctx = res_scoped.ok;
+    ret res[sema_product.Definition, fail.Fail].ok{result};
+}
+
+# a module's definition as `reads` reads it, up to its signature: one asked for typed comes without
+# its typing and the scope its constants are read in
+# ---
+# p:     the project
+# s:     the stores the reader works
+# reads: reads the products
+# mid:   the module
+# phase: how far it is read
+# ret:   the definition, which the products own, or the failure of a read
+pub fun definition_read(p: *project.Project, s: *stores.Stores, reads: *query.Reads, mid: module.ModuleId,
+    phase: sema_product.DefinitionPhase) res[sema_product.Definition, fail.Fail] {
+    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition_read(p, s, reads, mid);
     if (sel res_parsed.err) { ret res[sema_product.Definition, fail.Fail].err{res_parsed.err}; }
     var result: sema_product.Definition = sema_product.Definition{
         parsed: res_parsed.ok, origin: mid, attributes: ?project.module_at(p, mid::u32).load.ctx
     };
     if (phase >= sema_product.DEFINITION_RESOLVED) {
-        val err_viewed: err[fail.Fail] = depend_load_view(p, project.module_at(p, mid::u32));
-        if (sel err_viewed.err) { ret res[sema_product.Definition, fail.Fail].err{err_viewed.err}; }
-        val res_acquired: res[*resolve.ResolveResult, fail.Fail] = resolution(p, project.module_at(p, mid::u32));
+        val res_viewed: res[query.QueryView, fail.Fail] = reads.read(reads.ctx, ?LOAD_VIEW, module.stable_index(project.module_at(p, mid::u32).stable_id)::u64);
+        if (sel res_viewed.err) { ret res[sema_product.Definition, fail.Fail].err{res_viewed.err}; }
+        val res_acquired: res[*resolve.ResolveResult, fail.Fail] = resolution_read(reads, project.module_at(p, mid::u32));
         if (sel res_acquired.err) { ret res[sema_product.Definition, fail.Fail].err{res_acquired.err}; }
         result.rr = res_acquired.ok;
     }
     if (phase >= sema_product.DEFINITION_SIGNED) {
-        val res_acquired: res[*sema_product.Signature, fail.Fail] = signature(p, mid);
+        val res_acquired: res[*sema_product.Signature, fail.Fail] = signature_read(p, reads, mid);
         if (sel res_acquired.err) { ret res[sema_product.Definition, fail.Fail].err{res_acquired.err}; }
         result.signature = res_acquired.ok;
     }
-    if (phase == sema_product.DEFINITION_TYPED) {
-        val res_acquired: res[*sema_product.SemaResult, fail.Fail] = acquire_sema(p, mid);
-        if (sel res_acquired.err) { ret res[sema_product.Definition, fail.Fail].err{res_acquired.err}; }
-        result.sr = res_acquired.ok;
-        val res_scoped: res[*comptime_scope.ComptimeCtx, fail.Fail] = lower_scope_for(project.module_at(p, mid::u32), res_parsed.ok.a, result.rr, result.sr);
-        if (sel res_scoped.err) { ret res[sema_product.Definition, fail.Fail].err{res_scoped.err}; }
-        result.ctx = res_scoped.ok;
-    }
+    ret res[sema_product.Definition, fail.Fail].ok{result};
+}
+
+# a module's whole definition as `reads` reads it, off the operation's thread. the owner read it typed in
+# this operation already, which brought the scope its constants are read in up to date
+# ---
+# p:     the project
+# s:     the stores the reader works
+# reads: reads the products
+# mid:   the module
+# ret:   the definition, which the products own, or the failure of a read
+pub fun typed_definition_read(p: *project.Project, s: *stores.Stores, reads: *query.Reads, mid: module.ModuleId) res[sema_product.Definition, fail.Fail] {
+    val res_untyped: res[sema_product.Definition, fail.Fail] = definition_read(p, s, reads, mid, sema_product.DEFINITION_TYPED);
+    if (sel res_untyped.err) { ret res_untyped; }
+    val res_kept: res[*sema_product.SemaResult, fail.Fail] = kept_sema_read(p, s, reads, mid);
+    if (sel res_kept.err) { ret res[sema_product.Definition, fail.Fail].err{res_kept.err}; }
+    val m: *project.ModuleEntry = project.module_at(p, mid::u32);
+    if (!m.lower_scoped) { ret res[sema_product.Definition, fail.Fail].err{fail.message("typing: a module's scope was read before it was made")}; }
+
+    var result: sema_product.Definition = res_untyped.ok;
+    result.sr  = res_kept.ok;
+    result.ctx = ?m.lower_scope;
     ret res[sema_product.Definition, fail.Fail].ok{result};
 }
 
@@ -564,7 +634,7 @@ fun resolve_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, 
     val mid:    module.ModuleId       = module.module_id_for_stable(s.stores.modules, stable);
     if (module.is_nil(mid)) { ret res[query.QueryOutput, fail.Fail].err{fail.message("resolve: the stable id is not loaded this build")}; }
     val m:          *project.ModuleEntry                     = project.module_at(p, mid::u32);
-    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p::ptr, mid);
+    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p, mid);
     if (sel res_parsed.err) { ret res[query.QueryOutput, fail.Fail].err{res_parsed.err}; }
     val a:          *ast.Ast       = res_parsed.ok.a;
     val err_depend: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?context.TARGET, 0);
@@ -660,11 +730,17 @@ fun sema_kept(s: *stores.Stores, res_acquired: res[query.QueryView, fail.Fail]) 
 
 # a module's signature in the open operation
 pub fun signature(p: *project.Project, mid: module.ModuleId) res[*sema_product.Signature, fail.Fail] {
+    var reads: query.Reads = owner_reads(p);
+    ret signature_read(p, ?reads, mid);
+}
+
+# the signature of module `mid` as `reads` reads it
+fun signature_read(p: *project.Project, reads: *query.Reads, mid: module.ModuleId) res[*sema_product.Signature, fail.Fail] {
     if (module.is_nil(mid) || mid::u32 >= project.module_count(p)) {
         ret res[*sema_product.Signature, fail.Fail].err{fail.message("signature module is not in the active project")};
     }
     val stable:       module.StableModuleId           = project.module_at(p, mid::u32).stable_id;
-    val res_acquired: res[query.QueryView, fail.Fail] = query.get[project.Project](?p.queries, p, ?SIGNATURE, module.stable_index(stable)::u64);
+    val res_acquired: res[query.QueryView, fail.Fail] = reads.read(reads.ctx, ?SIGNATURE, module.stable_index(stable)::u64);
     if (sel res_acquired.err) { ret res[*sema_product.Signature, fail.Fail].err{res_acquired.err}; }
     ret res[*sema_product.Signature, fail.Fail].ok{signature_handle_decode(res_acquired.ok)};
 }
@@ -695,7 +771,7 @@ fun read_values(raw: ptr, mid: module.ModuleId) res[*interface.Interface, fail.F
 fun signatures_type(p: *project.Project, mid: module.ModuleId, diags: *diagnostic.DiagnosticStore) res[Signed, fail.Fail] {
     val s:          *session.Session                         = p.s;
     val m:          *project.ModuleEntry                     = project.module_at(p, mid::u32);
-    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p::ptr, mid);
+    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p, mid);
     if (sel res_parsed.err) { ret res[Signed, fail.Fail].err{res_parsed.err}; }
     # whatever asked for it, the module's front end runs: the build reads its typing and presents
     # its own reports from here on, not its record's
@@ -797,7 +873,7 @@ fun open_keep(m: *project.ModuleEntry, open: *sema_module.Open) {
 }
 
 # the typing kept of module `m`, its caller's from here on, nil when none is
-fun open_take(m: *project.ModuleEntry) *sema_module.Open {
+pub fun open_take(m: *project.ModuleEntry) *sema_module.Open {
     val open: *sema_module.Open = m.open::*sema_module.Open;
     m.open = nil;
     ret open;
@@ -823,17 +899,22 @@ fun open_ready(p: *project.Project, mid: module.ModuleId, diags: *diagnostic.Dia
     ret res[*sema_module.Open, fail.Fail].ok{signed.open};
 }
 
-# SEMA: the typing of the module keyed `key`, instances apart
+# SEMA: the typing of the module keyed `key`, instances apart. one a typing pass prepares stops at its
+# bodies, which the pass has typed on a thread, and holds no typing until `sema_fill`
 fun sema_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, diags: *diagnostic.DiagnosticStore) res[query.QueryOutput, fail.Fail] {
     val p:   *project.Project = raw::*project.Project;
     val s:   *session.Session = p.s;
     val mid: module.ModuleId  = module.module_id_for_stable(s.stores.modules, key::u32::module.StableModuleId);
     if (module.is_nil(mid)) { ret res[query.QueryOutput, fail.Fail].err{fail.message("sema: the stable id is not loaded this build")}; }
-    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p::ptr, mid);
+    val res_parsed: res[resolve.ParsedDefinition, fail.Fail] = parsed_definition(p, mid);
     if (sel res_parsed.err) { ret res[query.QueryOutput, fail.Fail].err{res_parsed.err}; }
     val res_open: res[*sema_module.Open, fail.Fail] = open_ready(p, mid, diags);
     if (sel res_open.err) { ret res[query.QueryOutput, fail.Fail].err{res_open.err}; }
     val open: *sema_module.Open = res_open.ok;
+    if (query.preparing(?s.queries, ?SEMA, key)) {
+        open_keep(project.module_at(p, mid::u32), open);
+        ret pointer_output(alloc, nil);
+    }
     fin { sema_module.open_dnit(open); }
 
     val res_typed: res[sema_product.SemaResult, fail.Fail] = sema_module.bodies(open, ?s.stores, p.back.laying);
@@ -858,8 +939,34 @@ fun sema_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, dia
     ret sema_handle_encode(alloc, box);
 }
 
+# the typing of a prepared SEMA put in it, which owns it from then on
+# ---
+# p:        the project
+# m:        the module
+# prepared: its SEMA, prepared and not yet completed
+# result:   its typing, as its bodies gave it. moved out of on success alone
+# ret:      ok, or the failure to read its parse or to hold the typing
+pub fun sema_fill(p: *project.Project, m: *project.ModuleEntry, prepared: query.PreparedQuery, result: *sema_product.SemaResult) err[fail.Fail] {
+    val db:         *query.QueryDb               = ?p.s.queries;
+    val res_parsed: res[ParsedModule, fail.Fail] = parse(p, m);
+    if (sel res_parsed.err) { ret err[fail.Fail].err{res_parsed.err}; }
+    val res_viewed: res[query.QueryView, fail.Fail] = query.prepared_view(db, prepared);
+    if (sel res_viewed.err) { ret err[fail.Fail].err{res_viewed.err}; }
+    val res_boxed: res[*sema_product.SemaResult, A.Error] = A.allocate[sema_product.SemaResult](db.a, 1);
+    if (sel res_boxed.err) { ret err[fail.Fail].err{fail.refused(res_boxed.err)}; }
+
+    # a rejected parse still types, as the recovered tree is for, and the product carries the rejection
+    @res_boxed.ok = @result;
+    report_phase.merge(?res_boxed.ok.status, res_parsed.ok.status);
+    val slot: *ptr = codec.handle_bytes(res_viewed.ok.value, res_viewed.ok.value_len, $size_of(ptr))::ptr::*ptr;
+    slot[0] = res_boxed.ok::ptr;
+    ret err[fail.Fail].ok{};
+}
+
 fun sema_finalize(value: *u8, value_len: u32, alloc: *A.Allocator) {
     val r: *sema_product.SemaResult = sema_handle_decode(query.QueryView{value: value, value_len: value_len});
+    # one cancelled before it was filled
+    if (r == nil) { ret; }
     sema_product.result_dnit(r);
     A.deallocate[sema_product.SemaResult](alloc, r, 1::usize);
 }
@@ -907,25 +1014,32 @@ fun imports_acquire(p: *project.Project, m: *project.ModuleEntry, deps: *sema_pr
 # the typed surface of the module `owner` as a reader of another module sees it, through the products
 # of this operation: none for one the build does not hold or the load gated out of it
 fun read_surface(raw: ptr, owner: module.StableModuleId) res[opt[*sema_product.ModuleSema], fail.Fail] {
-    val p:   *project.Project = raw::*project.Project;
-    val mid: module.ModuleId  = module.module_id_for_stable(p.s.stores.modules, owner);
+    val p:     *project.Project = raw::*project.Project;
+    var reads: query.Reads      = owner_reads(p);
+    ret surface_read(p, ?p.s.stores, ?reads, owner);
+}
+
+# the typed surface of the module `owner` as `reads` reads it, its field graph installed in the type
+# table of `s`, the stores the reader works: none for a module `read_surface` has none for
+pub fun surface_read(p: *project.Project, s: *stores.Stores, reads: *query.Reads, owner: module.StableModuleId) res[opt[*sema_product.ModuleSema], fail.Fail] {
+    val mid: module.ModuleId = module.module_id_for_stable(p.s.stores.modules, owner);
     if (module.is_nil(mid) || mid::u32 >= project.module_count(p) || project.module_at(p, mid::u32).load.gated) {
         ret res[opt[*sema_product.ModuleSema], fail.Fail].ok{opt[*sema_product.ModuleSema].none{}};
     }
-    val res_surface: res[*sema_product.ModuleSema, fail.Fail] = typed_surface_of(p, mid);
+    val res_surface: res[*sema_product.ModuleSema, fail.Fail] = typed_surface_read(p, s, reads, mid);
     if (sel res_surface.err) { ret res[opt[*sema_product.ModuleSema], fail.Fail].err{res_surface.err}; }
     ret res[opt[*sema_product.ModuleSema], fail.Fail].ok{opt[*sema_product.ModuleSema].some{res_surface.ok}};
 }
 
-# a module's typed surface, shared by every importer, its field graph installed in the projection
-# on each read
-fun typed_surface_of(p: *project.Project, mid: module.ModuleId) res[*sema_product.ModuleSema, fail.Fail] {
+# a module's typed surface, shared by every importer, its field graph installed in the type table of
+# `s` on each read
+fun typed_surface_read(p: *project.Project, s: *stores.Stores, reads: *query.Reads, mid: module.ModuleId) res[*sema_product.ModuleSema, fail.Fail] {
     if (module.is_nil(mid) || mid::u32 >= project.module_count(p)) { ret res[*sema_product.ModuleSema, fail.Fail].err{fail.message("typed surface module is not loaded")}; }
     val m:            *project.ModuleEntry            = project.module_at(p, mid::u32);
-    val res_acquired: res[query.QueryView, fail.Fail] = query.get[project.Project](?p.queries, p, ?TYPED_EXPORTS, module.stable_index(m.stable_id)::u64);
+    val res_acquired: res[query.QueryView, fail.Fail] = reads.read(reads.ctx, ?TYPED_EXPORTS, module.stable_index(m.stable_id)::u64);
     if (sel res_acquired.err) { ret res[*sema_product.ModuleSema, fail.Fail].err{res_acquired.err}; }
     val surface:       *sema_product.ModuleSema = surface_handle_decode(res_acquired.ok);
-    val err_installed: err[fail.Fail]           = sema_fields.install(?p.s.stores, ?surface.graph);
+    val err_installed: err[fail.Fail]           = sema_fields.install(s, ?surface.graph);
     if (sel err_installed.err) { ret res[*sema_product.ModuleSema, fail.Fail].err{err_installed.err}; }
     ret res[*sema_product.ModuleSema, fail.Fail].ok{surface};
 }
@@ -1145,18 +1259,20 @@ fun typed_exports_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Alloc
 # declaring a type its arguments or pack name, whose fields the body may reach with no name for them
 # ---
 # p:    the project
+# s:    the stores the typing works, whose allocator lists what it reads
+# from: how the typing reads other modules
 # item: the instance
 # ret:  the readers, released with `mach.front.sema.product.deps_dnit`, or the failure of a read
-pub fun instance_deps(p: *project.Project, item: *sema_instance.Instance) res[sema_product.SemaDeps, fail.Fail] {
+pub fun instance_deps(p: *project.Project, s: *stores.Stores, from: sema_product.Source, item: *sema_instance.Instance) res[sema_product.SemaDeps, fail.Fail] {
     if (module.is_nil(item.origin) || item.origin::u32 >= project.module_count(p)) {
         ret res[sema_product.SemaDeps, fail.Fail].err{fail.message("instance typing: the declaring module is not loaded")};
     }
-    var owners: collections_vector.Vector[module.ModuleId] = collections_vector.init[module.ModuleId](p.s.alloc);
+    var owners: collections_vector.Vector[module.ModuleId] = collections_vector.init[module.ModuleId](s.alloc);
     fin { collections_vector.dnit[module.ModuleId](?owners); }
-    val err_named: err[fail.Fail] = sema_instance.reads(p.s.stores.modules, p.s.stores.types, item, ?owners);
+    val err_named: err[fail.Fail] = sema_instance.reads(s.modules, s.types, item, ?owners);
     if (sel err_named.err) { ret res[sema_product.SemaDeps, fail.Fail].err{err_named.err}; }
 
-    var deps: sema_product.SemaDeps = sema_product.deps_init(owner_source(p), p.s.alloc);
+    var deps: sema_product.SemaDeps = sema_product.deps_init(from, s.alloc);
     # the declaring module comes first, and is read by its definition
     var k: usize = 1;
     for (k < owners.len) {
