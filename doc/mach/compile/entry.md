@@ -59,6 +59,7 @@ pub rec EntryRequest {
     source_count: usize;
     target:       str;
     narrowing:    Narrowing;
+    native:       bool;
     optimize:     bool;
     debug:        bool;
     checks:       opt[bool];
@@ -76,6 +77,7 @@ what the command line states of an entry build
 | `source_count` | `usize` | length of `sources` |
 | `target` | `str` | the `-t` spelling, nil for the host's system and architecture |
 | `narrowing` | `Narrowing` | the flags that narrow the target |
+| `native` | `bool` | the build adds what this machine's processor has to the target, so the target starts from its system's floor, which every machine it runs on has |
 | `optimize` | `bool` | the build runs the optimization pass set |
 | `debug` | `bool` | the build emits debug information |
 | `checks` | `opt[bool]` | whether the build emits the run-time checks, none to follow optimize |

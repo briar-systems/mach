@@ -17,6 +17,7 @@ Source: [`src/target/baseline.mach`](../../../src/target/baseline.mach)
 
 | Functions | |
 | :--- | :--- |
+| [`preferred`](#preferred) | the instruction set a new project and a build of one file state for a target that names none, nil to leave it to the system's floor |
 | [`spells`](#spells) | whether masc's catalog for mink's architecture `arch` spells a selection, as riscv's isa strings do, so a target of it takes a `baseline` |
 | [`entered_by`](#entered_by) | mink's architecture of the first instruction set whose masc catalog reads `spelling` as a selection its architecture enters, nil when none does, as an isa written as the selection it meant names its architecture |
 | [`named_at`](#named_at) | the instruction set at `i` that a target spelled `s` names, none past the last: mink's choices first, its host's floor marked as the default and then its family's grammar base and levels for the architecture, then each level of masc's catalog for the architecture that the architecture enters and mink did not name |
@@ -44,6 +45,15 @@ masc's answer on a selection an `asm` head names
 | `note` | `str` | what to write instead, nil for none |
 
 ## Functions
+
+### preferred
+
+```mach
+pub fun preferred(s: mink.catalog.target.Spec) str
+```
+
+the instruction set a new project and a build of one file state for a target that names none, nil
+to leave it to the system's floor
 
 ### spells
 
