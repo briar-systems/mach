@@ -16,7 +16,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.float`](../base
 | [`Listed`](#listed) | `rec` | the size and alignment of a `va_list` |
 | [`Registers`](#registers) | `rec` | the vector registers a vector aligns to: `narrow` the narrowest and `widest` the widest the build meets, in bits |
 | [`Nans`](#nans) | `rec` | the nan a target's float operations return in each of mirl's formats, by the format's row, as mirl's folder reads it |
-| [`Facts`](#facts) | `rec` | what a program may ask of its target while it compiles: the tag ids, the extents of its primitives and vectors, the selection its extensions are read against, what a float operation makes of a NaN, and whether its functions take `asm`, as mirl's capabilities of the target state it |
+| [`Facts`](#facts) | `rec` | what a program may ask of its target while it compiles: the tag ids, the extents of its primitives and vectors, the selection its extensions are read against and the one its system's floor holds, what a float operation makes of a NaN, and whether its functions take `asm`, as mirl's capabilities of the target state it |
 
 | Functions | |
 | :--- | :--- |
@@ -100,6 +100,7 @@ pub rec Facts {
     vector_bits:   u32;
     register_bits: u32;
     selected:      mach.target.resolved.Selected;
+    floor:         mach.target.resolved.Selected;
     has_assembly:  bool;
     # whether a pointer is an address, or on a logical target a reference to a declared type
     flat_addressing: bool;
@@ -129,7 +130,7 @@ pub rec Facts {
 
 what a program may ask of its target while it compiles: the tag ids, the
 extents of its primitives and vectors, the selection its extensions are read
-against, what a float operation makes of a NaN, and whether its functions take `asm`,
+against and the one its system's floor holds, what a float operation makes of a NaN, and whether its functions take `asm`,
 as mirl's capabilities of the target state it
 
 ## Functions

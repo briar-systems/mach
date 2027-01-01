@@ -82,6 +82,7 @@ pub rec Target {
     facts:         *str;
     fact_count:    u32;
     selected:      Selected;
+    floor:         Selected;
     code_model:    opt[*CodeModel];
     output:        opt[*mink.catalog.output.Kind];
     base:          u64;
@@ -100,6 +101,7 @@ a target mink resolved and masc checked
 | `facts` | `*str` | the optional facts of its host the target declares its consumer holds, by name, owned as `added` is |
 | `fact_count` | `u32` | how many |
 | `selected` | `Selected` | masc's closed selection of the instruction set with what the target adds |
+| `floor` | `Selected` | masc's closed selection of the instruction set every machine the target's system runs on has, as mink states it. empty where mink states none |
 | `code_model` | `opt[*CodeModel]` | the code model the narrowing names, none where the target takes its host's default, which mirl reads as unpicked |
 | `output` | `opt[*mink.catalog.output.Kind]` | the output kind of the artifact under build, which mirl's address model reads: a shared object's exported definitions another image may preempt. none where no artifact selected the target |
 | `base` | `u64` | the image base the manifest states, 0 for none |

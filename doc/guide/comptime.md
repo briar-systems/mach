@@ -25,6 +25,7 @@ A read is a constant. The roots are `$mach` for the compiler and the build, `$pr
 | `$mach.build.pointer_width` | The size of a pointer in bytes |
 | `$mach.build.pie` | 1 when the build is position independent |
 | `$mach.build.ext.<name>` | 1 when the target selects that instruction-set extension |
+| `$mach.build.floor.<name>` | 1 when every machine the target's system runs on has it |
 | `$mach.version` | The compiler's version string. `.major`, `.minor` and `.patch` are integers |
 | `$mach.project.id`, `$mach.project.version` | The project that owns this module |
 | `$mach.source.file`, `.line`, `.module` | Where the read is written |
