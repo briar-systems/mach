@@ -154,15 +154,16 @@ or to `src/editor.mach`:
 python3 test/lsp/protocol.py a
 ```
 
-CI builds the compiler from the seed release on one linux runner, and one linux
-runner per host cross-compiles it for that host. Each host rebuilds its own, which
-must come out the same byte for byte, then runs the unit tests and the corpus with
-`--native`, in two shards side by side.
-Linux runners share the corpus's `--foreign` side, with qemu and wasmtime, and
-the `wasi-wasm32` compiler builds for every target. A pull request runs the linux
-hosts at the debug profile, and the merge queue all six hosts, at release when no
-tag names the version yet. A release publishes the compilers the queue tested on
-that commit, and tests them itself only when the queue has not. CI does not run the language server's suite.
+CI builds the compiler from the seed release on one linux runner. A pull request
+tests that compiler on `linux-x86_64`, built at the release profile with its run-time
+checks on. A release, which is a commit in the merge queue whose version no tag names
+yet, cross-compiles a compiler for each of the six hosts and tests it there. Each host
+rebuilds its compiler, which must come out the same byte for byte, then runs the unit
+tests and the corpus with `--native`. For a release, a linux runner also takes the
+corpus's `--foreign` side, with qemu and wasmtime, and the `wasi-wasm32` compiler builds
+for every target. Publishing takes the compilers the queue tested on that commit, and
+tests them itself only when the queue has not. CI does not run the language server's
+suite.
 
 The tree is canonical: `mach fmt .` must leave it unchanged before a pull
 request is opened (`mach fmt --check .` reports what differs).
@@ -220,7 +221,7 @@ For example, `chore: update dependencies`.
 - Link the issue with `Closes #N`.
 - Leave `CHANGELOG.md` alone. The changelog is written from the merged
   commits when a release is cut.
-- Say briefly what changed. The windows and darwin hosts run in the merge queue,
+- Say briefly what changed. The windows and darwin hosts run for a release,
   and earlier when the CI workflow is dispatched on the branch, which is worth
   doing for a windows or darwin change. What CI leaves out is local, see
   [Local checks](#local-checks).
