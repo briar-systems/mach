@@ -531,11 +531,13 @@ assumes what the manifest declares.
 
 ### What mach init selects
 
-`mach init` writes `isa = "x86-64-v3"` for `linux-x86_64`, the level with AVX2, BMI2 and FMA.
+`mach init` writes `isa = "x86-64-v3"` for `linux-x86_64` and `windows-x86_64`, the level with
+AVX2, BMI2 and FMA.
 Intel's processors have it from Haswell (2013) on, except some Pentium, Celeron and Atom models,
 and AMD's from Excavator (2015) on. A program built so does not run on an older one, and
 [says so](#the-check-at-start-up). To leave none out, delete the line: the target then takes its
-system's floor, the original x86-64. `x86-64-v2` lies between the two and asks for SSE4.2.
+system's floor, which is the original x86-64 on linux, and that with CMPXCHG16B and SSE4.1 on
+windows. `x86-64-v2` lies between the floor and v3 and asks for SSE4.2.
 A library meant for programs of another language on older processors should drop the line, since
 nothing checks the processor for it.
 
@@ -563,17 +565,17 @@ for are never added. What is left out is listed in the modules of `std.system.cp
 
 ### The check at start-up
 
-A linux program that uses `std.runtime` and selects an extension past what every such machine has
-asks the processor for it before anything else runs. One that lacks it ends with status 126 and
-says why:
+A linux, darwin or x86_64 windows program that uses `std.runtime` and selects an extension past
+what every such machine has asks the processor for it before anything else runs. One that lacks it
+ends with status 126 and says why:
 
 ```
 this program needs an x86-64-v3 processor, and this one lacks fma, movbe, xsave, osxsave, avx, f16c, bmi1, avx2, bmi2, lzcnt
 ```
 
 A build that selects nothing past the system's floor carries no check. Neither does a program
-without `std.runtime`, or one for another system, which stops at the first instruction the
-processor does not have. A library carries none either, static or shared. The check is the
+without `std.runtime`, or one for aarch64 windows or another system, which stops at the first
+instruction the processor does not have. A library carries none either, static or shared. The check is the
 program's, and a mach library linked into a program of another language is not checked at all, as
 `std.runtime` does not start that program. The extensions `--native` never adds are not checked
 either, so a target that selects one by name has to ask for it itself.

@@ -81,7 +81,7 @@ fun main(argc: i64, argv: **u8) i64 {
 > [!NOTE]
 > `mach run .` does not build first. Run `mach build .` after every change.
 
-A new project's `linux-x86_64` target states `isa = "x86-64-v3"`, which leaves out processors without AVX2, most from before 2013. A program started on one says what it lacks. To run on every x86-64 processor, [delete the line](doc/language/manifest.md#what-mach-init-selects).
+A new project's `linux-x86_64` and `windows-x86_64` targets state `isa = "x86-64-v3"`, which leaves out processors without AVX2, most from before 2013. A program started on one says what it lacks. To run on every x86-64 processor the system supports, [delete the line](doc/language/manifest.md#what-mach-init-selects).
 
 ## Documentation
 
