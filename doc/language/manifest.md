@@ -559,8 +559,10 @@ this program needs an x86-64-v3 processor, and this one lacks fma, movbe, xsave,
 ```
 
 A build that selects nothing past the system's floor carries no check. Neither does a program
-without `std.runtime`, a shared library, or a program for another system, which stops at the first
-instruction the processor does not have. The extensions `--native` never adds are not checked
+without `std.runtime`, or one for another system, which stops at the first instruction the
+processor does not have. A library carries none either, static or shared. The check is the
+program's, and a mach library linked into a program of another language is not checked at all, as
+`std.runtime` does not start that program. The extensions `--native` never adds are not checked
 either, so a target that selects one by name has to ask for it itself.
 
 ### Declared facts
