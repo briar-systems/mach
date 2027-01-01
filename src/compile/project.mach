@@ -23,6 +23,7 @@ use std.types.string.str_is_empty;
 use A: std.allocator;
 #[testing]
 use T: std.allocator.testing;
+use std.collections.map;
 
 use mach.base.diagnostic;
 use diagnostic_kind: mach.base.diagnostic.kind;
@@ -339,12 +340,15 @@ pub rec ArtifactEntry {
 # placed:   the digest of its own template source and of where each token of it is, all zero in a build with no debug
 #           information
 # offer:    the key of the bodies it offers its importers' inliners, all zero in a build that makes no offers
+# owners:   the digest of the shared instances it asks for and the module that owns each (compile/ownership), settled
+#           once every module is typed, all zero where nothing is shared
 # ready:    the rest is computed for this load
 pub rec ModuleSummary {
     object:   [32]u8;
     template: [32]u8;
     placed:   [32]u8;
     offer:    [32]u8;
+    owners:   [32]u8;
     ready:    bool;
 }
 
@@ -357,12 +361,14 @@ pub rec ModuleSummary {
 # away:          the object is in the file `home` and `object` is empty until a link reads it back
 # home:          the file this build wrote the object to, `output`, or restored it from
 # digest:        the sha-256 of the bytes this build wrote to `home` or restored from there
+# owners:        the digest of the owners the restored object was last held to (compile/cache/objects, Written)
 # staged:        the object cache restored the object and the codegen query did not take it yet
 # staged_facts:  what the record of the restored object states, kept once the object is taken
 # record:        the record the object carries into `obj/`
 # cache_checked: the object cache was asked for the object under `cache_under`
 # cache_hit:     it held one
 # cache_under:   the key it was asked under
+# replays:       this load restored it, and the back half's warnings its record holds are not reported yet
 pub rec Built {
     unit:          *lower_context.Unit;
     object:        *Object;
@@ -370,12 +376,23 @@ pub rec Built {
     away:          bool;
     home:          str;
     digest:        [32]u8;
+    owners:        [32]u8;
     staged:        bool;
     staged_facts:  cache_record.Facts;
     record:        Record;
     cache_checked: bool;
     cache_hit:     bool;
     cache_under:   [32]u8;
+    replays:       bool;
+}
+
+# the module that owns an instance the build shares (compile/ownership)
+# ---
+# place: where it stands in `Load.topo`
+# key:   what the instance's code is made from (cache.instance_key), all zero in a build the cache does not key
+pub rec Owner {
+    place: u32;
+    key:   [32]u8;
 }
 
 # a module the project loaded: its identity, what the load decided for it, and what the build made of it. its front-end
@@ -402,6 +419,9 @@ pub rec Built {
 # held_expects:     its expectations, collected as it was released, which a later refresh reads
 # outside:          per declaration of its syntax, whether it is a `pub` function code outside the module may name
 #                   (compile/named)
+# place:            where it stands in `Load.topo`, as the owners of the build's shared instances were settled
+# owned:            the shared instances its normal object defines for the build's others, by their ids in the
+#                   project's `instances` (compile/ownership)
 # offer:            the bodies its normal object offers its importers' inliners (compile/offer): made by its unit's run,
 #                   handed to its importers as soon as it is made and moved here at its unit's completion, or read from
 #                   the record of its restored object, empty when it offers none. only the owner replaces it, at its own
@@ -424,6 +444,8 @@ pub rec ModuleEntry {
     released:         bool;
     held_expects:     collections_vector.Vector[diagnostic.Expectation];
     outside:          collections_vector.Vector[bool];
+    place:            u32;
+    owned:            collections_vector.Vector[u32];
     offer:            storage.Offer;
 }
 
@@ -436,7 +458,7 @@ pub rec ModuleEntry {
 pub fun module_entry(p: *Project, fqn: intern.StrId, stable: module.StableModuleId) ModuleEntry {
     ret ModuleEntry{
         fqn:     fqn, file_id: base_source.FILE_NIL, stable_id: stable, view_outputs: compile_view.unwritten(),
-        outside: collections_vector.init[bool](p.alloc)
+        outside: collections_vector.init[bool](p.alloc), owned: collections_vector.init[u32](p.alloc)
     };
 }
 
@@ -480,7 +502,10 @@ pub fun record_dnit(p: *Project, r: *Record) {
 # topo:                the modules in topological order, every import before its importer
 # topo_len:            how many modules `topo` orders
 # topo_cap:            how many `topo` has room for
-# emit_len:            how many of `topo`, from its start, the build compiles
+# plain_len:           how many of `topo`, from its start, the artifact itself is built of: what its entries reach
+#                      through imports not marked `#[testing]`, in one order whether or not the build runs tests
+# emit_len:            how many of `topo`, from its start, the build compiles: the plain ones, and every module in a
+#                      test build
 pub rec Load {
     roots:               RootSet;
     union_entries:       *ArtifactEntry;
@@ -495,10 +520,11 @@ pub rec Load {
     overlay: overlay.Overlay;
     ahead:   *readahead.ReadAhead;
 
-    topo:     *module.ModuleId;
-    topo_len: u32;
-    topo_cap: u32;
-    emit_len: u32;
+    topo:      *module.ModuleId;
+    topo_len:  u32;
+    topo_cap:  u32;
+    plain_len: u32;
+    emit_len:  u32;
 }
 
 # what a codegen pass left for the presentation and for the pass after it
@@ -530,6 +556,8 @@ pub rec PassRun {
 # load:           the modules the load reached
 # linkage:        what the load declares about linkage and the link phase offers the linker
 # instances:      every instance the build's modules met, described for its typing
+# owners:         the module that owns each shared instance, by the instance's symbol
+#                 (compile/ownership)
 # since:          the first query operation this project ran. a product read between its
 #                 operations counts only when one of them reached it
 # context_digest: the fingerprint of the build context, once frozen
@@ -560,6 +588,7 @@ pub rec Project {
     load:           Load;
     linkage:        linkage.Linkage;
     instances:      demand.Registry;
+    owners:         map.Map[intern.StrId, Owner];
     since:          u64;
     context_digest: [32]u8;
     context_frozen: bool;
@@ -602,7 +631,7 @@ pub fun unit_count(p: *Project) u32 {
 # u:   the unit, below `unit_count`
 # ret: the module's entry
 pub fun unit_module(p: *Project, u: u32) *ModuleEntry {
-    if (backend.whole(?p.back)) { ret module_at(p, p.load.topo[p.load.emit_len - 1]::u32); }
+    if (backend.whole(?p.back)) { ret module_at(p, p.load.topo[p.load.plain_len - 1]::u32); }
     ret module_at(p, p.load.topo[u]::u32);
 }
 
@@ -644,6 +673,7 @@ pub fun staged_dnit(p: *Project, b: *Built) {
     b.staged        = false;
     b.cache_checked = false;
     b.cache_hit     = false;
+    b.replays       = false;
 }
 
 # drop what the object cache restored of every module's objects
@@ -699,6 +729,7 @@ pub fun module_products_dnit(p: *Project, m: *ModuleEntry) {
     expect.index_dnit(?m.expects);
     if (m.released) { collections_vector.dnit[diagnostic.Expectation](?m.held_expects); }
     collections_vector.dnit[bool](?m.outside);
+    collections_vector.dnit[u32](?m.owned);
 
     var bare: ModuleEntry = module_entry(p, m.fqn, m.stable_id);
     bare.file_id = m.file_id;
@@ -731,6 +762,7 @@ pub fun dnit_project(p: *Project) {
         i = i + 1;
     }
     demand.registry_dnit(?p.instances);
+    map.dnit[intern.StrId, Owner](?p.owners);
     cache_state.dnit(?p.cache);
     handle.chunk_dnit[ModuleEntry](?p.load.modules);
     if (p.load.topo != nil && p.load.topo_cap > 0) {
@@ -783,6 +815,7 @@ pub fun init_project(p: *Project, s: *session.Session) {
         load:      Load{roots: ROOT_ARTIFACT, union_lead: intern.STR_NIL, modules: handle.chunk_init[ModuleEntry](a), loader: front_load.init(s, a), disk: disk.init(a, s.stores.interner)},
         linkage:   linkage.init(a),
         instances: demand.registry_init(a),
+        owners:    map.init[intern.StrId, Owner](a),
         cache:     cache_state.init(a),
         remarks:   collections_vector.init[remark.Remark](a)
     };

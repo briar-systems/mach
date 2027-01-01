@@ -73,6 +73,7 @@ use mach.compile.frontend;
 use mach.compile.identity;
 use compile_named: mach.compile.named;
 use mach.compile.offer;
+use mach.compile.ownership;
 use compile_pass: mach.compile.pass;
 use mach.compile.project;
 use mach.compile.remark;
@@ -202,7 +203,7 @@ pub fun run_sema_pass(p: *project.Project) err[fail.Fail] {
     i = 0;
     for (i < p.load.topo_len) {
         val m: *project.ModuleEntry = project.module_at(p, p.load.topo[i]::u32);
-        if (types_instances(p, m)) {
+        if (cache.types_instances(p, m)) {
             val res_reached: res[query.QueryView, fail.Fail] = query.get[project.Project](?p.queries, p, ?INSTANCES, module.stable_index(m.stable_id)::u64);
             if (sel res_reached.err) {
                 if (!fail.is_reported(res_reached.err)) { ret err[fail.Fail].err{res_reached.err}; }
@@ -213,14 +214,6 @@ pub fun run_sema_pass(p: *project.Project) err[fail.Fail] {
     }
     if (rejected) { ret err[fail.Fail].err{fail.reported()}; }
     ret err[fail.Fail].ok{};
-}
-
-# the build types the instances module `m` asks for: its front end runs, and it lowers one of the
-# module's units, its normal object or its test object, which reads them where no restored object holds them
-pub fun types_instances(p: *project.Project, m: *project.ModuleEntry) bool {
-    if (m.frontend_skipped)    { ret false; }
-    if (!cache.restored(p, m)) { ret true; }
-    ret has_test_object(p, m) && !cache.test_restored(p, m);
 }
 
 fun run_sema_one(p: *project.Project, mid: module.ModuleId) err[fail.Fail] {
@@ -336,9 +329,7 @@ fun closed_build(p: *project.Project) bool {
 # its objects whole: an archive's members, which a later link takes only some of, or objects for a later link, whose
 # other objects this build never sees. a test build lowers the objects as the artifact's build does
 fun outside_of(p: *project.Project, mid: module.ModuleId) *collections_vector.Vector[bool] {
-    if (p.req.goal != request.GOAL_ARTIFACT && !test_build(p))                  { ret nil; }
-    if (p.config.target_entry == nil)                                           { ret nil; }
-    if (archive_build(p) || mach_target.per_module(p.config.target_entry.kind)) { ret nil; }
+    if (!ownership.one_image(p)) { ret nil; }
     ret ?project.module_at(p, mid::u32).outside;
 }
 
@@ -349,10 +340,18 @@ fun archive_build(p: *project.Project) bool {
     ret mach_target.is_row(p.config.target_entry.kind, ?mink_output.ARCHIVE);
 }
 
-# the imports every unit's claims read, pinned before any unit runs: the object cache pinned them
-# already where the build keeps one, and a build without one pins them here
+# what every unit reads of the build as a whole, made once every module is typed and before any unit runs: the imports
+# its claims are stated from, which the object cache pinned already where the build keeps one, and the owners of the
+# instances the modules share, to which the restored objects are then held. a build that compiles nothing restored
+# objects that agree on their owners already, and types no module to settle them from
 pub fun prepare_codegen_pass(p: *project.Project) err[fail.Fail] {
-    ret claims.pin(p);
+    val err_pinned: err[fail.Fail] = claims.pin(p);
+    if (sel err_pinned.err)                                          { ret err_pinned; }
+    if (ownership.applies(p) && p.cache.ready && !p.cache.unsettled) { ret err[fail.Fail].ok{}; }
+    var owners:      [32]u8;
+    val err_settled: err[fail.Fail] = ownership.settle(p, ?INSTANCES, ?owners);
+    if (sel err_settled.err) { ret err_settled; }
+    ret cache.owners_settled(p, ?owners);
 }
 
 fun acquire_frontend_inputs(p: *project.Project) err[fail.Fail] {
@@ -648,7 +647,7 @@ fun lower_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, di
         lowered: res[*compile_unit.Lowered, fail.Fail].err{fail.message("lower: the unit's lowering never ran")},
         defined: collections_vector.init[intern.StrId](s.backing), gathered: err[fail.Fail].ok{},
         reading: Reading{
-            p:          p, s: seen, leaf: res_stores.ok != nil, held: collections_vector.init[intern.StrId](s.backing),
+            p:          p, s: seen, place: m.place, test_object: test_object, leaf: res_stores.ok != nil, held: collections_vector.init[intern.StrId](s.backing),
             interfaces: map.init[module.ModuleId, *sema_interface.Interface](s.backing), views: query.views_init(s.backing, ?p.pass.views),
             log:        query.log_init(s.backing)
         }
@@ -698,6 +697,9 @@ fun lower_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, di
         # which of its `pub` functions another module may name, which decides how it names them
         val err_outside: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?compile_named.OUTSIDE, reached);
         if (sel err_outside.err) { ret res[query.QueryOutput, fail.Fail].err{err_outside.err}; }
+        # which of the instances it reaches another module's object defines, and which its own does for the others
+        val err_owners: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?ownership.OWNERS, reached);
+        if (sel err_owners.err) { ret res[query.QueryOutput, fail.Fail].err{err_owners.err}; }
         # the build facts the names of the instances it reaches carry, its imports' among them
         val err_facts: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?compile_facts.FACTS, reached);
         if (sel err_facts.err) { ret res[query.QueryOutput, fail.Fail].err{err_facts.err}; }
@@ -808,9 +810,18 @@ fun unit_request(p: *project.Project, stores: *UnitStores, lent: *Lent, mid: mod
     }
     val res_machine: res[*lower_context.Machine, fail.Fail] = backend.machine(?p.back);
     if (sel res_machine.err) { ret res[lower_context.LowerRequest, fail.Fail].err{res_machine.err}; }
+    # a test object defines nothing for another
+    var owned: Slice[u32] = Slice[u32]{data: nil, size: 0};
+    if (!reading.test_object) {
+        val m: *project.ModuleEntry = project.module_at(p, mid::u32);
+        owned = Slice[u32]{data: m.owned.data, size: m.owned.len};
+    }
     ret lower_context.request(s, ?p.linkage, named, ?p.back.facts, res_machine.ok, lent.laying, p.s.backing, d.parsed.a, project.module_at(p, mid::u32).fqn, mid,
         d.sr, d.rr, d.ctx, normal, outside_of(p, mid), shared_artifact_build(p), p.req.debug, request.is_release(?p.req), p.req.passes, p.config.directory, archive_build(p), p.req.checks, diags,
-        sema_interface.Reader{ctx: reading::ptr, read: read_interface}, lower_context.InstanceReader{ctx: reading::ptr, read: read_held, bind: bind_held});
+        sema_interface.Reader{ctx: reading::ptr, read: read_interface}, lower_context.InstanceReader{
+        ctx:   reading::ptr, read: read_held, bind: bind_held, set: ?p.instances.set,
+        owned: owned
+    });
 }
 
 # the stores a thread lends every lowering it runs, each keeping only what is derived from the frozen table's
@@ -1077,16 +1088,19 @@ fun unit_stores_merge(p: *project.Project, u: *UnitStores, facts: *lower_context
 # which the computation replays onto its frame when the lowering returns. it names instances in
 # `s`, the stores the lowering works. a `leaf` lowering, one with stores of its own, reads only
 # through its views: it may run off the owner, where no product can be computed, so a read its views
-# do not hold is a defect
+# do not hold is a defect. `place` is its module's (project.ModuleEntry) and `test_object` whether it makes
+# the module's test object, which say how its object holds an instance the build shares (compile/ownership)
 rec Reading {
-    p:          *project.Project;
-    s:          *session_stores.Stores;
-    leaf:       bool;
-    held:       collections_vector.Vector[intern.StrId];
-    interfaces: map.Map[module.ModuleId, *sema_interface.Interface];
-    views:      query.Views;
-    log:        query.ReadLog;
-    reads:      query.Reads;
+    p:           *project.Project;
+    s:           *session_stores.Stores;
+    place:       u32;
+    test_object: bool;
+    leaf:        bool;
+    held:        collections_vector.Vector[intern.StrId];
+    interfaces:  map.Map[module.ModuleId, *sema_interface.Interface];
+    views:       query.Views;
+    log:         query.ReadLog;
+    reads:       query.Reads;
 }
 
 # release what `r` gathered: the names it held, the interfaces, the views and the read log
@@ -1127,16 +1141,22 @@ fun read_held(raw: ptr, item: *sema_instance.Instance) res[*sema_product.Instanc
     ret res[*sema_product.InstanceResult, fail.Fail].ok{handle_decode(res_viewed.ok)::*sema_product.InstanceResult};
 }
 
-# how the instance `item` is bound where no constant-time code calls it: a merged definition of
-# its source identity (compile/identity) where the target's objects hold them, weak otherwise
-fun bind_held(raw: ptr, item: *sema_instance.Instance) res[lower_context.Defining, fail.Fail] {
+# where the instance `item` is defined when no constant-time code calls it: in the object of the
+# module that owns it where the build shares it and that module is another (compile/ownership), and
+# otherwise here, a merged definition of its source identity (compile/identity) where the target's
+# objects hold them, weak where they do not
+fun bind_held(raw: ptr, item: *sema_instance.Instance) res[lower_context.Held, fail.Fail] {
     val r: *Reading = raw::*Reading;
-    if (!backend.merges(?r.p.back)) { ret res[lower_context.Defining, fail.Fail].ok{lower_context.Defining.instance{}}; }
+    if (!backend.merges(?r.p.back)) { ret res[lower_context.Held, fail.Fail].ok{lower_context.Held.here{lower_context.Defining.instance{}}}; }
     val res_named: res[intern.StrId, fail.Fail] = demand.registered(?r.p.instances, r.s, item);
-    if (sel res_named.err) { ret res[lower_context.Defining, fail.Fail].err{res_named.err}; }
+    if (sel res_named.err) { ret res[lower_context.Held, fail.Fail].err{res_named.err}; }
+    val holding: ownership.Holding = ownership.holding(r.p, res_named.ok, r.place, r.test_object);
+    if (sel holding.elsewhere) { ret res[lower_context.Held, fail.Fail].ok{lower_context.Held.elsewhere{holding.elsewhere}}; }
+
     val res_source: res[u64, fail.Fail] = identity.of_instance(r.p, r.s, ?r.reads, item, res_named.ok);
-    if (sel res_source.err) { ret res[lower_context.Defining, fail.Fail].err{res_source.err}; }
-    ret res[lower_context.Defining, fail.Fail].ok{lower_context.Defining.merged{res_source.ok}};
+    if (sel res_source.err) { ret res[lower_context.Held, fail.Fail].err{res_source.err}; }
+    if (sel holding.owned)  { ret res[lower_context.Held, fail.Fail].ok{lower_context.Held.here{lower_context.Defining.shared{res_source.ok}}}; }
+    ret res[lower_context.Held, fail.Fail].ok{lower_context.Held.here{lower_context.Defining.merged{res_source.ok}}};
 }
 
 # the time lowering a unit took, its own row: on one thread from its prepare to the end of its run, carved out
@@ -1242,7 +1262,8 @@ fun typer_typed(raw: ptr, name: intern.StrId, item: *sema_instance.Instance) res
 }
 
 # the instances the module keyed `key` asks for, closed and typed, their reports placed as the
-# module's. one that does not type check rejects the module
+# module's, and which of them its lowered code reaches (demand.put). one that does not type check
+# rejects the module
 fun instances_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator, diags: *diagnostic.DiagnosticStore) res[query.QueryOutput, fail.Fail] {
     val p:         *project.Project                = raw::*project.Project;
     val res_keyed: res[module.ModuleId, fail.Fail] = keyed_module(p, key);
@@ -1261,8 +1282,12 @@ fun instances_compute(raw: ptr, kind: *query.Kind, key: u64, alloc: *A.Allocator
     val err_reported: err[fail.Fail] = demand.report(?d, ?p.s.stores, diags);
     if (sel err_reported.err) { ret res[query.QueryOutput, fail.Fail].err{err_reported.err}; }
     if (d.rejected)           { ret res[query.QueryOutput, fail.Fail].err{fail.reported()}; }
+    val res_parsed: res[frontend.ParsedModule, fail.Fail] = frontend.parse(p, project.module_at(p, res_keyed.ok::u32));
+    if (sel res_parsed.err) { ret res[query.QueryOutput, fail.Fail].err{res_parsed.err}; }
     var fb: wire.Sink = wire.grown(alloc);
     fin { wire.dnit(?fb); }
+    val err_put: err[A.Error] = demand.put(?d, ?p.s.stores, ?res_typed.ok.instances, res_parsed.ok.a, ?fb);
+    if (sel err_put.err) { ret res[query.QueryOutput, fail.Fail].err{fail.refused(err_put.err)}; }
     ret codec.output(?fb);
 }
 
@@ -2074,7 +2099,7 @@ rec Binds {
 # the unit of module `mid` reads, on its prepare, the text of every module it imports, directly or not: its run binds
 # the offers of the modules its lowered code refers to, each one it imports, so an edit in this session that changes,
 # adds or drops an offered body compiles it again. a later build tells by the record of its object, which lists the
-# modules whose offers the run did read (compile/cache, bound_stand). the prepare reads no offer and waits for no unit
+# modules whose offers the run did read (compile/cache, bound_stand, owners_stand). the prepare reads no offer and waits for no unit
 fun offers_read(p: *project.Project, mid: u32) err[fail.Fail] {
     val count:    u32                 = project.module_count(p);
     val res_seen: res[*bool, A.Error] = A.zallocate[bool](p.s.alloc, count::usize + 1);
@@ -2102,6 +2127,9 @@ fun offers_read(p: *project.Project, mid: u32) err[fail.Fail] {
                 stack[top] = dep;
                 top        = top + 1;
                 val x: *project.ModuleEntry = project.module_at(p, dep);
+                # the shared instances it defines are among the bodies it offers
+                val err_owners: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?ownership.OWNERS, module.stable_index(x.stable_id)::u64);
+                if (sel err_owners.err) { ret err_owners; }
                 if (!base_source.file_is_nil(x.file_id)) {
                     val err_depend: err[fail.Fail] = query.depend[project.Project](?p.queries, p, ?session.FILE_TEXT, base_source.file_index(x.file_id)::u64);
                     if (sel err_depend.err) { ret err_depend; }
@@ -2723,7 +2751,7 @@ pub fun prepare_object_cache(p: *project.Project) err[fail.Fail] {
     fin {
         if (config.bytes != nil) { A.deallocate[u8](p.s.backing, config.bytes, config.len::usize); }
     }
-    val err_prepared: err[fail.Fail] = cache.prepare(p, config.bytes, config.len::usize);
+    val err_prepared: err[fail.Fail] = cache.prepare(p, config.bytes, config.len::usize, ownership.applies(p));
     readout.span_end(p.progress, readout.CACHE, readout.RESOLVE, opt_t_cache);
     readout.phase_end(p.progress, readout.CACHE, project.unit_count(p) - cache.generated_count(p), readout.NOUN_MODULES);
     ret err_prepared;
