@@ -9,6 +9,32 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.30.0] - 2027-01-01
+
+mach takes mirl 0.35.21 and mach-std 11.20.0.
+
+### Changed
+
+- `mach init` writes `isa = "x86-64-v3"` for `windows-x86_64` too, which leaves out processors without AVX2, and declares mach-std at `^11.20.0` (#5588). Delete the `isa` line to run on every x86-64 processor. Existing projects keep what they state.
+- On darwin and on x86_64 windows, as on linux since 8.29.0, a program that uses `std.runtime` and is built for extensions past its system's floor checks the processor before it starts. Where one is missing it says which and ends with status 126 (briar-systems/mach-std#1459).
+- An optimised build copies a function into its caller where the runs the call is expected to have pay for the size, and no longer by the function's size alone (briar-systems/mirl#1707). Most programs run faster and grow by a few percent.
+- A loop is copied for each trip by the share of its work the copies save (briar-systems/mirl#1705).
+- A loop gets a second version behind a run-time test only where the test lets something leave it (briar-systems/mirl#1709).
+- Accesses at two different distances from one pointer are told apart, so fewer loads are repeated (briar-systems/mirl#1706).
+- A branch is turned into selects only where the selects cost less than the branch (briar-systems/mirl#1714).
+- A record copied between two locals can be split into its fields on both sides, which takes more of it out of memory (briar-systems/mirl#1716).
+
+### Fixed
+
+- On x86-64, an optimised build could compare with a value in memory after a later store or call had changed it, and take the wrong branch (briar-systems/mirl#1719).
+- An optimised build could keep an old value of an element of a local two-dimensional array that a called function had changed (briar-systems/mirl#1713).
+- An optimised build read a byte past the value a `#[param]` `ref` pointer points at as one nothing writes, and could keep an old value of it. With checks, a write there trapped (briar-systems/mirl#1721).
+- A `#[param]` promise was read as one of another parameter where the function returns a large value or takes one in parts, and an optimised build could read memory after a store that changed it (briar-systems/mirl#1722).
+- A volatile load of a constant global is no longer cleared, shared or moved out of a loop (briar-systems/mirl#1719).
+- With checks, a copy or a fill of 0 bytes no longer traps (briar-systems/mirl#1721).
+- Storing a local's own bits back through a pointer cast to another type no longer fails an optimised build with `compiler.internal` (briar-systems/mirl#1724).
+- A function that holds many records in a loop no longer takes minutes to compile (briar-systems/mirl#1725).
+
 ## [8.29.0] - 2027-01-01
 
 mach takes mirl 0.35.20, mink 0.12.1, masc 0.11.1 and mach-std 11.19.0.

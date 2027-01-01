@@ -1427,11 +1427,11 @@ fun update_weights(n: *Neuron, rate: f64) {
   location in debug builds. A write before the span covers that byte, a
   conflicting read, or a write inside a callee can go undetected. A `mut` or
   `ref` parameter that is `nil` traps on entry, and every write of the body
-  outside its own unescaped locals is tested against a `ref` parameter's span,
-  so a write through the `ref` pointer itself traps. That the bytes may be
-  read or written for the whole call is not checked past `nil`. The check
-  cannot establish that the promise holds. Disabling checks removes the
-  instrumentation.
+  outside its own unescaped locals is tested against the bytes a `ref`
+  parameter promises, so a write of them through the `ref` pointer itself
+  traps. That the bytes may be read or written for the whole call is not
+  checked past `nil`. The check cannot establish that the promise holds.
+  Disabling checks removes the instrumentation.
 - **Which parameter.** The name must be a parameter of the function, of a
   pointer type (`ptr` or a typed pointer), and not comptime. Anything else is
   refused: a name that is no parameter with `attribute.argument`, and a
