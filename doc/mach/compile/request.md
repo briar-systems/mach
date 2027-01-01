@@ -157,8 +157,8 @@ pub rec BuildRequest {
     # presentation only, no part of any hash
     overrides: bool;
     debug:     bool;
-    # whether mach and mirl run their verifiers: opt-in, no part of any hash, and a build that
-    # verifies compiles every module, as a cached object holds no verification
+    # whether mach and mirl run their verifiers: opt-in, and part of the request hash, so a build that
+    # verifies reuses only an object that was verified when it was compiled
     verify: bool;
     # whether mirl reports each optimisation pass that changed each function: presentation only, no part of any
     # hash, and a build that reports compiles every module, as a cached object holds no report
