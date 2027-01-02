@@ -24,7 +24,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.build.outcome`](outc
 | Functions | |
 | :--- | :--- |
 | [`list`](#list) | the remarks the cell `unit` of `p` gave of the project's own modules, placed, recorded in `bo` |
-| [`settle`](#settle) | put the remarks of `bo` in source order, by the place of what each is about, its kind, and the place of what stands against it, and drop a remark two cells gave of one module |
+| [`settle`](#settle) | put the remarks of `bo` in source order, by the place of what each is about, its kind, made before missed, and the place of what stands against it, and drop a remark two cells gave of one module |
 | [`write`](#write) | write the remarks of `bo` to the remark file of the plan's project, replacing what an earlier build wrote there |
 | [`fields`](#fields) | the fields of a `remark` record, after its schema and type, in the order the record page lists them, the file of what it is about named `at_file` and that of what stands against its missing fact `against_file` |
 | [`read_dnit`](#read_dnit) | release what `read` made, the file's text staying the caller's |
@@ -66,7 +66,7 @@ one remark the remark file holds, as the language server shows it: views into th
 | `column` | `usize` | the load's column, from 1, in bytes |
 | `byte` | `usize` | the load's byte offset, from 0 |
 | `message` | `View` | what the remark says, escaped as the file holds it |
-| `help` | `View` | the fix it names, escaped as the file holds it |
+| `help` | `View` | the fix it names, escaped as the file holds it, empty where it names none |
 
 ### Source
 
@@ -107,8 +107,8 @@ code, in its own cell or compiled into this one, records none, as it is not the 
 pub fun settle(bo: *mach.build.outcome.BuildOutcome)
 ```
 
-put the remarks of `bo` in source order, by the place of what each is about, its kind, and the place of what stands
-against it, and drop a remark two cells gave of one module
+put the remarks of `bo` in source order, by the place of what each is about, its kind, made before missed, and the
+place of what stands against it, and drop a remark two cells gave of one module
 
 ### write
 

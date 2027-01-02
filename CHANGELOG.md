@@ -9,13 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+mach takes mirl 0.37.0.
+
+### Changed
+
+- An optimised build keeps a constant or a global's address in a register over a call where making it again at each use costs more (briar-systems/mirl#1778). Where an inner loop runs only a trip or two, that can take the register from a value the loop around it reads more often.
+- An optimised build goes one way at a branch an earlier one already decided, also where the value tested is loaded again in between (briar-systems/mirl#1795). With both changes a lookup in std's `Map` takes about 4 percent fewer instructions on x86-64.
+
 ## [8.31.3] - 2027-01-02
 
 mach takes mirl 0.36.2.
 
 ### Changed
 
-- An optimised build saves a register around a call only where the values in it gain more than that costs (briar-systems/mirl#1789). A value made once and read once goes to the stack instead. Most functions that call get shorter.
+- An optimised build saves a register around a call only where the values in it gain more than that costs (briar-systems/mirl#1789). A value made once and read once goes to the stack instead. Most of the functions this changes get shorter.
 - An optimised build drops an instruction whose register still holds the same result, such as a second load of a vector constant on aarch64 and riscv64 (briar-systems/mirl#1775). On riscv64 some functions get longer, as an address shared over them may have to go to the stack.
 - Code for x86-64-v3, as `--native` and a single file build it, drops the `test` after `blsr`, `andn`, `blsi` and `blsmsk` (briar-systems/mirl#1786).
 

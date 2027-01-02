@@ -121,12 +121,12 @@ one remark of a build, as its record and its text show it (`mach.compile.remark`
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `kind` | `str` | the optimization missed, a static name |
-| `cause` | `str` | why, a static name: `fact`, `shape` or `cost` |
+| `kind` | `str` | the optimization missed or made, a static name |
+| `cause` | `str` | why it was missed, a static name: `fact`, `shape` or `cost`, nil for one that was made |
 | `fact` | `str` | the missing fact, a static name, nil for a remark of another cause |
 | `function` | `str` | the symbol of the function holding what it is about |
 | `message` | `str` | what it says |
-| `help` | `str` | the fix it names |
+| `help` | `str` | the fix it names, nil for an optimization that was made |
 | `parameter` | `str` | the parameter the fact is about, nil for none |
 | `at` | `Point` | where the source holds what it is about |
 | `against` | `Point` | where the source holds what stands against the missing fact or the shape, its file nil where the remark places none |
