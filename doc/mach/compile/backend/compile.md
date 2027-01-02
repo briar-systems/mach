@@ -53,14 +53,13 @@ with `warnings_dnit` once the object has moved on
 | :--- | :--- | :--- |
 | `object` | `Object` | the module's object |
 | `warnings` | `std.collections.vector.Vector[Unplaced]` | the warnings mirl gave, each a failure of its warning's kind with where mirl states it |
-| `remarks` | `std.collections.vector.Vector[Remark]` | the remarks mirl gave |
+| `remarks` | `std.collections.vector.Vector[Remark]` | the remarks mirl gave, of what it missed and then of what it made |
 
 ### Remark
 
 ```mach
 pub rec Remark {
-    missed:    mirl.target.remark.Missed;
-    cause:     mirl.target.remark.Cause;
+    told:      mach.compile.remark.Told;
     function:  str;
     at:        opt[Spot];
     against:   opt[Spot];
@@ -72,8 +71,7 @@ a remark before the build maps its source locations
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `missed` | `mirl.target.remark.Missed` | the optimization missed |
-| `cause` | `mirl.target.remark.Cause` | why, as mirl gives it |
+| `told` | `mach.compile.remark.Told` | what it tells |
 | `function` | `str` | the symbol of the function holding the instruction it is about |
 | `at` | `opt[Spot]` | where the source holds that instruction, none where mirl states no location |
 | `against` | `opt[Spot]` | where the source holds the instruction against a missing fact or the one a shape is refused for, none where there is none or mirl states no location |
