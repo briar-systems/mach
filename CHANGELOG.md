@@ -9,7 +9,14 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.32.0] - 2027-01-02
+
 mach takes mirl 0.37.0.
+
+### Added
+
+- `#[vectorize("uneven")]` on a function lets the trips of a loop around another run side by side in a vector's lanes, also where the inner loop runs a different number of times in each (#5609, briar-systems/mirl#1673). It gives the same results. It pays where the inner loops run long, and can make short ones slower: inner loops of one or two trips took up to 1.8 times as long when measured. An unmarked function compiles as before.
+- A build with `--passes` says at the outer loop of such a function whether its trips run in lanes, or why they do not (#5611).
 
 ### Changed
 
