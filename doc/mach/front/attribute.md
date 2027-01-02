@@ -36,7 +36,7 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.intern`](../bas
 | [`Spellings`](#spellings) | `def` | the spellings of the modes an attribute's first argument names, by ordinal, nil past the last |
 | [`ConstantTimeMode`](#constanttimemode) | `tag` | `#[constant_time]`: how a function's running time is held independent of its secrets |
 | [`InlineMode`](#inlinemode) | `tag` | `#[inline]`: whether a call of the function may be expanded in place |
-| [`VectorizeMode`](#vectorizemode) | `tag` | `#[vectorize]`: whether the function's loops may be vectorised |
+| [`VectorizeMode`](#vectorizemode) | `tag` | `#[vectorize]`: how the function's loops may be vectorised |
 | [`IfconvertMode`](#ifconvertmode) | `tag` | `#[ifconvert]`: whether the function's branches may become selects |
 | [`StageMode`](#stagemode) | `tag` | `#[gpu.stage]`: the pipeline stage the function is the entry point of |
 | [`DepthMode`](#depthmode) | `tag` | `#[gpu.depth]`: how the depth a fragment stage writes stands to the rasterized one |
@@ -228,15 +228,17 @@ pub tag InlineMode: u8 {
 pub tag VectorizeMode: u8 {
     never;
     require;
+    uneven;
 }
 ```
 
-`#[vectorize]`: whether the function's loops may be vectorised
+`#[vectorize]`: how the function's loops may be vectorised
 
 | Case | Payload | |
 | :--- | :--- | :--- |
 | `never` |  | no loop is |
 | `require` |  | every innermost loop is, or the build is refused |
+| `uneven` |  | every loop may be, and the trips of a loop around another may run side by side, also where the inner loop runs a different count of trips in each |
 
 ### IfconvertMode
 

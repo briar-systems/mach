@@ -556,15 +556,15 @@ record, after the build's other records:
 
 | Member | Meaning |
 |---|---|
-| `kind` | the optimization missed: `hoist` for a load that runs on every trip of its loop, `vectorize` for a loop left scalar, `divide` for a division by a value the same on every trip |
-| `cause` | `fact` where a fact is missing, `shape` where no pass handles the loop's shape, `cost` where the cost model favored the scalar code |
+| `kind` | the optimization: `hoist` for a load that runs on every trip of its loop, `vectorize` for a loop left scalar, `divide` for a division by a value the same on every trip, `nest` for a loop around another in a `#[vectorize("uneven")]` function, whether its trips run side by side or not |
+| `cause` | `fact` where a fact is missing, `shape` where no pass handles the loop's shape, `cost` where the cost model favored the scalar code, null for a nest whose trips run side by side |
 | `fact` | the missing fact, `apart` for bytes a load reads that a store may write, `power_of_two` for a divisor or `float_regroup` for a float sum or product a loop carries, null for another cause |
 | `function` | the symbol of the function holding what the remark is about |
 | `message` | what the remark says, with the shape or the compared costs for those causes |
 | `file`, `line`, `column`, `byte` | where what the remark is about is, a load, a loop's test or a division, the line and column from 1 and the column in bytes, `byte` the offset from 0 |
 | `against` | where the code that stands in the way is, the store a load's bytes may be written by or the operation a loop's shape is refused for, as `file`, `line`, `column` and `byte`, null where there is none or mirl states no place for it |
 | `parameter` | the parameter the fact is about: the one whose `#[param("<name>", "apart")]` would free the load, or the divisor, null where no parameter carries it, or the store writes through the same one |
-| `help` | a suggestion specific to this decision |
+| `help` | a suggestion specific to this decision, null for a nest whose trips run side by side |
 
 ## Readout records
 
