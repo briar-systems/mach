@@ -4,9 +4,9 @@
 
 placed optimization remarks for build reports, the language server and a function that requires its loops vectorized
 
-mirl gives each remark as one record: the optimization missed, the instruction it is about and its cause (a missing
-fact, a shape no pass handles, or a cost the model declined), which `mirl.target.remark` states. this is the one place
-mach words a remark, from that record alone
+mirl gives each remark as one record, of an optimization it missed with the cause (a missing fact, a shape no pass
+handles, or a cost the model declined), or of one it made that a function asks for, each with the instruction it is
+about (`mirl.target.remark`). this is the one place mach words a remark, from that record alone
 
 Source: [`src/compile/remark.mach`](../../../src/compile/remark.mach)
 
@@ -14,28 +14,61 @@ Uses types from [`mach.base.fail`](../base/fail.md), [`mach.base.source`](../bas
 
 | Type | | |
 | :--- | :--- | :--- |
+| [`Miss`](#miss) | `rec` | an optimization missed |
+| [`Told`](#told) | `tag` | what a remark tells |
 | [`Remark`](#remark) | `rec` | one remark, placed |
 
 | Functions | |
 | :--- | :--- |
 | [`dnit`](#dnit) | give back what a remark owns through `a` |
-| [`kind`](#kind) | the name of the optimization a remark missed, as its record's `kind` states it |
-| [`cause`](#cause) | the name of a remark's cause, as its record's `cause` states it |
-| [`fact`](#fact) | the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark of another cause |
-| [`message`](#message) | what a remark says: what was missed, and why |
-| [`help`](#help) | the fix a remark names |
+| [`kind`](#kind) | the name of the optimization a remark is about, as its record's `kind` states it |
+| [`cause`](#cause) | the name of the cause an optimization was missed for, as its record's `cause` states it, nil for one that was made |
+| [`fact`](#fact) | the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark that finds none |
+| [`message`](#message) | what a remark says: what was missed and why, or what was made |
+| [`help`](#help) | the fix a remark names, nil for an optimization that was made, which needs none |
 | [`placed`](#placed) | whether a remark stands at a place the sources hold |
 
 ---
 
 ## Types
 
+### Miss
+
+```mach
+pub rec Miss {
+    what:  Missed;
+    cause: Cause;
+}
+```
+
+an optimization missed
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `what` | `Missed` | the optimization |
+| `cause` | `Cause` | why, as mirl gives it |
+
+### Told
+
+```mach
+pub tag Told: u8 {
+    missed: Miss;
+    made:   Made;
+}
+```
+
+what a remark tells
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `missed` | `Miss` | an optimization was missed |
+| `made` | `Made` | one was made, and how far it went |
+
 ### Remark
 
 ```mach
 pub rec Remark {
-    missed:    Missed;
-    cause:     Cause;
+    told:      Told;
     function:  str;
     at:        mach.base.source.Location;
     against:   mach.base.source.Location;
@@ -47,8 +80,7 @@ one remark, placed
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `missed` | `Missed` | the optimization missed |
-| `cause` | `Cause` | why, as mirl gives it |
+| `told` | `Told` | what it tells |
 | `function` | `str` | the symbol of the function holding the instruction it is about |
 | `at` | `mach.base.source.Location` | where the source holds that instruction, an invalid location where mirl stated none |
 | `against` | `mach.base.source.Location` | where the source holds the instruction against a missing fact, as a store that may write the bytes a load reads, or the one a shape is refused for, an invalid location where there is none or mirl stated none |
@@ -70,7 +102,7 @@ give back what a remark owns through `a`
 pub fun kind(r: *Remark) str
 ```
 
-the name of the optimization a remark missed, as its record's `kind` states it
+the name of the optimization a remark is about, as its record's `kind` states it
 
 ### cause
 
@@ -78,7 +110,7 @@ the name of the optimization a remark missed, as its record's `kind` states it
 pub fun cause(r: *Remark) str
 ```
 
-the name of a remark's cause, as its record's `cause` states it
+the name of the cause an optimization was missed for, as its record's `cause` states it, nil for one that was made
 
 ### fact
 
@@ -86,7 +118,7 @@ the name of a remark's cause, as its record's `cause` states it
 pub fun fact(r: *Remark) str
 ```
 
-the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark of another cause
+the name of the fact a remark finds missing, as its record's `fact` states it, nil for a remark that finds none
 
 ### message
 
@@ -94,7 +126,7 @@ the name of the fact a remark finds missing, as its record's `fact` states it, n
 pub fun message(a: *std.allocator.Allocator, r: *Remark) res[str, mach.base.fail.Fail]
 ```
 
-what a remark says: what was missed, and why
+what a remark says: what was missed and why, or what was made
 
 ### help
 
@@ -102,7 +134,7 @@ what a remark says: what was missed, and why
 pub fun help(a: *std.allocator.Allocator, r: *Remark) res[str, mach.base.fail.Fail]
 ```
 
-the fix a remark names
+the fix a remark names, nil for an optimization that was made, which needs none
 
 ### placed
 
