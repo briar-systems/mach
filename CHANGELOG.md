@@ -9,6 +9,20 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.31.0] - 2027-01-02
+
+mach takes mirl 0.35.22.
+
+### Changed
+
+- A build of a single file for `linux-x86_64` or `windows-x86_64` that names no `--isa` is built for `x86-64-v3`, as a project made by `mach init` is, which leaves out processors without AVX2 (#5601). `--isa x86-64` builds it for every x86-64 processor. `--ext` adds to the new default, and `--native` still starts from the system's floor. Projects keep what their manifest states.
+- An optimised build copies a loop that calls through a function value again where the functions it may reach are small, as 8.29.0 did (briar-systems/mirl#1735).
+- A function built for AVX-512 keeps `rbp` for its own values unless a vector really is spilled to the stack (briar-systems/mirl#1736).
+
+### Fixed
+
+- An optimised build for a processor with AVX-512BW, as `--native` or `--isa x86-64-v4` makes one, no longer fails with `compiler.internal` on a loop over `u1` elements (briar-systems/mirl#1742).
+
 ## [8.30.0] - 2027-01-01
 
 mach takes mirl 0.35.21 and mach-std 11.20.0.
