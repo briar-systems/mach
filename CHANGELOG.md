@@ -9,6 +9,22 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.31.1] - 2027-01-02
+
+mach takes mirl 0.36.0.
+
+### Changed
+
+- An optimised build makes loops over `u1` elements vector loops on every target that has vectors, where only AVX-512 had them (briar-systems/mirl#1745). A copy becomes a block copy, and counting, selecting by and inverting flags run many at a time. About a dozen flags take a little longer than before, except to copy.
+- A loop with more values than registers keeps fewer of them in memory (briar-systems/mirl#1740).
+- More loops around a small inner loop are fused into it (briar-systems/mirl#1685, briar-systems/mirl#1741).
+
+### Fixed
+
+- An optimised build no longer fuses a loop with its inner loop where stores of different trips meet once an address wraps, which a program for a 32-bit target, or one with a counter wider than its addresses, could compute wrongly (briar-systems/mirl#1741).
+- A loop that divides by zero and never reads the result stops the program in an optimised build too (briar-systems/mirl#1741).
+- A function with inline assembly that needs most registers ahead of a 16-byte compare and exchange on x86-64 no longer fails to compile (briar-systems/mirl#1754).
+
 ## [8.31.0] - 2027-01-02
 
 mach takes mirl 0.35.22.
