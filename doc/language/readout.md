@@ -385,7 +385,7 @@ counts is stated by its pass record (`mirl.pass.record.Record.counts`).
 ### Remarks
 
 A build with `--passes` reports missed loop optimizations at their source
-locations. Every remark names what was missed and one of three causes:
+locations. Each such remark names what was missed and one of three causes:
 
 - A fact is missing: which one, what it is about, and where the code that
   stands against it is. A store that may write the bytes a load reads keeps the
@@ -421,6 +421,14 @@ is the one that lets the loop vectorize. A load can have both a hoisting and a
 vectorization remark. The language server shows each as a hint, and
 [`#[vectorize("require")]`](attributes.md#vectorizerequire--fail-the-build-on-a-loop-left-scalar)
 turns a function's vectorization remark into an error.
+
+In a function marked
+[`#[vectorize("uneven")]`](attributes.md#vectorizeuneven--run-the-trips-of-an-outer-loop-side-by-side)
+a loop around another has a remark of its own, `this nest stays scalar,
+because ...`. One that was taken is reported too, as `this nest runs in lanes,
+up to 4 of its outer trips at once`, with no cause and no help. The optimizer
+may make two copies of a loop, as one for each way of a test in it, and each
+copy is reported, so one loop can have both remarks.
 
 Remarks come only from a build that
 optimises, such as `-p release`, name only the project's own source, never a

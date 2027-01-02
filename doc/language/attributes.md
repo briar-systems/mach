@@ -50,7 +50,7 @@ uses generic words such as `input` and `shared`.
 #[thread]            # one copy of a module var per thread (no arguments)
 #[constant_time("soft")] # constant-time boundary; the mode is "soft" or "hard"
 #[convention("platform")] # the calling convention a function or function type is called by: "mach" or "platform"
-#[vectorize("never")] # opt out of auto-vectorization; "require" fails the build on a scalar loop
+#[vectorize("never")] # opt out of auto-vectorization; "require" fails the build on a scalar loop, "uneven" runs the trips of an outer loop side by side
 #[ifconvert("never")] # keep branches as branches, never turned into selects
 #[naked]             # no prologue or epilogue; body as written (no arguments)
 #[noreturn]          # control never comes back (fun, ext, or an asm statement; no arguments)
@@ -504,7 +504,7 @@ the calls the inliner already expanded into it.
 The inliner never expands a call of an `inline("never")` function, a call
 within a recursive call cycle, an indirect call, a call of a
 [`weak`](#weakstr--a-definition-as-a-link-time-default), `naked` or
-`vectorize("never")`, `vectorize("require")` or `ifconvert("never")` function,
+`vectorize` (in any mode) or `ifconvert("never")` function,
 or any call inside a `vectorize("never")` function, whatever the attribute says. A `constant_time`
 function is expanded only into another `constant_time` function whose call
 trusts it by the two declarations alone (a `soft` caller, or a `hard` callee),
@@ -528,8 +528,8 @@ makes of a constant-time one, which stays a call by design.
 A function of another module is expanded from the body that module offers its
 importers, as it lowered it, before any optimization. A module offers each of
 its functions another module may call that the rules above may expand: one that
-is not `inline("never")`, `weak`, `naked`, `vectorize("never")`,
-`vectorize("require")`, `ifconvert("never")`, exported from a
+is not `inline("never")`, `weak`, `naked`, `vectorize` in any mode,
+`ifconvert("never")`, exported from a
 shared image or run by the loader, that holds no inline
 `asm`, that is `inline("always")` or smaller than 25 instructions after
 promotion, and whose body names no string literal. A generic instance the body
@@ -583,7 +583,7 @@ caller's instruction cache, or to hold code size down on a constrained target.
 
 - A second `inline` on the same function is refused with `attribute.duplicate`,
   so `"always"` and `"never"` never contradict each other.
-- `vectorize("never")`, `vectorize("require")` and `ifconvert("never")` already
+- `vectorize`, in any mode, and `ifconvert("never")` already
   keep their function from being inlined as a side effect, so pairing any of
   them with `inline("never")` is legal but redundant.
 - It changes nothing but which calls are expanded. It binds in every build, and
@@ -1111,7 +1111,7 @@ callback, is marked `"platform"`.
 
 Excludes a function from loop auto-vectorization, so its loops compile to scalar
 code even in the release pipeline on a vector-capable target. Applies to
-functions only, and takes one mode, `"never"` here, or `"require"` (below).
+functions only, and takes one mode, `"never"` here, or `"require"` or `"uneven"` (below).
 
 ```mach fragment
 #[vectorize("never")]
@@ -1146,7 +1146,8 @@ error[vector.required] 'scale' of 'demo' requires its loops vectorized, but this
 What "a loop" means:
 
 - Every innermost loop the function's optimized body holds. An outer loop is
-  never vectorized itself, and is satisfied when its innermost loops are.
+  not vectorized itself under this mode, and is satisfied when its innermost
+  loops are.
 - A loop around an inner loop of a constant count that the optimizer unrolls
   whole. It ends as an innermost loop left scalar, so the build fails on it.
 - A loop of a callee the inliner expanded into the function counts, since it
@@ -1166,6 +1167,68 @@ is the cause the loop's remark names. A function that requires vectorization
 keeps its source locations and parameter names in every build, so the error
 points at the loop. The check runs only where the build vectorizes: a profile
 that does not optimize, or one with `passes.vectorise = false`, checks nothing.
+
+### `vectorize("uneven")` — run the trips of an outer loop side by side
+
+Lets the trips of a loop around another loop run side by side in a vector's
+lanes, also where the inner loop runs a different number of times in each. An
+unmarked function vectorizes only the inner loop's own trips, which a loop that
+carries a value from trip to trip may not allow. Applies to functions only.
+
+```mach fragment
+# how many steps each point takes to leave the circle
+#[vectorize("uneven")]
+fun escape(re: *f64, im: *f64, steps: *i64, n: i64) {
+    var i: i64 = 0;
+    for (i < n) {
+        val a: f64 = re[i];
+        val b: f64 = im[i];
+        var x: f64 = 0.0;
+        var y: f64 = 0.0;
+        var k: i64 = 0;
+        for (k < 1000) {
+            if (x * x + y * y > 4.0) { brk; }
+            val t: f64 = x * x - y * y + a;
+            y = 2.0 * x * y + b;
+            x = t;
+            k = k + 1;
+        }
+        steps[i] = k;
+        i        = i + 1;
+    }
+}
+```
+
+Here up to eight points run at once under `x86-64-v3`. A lane whose point has
+escaped waits with its result until at most one lane is left, which finishes
+alone. The results are the ones the unmarked function gives.
+
+Read what each outer trip needs into locals ahead of the inner loop, as `a` and
+`b` here. A load behind a `brk` of the inner loop is one a lane that has left
+would never make, so with `re[i]` read where `a` is used the nest stays scalar.
+
+**It can make a loop slower**, so measure a loop with it and without it. The
+compiler cannot know how often an inner loop runs, and takes the attribute as
+your word that the lanes pay:
+
+- It pays where the inner loops run many trips, and most where they also end at
+  a point the processor cannot predict.
+- It loses where they run only a few trips, or one small count every time. The
+  lanes are set up once for each group of outer trips, and a nest of one or two
+  inner trips took up to 1.8 times as long when measured.
+
+It allows the lanes and does not demand them. A loop around another stays as it
+was where no form fits it or the cost model declines, above all where:
+
+- the inner loop loads from an address of each lane's own, as a walk over one
+  string or list per outer trip does
+- a `brk` or `ret` leaves the outer loop
+- a secret decides when a lane leaves the inner loop.
+
+A build with `--passes` says which it was, in a [remark](readout.md#remarks) at
+the outer loop: that the nest runs in lanes, or why it stays scalar. Neither
+fails the build. The function is never inlined into a caller, and its innermost
+loops are vectorized as an unmarked function's are.
 
 ### `ifconvert("never")` — keep branches as branches
 

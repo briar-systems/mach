@@ -53,7 +53,7 @@ The promises (`result`, `param`, and `pure` on `ext`) are trusted: a false one i
 | Attribute | On | Meaning and limits |
 |---|---|---|
 | `inline("always")`, `("never")` | fun | a bare `#[inline]` is refused. `always` still does not expand recursive, indirect or `weak` calls, or `naked`, `vectorize` or `ifconvert` functions |
-| `vectorize("never")`, `("require")` | fun | no auto-vectorization, or fail the build on a loop left scalar (`vector.required`, checked only when the build vectorizes). Either stops inlining of the function |
+| `vectorize("never")`, `("require")`, `("uneven")` | fun | no auto-vectorization, fail the build on a loop left scalar (`vector.required`, checked only when the build vectorizes), or let the trips of an outer loop run side by side where its inner loops differ in length (slower for short inner loops, and `--passes` says whether it applied). Each stops inlining of the function |
 | `ifconvert("never")` | fun | branches never become selects. Stops inlining of the function |
 | `cold` | fun, `ext` | rarely called: paths to it laid out apart, not inlined unless `inline("always")` |
 | `noreturn` | fun, `ext`, `asm` statement | no result type and no `ret`, and the end must be unreachable (`noreturn.returns`). Function pointers lose it, as they lose `cold` |

@@ -35,6 +35,7 @@ var hits: u64 = 0;
 | **Code generation** | | |
 | `inline("always")`, `inline("never")` | `fun` | Forces or forbids inlining |
 | `vectorize("never")` | `fun` | Keeps its loops scalar |
+| `vectorize("uneven")` | `fun` | Runs the trips of an outer loop side by side, also where its inner loops differ in length. Measure it, as short inner loops get slower |
 | `ifconvert("never")` | `fun` | Keeps its branches as branches, never selects |
 | `naked` | `fun` | No prologue and no return. The body is `asm` only |
 | `noreturn` | `fun`, `ext fun`, an `asm` statement | Control never comes back |
