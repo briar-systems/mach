@@ -10,6 +10,8 @@
 #                   GitHub API's unauthenticated rate limit (shared by CI runners)
 # MACH_TARGET       target archive override (e.g. x86_64-windows)
 # MACH_INSTALL_DIR  install directory; set to skip the prompt; defaults to $env:LOCALAPPDATA\mach\bin
+# MACH_MODIFY_PATH  1 adds the install directory to the user's PATH without asking, 0
+#                   leaves PATH alone without asking
 # MACH_BASE_URL     release base url override (for testing)
 #
 # the archive is verified against the release's SHA256SUMS before it is
@@ -168,6 +170,54 @@ function Resolve-Range([string]$text) {
     return $bestTag
 }
 
+# whether a PATH value names a directory, however it spells it
+function Test-PathEntry([string]$value, [string]$dir) {
+    foreach ($entry in $value.Split(';')) {
+        $plain = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).TrimEnd('\')
+        if ($plain -and $plain -eq $dir.TrimEnd('\')) { return $true }
+    }
+    return $false
+}
+
+# make a directory reachable by name: offer to put it first in the user's PATH, which needs no
+# administrator rights, and in this window's
+function Add-UserPath([string]$dir, [bool]$ask) {
+    if (Test-PathEntry $env:Path $dir) { return }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    try {
+        # read unexpanded and written back as the kind it was, so %USERPROFILE% and the like stay as they are
+        $old = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if (Test-PathEntry $old $dir) {
+            # an earlier install added it, after this window was opened
+            $env:Path = "$dir;$env:Path"
+            return
+        }
+        Write-Host "`n$dir is not on your PATH."
+        $answer = 'n'
+        if ($env:MACH_MODIFY_PATH -eq '1') {
+            $answer = 'y'
+        } elseif ($ask -and $env:MACH_MODIFY_PATH -ne '0') {
+            Write-Host 'this puts it first in the PATH of your user account, for this window and new ones.'
+            $answer = Read-Host 'Add it to your PATH? [Y/n]'
+        }
+        if ($answer -notmatch '^\s*(y|yes)?\s*$') {
+            Write-Host 'to run mach by name, add it under "Edit environment variables for your account".'
+            return
+        }
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+        $new = if ($old) { "$dir;$old" } else { $dir }
+        $key.SetValue('Path', $new, $kind)
+    } finally {
+        $key.Close()
+    }
+    $env:Path = "$dir;$env:Path"
+    # clearing a variable that is not there changes nothing and tells running programs to read the environment again.
+    # powershell hands a plain $null over as an empty string, which newer versions store
+    [Environment]::SetEnvironmentVariable('MACH_PATH_CHANGED', [NullString]::Value, 'User')
+    Write-Host 'added to your PATH. programs that are already open may need a restart to see it.'
+}
+
 # resolve the version to install: a range or exact version via MACH_VERSION, else the latest tag
 if ($env:MACH_VERSION -and $env:MACH_VERSION -match '^[\^~<>=]') {
     $tag = Resolve-Range $env:MACH_VERSION
@@ -216,9 +266,11 @@ Write-Host "  mach $version ($target)`n"
 # install directory: explicit env override wins; otherwise prompt at a console,
 # falling back to the default when input is redirected (e.g. CI)
 $default = Join-Path $env:LOCALAPPDATA 'mach\bin'
+$ask = $false
 if ($env:MACH_INSTALL_DIR) {
     $dir = $env:MACH_INSTALL_DIR
 } elseif (-not [Console]::IsInputRedirected) {
+    $ask = $true
     $reply = Read-Host "install directory [$default]"
     $dir = if ([string]::IsNullOrWhiteSpace($reply)) { $default } else { $reply }
 } else {
@@ -253,6 +305,7 @@ try {
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     Copy-Item (Join-Path $tmp 'mach.exe') (Join-Path $dir 'mach.exe') -Force
     Write-Host "`ninstalled mach $version to $(Join-Path $dir 'mach.exe')"
+    Add-UserPath (Get-Item -LiteralPath $dir).FullName $ask
 } finally {
     Remove-Item -Recurse -Force $tmp
 }

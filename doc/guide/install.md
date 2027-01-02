@@ -27,7 +27,14 @@ Both forward to the installer in the [mach repository](../../dist). It downloads
 - `MACH_VERSION` picks a release other than the latest. An exact version (`8.0.0` or `v8.0.0`) installs that release. A range in the grammar of a `mach.toml` range (`^8`, `~8.0`, `>=7.17, <9`) installs the newest published release that satisfies it, by the same rules as a dependency range, so a pre-release only when a clause names a pre-release of that version. CI can pass the project's own `[project].mach` range.
 - `GITHUB_TOKEN`, when set, is sent while listing releases to resolve a range, which lifts the GitHub API's unauthenticated rate limit that CI runners share.
 
-The installer does not change `PATH`, so add the directory yourself.
+Where the directory isn't on `PATH`, what follows depends on the host:
+
+- On Windows the installer asks whether to put it first in the `PATH` of your user account. It takes no administrator rights and holds for the open window too.
+- On macOS with zsh it asks whether to add one `export PATH` line to `~/.zshrc`, which it shows first.
+- In any other shell on macOS it changes nothing and prints the line to add.
+- On Linux it changes nothing and warns that the directory is not on `PATH`.
+
+It asks only at a terminal, and not when `MACH_INSTALL_DIR` is set. On Windows and macOS, `MACH_MODIFY_PATH=1` adds the directory without asking and `MACH_MODIFY_PATH=0` leaves `PATH` alone without asking.
 
 ## Precompiled binaries
 

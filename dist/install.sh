@@ -10,6 +10,8 @@
 # GITHUB_TOKEN      optional; sent when listing releases for a range, which lifts the
 #                   GitHub API's unauthenticated rate limit (shared by CI runners)
 # MACH_INSTALL_DIR  install directory; set to skip the prompt; defaults to ~/.local/bin
+# MACH_MODIFY_PATH  macos only: 1 adds the install directory to PATH without asking, 0
+#                   leaves PATH alone without asking
 # MACH_BASE_URL     release base url override (for testing)
 #
 # the archive is verified against the release's SHA256SUMS before it is
@@ -130,6 +132,57 @@ release_tags() {
     done
 }
 
+# see to it that directory $1 is on PATH. linux only gets a warning where it is not, as PATH
+# is the user's own to arrange there. on macos with zsh this offers one line in .zshrc, and
+# $2 is 1 where a question may be asked. any other shell on macos gets the line printed
+offer_path() {
+    case ":$PATH:" in *":$1:"*) return 0 ;; esac
+    if [ "$(uname -s)" != Darwin ]; then
+        printf 'warning: %s is not on your PATH\n' "$1" >&2
+        return 0
+    fi
+
+    # the directory as the line writes it: under $HOME where it is, and quoted for double quotes
+    case "$1" in
+        "$HOME"/*) named="\$HOME$(printf '%s' "${1#"$HOME"}" | sed 's/[\\"$`]/\\&/g')" ;;
+        *) named="$(printf '%s' "$1" | sed 's/[\\"$`]/\\&/g')" ;;
+    esac
+    shell="$(basename "${SHELL:-sh}")"
+    line="export PATH=\"$named:\$PATH\""
+    [ "$shell" != fish ] || line="fish_add_path \"$named\""
+    printf '\n%s is not on your PATH.\n' "$1"
+
+    if [ "$shell" = zsh ] && [ "${MACH_MODIFY_PATH:-}" != 0 ]; then
+        rc="${ZDOTDIR:-$HOME}/.zshrc"
+        # a line an earlier install added counts, as a terminal opened before it does not have it
+        if [ -f "$rc" ] && grep -qxF "$line" "$rc"; then
+            printf '%s already adds it. open a new terminal to use it.\n' "$rc"
+            return 0
+        fi
+        answer=n
+        if [ "${MACH_MODIFY_PATH:-}" = 1 ]; then
+            answer=y
+        elif [ "$2" = 1 ]; then
+            printf 'this line at the end of %s adds it:\n\n  %s\n\nAdd it to your PATH? [Y/n]: ' "$rc" "$line"
+            IFS= read -r answer < /dev/tty || answer=n
+        fi
+        case "$answer" in
+            ''|[Yy]|[Yy][Ee][Ss])
+                # a file whose last line has no newline gets one first
+                last=''
+                if [ -s "$rc" ] && [ -n "$(tail -c 1 "$rc")" ]; then last='
+'; fi
+                if printf '%s%s\n' "$last" "$line" >> "$rc"; then
+                    printf 'added to %s. open a new terminal to use it.\n' "$rc"
+                    return 0
+                fi
+                printf 'could not write %s.\n' "$rc"
+                ;;
+        esac
+    fi
+    printf "to run mach by name, add this line to your shell's startup file:\n\n  %s\n" "$line"
+}
+
 main() {
     base="${MACH_BASE_URL:-https://github.com/briar-systems/mach/releases}"
 
@@ -184,12 +237,14 @@ EOF
 
     # install directory: explicit env override wins; otherwise prompt at a terminal,
     # falling back to the default when piped or non-interactive (e.g. CI)
+    ask=0
     if [ -n "${MACH_INSTALL_DIR:-}" ]; then
         dir="$MACH_INSTALL_DIR"
     else
         default="$HOME/.local/bin"
         if [ -t 1 ]; then
             printf 'install directory [%s]: ' "$default"
+            ask=1
             IFS= read -r dir < /dev/tty || dir=''
         else
             dir=''
@@ -226,6 +281,7 @@ EOF
     mkdir -p "$dir"
     install -m 755 "$tmp/mach" "$dir/mach"
     printf '\ninstalled mach %s to %s\n' "$version" "$dir/mach"
+    offer_path "$(cd "$dir" && pwd)" "$ask"
 }
 
 main "$@"
