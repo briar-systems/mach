@@ -9,6 +9,24 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.31.2] - 2027-01-02
+
+mach takes mirl 0.36.1.
+
+### Changed
+
+- An optimised build keeps an `f64` or `f32` in a register over a call on aarch64, where it went to the stack and back, and a 16-byte vector on 64-bit Windows built for AVX or later (briar-systems/mirl#1738). The float constants of a loop that calls stay there as well, or are read from memory by the instruction that needs them.
+- An optimised build reads a constant table once over a call, and ahead of a loop that calls, where nothing outside the module can write it (briar-systems/mirl#1757).
+- Building a vector of 32 or 64 bytes from scalars takes about half the instructions (briar-systems/mirl#1761).
+- `a & ~b` on vectors is one instruction on x86-64, on aarch64 and on riscv64 with Zvkb, and so are `a | ~b` and a bit select on aarch64 (briar-systems/mirl#1681).
+- A function with more constants than registers keeps the 64-bit ones, which take longest to make again (briar-systems/mirl#1752).
+- Some functions use less of the stack (briar-systems/mirl#1743).
+
+### Fixed
+
+- A constant vector of `u1` that is not all zero no longer fails to compile with `--isa x86-64-v4` (briar-systems/mirl#1765).
+- A `#[constant_time]` function keeps more operations on secret vectors in one instruction, as the complement of 32 and 64 bytes, where they were done one lane at a time (briar-systems/mirl#1770).
+
 ## [8.31.1] - 2027-01-02
 
 mach takes mirl 0.36.0.
