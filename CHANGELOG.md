@@ -9,6 +9,21 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [8.32.1] - 2027-01-02
+
+mach takes mirl 0.38.0.
+
+### Changed
+
+- An optimised build makes a constant or address of several instructions again where it has no register for it, in place of storing it to the stack and loading it back (briar-systems/mirl#1790, briar-systems/mirl#1817). This is mostly for aarch64 and riscv64, where most of the functions it changes get shorter and some get longer. mach-bench's `json_parse` runs about 0.4 percent faster on Neoverse N2.
+- Loops under `#[vectorize("uneven")]` ask in two instructions in place of seven whether their lanes go on, built for x86-64-v3 (briar-systems/mirl#1762). On WebAssembly with `simd128`, loops whose inner loops run a different number of times now run in lanes as well.
+- Whether such a loop runs in lanes is decided by what its code takes around the inner loop (briar-systems/mirl#1763). A few loops of short inner loops stay scalar now, which is faster for them.
+- A shift of a vector by one constant count no longer loads the count from memory on aarch64 and riscv64 (briar-systems/mirl#1812).
+
+### Fixed
+
+- `--passes` names what kept a loop from running in lanes, where it could name an operation the target has (briar-systems/mirl#1788).
+
 ## [8.32.0] - 2027-01-02
 
 mach takes mirl 0.37.0.
