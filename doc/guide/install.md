@@ -31,7 +31,8 @@ Where the directory isn't on `PATH`, what follows depends on the host:
 
 - On Windows the installer asks whether to put it first in the `PATH` of your user account. It takes no administrator rights and holds for the open window too.
 - On macOS with zsh it asks whether to add one `export PATH` line to `~/.zshrc`, which it shows first.
-- On Linux, and in any other shell on macOS, it changes nothing and prints the line to add.
+- In any other shell on macOS it changes nothing and prints the line to add.
+- On Linux it changes nothing and warns that the directory is not on `PATH`.
 
 It asks only at a terminal, and not when `MACH_INSTALL_DIR` is set. On Windows and macOS, `MACH_MODIFY_PATH=1` adds the directory without asking and `MACH_MODIFY_PATH=0` leaves `PATH` alone without asking.
 
